@@ -708,9 +708,11 @@ async def warned(
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]]:
-    """(source_uri, anchor_warnings) of each document whose current record holds a
-    warning, from `after_uri` on, in order, at most `limit`."""
+) -> list[tuple[str, str, str]]:
+    """(namespace, source_uri, anchor_warnings) of each document whose current record holds
+    a warning, from `after_uri` on, in order, at most `limit`: the name that stores the
+    record (the report's namespace, or its derived shadow) tells a kept pair's two records
+    at one address apart."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -720,7 +722,7 @@ async def warned(
     names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
+        SELECT p.namespace AS namespace, p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
@@ -730,7 +732,7 @@ async def warned(
         """,
         params,
     )
-    return [(str(r["uri"]), str(r["warnings"])) for r in rows]
+    return [(str(r["namespace"]), str(r["uri"]), str(r["warnings"])) for r in rows]
 
 
 class MdLinkRow(TypedDict):

@@ -24,11 +24,12 @@ import pytest
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness, link_targets, marks_read
 from server.knowledge.app import document_checks as dc
-from server.knowledge.app import link_targets, marks_read
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
-from server.knowledge.store import document_anchors, document_parses, documents
+from server.knowledge.domain.sources import source_tag
+from server.knowledge.store import document_anchors, document_links, document_parses, documents
 from server.knowledge.store.document_parses import ParseCoverage
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.withheld_copies import SOURCE_ID, withhold
@@ -74,12 +75,20 @@ def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dc, "repositories_by_id", lambda org: {})
 
 
-def _doc(namespace: str, uri: str, label: int = 0, removed: Sequence[str] = ()) -> str:
+def _doc(
+    namespace: str,
+    uri: str,
+    label: int = 0,
+    removed: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    deleted: bool = False,
+) -> str:
+    gone = "toDateTime('2026-03-02 12:00:00', 'UTC')" if deleted else "NULL"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version,"
-        " content_sha256, label_set_id, reach_removed, ingested_at) VALUES"
+        " content_sha256, label_set_id, reach_removed, tags, superseded_at, ingested_at) VALUES"
         f" ('{ORG}', '{namespace}', '{uri}', '{uri}', 'text', 1, 'h-{uri}', {label},"
-        f" {list(removed)}, toDateTime('2026-03-01 12:00:00', 'UTC'))"
+        f" {list(removed)}, {list(tags)}, {gone}, toDateTime('2026-03-01 12:00:00', 'UTC'))"
     )
 
 
@@ -95,16 +104,22 @@ def _moved(namespace: str, uri: str) -> str:
 
 
 def _record(
-    namespace: str, uri: str, heading: str = "Setup", links: Sequence[tuple[Any, ...]] = ()
+    namespace: str,
+    uri: str,
+    heading: str = "Setup",
+    links: Sequence[tuple[Any, ...]] = (),
+    warned_in: str = "",
 ) -> str:
-    """A parse record current for the document at the address, with an anchor warning,
-    one section under `heading` and two links (`links`, when given)."""
+    """A parse record current for the document at the address, with an anchor warning (in
+    the section `warned_in`), one section under `heading` and two links (`links`, when
+    given)."""
     sections = [("s", ["Guide", heading], 1, 2, 0, 90, "h", "", "", "")]
+    warnings = [{**WARNING[0], "section": warned_in}]
     return (
         "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version,"
         " content_sha256, parse_version, md_links, anchor_warnings, sections, version) VALUES"
         f" ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', {LINKS}, {list(links or LINKS_OF)},"
-        f" '{json.dumps(WARNING)}', {sections}, 1)"
+        f" '{json.dumps(warnings)}', {sections}, 1)"
     )
 
 
@@ -164,12 +179,12 @@ WORLDS = {
 
 
 def _world(rows: Sequence[str]) -> list[str]:
-    tables = ("documents", "document_parses", "document_anchors")
+    tables = ("documents", "document_parses", "document_anchors", "document_links")
     return [*(ddl(t) for t in tables), *rows]
 
 
 def _on(monkeypatch: pytest.MonkeyPatch, ch: LocalCH) -> None:
-    for module in (document_anchors, document_parses, documents):
+    for module in (document_anchors, document_parses, documents, document_links):
         monkeypatch.setattr(module, "_default_client", lambda: ch)
 
 
@@ -177,14 +192,14 @@ async def _named(uris: Sequence[str]) -> list[str]:
     return list(uris)
 
 
-async def _report() -> tuple[Any, ...]:
-    """The check's answer on CODES and the anchor totals, inside a request, with whether
+async def _report(codes: Sequence[str] = CODES) -> tuple[Any, ...]:
+    """The check's answer on `codes` and the anchor totals, inside a request, with whether
     the request held its store figures back."""
     with request_work.bind(request_work.RequestWork()):
         out = await dc.run_checks(
             ORG,
             NS,
-            codes=CODES,
+            codes=codes,
             sample_limit=20,
             named=_named,
             mark_namespaces=marks_read.MarkNamespaces(ORG, op=dc.SOURCE_OP),
@@ -199,10 +214,12 @@ async def _report() -> tuple[Any, ...]:
     return findings, out.rules_run, out.rules_skipped, out.skipped, sorted(rolled), withheld
 
 
-async def _answer(monkeypatch: pytest.MonkeyPatch, rows: Sequence[str]) -> tuple[Any, ...]:
+async def _answer(
+    monkeypatch: pytest.MonkeyPatch, rows: Sequence[str], codes: Sequence[str] = CODES
+) -> tuple[Any, ...]:
     ch = RecordedCH(*_world(rows))
     _on(monkeypatch, ch)
-    report = await _report()
+    report = await _report(codes)
     sent = sorted(repr((sql, sorted(params.items()))) for sql, params, _ in ch.answers)
     return report, sent
 
@@ -226,6 +243,40 @@ async def test_the_check_and_the_anchor_totals_answer_as_when_hidden_rows_are_ab
     figures back."""
     alone = await _answer(monkeypatch, WORLDS["served documents alone"])
     assert await _answer(monkeypatch, rows) == alone
+
+
+# Rows a plain scope, which reads no shadow, is served none of: a document in the shadow,
+# one moved into it, and a link target in TEAM's shadow, moved there or not.
+PLAIN_HIDDEN = {
+    "a document in the shadow": [_doc(SHADOW, "c.md", READ), *_checked(SHADOW, "c.md")],
+    "a document moved into the shadow": [
+        _moved(NS, "m.md"),
+        *_checked(NS, "m.md"),
+        _doc(SHADOW, "m.md", READ),
+        *_checked(SHADOW, "m.md"),
+    ],
+    "a target in the shadow": [_doc(TEAM_SHADOW, "x.md", READ)],
+    "a target moved into the shadow": [_moved(TEAM, "x.md"), _doc(TEAM_SHADOW, "x.md", READ)],
+}
+
+
+@pytest.mark.parametrize("rows", PLAIN_HIDDEN.values(), ids=PLAIN_HIDDEN.keys())
+async def test_a_plain_scope_answers_as_when_the_shadows_hold_nothing(
+    monkeypatch: pytest.MonkeyPatch, rows: list[str]
+) -> None:
+    """A caller whose scope keeps every row of the names it reads and reads no shadow: fails
+    when a finding, a count, the anchor totals or a statement depends on a shadow's row."""
+
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", plain)
+    own = [_doc(NS, "a.md"), *_checked(NS, "a.md")]
+    alone = await _answer(monkeypatch, own)
+    assert [(uri, section) for uri, section, _ in _places(alone[0])["anchor_broken"]] == [
+        ("a.md", "Setup")
+    ]
+    assert await _answer(monkeypatch, [*own, *rows]) == alone
 
 
 async def test_the_check_reports_each_served_document_named_from_its_own_record(
@@ -267,6 +318,122 @@ async def test_a_link_to_a_served_document_in_another_namespace_holds(
     (report, _) = await _answer(monkeypatch, [*SERVED, *target])
     links = _places(report)["document_link_broken"]
     assert [raw for _, _, raw in links] == ["link to `gone.md`: no Loom document there"] * 2
+
+
+async def test_a_kept_pairs_records_name_their_own_places(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live document under the namespace and a copy of it the caller keeps in the shadow,
+    at one address, each with its own record: every place of either, an anchor warning's
+    included, is named from its own record. Fails when two places of the pair that share a
+    key take one record's section."""
+    pair = [
+        _doc(NS, "k.md"),
+        _record(NS, "k.md", heading="Own", warned_in="Own"),
+        _doc(SHADOW, "k.md", READ),
+        _record(SHADOW, "k.md", heading="Kept", warned_in="Kept"),
+    ]
+    (report, _) = await _answer(monkeypatch, pair)
+    places = _places(report)
+    assert places["anchor_invalid"] == [
+        ("k.md", section, "`x` is not an anchor: ") for section in ("Own", "Kept")
+    ]
+    # by ordinal, then by the name that stores the record
+    assert [section for _, section, _ in places["document_link_broken"]] == ["Own", "Kept"] * 2
+
+
+# A source of NS's `a.md` in TEAM, which a built-from edge names.
+SOURCE = "s.md"
+
+
+def _derived(state: str) -> str:
+    """`a.md`'s built-from edge to SOURCE, with the state an edge stores of its source."""
+    return (
+        "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+        " declared_by, target_namespace, target_uri, state, target_key, version) VALUES"
+        f" ('{ORG}', '{NS}', 'a.md', 'derived_from', '00000000-0000-4000-8000-000000000001',"
+        f" 'field', '{TEAM}', '{SOURCE}', '{state}', 5, 1)"
+    )
+
+
+# The source as the caller is served it, or hidden from it, with the edge's stored state.
+HIDDEN_SOURCES = {
+    "absent": [_derived("gone")],
+    "live, carrying a removal": [_derived("live"), _doc(TEAM, SOURCE, removed=[REMOVAL])],
+    "deleted, carrying a removal": [
+        _derived("deleted"),
+        _doc(TEAM, SOURCE, removed=[REMOVAL], deleted=True),
+    ],
+    "live in a shadow set not read": [_derived("live"), _doc(TEAM_SHADOW, SOURCE, HIDDEN)],
+    "deleted in a shadow set not read": [
+        _derived("deleted"),
+        _doc(TEAM_SHADOW, SOURCE, HIDDEN, deleted=True),
+    ],
+}
+GONE = ("derived_from_gone",)
+
+
+@pytest.mark.parametrize("rows", HIDDEN_SOURCES.values(), ids=HIDDEN_SOURCES.keys())
+async def test_a_source_hidden_from_the_caller_reads_alike_whatever_its_state(
+    monkeypatch: pytest.MonkeyPatch, rows: list[str]
+) -> None:
+    """A built-from source the caller's labels hide, live or deleted, is no longer
+    available to it, as an absent one is, with the same statements: the check judges
+    each edge's source for its caller, never by the state the edge stores. Fails when a
+    hidden source's state adds, drops or changes a place, or changes what is sent."""
+    linked = [_doc(NS, "a.md")]
+    absent = await _answer(monkeypatch, [*linked, *HIDDEN_SOURCES["absent"]], GONE)
+    assert await _answer(monkeypatch, [*linked, *rows], GONE) == absent
+    assert _places(absent[0])["derived_from_gone"] == [
+        ("a.md", "", "a source it was built from is no longer available")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "detail"),
+    [
+        ([_derived("live"), _doc(TEAM, SOURCE)], None),
+        ([_derived("deleted"), _doc(TEAM, SOURCE, deleted=True)], "was deleted"),
+        ([_derived("live"), _doc(TEAM_SHADOW, SOURCE, READ)], None),
+    ],
+    ids=["live", "deleted", "live in a shadow set the caller reads"],
+)
+async def test_a_source_the_caller_is_served_is_judged_by_what_it_is_served(
+    monkeypatch: pytest.MonkeyPatch, rows: list[str], detail: str | None
+) -> None:
+    """A source the caller is served live holds; one it is served deleted was deleted."""
+    (report, _) = await _answer(monkeypatch, [_doc(NS, "a.md"), *rows], GONE)
+    gone = _places(report)["derived_from_gone"]
+    assert gone == (
+        [] if detail is None else [("a.md", "", f"a source it was built from {detail}")]
+    )
+
+
+# A native source's tag, on a document it wrote.
+TAG = source_tag("wiki")
+# What each record's two links name, as a place shows them.
+LINKED = ("gone.md", "knowledge:team/x.md")
+
+
+async def test_a_link_to_a_withheld_native_document_in_the_shadow_reads_as_one_to_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document labelled from its first write, stored only in TEAM's shadow under a set
+    the caller reads, whose native source is withheld: a read of it withholds it, judging
+    the tags of what the caller's scope serves there. A link to it is broken as a link to
+    an address that holds nothing is, with the same statements. Fails when the withhold is
+    judged by the rows under TEAM's own name alone, which hold none."""
+
+    async def native(org: str, namespaces: Sequence[str], ch: Any) -> copy_freshness.Withheld:
+        tagged = frozenset((ns, TAG) for ns in namespaces if ns == TEAM)
+        return copy_freshness.Withheld(org=org, tagged=tagged)
+
+    monkeypatch.setattr(copy_freshness, "_native", native)
+    nothing = await _answer(monkeypatch, SERVED)
+    held = await _answer(monkeypatch, [*SERVED, _doc(TEAM_SHADOW, "x.md", READ, tags=[TAG])])
+    assert held == nothing
+    links = [raw for _, _, raw in _places(held[0])["document_link_broken"]]
+    assert links == [f"link to `{raw}`: no Loom document there" for raw in LINKED] * 2
 
 
 # A copy of an assigned source of TEAM, at an address a link names.

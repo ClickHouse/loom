@@ -27,10 +27,12 @@ from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DOCUMENT_KEY, PREAMBLE_ADDRESS, SectionCol
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.text_owner import text_owner
+from server.knowledge.store.document_links import DerivedSource
 from server.knowledge.store.document_parses import MdLinkRow, OverBudgetRow, ParseCoverage
 from tests.unit.withheld_copies import withhold
 
 ORG, NS = "o", "docs"
+SRC = "sources"  # the namespace of the documents built-from edges name
 REPO = Repository("a1b2c3d4e5", "acme/app", "acme-app")
 SETUP = SectionCol("k-setup", ["Guide", "Setup"], 1, 2, 10, 90, "h", "", "", "")
 INTRO = SectionCol("k-intro", ["Intro"], 1, 1, 100, 200, "h", "", "", "")
@@ -110,6 +112,19 @@ def _over(
     )
 
 
+def _source(edge: str) -> tuple[str, str]:
+    """The source a built-from edge names."""
+    return (SRC, f"{edge}.md")
+
+
+def _edge(uri: str, edge: str, state: str) -> DerivedSource:
+    scrubbed = state == "scrubbed"
+    ns, target = ("", "") if scrubbed else _source(edge)
+    return DerivedSource(
+        source_uri=uri, edge_id=edge, target_namespace=ns, target_uri=target, scrubbed=scrubbed
+    )
+
+
 def _group(number: int, *nodes: Node, score: float | None = 0.97) -> Group:
     pairs = tuple((nodes[0], n, score) for n in nodes[1:])
     documents = len({uri for uri, _ in nodes})
@@ -139,6 +154,8 @@ class World:
         self.present: set[str] = set()
         self.reached: set[tuple[str, str]] = set()  # the targets in a namespace the caller reads
         self.live: set[tuple[str, str]] = set()  # the targets a served document is at
+        # (document, edge id, its source to the caller: deleted, gone or scrubbed); each
+        # source is `_source(edge id)`, in a namespace the caller reads
         self.gone: list[tuple[str, str, str]] = []
         self.sections: dict[str, list[SectionCol]] = {}
         self.reads = {REPO.code_namespace: True}
@@ -167,9 +184,9 @@ class World:
             "warned",
             self._read(
                 "warned",
-                lambda *_, after_uri, limit, **__: [w for w in self.warned if w[0] >= after_uri][
-                    :limit
-                ],
+                lambda *_, after_uri, limit, **__: [
+                    (NS, *w) for w in self.warned if w[0] >= after_uri
+                ][:limit],
             ),
         )
         p(
@@ -191,7 +208,10 @@ class World:
         p(
             dc.link_targets,
             "in_reach",
-            self._read("in_reach", lambda _org, targets: set(targets) & self.reached),
+            self._read(
+                "in_reach",
+                lambda _org, targets: {t for t in targets if t in self.reached or t[0] == SRC},
+            ),
         )
         p(
             dc,
@@ -199,13 +219,22 @@ class World:
             self._read("served_live_at", lambda _org, targets: set(targets) & self.live),
         )
         p(
-            dc.document_links,
-            "gone_sources",
+            dc,
+            "admitted_at",
             self._read(
-                "gone_sources",
-                lambda *_, after, limit, **__: _after(self.gone, after, lambda r: (r[0], r[1]))[
-                    :limit
-                ],
+                "admitted_at",
+                lambda _org, addresses: set(addresses) & self._sources("deleted"),
+            ),
+        )
+        p(
+            dc.document_links,
+            "derived_sources",
+            self._read(
+                "derived_sources",
+                lambda *_, after, limit, **__: [
+                    _edge(uri, edge, state)
+                    for uri, edge, state in _after(self.gone, after, lambda r: (r[0], r[1]))
+                ][:limit],
             ),
         )
         p(
@@ -249,6 +278,9 @@ class World:
             "precision_counts",
             self._read("precision_counts", lambda *_, **__: (self.parts, 2)),
         )
+
+    def _sources(self, state: str) -> set[tuple[str, str]]:
+        return {_source(edge) for _, edge, s in self.gone if s == state}
 
     def _read(self, name: str, answer: Any) -> Any:
         async def read(*args: Any, **kw: Any) -> Any:
@@ -402,10 +434,15 @@ async def test_anchor_invalid_reports_four_warning_codes_only(world: World) -> N
 
 @pytest.mark.asyncio
 async def test_derived_from_gone_names_no_source(world: World) -> None:
-    world.gone = [("a.md", "11", "deleted"), ("a.md", "12", "gone")]
+    """A source the caller is served deleted was deleted; one it is served nothing at, a
+    scrubbed one included, is no longer available; one it is served live holds."""
+    world.gone = [("a.md", "11", "deleted"), ("a.md", "12", "gone"), ("a.md", "13", "scrubbed")]
+    world.gone.append(("a.md", "14", "live"))
+    world.live = {_source("14")}
     (f,) = (await _run(["derived_from_gone"])).findings
     assert [(s.section, s.detail) for s in f.sections] == [
         ("", "a source it was built from was deleted"),
+        ("", "a source it was built from is no longer available"),
         ("", "a source it was built from is no longer available"),
     ]
     assert f.count == 1
@@ -515,7 +552,7 @@ async def test_a_withheld_copy_answers_as_an_address_that_holds_nothing(world: W
     copy = withhold(ORG, NS)
     world.gone = [(copy, "2", "gone")]
     hidden = await _run(source_uri=copy)
-    assert "gone_sources" not in world.calls and "parse_coverage" not in world.calls
+    assert "derived_sources" not in world.calls and "parse_coverage" not in world.calls
     world.gone = []
     world.coverage = ParseCoverage(live=0, unparsed=0, before_links=0, links_cut=0, before_bytes=0)
     empty = await _run(source_uri="docs/none.md")
@@ -546,7 +583,7 @@ async def test_a_backend_outage_fails_the_call_and_cancels_the_other_reads(
             raise
 
     monkeypatch.setattr(dc.parses, "warned", stalled)
-    world.fail["gone_sources"] = BackendUnavailableError("down")
+    world.fail["derived_sources"] = BackendUnavailableError("down")
     with pytest.raises(BackendUnavailableError):
         await _run()
     assert cancelled.is_set()
@@ -617,11 +654,31 @@ async def test_a_cut_read_pages_on_after_the_last_row_it_kept(
     out = await _run(["derived_from_gone"], sample_limit=20)
     (f,) = out.findings
     assert len(f.sections) == 3 and not f.samples_complete
-    assert out.skipped == ["derived_from_gone: more than 3 problems; the count is a floor"]
+    assert out.skipped == ["derived_from_gone: more than 3 built-from edges; the count is a floor"]
     after = dc.after_key("derived_from_gone", f.next_sample_cursor or "")
     (rest,) = (await _run(["derived_from_gone"], after=after)).findings
     assert [s.source_uri for s in rest.sections] == ["d3.md", "d4.md"]
     assert rest.next_sample_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_a_cut_edge_read_counts_edges_and_resumes_after_a_served_source(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing reads every built-from edge and judges the sources after the cut, so the
+    floor counts edges, and the next page goes on after the last edge read, a source the
+    caller is served live included."""
+    monkeypatch.setattr(check_rules, "ROWS_MAX", 3)
+    world.gone = [(f"d{i}.md", str(i), "live") for i in range(5)]
+    world.live = {_source("0"), _source("2")}
+    out = await _run(["derived_from_gone"], sample_limit=20)
+    (f,) = out.findings
+    assert [s.source_uri for s in f.sections] == ["d1.md"] and f.count == 1
+    assert out.skipped == ["derived_from_gone: more than 3 built-from edges; the count is a floor"]
+    after = dc.after_key("derived_from_gone", f.next_sample_cursor or "")
+    assert after == ("d2.md", "2")
+    (rest,) = (await _run(["derived_from_gone"], after=after)).findings
+    assert [s.source_uri for s in rest.sections] == ["d3.md", "d4.md"]
 
 
 @pytest.mark.asyncio
@@ -698,7 +755,7 @@ async def test_a_report_of_one_document_checks_only_it_and_skips_precision(
         "anchor_precision_low": "a report of one document does not judge a repository"
     }
     assert "repos" not in world.calls and "precision_counts" not in world.calls
-    for name in ("broken", "warned", "unresolved_links", "cross_links", "gone_sources"):
+    for name in ("broken", "warned", "unresolved_links", "cross_links", "derived_sources"):
         ((_, kw),) = world.calls[name]
         assert kw["source_uri"] == "a.md", name
 

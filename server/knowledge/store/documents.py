@@ -3627,8 +3627,11 @@ async def served_live_at(
     read, and the tombstone a labelled write left under the namespace when it moved the
     document into the shadow serve nothing; a document moved into a set the caller reads
     is served from the shadow. A derived shadow's own address serves nothing, as the gate
-    refuses every caller a shadow. No permission is checked (`link_targets.readable`
-    decides which targets a caller may know of). One statement per piece of the
+    refuses every caller a shadow. No permission and no withhold is checked: the document
+    check judges a link target or a built-from source in a namespace the caller reads
+    (`link_targets.in_reach`) and leaves a withheld document out after
+    (`link_targets.not_withheld`), and a checked text's links into its repository's trunk,
+    which the caller reads, are judged as they are. One statement per piece of the
     namespaces whose names one form field carries (`label_scope.pieces`) and per form
     field's worth of addresses, bound only at the names the piece's scope reads, its store
     figures decided by that scope first (`request_work.decided_scope`), whatever the

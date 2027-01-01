@@ -1,6 +1,6 @@
 """The document check of knowledge.inspect: anchors that resolve to nothing, anchor
 declarations a write could not use, Markdown links to Loom documents that do not exist for
-the caller, built-from sources that are gone, repositories whose marks were mostly
+the caller, built-from sources gone for the caller, repositories whose marks were mostly
 confirmed rather than fixed, near-duplicate sections of different documents, and
 documents and sections over their size budgets.
 
@@ -18,8 +18,10 @@ namespace's name and the shadow sets it reads, each matched to its anchors, reco
 edges by namespace and address; a place is named from the record of the name that
 stores it. A document hidden from the caller (a removal it does not hold, a shadow set it
 does not read, the tombstone a labelled write left under the namespace when it moved the
-document into the shadow) gives no finding, count or place, and a link into another
-namespace holds only at a document the caller's scope there serves.
+document into the shadow) gives no finding, count or place. A link into another
+namespace holds only at a document the caller's scope there serves and does not withhold;
+a built-from source is judged the same way, so one hidden from the caller is no longer
+available whatever its state, and one it is served deleted was deleted.
 
 `check_texts` checks a checkout's Markdown instead: it parses each text it is sent as the
 repository mirror would (`anchoring.dry_run`), over the document stored at its address
@@ -81,6 +83,7 @@ from server.knowledge.store import document_anchors, document_links, document_ma
 from server.knowledge.store import document_parses as parses
 from server.knowledge.store.documents import (
     DocumentRow,
+    admitted_at,
     carry_sticky,
     get_many_by_uris,
     served_live_at,
@@ -268,6 +271,8 @@ _WARNED_READ = "documents with anchor warnings"
 _LINKS_READ = (
     "links to no stored document, before those to repository files held at the head were left out"
 )
+# The rows of derived_from_gone's own read: every built-from edge, judged after the cut.
+_EDGES_READ = "built-from edges"
 # The rules whose population is the live documents, or that count those not checked:
 # all but flag precision, which counts repositories.
 _COVERED = frozenset(CHECKS) - {"anchor_precision_low"}
@@ -407,15 +412,15 @@ class _Run:
             limit=rules.ROWS_MAX + 1,
             source_uri=self.source_uri,
         )
-        read = [(uri, decode_warnings(text)) for uri, text in rows[: rules.ROWS_MAX]]
+        read = [(ns, uri, decode_warnings(text)) for ns, uri, text in rows[: rules.ROWS_MAX]]
         places = [
-            Place(uri, (uri, i), warning_text(w), address=w.section)
-            for uri, warnings in read
+            Place(uri, (uri, i), warning_text(w), address=w.section, namespace=ns)
+            for ns, uri, warnings in read
             for i, w in enumerate(warnings)
             if w.code in rules.INVALID_WARNINGS
         ]
         # A document may hold only warnings anchor_broken reports: resume after its last.
-        last = [Place(uri, (uri, len(ws) - 1), "") for uri, ws in read[-1:]]
+        last = [Place(uri, (uri, len(ws) - 1), "") for _, uri, ws in read[-1:]]
         return _Result(
             self.coverage["live"],
             places,
@@ -485,18 +490,32 @@ class _Run:
         return [r for r in links if paths.get(r["target_uri"]) not in held]
 
     async def derived_from_gone(self, after: Key | None) -> _Result:
-        rows = await document_links.gone_sources(
+        """Each edge whose source the caller is not served live, judged as a link into
+        another namespace is (`_served_targets`), whatever state the edge stores: a source
+        the caller is served deleted was deleted, and any other, a scrubbed one and one
+        hidden from the caller whatever its state included, is no longer available."""
+        rows = await document_links.derived_sources(
             self.org,
             self.namespace,
             after=_pair(after),
             limit=rules.ROWS_MAX + 1,
             source_uri=self.source_uri,
         )
+        kept = rows[: rules.ROWS_MAX]
+        sources = [_source(r) for r in kept]
+        served = await _served_targets(self.org, {at for at in sources if at}, deleted=True)
         places = [
-            Place(uri, (uri, edge), _SOURCE_GONE.get(state, _SOURCE_GONE["gone"]), address="")
-            for uri, edge, state in rows[: rules.ROWS_MAX]
+            Place(
+                r["source_uri"],
+                (r["source_uri"], r["edge_id"]),
+                _SOURCE_GONE["deleted" if at in served.deleted else "gone"],
+                address="",
+            )
+            for r, at in zip(kept, sources, strict=True)
+            if at not in served.live
         ]
-        return _Result(self.coverage["live"], places, *_cut(len(rows), places[-1:]))
+        last = [Place(r["source_uri"], (r["source_uri"], r["edge_id"]), "") for r in kept[-1:]]
+        return _Result(self.coverage["live"], places, *_cut(len(rows), last), cut_rows=_EDGES_READ)
 
     async def anchor_precision_low(self, _after: Key | None) -> _Result:
         repos = repositories_by_id(self.org)
@@ -700,6 +719,13 @@ def _cut(read: int, last: Sequence[Place]) -> tuple[int, Key | None]:
     return rules.ROWS_MAX, last[-1].key if last else None
 
 
+def _source(r: document_links.DerivedSource) -> Address | None:
+    """The source an edge names; None for one an erasure scrubbed from it."""
+    if r["scrubbed"] or not r["target_namespace"]:
+        return None
+    return (r["target_namespace"], r["target_uri"])
+
+
 def _link_place(r: parses.MdLinkRow) -> Place:
     return Place(
         r["source_uri"],
@@ -737,25 +763,44 @@ async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[p
     """The links into other namespaces whose target the caller cannot know of (an
     unreadable namespace, a withheld document, a document its label scope there hides) or
     that holds no live document: alike."""
-    live = await _live_for_caller(org, {(r["target_namespace"], r["target_uri"]) for r in links})
-    return [r for r in links if (r["target_namespace"], r["target_uri"]) not in live]
+    served = await _served_targets(org, {(r["target_namespace"], r["target_uri"]) for r in links})
+    return [r for r in links if (r["target_namespace"], r["target_uri"]) not in served.live]
 
 
-async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
-    """The targets that hold a live document the caller is served: one in a namespace the
-    caller cannot read, a withheld document, and one its label scope there hides
-    (`documents.served_live_at`) read as missing. The documents are judged at every
-    target in a namespace the caller reads (`link_targets.in_reach`), and the withheld
-    copies among those targets (`link_targets.not_withheld`, read over the same targets)
-    are left out of that answer, so what either read sends follows the targets the links
-    name and never a copy no caller reads, nor a document the caller is not served."""
+@dataclass(frozen=True)
+class _Served:
+    """What the caller is served at the targets a check judges."""
+
+    live: set[Address]  # a live document
+    deleted: set[Address] = field(default_factory=set)  # a deleted one, and no live one
+
+
+async def _served_targets(
+    org: str, targets: Collection[Address], *, deleted: bool = False
+) -> _Served:
+    """The targets that hold a live document the caller is served, and with `deleted` those
+    that hold a deleted one it is served: one in a namespace the caller cannot read, a
+    withheld document, and one its label scope there hides read as holding nothing. The
+    documents are judged at every target in a namespace the caller reads
+    (`link_targets.in_reach`): live ones as a read of live documents judges them
+    (`documents.served_live_at`), deleted ones as a read of an address does
+    (`documents.admitted_at`). The withheld documents among the same targets, each
+    namespace's judged under the request's scope of it (`link_targets.not_withheld`, a
+    document the caller is served in the derived shadow by its own tags), are left out of
+    both answers. So what the reads send follows the targets and never a document no caller
+    reads, nor one the caller is not served."""
     if not targets:
-        return set()
+        return _Served(set())
     reached = await link_targets.in_reach(org, targets)
-    live, kept = await gather_or_cancel(
-        served_live_at(org, reached), link_targets.not_withheld(org, reached)
-    )
-    return live & kept
+    reads: list[Awaitable[set[Address]]] = [
+        served_live_at(org, reached),
+        link_targets.not_withheld(org, reached, scoped=True),
+    ]
+    if deleted:
+        reads.append(admitted_at(org, sorted(reached)))
+    live, kept, *admitted = await gather_or_cancel(*reads)
+    held = live & kept
+    return _Served(held, {t for t in admitted[0] & kept if t not in held} if admitted else set())
 
 
 async def _fold(
@@ -870,7 +915,7 @@ async def run_checks(
         if result is not None:
             pages[code] = await _page(run, code, result, sample_limit=sample_limit, after=after)
             _note(code, pages[code], out)
-    sections = await _addresses(org, namespace, pages)
+    sections = await _addresses(org, pages)
     for code, page in pages.items():
         out.findings.append(_finding(code, page, sections, sample_limit))
         out.rules_run.append(code)
@@ -979,20 +1024,18 @@ def _not_checked(n: int) -> str:
     return f"{line}; the anchor worker's reconcile leg parses {them} and is off on this server"
 
 
-async def _addresses(
-    org: str, namespace: str, pages: Mapping[str, _Page]
-) -> dict[tuple[str, str, str, Key], str]:
+async def _addresses(org: str, pages: Mapping[str, _Page]) -> dict[tuple[str, str, str, Key], str]:
     """(code, record name, source_uri, key) -> the address of each listed place of each
     rule's page: one read of the sections of the documents whose places name a section by
-    key, each in the record of the name that stores the place (`Place.namespace`, the
-    report's namespace when empty), so a labelled document's place is named from its own
-    record in the derived shadow and never from one at its address under the namespace.
+    key, each in the record of the name that stores the place (`Place.namespace`), so a
+    labelled document's place is named from its own record in the derived shadow and never
+    from one at its address under the namespace.
     Two rules can give one document's places the same key (an anchor warning's index and
     a section's, a link's ordinal and a section's), so the code is part of the key."""
     listed = [(code, p) for code, page in pages.items() for p in page.listed]
     keyed = sorted(
         {
-            (p.namespace or namespace, p.source_uri)
+            (p.namespace, p.source_uri)
             for _, p in listed
             if p.address is None and p.section_key != DOCUMENT_KEY
         }
@@ -1007,7 +1050,7 @@ async def _addresses(
         elif p.section_key == DOCUMENT_KEY:
             out[at] = ""
         else:
-            lookup = lookups.get((p.namespace or namespace, p.source_uri))
+            lookup = lookups.get((p.namespace, p.source_uri))
             named = lookup.address(p.section_key) if lookup is not None else ""
             out[at] = named or SEPARATOR.join(p.section_path)
     return out
@@ -1102,7 +1145,7 @@ async def check_texts(org: str, texts: Sequence[CheckTextIn]) -> TextChecks:
     }
     cross = sorted({target for group in parsed.values() for target in group.cross})
     past = cross[rules.CROSS_LINKS_MAX :]
-    held = await _live_for_caller(org, cross[: rules.CROSS_LINKS_MAX]) | set(past)
+    held = (await _served_targets(org, cross[: rules.CROSS_LINKS_MAX])).live | set(past)
     answers: dict[str, Iterator[CheckTextResult]] = {
         ref: iter(_results(parsed[ref], held) if ref in parsed else [_unknown(e) for e in entries])
         for ref, entries in groups.items()

@@ -1309,8 +1309,10 @@ is not checked: an agent is never shown it. A detail names an anchor as declared
 state, never a code path, commit or author.
 
 Each check covers only the documents your labels serve, under the namespace or in its
-derived shadow: a document hidden from you gives no finding, count or place, and a link
-to one, in this namespace or another, counts as missing.
+derived shadow: a document hidden from you gives no finding, count or place. A link to
+one, in this namespace or another, counts as missing, and a hidden source a document was
+built from counts as no longer available, whether it is live or deleted. A source you
+are served deleted counts as deleted.
 
 `finding: <code>` reports that one check alone, with `sample_limit` places a page;
 `next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a

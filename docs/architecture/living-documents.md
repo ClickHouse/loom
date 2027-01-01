@@ -1709,7 +1709,7 @@ model, so a re-run after the fixes finds nothing.
 | `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved` of the documents the caller is served, by the code namespaces of the repositories the records name     | `(source_uri, anchor_key)`, the anchor as declared and its state            |
 | `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, index)`, the warning's sentence and section                   |
 | `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets` and `served_live_at`)         | `(source_uri, ordinal)`, the link as written and its line                   |
-| `derived_from_gone`       | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                                             | `(source_uri, edge_id)`, the source's state, never its address              |
+| `derived_from_gone`       | `document_links.derived_sources`: the `derived_from` edges of the documents the caller is served, each source judged for the caller as a link target                              | `(source_uri, edge_id)`, the source's state as served, never its address    |
 | `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days the caller is served, in the namespaces it reads                                               | none; `repositories` lists each low channel or change kind                  |
 | `near_duplicate_sections` | `near_duplicates.section_counts`, `section_spans`, `section_vectors_page` and `section_vectors` over the live chunks under the server's model; `document_parses.identical_bodies` | `(group, source_uri, section key)`, the section it repeats and their cosine |
 | `document_over_budget`    | `document_parses.over_budget`: current records at `BYTES_SINCE_PARSE_VERSION` over a budget, of documents neither ingested nor converted                                          | `(source_uri, 0)`, the size and the budget                                  |
@@ -1723,15 +1723,19 @@ backticked name waits out its window with no finding.
 **Labels.** Every rule reads only the live documents the caller's label scope serves,
 under the namespace's name and the shadow sets it reads, each matched to its anchors,
 parse record and edges by namespace and address (`document_anchors._served`,
-`document_parses.current_of_live`, `document_links.gone_sources`). An anchor and a
+`document_parses.current_of_live`, `document_links.derived_sources`). An anchor and a
 record carry no label, so the document row at the address decides: a document carrying
 a removal the caller does not hold, one of a shadow set it does not read, and the
 tombstone a labelled write left under the namespace when it moved the document into the
 shadow, whose anchors can stay at the address, give no finding, count, place or
 `skipped` line. A place is named from the record of the name that stores it
-(`Place.namespace`), a labelled document's in the shadow. Each read decides the
-request's store figures by the caller's scope before its statement, and what it sends
-depends on that scope alone ([labels](labels.md#reading-labelled-rows)).
+(`Place.namespace`), a labelled document's in the shadow. A source a served document was
+built from is judged as a link target is (`_served_targets`): one the caller is served
+live gives no place, one it is served deleted reads as deleted, and any other, a source
+hidden from the caller whatever its state or a scrubbed edge, reads as no longer
+available. Each read decides the request's store figures by the caller's scope before
+its statement, and what it sends depends on that scope alone
+([labels](labels.md#reading-labelled-rows)).
 
 **Links.** Parse version 8 refreshes the stored links of unchanged documents on the
 regular reconciliation pass once the decision links gate is open. During a rolling
@@ -1760,12 +1764,14 @@ is not broken even when the mirror left the file out (`memory_links.present_path
 address naming another repository holds no document the mirror writes there, and is
 checked as an address. A link into another namespace is broken when the caller cannot
 read the target (an unreadable namespace, a withheld copy), its label scope there hides
-the document, or no live document is there: the three read alike. The targets the caller
+the document, or no live document is there: the three read alike. A withhold is judged
+under the caller's label scope of the target, which reads the tags of a document in the
+shadow sets it reads there too (`link_targets.not_withheld`). The targets the caller
 reads are judged as a read of live documents judges them, under the target's name and
 the shadow sets the caller reads there (`documents.served_live_at`), so a document moved
 into a set the caller reads holds the link. Like the own-namespace check, it reads
-ClickHouse's rows: under the Postgres authority a target committed and not yet
-published reads as missing until it is.
+ClickHouse's rows: under the Postgres authority a target committed and not yet published
+reads as missing until it is.
 
 **Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
 later, current for its document's text (`CURRENT_SQL`, `current_of_live`).
@@ -1786,7 +1792,8 @@ address no cursor is served and `skipped` says so, since a cut key would resume 
 before the page it ends and repeat it. A report with `sample_limit: 0` lists nothing and
 serves no cursor. A read stops at 10,000 rows: the count is then a floor, `skipped` says
 so, and the cursor resumes after the last row read. For links the line counts links, not
-problems: the check for repository files held at the head runs after the cut. The links
+problems: the check for repository files held at the head runs after the cut. For
+built-from sources it counts edges, as each source is judged after the cut. The links
 into other namespaces stop at 5,000, which `skipped` names on a line of its own; no
 cursor goes past them. `anchor_broken` and flag precision read the repositories of the
 namespace's scope by id, the first 200 (`repos_of_namespaces`): past them `skipped` says

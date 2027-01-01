@@ -1827,9 +1827,12 @@ or count. A link into another namespace holds only at a live document the caller
 there admits, under the target's name or a shadow set it reads
 (`documents.served_live_at`), so a hidden target and a missing one read alike, and a
 document moved into a set the caller reads holds the link. The withheld-copy check reads
-the same targets, those in a namespace the caller reads, and a withheld copy among them
-is left out of that answer. A place is named from the record of the name that stores it.
-Each read decides the request's store figures by the scope first
+the same targets, those in a namespace the caller reads, under the caller's scope of
+each, and a withheld copy among them, one in a shadow set included, is left out of that
+answer. A source a document was built from (`document_links.derived_sources`) is judged
+the same way, so a hidden source reads as no longer available whatever its stored state,
+and one the caller is served deleted as deleted. A place is named from the record of the
+name that stores it. Each read decides the request's store figures by the scope first
 (`request_work.decided_scope`), and binds only the names the scope reads, so what it
 sends follows the scope and never what the addresses hold.
 
@@ -1857,7 +1860,7 @@ knowledge: the condition the filtered reads share (`documents.documents_term`), 
 `near_duplicates._compared`, `section_counts`, `other_model_documents`), the past-time
 reads (`past_time.retired_in_second`, `holds_imported`), the link reads
 (`documents.live_uris_by_link`, `source_documents.uris_by_link`,
-`document_links.gone_sources`, `item_links.witness_candidates`, `link_checks._filled`),
+`document_links.derived_sources`, `item_links.witness_candidates`, `link_checks._filled`),
 the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
 `document_marks` by namespace, `decision_strata._names`), a source's copies
 (`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
@@ -5780,7 +5783,7 @@ not hold after the legs admitted it, or one whose set the reader lost since its 
 parked, answers as missing, and a request whose label sets could not be read is served no
 shadow row.
 
-The derived-from listing (`document_links.gone_sources`), the parse reports
+The derived-from listing (`document_links.derived_sources`), the parse reports
 (`document_parses.parse_coverage`, `over_budget` and the reads through `current_of_live`,
 such as `warned` and `identical_bodies`) and the near-duplicate rule's check-off list
 (`near_duplicates._checked_out`, which reads a document's own switch under the label

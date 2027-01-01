@@ -21,6 +21,7 @@ from server.knowledge.domain.check_rules import BYTES_SINCE_PARSE_VERSION as BYT
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
 from server.knowledge.store import document_anchors, document_links, document_marks
 from server.knowledge.store import document_parses as parses
+from server.knowledge.store.document_links import DerivedSource
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -235,7 +236,7 @@ async def test_a_stale_parse_row_is_never_read_as_current(ch: KeptCH) -> None:
     )
     assert one == {"live": 1, "unparsed": 1, "before_links": 0, "links_cut": 0, "before_bytes": 0}
     warned = await parses.warned("acme", "docs", after_uri="", limit=10, ch=ch)  # type: ignore[arg-type]
-    assert [uri for uri, _ in warned] == ["a.md", "f.md", "g.md"]
+    assert [(ns, uri) for ns, uri, _ in warned] == [("docs", u) for u in ("a.md", "f.md", "g.md")]
     for uri, found in (("f.md", ["f.md"]), ("b.md", [])):
         one_warned = await parses.warned(
             "acme",
@@ -245,34 +246,37 @@ async def test_a_stale_parse_row_is_never_read_as_current(ch: KeptCH) -> None:
             source_uri=uri,
             ch=ch,  # type: ignore[arg-type]
         )
-        assert [u for u, _ in one_warned] == found
+        assert [u for _, u, _ in one_warned] == found
     assert [
-        uri for uri, _ in await parses.warned("acme", "docs", after_uri="b", limit=10, ch=ch)
+        uri for _, uri, _ in await parses.warned("acme", "docs", after_uri="b", limit=10, ch=ch)
     ] == [  # type: ignore[arg-type]
         "f.md",
         "g.md",
     ]
 
 
-async def test_gone_sources_page_by_edge_id_as_text(ch: KeptCH) -> None:
+async def test_derived_sources_page_by_edge_id_as_text(ch: KeptCH) -> None:
+    """Every live edge of a live document is read, whatever state it stores; a scrubbed
+    edge names no source."""
     await _doc(ch, "a.md")
     await _doc(ch, "gone.md", gone=True)
     edges = [
-        ("a.md", "00000000-0000-4000-8000-000000000002", "deleted", 5),
-        ("a.md", "00000000-0000-4000-8000-000000000001", "gone", 5),
-        ("a.md", "00000000-0000-4000-8000-000000000003", "live", 0),  # scrubbed: gone
-        ("a.md", "00000000-0000-4000-8000-000000000004", "live", 5),
-        ("gone.md", "00000000-0000-4000-8000-000000000005", "deleted", 5),
+        ("a.md", "00000000-0000-4000-8000-000000000002", "deleted", "s2.md", 5),
+        ("a.md", "00000000-0000-4000-8000-000000000001", "gone", "s1.md", 5),
+        ("a.md", "00000000-0000-4000-8000-000000000003", "live", "", 0),  # scrubbed
+        ("a.md", "00000000-0000-4000-8000-000000000004", "live", "s4.md", 5),
+        ("gone.md", "00000000-0000-4000-8000-000000000005", "deleted", "s5.md", 5),
     ]
-    for uri, edge, state, key in edges:
+    for uri, edge, state, target, key in edges:
         await ch.execute(
             "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
-            " declared_by, state, target_key, version) VALUES"
-            f" ('acme', 'docs', '{uri}', 'derived_from', '{edge}', 'field', '{state}', {key}, 1)"
+            " declared_by, target_namespace, target_uri, state, target_key, version) VALUES"
+            f" ('acme', 'docs', '{uri}', 'derived_from', '{edge}', 'field',"
+            f" '{'src' if target else ''}', '{target}', '{state}', {key}, 1)"
         )
 
-    async def page(after: Any = None, source_uri: str = "") -> list[tuple[str, str, str]]:
-        return await document_links.gone_sources(
+    async def page(after: Any = None, source_uri: str = "") -> list[DerivedSource]:
+        return await document_links.derived_sources(
             "acme",
             "docs",
             after=after,
@@ -282,8 +286,15 @@ async def test_gone_sources_page_by_edge_id_as_text(ch: KeptCH) -> None:
         )
 
     found = await page()
-    assert [(e[-1:], s) for _, e, s in found] == [("1", "gone"), ("2", "deleted"), ("3", "live")]
-    assert [e[-1:] for _, e, _ in await page(("a.md", found[0][1]))] == ["2", "3"]
+    assert [
+        (e["edge_id"][-1:], e["target_namespace"], e["target_uri"], e["scrubbed"]) for e in found
+    ] == [
+        ("1", "src", "s1.md", False),
+        ("2", "src", "s2.md", False),
+        ("3", "", "", True),
+        ("4", "src", "s4.md", False),
+    ]
+    assert [e["edge_id"][-1:] for e in await page(("a.md", found[0]["edge_id"]))] == ["2", "3", "4"]
     assert await page(source_uri="a.md") == found
     assert await page(source_uri="gone.md") == []
 

@@ -169,12 +169,20 @@ async def _reach(
     return dict(zip(names, answers, strict=True))
 
 
-async def not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
+async def not_withheld(
+    org: str, targets: Iterable[Address], *, scoped: bool = False
+) -> set[Address]:
     """`targets` without the addresses a read of their namespace leaves out, a withheld
-    copy's (`copy_freshness.served`, one call per namespace)."""
+    copy's or a withheld native source's document (`copy_freshness.served`, one call per
+    namespace). A native source's withhold is judged by the tags of the rows at the
+    address: without `scoped`, of the rows stored under the namespace's own name; with it,
+    of the versions the request's scope of the namespace serves (`documents.judged_scope`),
+    a document stored in the derived shadow included, as a read of the document judges
+    them, for a caller that judges what the scope serves there."""
     out: set[Address] = set()
     for ns, uris in by_namespace(targets).items():
-        out |= {(ns, uri) for uri in await copy_freshness.served(org, ns, uris)}
+        scope = await documents.judged_scope(org, ns) if scoped else None
+        out |= {(ns, uri) for uri in await copy_freshness.served(org, ns, uris, scope=scope)}
     return out
 
 

@@ -348,7 +348,7 @@ APPLIES = frozenset(
         "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
-        "knowledge.app.document_checks._live_for_caller",
+        "knowledge.app.document_checks._served_targets",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads._served_as_get",
         "knowledge.app.document_reads.served_heads",
@@ -513,7 +513,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
     # a docs check plans a mirror's writes over the heads they would replace, in the
-    # repository's code namespace, and answers only the texts sent
+    # repository's code namespace, and answers only the texts sent; it also calls
+    # `served_live_at` for the texts' link targets in that code namespace, the trunk
     "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
