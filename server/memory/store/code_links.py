@@ -456,8 +456,7 @@ async def path_hint_heads(
     first (`_held_heads_condition`). The candidates are bound a slice at a time, each
     under the field cap (`chunks`): a stored row of user and session ids renders in about
     170 bytes, so the links a source response may serve can pass one field. No heads when
-    the time runs out before a slice or the heads pass the hint's row limit, as for one
-    read."""
+    the time runs out before a slice."""
     if not candidates:
         return []
     params: dict[str, Any] = {"org": org}
@@ -478,7 +477,7 @@ async def path_hint_heads(
         if until <= time.monotonic():
             return []
         heads += await _path_hint_rows(sql, params | {"candidates": part}, until)
-    return heads if len(heads) <= settings.code_result_path_hint_rows else []
+    return heads
 
 
 async def for_commits(

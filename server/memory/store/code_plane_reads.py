@@ -126,11 +126,13 @@ async def _in_scope(
     """The FROM and WHERE of the trunk's live decision rows that the request may read, a
     public description may show (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set
     aside (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope, and
-    their parameters. A row names a file in `files` (the scope's path, a path under it or
-    an absolute path ending in either) or by a code link of the trunk. A bare file name
-    names none of a module's files for sure, so it is not read. Every filter sits after
-    FINAL, so it judges each key's merged row, the request's namespace condition among
-    them; the links, which hold no label column, take the namespace names alone."""
+    their parameters. A row names a file in `files` (the scope's path, a path under it or an
+    absolute path ending in either) or by a code link of the trunk made from that row (its
+    name, writer and id, `code_links.stored_at`), so a copy restored under another agent is
+    in the scope by its own links alone. A bare file name names none of a module's files for
+    sure, so it is not read. Every filter sits after FINAL, so it judges each key's merged
+    row, the request's namespace condition among them; the links, which hold no label
+    column, take the namespace names alone."""
     params: dict[str, Any] = {
         "org": org,
         "ns": trunk,
@@ -154,8 +156,9 @@ WHERE org = {{org:String}} AND {names}
                             position(f, concat('/', {{prefix:String}})) > 0,
                             endsWith(f, concat('/', {{exact:String}})))),
                    files)
-       OR memory_id IN (
-           SELECT memory_id FROM loom.memory_code_links FINAL
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id) IN (
+           SELECT namespace, agent, user_id, session_id, memory_key, memory_id
+           FROM loom.memory_code_links FINAL
            WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
              AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
              AND {linked} AND tombstoned_at IS NULL))
