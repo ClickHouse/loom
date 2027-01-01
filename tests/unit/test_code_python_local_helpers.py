@@ -210,12 +210,38 @@ async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: st
     assert not state.body_group
 
 
+@pytest.mark.parametrize("where", ["module", "package"])
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        'describe.__defaults__ = ("", lambda v: "override")',
+        'describe.__kwdefaults__ = {"formatter": other}',
+        "_show.__code__ = other.__code__",
+    ],
+)
+async def test_runtime_overrides_keep_the_original_order(where: str, replacement: str) -> None:
+    rows, state = _case(False), _state()
+    if where == "module":
+        row = _unit("override", 50, replacement + "\n")
+        row.kind, row.symbol = "other", ""
+        rows.append(row)
+    else:
+        exports = next(u for u in rows if u.unit_id == "exports")
+        exports.body += replacement + "\n"
+        exports.end_line += 1
+    assert await place_related(state, rows, _DEFAULT, []) is rows
+    assert not state.body_group
+
+
 @pytest.mark.parametrize(
     "replacement",
     [
         "Writer.render = custom",
         "Writer._format = custom",
         "Writer.__init__ = custom",
+        "Writer.__getattribute__ = dispatch",
+        "Writer.__new__ = other",
+        "Writer.__setattr__ = other",
         "Writer = Other",
         "self._format = custom",
     ],

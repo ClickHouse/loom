@@ -6,7 +6,7 @@ import ast
 import re
 
 from server.code.app.search.constructors import _initializer
-from server.code.app.search.factory_member import _rebound, _wildcard, decorator_call
+from server.code.app.search.factory_member import _wildcard, decorator_call
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.public_import import (
     _changes_receiver,
@@ -320,13 +320,18 @@ def select_local_helpers(
     if not selected or selected[1] < _FIRST_PAGE:
         return None
     units = [ranked[i] for i in selected]
-    related = frozenset(bare_name(u.symbol) for u in units)
+    # Replacing a function's defaults or code changes dispatch without
+    # rebinding its name. The module and its package may both do this.
+    related = {bare_name(u.symbol) for u in units}
+    related.update({"__defaults__", "__kwdefaults__", "__code__"})
     if owner:
-        related |= {"__init__"}
-    if match[2] and not _exported(root, rows, match[2], owner or name, related):
+        related |= {"__init__", *_OVERRIDES}
+    if match[2] and not _exported(root, rows, match[2], owner or name, frozenset(related)):
         return None
     for unit in units[:2]:
-        if sum(unnumbered(u.symbol) == unit.symbol for u in local) != 1 or _rebound(unit, local):
+        if sum(unnumbered(u.symbol) == unit.symbol for u in local) != 1 or any(
+            _replaced(u, {bare_name(unit.symbol): {}}, related) for u in local
+        ):
             return None
     if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(u.unit_id for u in units)):
         return None
