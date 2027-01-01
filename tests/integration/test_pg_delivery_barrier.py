@@ -149,12 +149,15 @@ def sent(seeded: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return statements
 
 
-async def _read_through_the_index(conn: Any, sent: list[str]) -> None:
+async def _read_through_the_index(
+    conn: Any, sent: list[str], indexes: tuple[str, ...] = ("memory_deliveries_owed",)
+) -> None:
+    """Each statement sent reads each of `indexes` under its generic plan."""
     assert sent
     for sql in sent:
         plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
         text = "\n".join(r[0] for r in plan)
-        assert "memory_deliveries_owed" in text, text
+        assert all(index in text for index in indexes), text
 
 
 async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
@@ -434,29 +437,35 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
     revision 1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared,
     which never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
     unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one of
-    set 11. "d" holds one unconfirmed marker of a direct write, which names no revision.
-    Fails when Postgres refuses the statement, when it answers for a revision of a live
-    set, another org's or one parked with its payload cleared, misses an owed, parked or
-    unconfirmed one of another set, one with no journal row or a direct write's marker, or
-    answers for the direct write once its marker is confirmed and gone, answers a shadow
-    past the bound as holding none, or reads the owed deliveries past their index; rolled
-    back, so the other tests see the seeded rows."""
+    set 11. "t" owes only audit rows of set 9, one delivery owed and one parked. "d" holds
+    one unconfirmed marker of a direct write of a chunk, which names no revision. Fails
+    when Postgres refuses the statement, when it answers for a revision of a live set,
+    another org's, one parked with its payload cleared or one that owes no memory row,
+    misses an owed, parked or unconfirmed one of another set or one with no journal row,
+    misses the chunk's marker when a chunk hit is judged or counts it when none is, or
+    answers for it once it is confirmed and gone, answers a shadow past the bound as
+    holding none, or reads a kind other than through its index; rolled back, so the other
+    tests see the seeded rows."""
     conn, _ = seeded
-    row = pg_memory.MEMORY_ROW
-    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v", "d")}
-    # (org, shadow, seq, label set, lease, last error, settled)
+    row, audit = pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
+    leased, parked, settled = "now() + interval '30 seconds'", "'infinity'", "now()"
+    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v", "t", "d")}
+    # (org, shadow, seq, label set, targets, lease, last error); a settled delivery owes
+    # no target, and a parked one carries the fence a wait covers.
     revisions = [
-        (ORG, shadows["x"], 1, 7, "now() + interval '30 seconds'", "", False),
-        (ORG, shadows["x"], 2, 9, "now() + interval '30 seconds'", "", False),
-        (ORG, shadows["y"], 1, 9, "'infinity'", pg_memory.PAYLOAD_CLEARED, False),
-        (ORG, shadows["z"], 1, 9, "'infinity'", "boom", False),
-        (ORG, shadows["w"], 1, 9, "now()", "", True),
-        (OTHER, shadows["x"], 1, 11, "now() + interval '30 seconds'", "", False),
+        (ORG, shadows["x"], 1, 7, row, leased, ""),
+        (ORG, shadows["x"], 2, 9, row, leased, ""),
+        (ORG, shadows["y"], 1, 9, row, parked, pg_memory.PAYLOAD_CLEARED),
+        (ORG, shadows["z"], 1, 9, row, parked, "boom"),
+        (ORG, shadows["w"], 1, 9, 0, settled, ""),
+        (ORG, shadows["t"], 1, 9, audit, leased, ""),
+        (ORG, shadows["t"], 2, 9, audit, parked, "boom"),
+        (OTHER, shadows["x"], 1, 11, row, leased, ""),
     ]
     transaction = conn.transaction()
     await transaction.start()
     try:
-        for org, shadow, seq, label_set, lease, error, settled in revisions:
+        for org, shadow, seq, label_set, targets, lease, error in revisions:
             await _journal_rows(conn, org, shadow, "generate_series($3::bigint, $3::bigint)", seq)
             await conn.execute(
                 "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
@@ -467,14 +476,14 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
                 seq,
                 label_set,
             )
-            # A settled delivery owes no target.
+            fenced = "now()" if lease == parked else "NULL"
             await conn.execute(
                 "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
-                f"last_error) VALUES ($1, $2, $3, $4, {lease}, $5)",
+                f"fenced_until, last_error) VALUES ($1, $2, $3, $4, {lease}, {fenced}, $5)",
                 org,
                 shadow,
                 seq,
-                0 if settled else row,
+                targets,
                 error,
             )
         await _point_at_journal(conn)
@@ -487,41 +496,60 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
         )
         await conn.execute(
             "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
-            "committed_at) VALUES ($1, $2, 1, $3, now() + interval '30 seconds', now())",
+            f"committed_at) VALUES ($1, $2, 1, $3, {leased}, now())",
             ORG,
             shadows["v"],
             row,
         )
-        found = pg_memory.other_sets_unpublished
-        assert await found(ORG, shadows["x"], {7})
-        assert not await found(ORG, shadows["x"], {7, 9})
-        assert not await found(ORG, shadows["y"], {7})
-        assert await found(ORG, shadows["z"], {7})
-        assert not await found(ORG, shadows["z"], {9})
-        assert await found(ORG, shadows["w"], {7})
-        assert not await found(ORG, shadows["w"], {9})
-        assert await found(ORG, shadows["v"], {7, 9})
-        assert await found(OTHER, shadows["x"], {7})
-        # A direct write's marker names no revision: it counts until it is confirmed.
-        assert not await found(ORG, shadows["d"], {7})
+        # Markers of many other namespaces and of the other org, so a read that scans the
+        # table reads thousands.
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
+            "SELECT o, 'm' || i, 'memory_chunks', '[]'::jsonb, 1 "
+            "FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, generate_series(1, 5) s",
+            ORG,
+            OTHER,
+        )
+        await conn.execute("ANALYZE loom.memory_unconfirmed")
+        key, chunk = {"loom.memory"}, {"loom.memory", "loom.memory_chunks"}
+        entity = {"loom.entity_summaries"}
+
+        async def found(org: str, name: str, sets: set[int], tables: set[str] = key) -> bool:
+            return await pg_memory.other_sets_unpublished(org, shadows[name], sets, tables)
+
+        assert await found(ORG, "x", {7})
+        assert not await found(ORG, "x", {7, 9})
+        assert not await found(ORG, "y", {7})
+        assert await found(ORG, "z", {7})
+        assert not await found(ORG, "z", {9})
+        assert await found(ORG, "w", {7}) and await found(ORG, "w", {7}, entity)
+        assert not await found(ORG, "w", {9})
+        assert await found(ORG, "v", {7, 9})
+        assert not await found(ORG, "t", {7}, chunk)
+        assert await found(OTHER, "x", {7})
+        # A direct write's marker names no revision: it counts until it is confirmed, when
+        # the hits are judged by the table it names.
+        assert not await found(ORG, "d", {7}, chunk)
         direct = await conn.fetchval(
             "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
             "VALUES ($1, $2, 'memory_chunks', '[]', 1) RETURNING id",
             ORG,
             shadows["d"],
         )
-        assert await found(ORG, shadows["d"], {7})
+        assert await found(ORG, "d", {7}, chunk)
+        assert not await found(ORG, "d", {7}) and not await found(ORG, "d", {7}, entity)
         await conn.execute(
             "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = $2 AND id = $3",
             ORG,
             shadows["d"],
             direct,
         )
-        assert not await found(ORG, shadows["d"], {7})
-        await _read_through_the_index(conn, sent)
+        assert not await found(ORG, "d", {7}, chunk)
+        indexes = ("memory_deliveries_owed", "memory_deliveries_parked", "memory_unconfirmed_pkey")
+        await _read_through_the_index(conn, sent, indexes)
         # Past the bound of one: "x"'s two owed revisions, both of live sets, are not judged.
         monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 1)
-        assert await found(ORG, shadows["x"], {7, 9})
+        assert await found(ORG, "x", {7, 9})
     finally:
         await transaction.rollback()
 

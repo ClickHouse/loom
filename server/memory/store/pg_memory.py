@@ -1115,60 +1115,69 @@ async def unpublished(
     )
 
 
-async def other_sets_unpublished(org: str, shadow: str, sets: Iterable[int]) -> bool:
+async def other_sets_unpublished(
+    org: str, shadow: str, sets: Iterable[int], tables: Iterable[str]
+) -> bool:
     """Whether `shadow` holds rows ClickHouse may not show yet, on every replica, that may
     be of a label set other than `sets`: a revision of another set or whose journal row is
     not found, whose delivery still owes its memory row, is parked owing it (but with
-    PAYLOAD_CLEARED, which never sends), or left a marker no confirm has seen on every
-    replica; and any unconfirmed marker of a direct write, which names no revision and so
-    no set. For a read that judges the shadow's rows in ClickHouse against every set stored
-    now (`key_holders.trace_hits_read`) after a wait that leaves out the revisions its
-    caller does not read and confirms no direct write's marker: a user's erasure deletes
-    sets without waiting for the rows that carry them, so such a row can still be in
-    flight. One statement, each kind one range of its index (memory_deliveries_owed,
-    memory_deliveries_parked, the markers' primary key) read no further than
-    `UNPUBLISHED_MAX` rows, each one probe of the journal's; a kind holding more answers
-    True, since the rows past the bound are not judged. It reads set ids alone, and its
-    condition passes over rows the caller does not read, so that caller runs it as
-    private work."""
+    PAYLOAD_CLEARED, which never sends), or left a memory row's marker no confirm has seen
+    on every replica; and any unconfirmed marker of a direct write to one of `tables` (the
+    ClickHouse tables the read judges, values of `reads.SHADOW_ROW_TABLES`), which names no
+    revision and so no set. For a read that judges the shadow's rows in `tables` against
+    every set stored now (`key_holders.trace_hits_read`) after a wait that leaves out the
+    revisions its caller does not read and confirms no direct write's marker: a user's
+    erasure deletes sets without waiting for the rows that carry them, so such a row can
+    still be in flight. One statement whatever it finds, each kind one range of its index:
+    memory_deliveries_owed and the markers' primary key each read no further than
+    `UNPUBLISHED_MAX` + 1 rows, whatever target or table a row names;
+    memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1 parked
+    deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or owing no
+    memory row, which that index does not tell apart. Each row read is one probe of the
+    journal's. A kind holding more than `UNPUBLISHED_MAX` such rows answers True, since the
+    rows past the bound are not judged. It reads set ids alone, and its condition passes
+    over rows the caller does not read, so that caller runs it as private work."""
     if pg.unstorable(org) or pg.unstorable(shadow):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, shadow, MEMORY_ROW]
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
     known = bind(sorted(sets))
+    # A marker names its table without the schema: loom.memory's always, as a delivery's
+    # rows are judged whatever the hits; entity summaries leave none.
+    named = {"memory", *(t.removeprefix("loom.") for t in tables)}
+    marked = bind(sorted(named & set(unconfirmed.TABLES)))
     outside = (
         "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
         f"= ANY({known}::numeric[]), false)"
     )
 
-    def judged(table: str, alias: str, where: str, order: str = "") -> str:
-        # The first rows of the kind, numbered, so a row past the bound answers; each
-        # pointed at its journal row as the wait's read points it (`unpublished`), a
-        # direct write's marker at none.
+    def judged(table: str, alias: str, where: str, counts: str, order: str = "") -> str:
+        # The first rows of the kind in its index, numbered, so a row past the bound
+        # answers; of those, each `counts` keeps is pointed at its journal row as the
+        # wait's read points it (`unpublished`), a direct write's marker at none.
         ordered = f"ORDER BY {alias}.{order}" if order else ""
         rows = (
             f"SELECT {alias}.org, {alias}.namespace, {alias}.seq, {alias}.committed_at, "
-            f"row_number() OVER ({ordered}) AS nth FROM {table} {alias} "
+            f"{counts} AS counts, row_number() OVER ({ordered}) AS nth FROM {table} {alias} "
             f"WHERE {alias}.org = $1 AND {alias}.namespace = $2{where} {ordered} "
             f"LIMIT {scanned}"
         )
         return (
             f"EXISTS (SELECT 1 FROM ({rows}) d LEFT JOIN loom.memory_journal j ON {_POINTED} "
-            f"WHERE d.nth > {most} OR {outside})"
+            f"WHERE d.nth > {most} OR (d.counts AND ({outside})))"
         )
 
     owing = "d.targets & $3 <> 0"
     kinds = (
-        judged("loom.memory_deliveries", "d", f" AND {_OWED_DELIVERY} AND {owing}", "seq"),
+        judged("loom.memory_deliveries", "d", f" AND {_OWED_DELIVERY}", owing, "seq"),
         judged(
             "loom.memory_deliveries",
             "d",
             f" AND {_PARKED_DELIVERY} AND {owing} AND d.last_error <> '{PAYLOAD_CLEARED}'",
+            "true",
         ),
-        # Every marker: a delivery's is judged by its revision, a direct write's (no
-        # `seq`) finds no journal row and counts.
-        judged(unconfirmed.TABLE, "u", "", "id"),
+        judged(unconfirmed.TABLE, "u", "", f"u.tbl = ANY({marked}::text[])", "id"),
     )
     return bool(await pg.fetchval(f"SELECT {' OR '.join(kinds)}", *args))
 

@@ -517,16 +517,17 @@ def test_a_hit_that_names_no_row_is_not_served_while_the_shadow_holds_a_row_no_o
 
 
 def _postgres_owes_another_set(
-    monkeypatch: pytest.MonkeyPatch, owed: bool | Callable[[str], bool]
+    monkeypatch: pytest.MonkeyPatch, owed: bool | Callable[[tuple[Any, ...]], bool]
 ) -> list[tuple[str, tuple[Any, ...]]]:
-    """Under the Postgres authority, a reader of every live set of the shadow judging a
-    hit that names no row at `k`, whose rows it reads, after a wait that passed
-    (`published_reads`): ClickHouse holds no row of another set, and Postgres answers
-    whether the shadow still owes one (`owed`, or what it answers for the statement) to
-    the statement asking (`pg_memory.other_sets_unpublished`). Returns the Postgres
-    statements sent."""
+    """Under the Postgres authority, a reader of every live set of the shadow judging hits
+    that name no row at `k` or at the chunk s1:3, whose rows it reads, after a wait that
+    passed (`published_reads`): ClickHouse holds no row of another set, and Postgres
+    answers whether the shadow still owes one (`owed`, or what it answers for the values
+    bound to the statement) to the statement asking (`pg_memory.other_sets_unpublished`).
+    Returns the Postgres statements sent."""
     from server.auth import namespace_labels
     from server.core import pg
+    from server.memory.store import ReadChunk, WriterKey
 
     scope = LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7})})
     sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -546,9 +547,10 @@ def _postgres_owes_another_set(
 
     async def fetchval(sql: str, *args: Any) -> bool:
         sent.append((sql, args))
-        return owed(sql) if callable(owed) else owed
+        return owed(args) if callable(owed) else owed
 
-    _judged_by_name(monkeypatch, {(NS, "k"): True})
+    chunk = ReadChunk("s1", 3, WriterKey("a", "-", ""), NS, True)
+    _judged_by_name(monkeypatch, {(NS, "k"): True}, [chunk])
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
@@ -574,25 +576,31 @@ def test_a_hit_that_names_no_row_is_not_served_while_postgres_owes_a_row_no_one_
     assert served == ({named} if owed else {TraceHit("k"), named})
 
 
-@pytest.mark.parametrize("unconfirmed", [False, True], ids=["confirmed", "unconfirmed"])
+@pytest.mark.parametrize(
+    ("hit", "unconfirmed", "kept"),
+    [("chunk:s1:3", False, True), ("chunk:s1:3", True, False), ("k", True, True)],
+    ids=["chunk-confirmed", "chunk-unconfirmed", "key-beside-an-unconfirmed-chunk"],
+)
 def test_a_hit_that_names_no_row_is_not_served_while_a_direct_write_to_the_shadow_is_unconfirmed(
-    monkeypatch: pytest.MonkeyPatch, unconfirmed: bool
+    monkeypatch: pytest.MonkeyPatch, hit: str, unconfirmed: bool, kept: bool
 ) -> None:
-    """Fails when a hit that names no row is served while a direct write to the shadow
-    (a chunk, an entity summary) has left a marker no confirm has seen on every replica:
-    the marker names no revision and so no label set, the wait before the judgment
-    confirms no direct write, and the replica ClickHouse's check reads may not show that
-    row, which may carry a set no longer stored. Postgres here holds that one marker, and
-    finds it for a statement that reads the shadow's markers without leaving out those
-    that name no revision. Once the marker is confirmed, and so gone, the hit is served."""
+    """Fails when hits that name no row, a chunk's among them, are served while a chunk
+    written to the shadow has left a marker no confirm has seen on every replica: the
+    marker names no revision and so no label set, the wait before the judgment confirms
+    no direct write, and the replica ClickHouse's check reads may not show that chunk,
+    which may carry a set no longer stored. Fails too when that marker withholds hits
+    none of which is judged by the shadow's chunks. Postgres here holds that one marker,
+    of memory_chunks, and finds it when the statement is bound to count that table's
+    markers. Once the marker is confirmed, and so gone, the hits are served."""
 
-    def postgres(sql: str) -> bool:
-        return unconfirmed and "loom.memory_unconfirmed" in sql and "u.seq IS NOT NULL" not in sql
+    def postgres(args: tuple[Any, ...]) -> bool:
+        tables = {v for a in args if isinstance(a, list) for v in a if isinstance(v, str)}
+        return unconfirmed and "memory_chunks" in tables
 
     _postgres_owes_another_set(monkeypatch, postgres)
-    named = TraceHit("k", NS, "id-1")
-    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
-    assert served == ({named} if unconfirmed else {TraceHit("k"), named})
+    hits = {TraceHit(hit), TraceHit("k", NS, "id-1")}
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, hits))
+    assert served == (hits if kept else {TraceHit("k", NS, "id-1")})
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch, owed: bool) -> tuple[list[str], list[Any]]:
@@ -609,9 +617,9 @@ def _asked(monkeypatch: pytest.MonkeyPatch, owed: bool) -> tuple[list[str], list
         order.append("clickhouse")
         return False
 
-    async def postgres(org: str, shadow: str, sets: Any) -> bool:
+    async def postgres(org: str, shadow: str, sets: Any, tables: Any) -> bool:
         order.append("postgres")
-        return await real(org, shadow, sets)
+        return await real(org, shadow, sets, tables)
 
     with monkeypatch.context() as m:
         m.setattr(store, "shadow_holds_other_sets", other_sets)
@@ -626,12 +634,13 @@ def test_postgres_is_asked_for_a_row_of_another_set_whatever_it_holds(
     """Fails when whether Postgres is asked for an unpublished row of another set, or
     ClickHouse for a stored one, or what is sent, follows what either holds rather than the
     hits, the scope and the live sets: one statement each, the same in both worlds, the
-    Postgres one first, with the shadow and its live sets."""
+    Postgres one first, with the shadow, its live sets, and for a key's hit the memory
+    rows' markers alone."""
     order, sent = _asked(monkeypatch, owed=False)
     order_owed, sent_owed = _asked(monkeypatch, owed=True)
     assert order == order_owed == ["postgres", "clickhouse"]
-    assert [s for s, _ in sent] == [s for s, _ in sent_owed] and len(sent) == 1
-    assert sent[0][1][:2] == (ORG, _SH) and [7] in sent[0][1]
+    assert sent == sent_owed and len(sent) == 1
+    assert sent[0][1][:2] == (ORG, _SH) and [7] in sent[0][1] and ["memory"] in sent[0][1]
 
 
 @pytest.mark.parametrize(

@@ -703,9 +703,18 @@ _STATEMENTS: list[Any] = [
         )
         for kind in ("heads", "history")
     ),
-    pytest.param(
-        lambda: pg_memory.other_sets_unpublished("o", "n~derived", {1, 2}),
-        id="other-sets-unpublished",
+    *(
+        pytest.param(
+            lambda tables=tables: pg_memory.other_sets_unpublished(
+                "o", "n~derived", {1, 2}, tables
+            ),
+            id=f"other-sets-unpublished-{name}",
+        )
+        for name, tables in (
+            ("key", {"loom.memory"}),
+            ("chunk", {"loom.memory", "loom.memory_chunks"}),
+            ("entity", {"loom.entity_summaries"}),
+        )
     ),
 ]
 

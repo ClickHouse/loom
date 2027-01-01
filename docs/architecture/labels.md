@@ -2877,8 +2877,9 @@ on every replica, or whose delivery parked, holds no wait, answers no 503, names
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's
 `bulk_revision`; the read serves what ClickHouse held before that write. The one read that
 judges rows by every label set stored, a search trace's hits that name no row, asks
-Postgres for such a revision of a set no longer stored, or an unconfirmed direct write to
-the shadow, and serves none of those hits while one is
+Postgres for such a revision of a set no longer stored, or, when it judges a chunk hit, a
+chunk written to the shadow that no confirm has seen, and serves none of those hits while
+one is
 ([reading a shadow](#reading-a-shadow)). A revision the caller reads still holds the
 read, and answers 503 past the wait. One that parks while the read waits for it refuses a
 review queue, and names `writes_parked` for a read that names parked writes (for
@@ -5554,13 +5555,16 @@ and `memory.outcome_run` share:
   ([waiting for publication](#waiting-for-publication)), and the erasure deletes the sets
   without waiting for the rows that carry them. So a statement before that one asks
   Postgres whether the shadow holds a revision of any other set, or whose journal row is
-  not found, that is still owed, parked, or not yet shown on every replica, or any marker
-  of a direct write no confirm has seen on every replica, which names no revision and so
-  no set (`pg_memory.other_sets_unpublished`). Each kind is read no further than 1,000
-  rows, past which it answers that it does; while one is, no such hit is served either.
-  This costs availability on a replicated ClickHouse: after any direct write to the shadow,
-  such as a chunk or an entity summary, these hits are refused until a confirm sees its
-  rows on every replica. Whether the statements run follows the hits, the scope and the
+  not found, that still owes its memory row, is parked owing it, or has not shown that row
+  on every replica, or, when a chunk hit is judged, a marker of a chunk written to the
+  shadow that no confirm has seen on every replica, which names no revision and so no set
+  (`pg_memory.other_sets_unpublished`). It reads the owed deliveries and the markers no
+  further than 1,001 rows each, whatever they owe or name, and the parked deliveries as far
+  as 1,001 that owe a memory row and may send, past the rest; a kind holding more than
+  1,000 such rows answers that it holds one. While one is held, no such hit is served
+  either. This costs availability on a replicated ClickHouse: after a chunk is written to
+  the shadow, these hits, a chunk's among them, are refused until a confirm sees its rows
+  on every replica. Whether the statements run follows the hits, the scope and the
   shadow's live sets, never the rows.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
