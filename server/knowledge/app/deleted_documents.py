@@ -5,10 +5,11 @@ document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id`, filed
 under the name it is stored under (the namespace or its derived shadow), says it is
-deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the row's own move row, else its address's newest delete row, and for a page with source
-copies the active sources, their exclusion lists as they stand and the source retirement
-rows."""
+deleted for good. A page reads on past such documents until it holds `limit` rows
+(`filled_pages.filled`), and its cursor stands at the last row it serves. The reason
+comes from what the page reads (`deleted_reasons`): the row's own move row, else its
+address's newest delete row, and for a page with source copies the active sources, their
+exclusion lists as they stand and the source retirement rows."""
 
 from __future__ import annotations
 
@@ -21,9 +22,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_in_scope
+from server.core import request_work
 from server.core.ch import own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.core.naming import is_shadow
@@ -57,6 +59,7 @@ from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.memory.app.filled_pages import filled
 from server.memory.domain import lineage
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
@@ -90,26 +93,36 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     (ns,) = await readable_namespaces(org, input.namespace, [])
     after = _position(input.cursor, org, ns, input.uri_prefix) if input.cursor else None
     withheld = await copy_freshness.withheld(org, [ns])
-    with own_write_reads():  # a document deleted a call ago
-        rows = await documents.list_deleted(
-            org,
-            ns,
-            window_start=utc_now() - RESTORE_WINDOW,
-            before=after,
-            uri_prefixes=input.uri_prefix,
-            exclude=withheld.sql,
-            limit=input.limit + 1,
-        )
-    page = rows[: input.limit]
-    for r in page:
+    window_start = utc_now() - RESTORE_WINDOW
+    records: dict[tuple[str, str], list[Removal]] = {}
+
+    async def read(before: Position | None, size: int) -> list[dict[str, Any]]:
+        with own_write_reads():  # a document deleted a call ago
+            return await documents.list_deleted(
+                org,
+                ns,
+                window_start=window_start,
+                before=before,
+                uri_prefixes=input.uri_prefix,
+                exclude=withheld.sql,
+                limit=size,
+            )
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        records.update(await _records(org, rows))
+        # Deleted for good for privacy: that very document's record, never a deferred one.
+        return [
+            r
+            for r in rows
+            if privacy_removal(records.get(_stored_at(r), []), record_doc_id(r["doc_id"])) is None
+        ]
+
+    # The extra reads grow with the documents removed for privacy: hold the store figures
+    # back on every page.
+    request_work.withhold_store_parts()
+    kept, more = await filled(read, served, _place, after, input.limit, op="knowledge.list")
+    for r in kept:
         r["deleted_at"] = as_aware_utc(r["deleted_at"])
-    records = await _records(org, page)
-    # Deleted for good for privacy: that very document's record, never a deferred one.
-    kept = [
-        r
-        for r in page
-        if privacy_removal(records.get(_stored_at(r), []), record_doc_id(r["doc_id"])) is None
-    ]
     counts = await decision_lineage.restorable_counts(
         org, ns, {r["source_uri"]: r["deleted_at"] for r in kept if not is_shadow(r["namespace"])}
     )
@@ -136,11 +149,9 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
             entry.past_retention, entry.retention_days = True, days
     output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
-        next_cursor=(
-            _cursor(page[-1], org, ns, input.uri_prefix) if len(rows) > input.limit else None
-        ),
+        next_cursor=_cursor(more, org, ns, input.uri_prefix) if more is not None else None,
     )
-    output._row_cursor = lambda i: _cursor(kept[i], org, ns, input.uri_prefix)
+    output._row_cursor = lambda i: _cursor(_place(kept[i]), org, ns, input.uri_prefix)
     return output
 
 
@@ -150,19 +161,22 @@ def _stored_at(row: Mapping[str, Any]) -> tuple[str, str]:
 
 
 async def _records(
-    org: str, page: Sequence[Mapping[str, Any]]
+    org: str, rows: Sequence[Mapping[str, Any]]
 ) -> dict[tuple[str, str], list[Removal]]:
-    """The `removed` and `purged` records of each row of `page` (`_stored_at`), read under
-    the name it is stored under, the namespace or its derived shadow, where its removal
-    filed them beside its tombstone, its purge and its Postgres head: one read a name the
-    page holds, every row of which its caller is served."""
+    """The `removed` and `purged` records of each of `rows` (`_stored_at`), one page read's
+    rows, every row of which the caller's label scope admits, read under the name it is
+    stored under, the namespace or its derived shadow, where its removal filed them beside
+    its tombstone, its purge and its Postgres head: one read a name the rows hold for each
+    `document_removals.MAX_ADDRESSES` of their addresses, the most one read takes, as a
+    read past documents removed for privacy can name more."""
     by_name: dict[str, list[str]] = defaultdict(list)
-    for r in page:
+    for r in rows:
         by_name[str(r["namespace"])].append(str(r["source_uri"]))
     out: dict[tuple[str, str], list[Removal]] = {}
     for name, uris in sorted(by_name.items()):
-        found = await document_removals.removed_records_of(org, name, uris)
-        out.update(((name, uri), rs) for uri, rs in found.items())
+        for part in itertools.batched(uris, document_removals.MAX_ADDRESSES):
+            found = await document_removals.removed_records_of(org, name, part)
+            out.update(((name, uri), rs) for uri, rs in found.items())
     return out
 
 
@@ -367,12 +381,23 @@ def _scope(org: str, ns: str, prefixes: Sequence[str]) -> list[str]:
     return ["knowledge.list:deleted", org, ns, *sorted(prefixes)]
 
 
-def _cursor(last: Mapping[str, Any], org: str, ns: str, prefixes: Sequence[str]) -> str:
-    bound = [last["deleted_at"].isoformat(), last["source_uri"]]
+# A deleted row's place in the page's order, as a cursor bounds it: its deleted_at (naive
+# UTC) and its address.
+type Position = tuple[datetime, str]
+
+
+def _place(row: Mapping[str, Any]) -> Position:
+    return to_naive_utc(row["deleted_at"]), row["source_uri"]
+
+
+def _cursor(at: Position, org: str, ns: str, prefixes: Sequence[str]) -> str:
+    """The cursor that reads on past `at`, the place of the last row a page serves."""
+    deleted_at, uri = at
+    bound = [as_aware_utc(deleted_at).isoformat(), uri]
     return encode_bound_key(_scope(org, ns, prefixes), json.dumps(bound, separators=(",", ":")))
 
 
-def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> tuple[datetime, str]:
+def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> Position:
     """The (deleted_at, source_uri) a deleted-documents cursor carries. An ordinary list's
     cursor of this namespace answers CURSOR_ORDER_CHANGED; any other one, 422."""
     try:

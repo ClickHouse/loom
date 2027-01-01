@@ -318,13 +318,15 @@ async def reader_view(
     follow other users' records, which its request holds back as the transports admit it
     (`gates.read_scope`).
 
-    Each readable view goes to the run's record beside the reply's own rows (`_note`):
-    a reply that serves a decision of another namespace, or one stored in a derived
-    shadow, takes that namespace and the label of what it serves, whatever rows of its
-    own it noted. An unreadable view notes nothing. A readable view its caller reads is
-    noted whether or not the reply serves it, as a page reads the successor a decision
-    part names beside the part's own decision or a confirm reads the views it is judged
-    by, which over-records the run's record and never under-records it."""
+    Each readable view goes to the run's record beside the reply's own rows (`_note`): a
+    reply that serves a decision of another namespace, or one stored in a derived shadow,
+    takes that namespace and the label of what it serves, whatever rows of its own it noted,
+    the label of an active record's writer's row at the key included, whatever that row's
+    type, when the reader's label scope admits the row. An unreadable view notes nothing. A
+    readable view its caller reads is noted whether or not the reply serves it, as a page
+    reads the successor a decision part names beside the part's own decision or a confirm
+    reads the views it is judged by, which over-records the run's record and never
+    under-records it."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -383,7 +385,7 @@ async def _namespace_view(
         tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
         await gather_or_cancel(
             records.decision_rows_in_scope(org, namespace, keys, scope=scope, labelled=True),
-            records.active_decision_records(org, namespace, keys),
+            records.active_decision_records(org, namespace, keys, writer_labels=True),
             records.decision_record_history(org, namespace, keys),
         ),
     )
@@ -448,16 +450,23 @@ def _served_record(
 def _note(rows: Sequence[ScopedRow], record: DecisionRecord | RecordHistory | None) -> None:
     """Note on the run's record what a readable view rests on, beside the rows the reply
     notes (`request_work.note_served_aside`), each with its label columns: the rows in the
-    reader's scope that make the key readable and name its last writer, and the record
-    whose text it serves (`_served_record`), if any."""
+    reader's scope that make the key readable and name its last writer, the record whose
+    text it serves (`_served_record`), if any, and for an active record its writer's row
+    at the key when the reader's label scope admits it (`DecisionRecord.writer_label`):
+    the row the record was judged by under a scope that narrows, which `rows` do not hold
+    once it was rewritten under another type."""
     for r in rows:
         request_work.note_served_aside(
             r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed
         )
-    if record is not None:
-        request_work.note_served_aside(
-            record.namespace, label_set_id=record.label_set_id, reach_removed=record.reach_removed
-        )
+    if record is None:
+        return
+    request_work.note_served_aside(
+        record.namespace, label_set_id=record.label_set_id, reach_removed=record.reach_removed
+    )
+    if isinstance(record, DecisionRecord) and record.writer_label is not None:
+        set_id, removed = record.writer_label
+        request_work.note_served_aside(record.namespace, label_set_id=set_id, reach_removed=removed)
 
 
 async def resolve_refs(
