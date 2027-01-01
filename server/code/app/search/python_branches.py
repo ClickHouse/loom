@@ -137,19 +137,27 @@ def _guarded_hook(ranked: list[CodeUnit], query: str, entry: int) -> tuple[int, 
     if binding_counts(ast.walk(register))[tag]:
         return ()
     calls = [
-        (call.func.attr, kw.arg)
+        call
         for stmt in fn.body
         for call in ast.walk(stmt)
         if isinstance(call, ast.Call)
         and isinstance(call.func, ast.Attribute)
         and isinstance(call.func.value, ast.Name)
         and call.func.value.id == "self"
-        for kw in call.keywords
+    ]
+    # Another call on the same receiver can fire the hook independently
+    # of the one that passes a flag, even if its body was not retrieved.
+    if len(calls) != 1 or not isinstance(calls[0].func, ast.Attribute):
+        return ()
+    method = calls[0].func.attr
+    flags = [
+        kw.arg
+        for kw in calls[0].keywords
         if kw.arg and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool)
     ]
-    if len(calls) != 1:
+    if len(flags) != 1:
         return ()
-    method, flag = calls[0]
+    flag = flags[0]
     target = _callee(ranked, caller, f"{scope}::{method}")
     if target is None or not (helper := _function(ranked[target])):
         return ()

@@ -428,6 +428,19 @@ async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:
     assert result[4].unit_id == rows[-1].unit_id
 
 
+@pytest.mark.parametrize("rank", [3, 4, 5, 6])
+async def test_another_call_can_emit_the_hook_despite_a_disabled_flag(rank: int) -> None:
+    rows, state = _rows(_HOOK)
+    rows[1].body = rows[1].body.replace("return True", "return self._save()")
+    rows[rank - 1] = _unit(
+        "Packet::_save",
+        "    def _save(self):\n        self.events[BEFORE_WRITE].send(self)\n",
+        45,
+    )
+    assert await place_related(state, rows, _HOOK, []) is rows
+    assert not state.body_group
+
+
 async def test_hook_flag_and_caller_fit_before_a_long_registration_body() -> None:
     rows, st = _rows(_HOOK)
     rows[0].body = rows[0].body.replace("fn):", "fn):\n    #" + " registration" * 25)
