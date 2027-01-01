@@ -640,19 +640,23 @@ behind the row beside keeps that row alone, unless a provider's terms took a sou
 from its history only the memory versions that state a text the plan takes, the row's own
 text kept in either stage form, the words the person stands behind (`_redact_kept_there`).
 A delete tombstones the head alone, and before its purge that row's history loses the
-memory versions that state the text of any version of the decision, or that of a memory
-version that held one under the namespace's name, the row's own text kept alike
-(`_redact_kept_whole`); while such a version is left, the purge waits and the key keeps
-its mark, so a later pass redacts and purges it. The purge then takes the namespace's name
-alone, as the expiry's does ([re-derivation](#re-derivation)), the key's records there
-with it, so `memory.history` lists no decision version for the row kept in the shadow.
-That purge also writes every edge of the key `deleted`, with the reason the row stays in
-`kept_by` (`purge_decisions`' `kept_there`, the expiry's alike), so the row kept in the
-shadow leaves the cascade for good: no later removal of a document it cites reaches it,
-and the lineage worker's residue pass leaves it ([residue in the derived
-shadow](#residue-in-the-derived-shadow)). With no one behind the row beside, or under a
-provider's terms, a delete tombstones both rows and its purge takes both names ([the
-decision purge](#the-decision-purge)).
+memory versions that state the text of any of the decision's records, in either stage
+form, or that of any of its memory versions under the namespace's name, the row's own text
+kept alike (`_redact_kept_whole`). Those are read from what only the purge deletes
+(`decision_purge.stated_by_key`: the records whatever their status, since the head's
+tombstone closes the active record, and the memory versions), so a later pass reads them
+as the first did. While such a version is left, or a read or the redaction fails, the
+purge waits and the key keeps its mark, so a later pass redacts and purges it; a version
+refused as the row's live head ends the wait, as in a plan's redaction. The purge then
+takes the namespace's name alone, as the expiry's does ([re-derivation](#re-derivation)),
+the key's records there with it, so `memory.history` lists no decision version for the row
+kept in the shadow. That purge also writes every edge of the key `deleted`, with the
+reason the row stays in `kept_by` (`purge_decisions`' `kept_there`, the expiry's alike),
+so the row kept in the shadow leaves the cascade for good: no later removal of a document
+it cites reaches it, and the lineage worker's residue pass leaves it ([residue in the
+derived shadow](#residue-in-the-derived-shadow)). With no one behind the row beside, or
+under a provider's terms, a delete tombstones both rows and its purge takes both names
+([the decision purge](#the-decision-purge)).
 
 A privacy plan that purges, strips or scrubs takes under the shadow's name the texts of
 the versions it purges or strips (stripped for their remaining sources to state again),
@@ -1579,8 +1583,10 @@ leaves the key for the next turn. A served row a person or a process stands behi
 (`decision_lineage.frozen_by`: pinned, attested, edited, an outcome recorded) stays,
 unless the cause its edges recorded is a provider's terms or the orphaned purge; under a
 privacy cause its history there loses the memory versions that state a text the
-extractor wrote (`EXTRACTOR_ACTORS`), its own text kept (`_redact_kept_there`), since the
-purge of the namespace's name took the whole decision, its versions there included. A
+extractor wrote (`EXTRACTOR_ACTORS`), its own text kept (`_redact_kept`), since the
+purge of the namespace's name took the whole decision, its versions there included. That
+purge took the decision's records too, so the row's text is kept in the form the row
+states it, and a version there that states the same words in the other stage form goes. A
 restore the cascade wrote on the key's edge went with the edge the earlier purge wrote
 `deleted`, so a row kept only by a restore is purged, as that purge meant. A served row
 whose author is not read waits for a later read: the frozen rule is never guessed. Under

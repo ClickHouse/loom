@@ -26,7 +26,7 @@ not in the history yet, leaves the key for a later turn): a served row a person 
 process stands behind (`decision_lineage.frozen_by`) stays, unless a provider's terms or
 the orphaned purge took the decision, and under a privacy cause its history loses the
 texts the extractor wrote there, its own text kept
-(`decision_cascade_acts._redact_kept_there`); a served row whose author is not read
+(`decision_cascade_acts._redact_kept`); a served row whose author is not read
 waits, since the frozen rule is never guessed; any other row, a tombstone or history
 alone, is purged there with every version and copy (`decision_purge.purge_other_name`),
 over the head version the pass judged, so a write since leaves the key for a later pass.
@@ -219,16 +219,19 @@ async def _judge(
 
 async def _redact_kept(page: _Page) -> bool:
     """The history of each row kept under a privacy cause, as the cascade redacts that of
-    a row it keeps in the shadow (`decision_cascade_acts._redact_kept_there`): the purge
-    that took the namespace's name took the whole decision, whose versions there are gone,
+    a row it keeps in the shadow (`decision_cascade_acts._redact_kept`): the purge that
+    took the namespace's name took the whole decision, its records and its versions there,
     so the memory versions in the shadow that state a text the extractor wrote
-    (`EXTRACTOR_ACTORS`) go, and the row's own text stays. Answers whether a version is
-    left, one whose write had not reached ClickHouse's history included; a version refused
-    as the row's live head is counted, logged and noted there."""
+    (`EXTRACTOR_ACTORS`) go, and the row's own text stays (`_own_forms`, in the form the
+    row states it: the records that name its other stage form went with that purge).
+    Answers whether a version is left, one whose write had not reached ClickHouse's
+    history included; a version refused as the row's live head is counted, logged and
+    noted there."""
     left = False
     for k in page.kept:
-        left |= await decision_cascade_acts._redact_kept_there(
-            page.batch, k, page.heads[k], (), None, behind=False, written_by=EXTRACTOR_ACTORS
+        keeping = decision_cascade_acts._own_forms(page.heads[k], ())
+        left |= await decision_cascade_acts._redact_kept(
+            page.batch, k, (), keeping, (), behind=False, written_by=EXTRACTOR_ACTORS
         )
     return left
 

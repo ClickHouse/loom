@@ -106,7 +106,7 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON
+from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON, statement_hashes
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.domain.webhook_events import memory_change
@@ -121,6 +121,7 @@ from server.memory.store import (
     pg_records,
     pg_shared,
     purge_kind_records,
+    records,
     redaction,
     refusals,
 )
@@ -305,6 +306,31 @@ async def purge_other_name(
                 )
             confirmed += [(namespace, *store.EXTRACTOR, k) for k in done]
     return confirmed
+
+
+class Stated(NamedTuple):
+    """What a decision stated under the namespace's name (`stated_by_key`)."""
+
+    statements: list[frozenset[str]]  # each record's statement, as decided and as proposed
+    versions: list[int]  # the key's memory versions there
+
+
+async def stated_by_key(org: str, key: MemoryKey) -> Stated:
+    """Every record of the decision `key`, whatever its status, as the content hashes its
+    statement can carry (`redaction_lineage.statement_hashes`), and the key's memory
+    versions under the namespace's name: the texts a delete of the whole decision takes,
+    read from what only its purge deletes. The tombstone of the delete's first phase closes
+    the active record, which `decision_versions_read.versions` needs, and leaves these."""
+    namespace, agent, user_id, session_id, memory_key = key
+    writer = (agent, user_id, session_id)
+    with decision_reads():
+        ids = await records.writer_record_ids(org, namespace, SCHEMA_NAME, memory_key, writer)
+        held = await records.key_records(org, namespace, memory_key, "", ids) if ids else []
+        history = await records.writer_versions(org, namespace, [(*writer, memory_key)])
+    return Stated(
+        [frozenset(statement_hashes(r.record_json, SCHEMA_NAME)) for r in held],
+        sorted({v.version for v in history.get((*writer, memory_key), [])}),
+    )
 
 
 async def stating_under_other_name(

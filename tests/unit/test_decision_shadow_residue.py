@@ -692,8 +692,8 @@ async def test_a_row_the_cascade_kept_beside_its_purge_stays_at_the_residue_turn
     )
     there: list[Any] = []
 
-    async def no_versions(*args: Any, **kw: Any) -> dict[Any, Any]:
-        return {}
+    async def nothing_stated(org: str, key: Any) -> decision_purge.Stated:
+        return decision_purge.Stated([], [])
 
     async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
         return list(group)
@@ -708,7 +708,7 @@ async def test_a_row_the_cascade_kept_beside_its_purge_stays_at_the_residue_turn
         there.append(keys)
         return list(keys)
 
-    monkeypatch.setattr(decision_cascade_acts.decision_versions_read, "versions", no_versions)
+    monkeypatch.setattr(decision_purge, "stated_by_key", nothing_stated)
     monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
     monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
     monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
