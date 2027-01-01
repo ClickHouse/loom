@@ -108,6 +108,31 @@ def test_example_requires_the_same_configuration_and_operation(old: str, new: st
 
 
 @pytest.mark.parametrize(
+    ("suffix", "other"),
+    [
+        (".pad(width())", ".truncate(width())"),
+        ("", ".limit(max())"),
+        (".pad(width())", ""),
+        (" .pad(1)", ""),
+        (". pad(1)", ". truncate(1)"),
+        (".trim()", "\n * .strip()"),
+        ("", "[0]"),
+        ("::<String>encode", ""),
+    ],
+)
+async def test_a_common_chain_prefix_cannot_replace_the_outline(suffix: str, other: str) -> None:
+    rows = _rows()
+    rows[3].body = rows[3].body.replace("asText();", f"asText(){other};")
+    rows[3].start_line -= other.count("\n")
+    query = _QUERY.replace("asText()", f"asText(){suffix}")
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 820)
+    assert not st.body_group
+    assert st.result.units == budget_units(ordered, 820)[0]
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "gap",

@@ -30,7 +30,7 @@ from server.code.domain.units import CodeUnit, budget_units
 
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
-_CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w* *\([^()]*\)){2,})")
+_CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
 _Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
@@ -535,6 +535,18 @@ def _same_action(
     return len(types) == 1 and _only_varargs(pool, method, types.pop())
 
 
+def complete_chains(text: str) -> list[tuple[str, str]]:
+    """Do not equate a fluent sequence with a longer expression that shares its prefix."""
+    calls = []
+    for match in _CHAIN.finditer(text):
+        # A nested argument, type argument or line break can stop the simple
+        # matcher before the actual last call. A sentence may follow a period.
+        if re.match(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))", text[match.end() :]):
+            return []
+        calls.append((match[1], "".join(match[2].split())))
+    return calls
+
+
 def _configured_example(
     pool: list[CodeUnit], head: CodeUnit, text: str, request: str, methods: _Methods
 ) -> tuple[int, ...]:
@@ -546,7 +558,7 @@ def _configured_example(
         u.kind == "function" and u.symbol != f"{root.symbol}.{owner}" for u in page
     ):
         return ()
-    chains = _CHAIN.findall(text)
+    chains = complete_chains(text)
     if len(chains) != 1:
         return ()
     receiver, setup = chains[0]
@@ -556,15 +568,13 @@ def _configured_example(
     if len(set(actions)) != 1 or _variable_type(declarations, receiver) != owner:
         return ()
     example = head.body.partition("<pre>")[2].partition("</pre>")[0]
+    example = re.sub(r"(?m)^[ \t]*\*[ \t]*", "", example)
     code = _INERT.sub(lambda m: " " if m[0].startswith("/") else m[0][0] * 2, example)
     names = re.findall(rf"\b{owner}\s+([a-z]\w*)\s*=\s*new\s+{owner}\s*\(", code)
     if (
         len(names) != 1
         or not _same_action(pool, actions[0], text, receiver, code, names[0], methods)
-        or not any(
-            obj == names[0] and call.replace(" ", "") == setup.replace(" ", "")
-            for obj, call in _CHAIN.findall(code)
-        )
+        or complete_chains(code) != [(names[0], setup)]
     ):
         return ()
     settings = re.findall(
