@@ -989,7 +989,7 @@ def _updating(
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    async def reads(*_: Any) -> LabelSet:
+    async def reads(*_: Any, **__: Any) -> LabelSet:
         return read
 
     async def no_items(*_: Any) -> tuple[int, tuple[ItemRef, ...]]:

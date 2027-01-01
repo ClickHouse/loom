@@ -565,6 +565,7 @@ async def _write_team(
     key = uc.team_key(uc.offer_group(offer.offer_id))
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
+    # Every revision, whatever the caller reads: every row at the key decides the write.
     async with pg_validation.published_reads(input.org, [input.namespace]):
         rows = await reads.rows_at_keys(
             input.org, input.namespace, [key], label=label_scope.every_row(input.namespace)

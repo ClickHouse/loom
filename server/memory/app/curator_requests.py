@@ -15,8 +15,9 @@ shared scope that is not marked `high`, whose text is not empty and does not rea
 sensitive, and that has no stored opinion on its content at the guide's revision is
 asked about. An id of another namespace, a missing one and a malformed one read the
 same, with no key. Under the Postgres memory authority the reads start once ClickHouse
-holds every revision the namespace committed (`pg_validation.published_reads`); past
-that wait, or with Postgres down, the call answers that 503.
+holds every revision the namespace committed that the caller's label scope admits
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call answers
+that 503.
 
 A proposal stored in the derived shadow is passed over, since the worker never asks
 about one, and of an id's other rows the caller reads, the newest a model may be sent is
@@ -105,11 +106,11 @@ async def handle_curator_opinions_request(
     input: CuratorOpinionsRequestInput,
 ) -> CuratorOpinionsRequestOutput:
     # As `curator.status`: the chosen rows are read under the caller's label scope, so
-    # the scope and the org decide the store figures once, before the first read.
-    await request_work.scope_and_withhold(input.org, [input.namespace])
-    # As `curator.status`: under the Postgres memory authority the reads start once
-    # ClickHouse holds every revision the namespace committed, or the call answers 503.
-    async with pg_validation.published_reads(input.org, [input.namespace]):
+    # the scope and the org decide the store figures once, before the first read, and
+    # under the Postgres memory authority the reads start once ClickHouse holds every
+    # revision the namespace committed that the scope admits, or the call answers 503.
+    scope = await request_work.scope_and_withhold(input.org, [input.namespace])
+    async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         return await _request(input)
 
 
