@@ -1746,7 +1746,17 @@ When the drafts cannot be read, the document is still served, the three fields a
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
 no drafts either: `knowledge.list`, the worklist, the weekly reminder and
-`namespace.list_mine`'s review counts list or count none of its drafts.
+`namespace.list_mine`'s review counts list or count none of its drafts. A draft an agent's
+write holds carries the label of what its author read, and a reader that label leaves out
+is served none of it: `knowledge.get`, `knowledge.list`, the worklist and the review counts
+serve, list and count it as one that does not exist, `knowledge.draft_decide` answers 404
+for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let
+another author's decide what a call drafts. A draft that carries no label of its own, one
+written before drafts recorded labels or one whose publish keeps the document's label
+(`knowledge.add`, Loom's own writers), is judged by the document while it is still on the
+revision it was written over, and once outdated is served only to a reader whose labels
+hide no document of the namespace
+([a draft's own label](../architecture/labels.md#a-drafts-own-label)).
 `knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
 namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
 the drafts in `drafts`, and neither combines with `delimiter`.
@@ -1858,7 +1868,8 @@ purpose came from, as the call's row for the document names it: `docstring` or `
 for one quoted from the repository, `model` for one a model wrote from the facts, and
 `none` for a draft that prints none.
 
-A redraft compares the new digest before it asks a model or writes anything:
+A redraft compares the new digest, with the drafts and the document you are served,
+before it asks a model or writes anything:
 
 - equal to an open draft's or the live document's: `unchanged`, nothing written, and the
   row names the draft that still waits;

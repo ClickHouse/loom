@@ -100,7 +100,7 @@ def test_the_called_method_and_its_iterator_follow_the_leader_in_call_order() ->
 
 
 @pytest.mark.parametrize("extra", ["", "header", "method", "constructor"])
-def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
+async def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
     rows = _signed()
     rows[0].via = "both"
     st = _SearchState(
@@ -126,7 +126,7 @@ def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) 
             ),
         }[extra]
         duplicates.append(dupe.model_copy(update={"unit_id": "hidden"}))
-    result = place_related(st, rows, _SETTING, duplicates)
+    result = await place_related(st, rows, _SETTING, duplicates)
     if extra:
         assert result is rows
         assert not st.body_group
@@ -432,6 +432,33 @@ def test_a_discarded_call_can_still_replace_the_next_method() -> None:
     )
     rows.append(_method("reset", 35, "    def reset(self): self.collect = replacement"))
     assert select_receiver(rows, "What does Packet.render_text() return?") == ()
+
+
+@pytest.mark.parametrize("constructor", [False, True])
+def test_a_discarded_call_needs_all_its_source_to_rule_out_a_replacement(
+    constructor: bool,
+) -> None:
+    reset = "        self.reset()\n"
+    source = (
+        "class Packet:\n"
+        + ("    def __init__(self):\n" + reset if constructor else "")
+        + "    def render_text(self):\n"
+        + ("" if constructor else reset)
+        + "        return self.collect()\n"
+        + "    def collect(self): return 1\n"
+        + "    def reset(self):\n"
+        + "        self.counter = 0\n" * 200
+        + "        self.collect = replacement\n"
+    )
+    parsed = parse_python("src/message.py", source.encode())
+    rows = [unit_from_chunk(asdict(c)) for c in python_chunks(parsed, max_chars=4096)]
+    pieces = [u for u in rows if u.symbol.endswith("::reset")]
+    assert len(pieces) == 2 and "replacement" in pieces[-1].body
+    ranked = [u for u in rows if u is not pieces[-1]]
+    ranked.sort(key=lambda u: not u.symbol.endswith("::render_text"))
+    question = "What does Packet.render_text() return?"
+    assert select_receiver(ranked, question)
+    assert select_receiver(ranked, question, pieces[1:]) == ()
 
 
 @pytest.mark.parametrize("inherited", [False, True])
