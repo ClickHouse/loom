@@ -244,6 +244,12 @@ def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> 
     ):
         return []
     other = calls[1][1]
+    # A mention of the leading type need not describe the receiver.
+    # A conflicting annotation matters even when its method missed the pool.
+    receiver = calls[0][0]
+    annotated = re.findall(rf"\b{receiver}\s*:\s*(?:&(?:mut )?)?(?:\w+::)*([A-Z]\w*)\b", prose)
+    if set(annotated) - {owner}:
+        return []
     owners = re.findall(rf"\b((?:\w+::)+){owner}\b", prose)
     if any(not _scope_matches(prefix.split("::")[:-1], shape) for prefix in owners):
         return []
@@ -310,10 +316,16 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
     else:
         # The dot call takes its receiver type from the first method.
         # Its owner must be unique across the workspace too.
-        qualified = {"::".join(hits[0].symbol.split("::")[-2:])}
-    for path in qualified:
-        if "::" not in path:
+        parts = hits[0].symbol.split("::")[-2:]
+        if len(parts) != 2 or any(
+            u is not hits[0]
+            and u.path.endswith(".rs")
+            and unnumbered(u.symbol).endswith("::" + parts[1])
+            for u in hits
+        ):
             return False
+        qualified = {"::".join(parts)}
+    for path in qualified:
         *modules, typ, name = path.split("::")
         suffix = f"::{typ}::{name}"
         entries = [

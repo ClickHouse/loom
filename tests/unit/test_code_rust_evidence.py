@@ -232,6 +232,17 @@ async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     ordered = await _order(st, rows, query)
     assert [u.unit_id for u in ordered[:3]] == ["lib.1", "price.10", "lib.3"]
     assert st.body_group == ("lib.1", "price.10")
+    receipt = _unit("Receipt::same_id", 22, "fn same_id(&self, other: &Self) -> bool { true }")
+    alternate = _unit("Receipt", 23, "struct Receipt { id: u32 }", kind="class_skeleton")
+    for extra in ([receipt], [alternate], [alternate, receipt]):
+        mixed = rows + extra
+        q = query.replace("a shop::Invoice", "invoice: Invoice and bill: Receipt")
+        assert await _order(_state(), mixed, q) == mixed
+    mixed = rows + [alternate, receipt]
+    assert (
+        await _order(_state(), mixed, query.replace("shop::Invoice", "Invoice and Receipt"))
+        == mixed
+    )
     workspace = [
         row.model_copy(
             update=dict(
