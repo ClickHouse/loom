@@ -2897,6 +2897,9 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
     `record_ids` Array(String) DEFAULT [],
     `scope` String DEFAULT '',
     `stance` LowCardinality(String) DEFAULT '',
+    `purged_label` Tuple(
+        namespace String,
+        reach_removed Array(String)),
     INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )

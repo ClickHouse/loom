@@ -17,9 +17,12 @@ import pytest
 
 from server.core import ch_params, content_keys, governance_journal, lease_writes, rmt_carry
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.naming import is_shadow, shadow_of
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MOVED_CAUSE
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
@@ -40,12 +43,22 @@ class _World:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.heads: dict[tuple, Any] = {}
+        # The heads a read inside the fence finds, when a write landed before it.
+        self.heads_in_fence: dict[tuple, Any] | None = None
         self.incarnations: dict[str, set[str]] = {}
         self.entity_rows: set[str] = set()  # ids with entity rows
         self.versions_left: set[str] = set()  # keys whose history is still readable
         self.running: dict[str, int] = {}
         self.edges: dict[tuple, list[Any]] = {}
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
+        # Each call's labels recorded on the edges: key -> (head's memory id, label).
+        self.labels: list[dict[tuple, tuple[str, Any]]] = []
+        # What the record raises, if anything, and whether a write of it was in flight,
+        # which the store marks uncertain; and what the head read inside the fence raises.
+        self.record_raises: tuple[BaseException, bool] | None = None
+        self.fence_heads_raise: BaseException | None = None
+        # Each fence block's end: released (True), or left to expire, marked uncertain.
+        self.released: list[bool] = []
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
@@ -110,9 +123,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.log.append(f"{name}{'@fence' if w.inside else ''}")
 
     async def heads(keys: list, **kw: Any) -> dict:
-        note("heads")
+        # The read under the keys' other name, for the keys the namespace holds no head of.
+        note("heads:other" if any(is_shadow(k[1]) for k in keys) else "heads")
         assert kw == {"sequential": True, "include_tombstoned": True}
-        return {k: w.heads[k] for k in keys if k in w.heads}
+        if w.inside and w.fence_heads_raise is not None:
+            raise w.fence_heads_raise
+        found = w.heads if not w.inside or w.heads_in_fence is None else w.heads_in_fence
+        return {k: found[k] for k in keys if k in found}
 
     async def incarnations(org: str, ns: str, keys: list[str], **kw: Any) -> dict:
         note("incarnations")
@@ -134,11 +151,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if any(g in w.fence_fails for g in kw.get("gates", ())):
             raise lease_writes.FenceUnavailableError("busy", kind="busy")
         w.inside = True
+        uncertain = [False]
+
+        def mark(value: bool) -> None:
+            uncertain[0] = value
+
         try:
             with rmt_carry.under_lease(time.monotonic() + w.block_s):
-                yield lambda _v: None
+                yield mark
         finally:
             w.inside = False
+            w.released.append(not uncertain[0])
 
     async def in_scope(org: str, namespaces: Any, conn: Any = None) -> list[Any]:
         note("sends")
@@ -251,6 +274,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.edge_writes.append((list(edges), kw))
         return len(edges)
 
+    async def record_purged_labels(
+        org: str, heads: dict, *, uncertain: Callable[[bool], None]
+    ) -> None:
+        note("labels")
+        w.labels.append(dict(heads))
+        if w.record_raises is not None:
+            raised, in_write = w.record_raises
+            if in_write:
+                uncertain(True)
+            raise raised
+
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
         note("downgrade")
         return 0, 0
@@ -356,6 +390,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(app.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(app.decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(app.decision_sources, "record_purged_labels", record_purged_labels)
     monkeypatch.setattr(app, "downgrade_consolidated_dependents", downgrade)
     monkeypatch.setattr(app.webhooks, "announce", announce)
     monkeypatch.setattr(app, "memory_change", lambda r, v: {"memory_id": r.memory_id, "v": v})
@@ -392,17 +427,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _head(memory_id: str) -> Any:
+def _head(memory_id: str, **over: Any) -> Any:
     return SimpleNamespace(
-        memory_id=memory_id,
-        tombstoned_at=None,
-        version=7,
-        org=ORG,
-        namespace="team",
-        agent=EXTRACTOR_AGENT,
-        user_id="-",
-        session_id="-",
-        memory_key="decision:a",
+        **{
+            "memory_id": memory_id,
+            "tombstoned_at": None,
+            "version": 7,
+            "org": ORG,
+            "namespace": "team",
+            "agent": EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "decision:a",
+            "source_trace": "",
+            "reach_removed": [],
+            **over,
+        }
     )
 
 
@@ -690,6 +730,11 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "shared_keys",
         "wait_projections",
         "names",
+        # The heads again, whose labels are recorded inside the fence; the keys with no
+        # head here read under their other name.
+        "heads@fence",
+        "heads:other@fence",
+        "labels@fence",
         "names@fence",
         "pg@fence",
         "pg_records@fence",
@@ -726,8 +771,151 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         ("memory_versions", [(*store.EXTRACTOR, k) for k in ("decision:a", "decision:b")])
     ]
     (written, kw) = world.edge_writes[0]
-    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1"}
+    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1", "recorded_label": True}
     assert len(written) == 3
+    # The one head read records its label on its key's edges, inside the fence before any
+    # delete.
+    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
+
+
+async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other_name(
+    world: _World,
+) -> None:
+    """Fails when a purge does not record on a key's edges, inside its fence and before any
+    delete, the label of the head it read under the namespace's name (that name and the
+    head's removal entries), which the key's `deleted` edges keep, when it records the
+    plain tombstone a move left there as a plain head (the decision lives on under the
+    other name, whose label it does not read, so it records that name, which no reader of
+    the namespace's own rows admits), or when a call that finds no head records
+    anything."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, *_key("team", "decision:a")): _head("m-a", reach_removed=["r#0:default_label"]),
+        (ORG, *_key("team", "decision:b")): _head("m-b", memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.labels == [
+        {
+            _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
+            _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
+        }
+    ]
+    assert "labels" not in world.log
+    assert world.log.index("labels@fence") < world.log.index("rows@fence")
+    # The rows went; the next call reads no head, records nothing, and confirms.
+    world.heads, world.versions_left, world.instant = {}, set(), True
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
+    assert len(world.labels) == 1
+    assert world.edge_writes[-1][1]["recorded_label"] is True
+
+
+async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
+    world: _World,
+) -> None:
+    """Fails when a purge records a label from the heads it read before its fence: a head
+    that changed before the fence held the key's writes back (a move into the shadow
+    leaves the plain tombstone, which records the other name) would count for a reader of
+    the plain name, and a record outside the fence could land over the one another purge
+    call of the key made inside its own. Only the heads read inside the fence are
+    recorded; a key whose rows are gone by then is not."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
+    world.heads = {
+        (ORG, *a): _head("m-a"),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+        (ORG, *c): _head("m-c", memory_key="decision:c"),
+    }
+    world.heads_in_fence = {
+        (ORG, *a): _head("m-a", version=8, **moved),
+        (ORG, *b): _head("m-b", memory_key="decision:b"),
+    }
+    world.versions_left = {"decision:a", "decision:b", "decision:c"}
+    await app.purge_decisions(ORG, [a, b, c], cause="retention", pass_id="p", vectors="now")
+    assert world.labels == [{a: ("m-a", (shadow_of("team"), ())), b: ("m-b", ("team", ()))}]
+    log = world.log
+    assert "labels" not in log and "heads:other" not in log
+    assert log.index("heads@fence") < log.index("heads:other@fence") < log.index("labels@fence")
+    assert log.index("labels@fence") < log.index("rows@fence")
+
+
+@pytest.mark.parametrize("cause", [ERASURE_CAUSE, MOVED_CAUSE])
+async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) -> None:
+    """Fails when an erasure's purge or a decision move's records labels: an erasure's
+    confirm deletes every edge of its keys, and no count takes the `deleted` edges a move
+    writes, so the record would be work thrown away inside the fence."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    await app.purge_decisions(ORG, keys, cause=cause, pass_id="p", vectors="now")
+    assert world.labels == [] and "heads@fence" not in world.log
+    assert "heads:other" not in world.log
+
+
+_CUT = BackendUnavailableError("the write was cut", operation="insert")
+_FAILED = BackendUnavailableError("the read failed", operation="select")
+
+
+@pytest.mark.parametrize(
+    ("step", "raised", "released"),
+    [
+        ("write", _CUT, False),
+        ("heads", _FAILED, True),
+        ("read", _FAILED, True),
+        ("rounds", PreconditionFailedError("the edges kept changing"), True),
+    ],
+    ids=["a write cut after it was sent", "the head read", "a label read", "edges kept changing"],
+)
+async def test_a_record_keeps_the_fence_held_only_while_a_cut_write_may_land(
+    world: _World, step: str, raised: BaseException, released: bool
+) -> None:
+    """The record's `INSERT ... SELECT` was sent and the client lost it (the fence's
+    deadline, a timeout, a closed connection); the server may still commit it. Fails when
+    the block releases its stripes: another purge call of the key could enter, record a
+    tighter label and read it back, and the cut write, landing later at the same version,
+    would replace it. The store marks the write uncertain on the block's mark, and the
+    block leaves it so. Fails too when a read of the record that raises (the heads inside
+    the fence, a label read, or the one after the last write, which raises
+    PreconditionFailedError once every write it sent returned) leaves the fence held: no
+    write is in flight, and every write of the namespace would be refused busy until the
+    leases' time to live ran out."""
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    if step == "heads":
+        world.fence_heads_raise = raised
+    else:
+        world.record_raises = (raised, step == "write")
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(type(raised)):
+        await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")
+    assert world.released == [released]
+    assert "rows@fence" not in world.log
+
+
+async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_other_name(
+    world: _World,
+) -> None:
+    """The memory retention window takes each row by the window of its own name, so it may
+    remove the tombstone a move left under the namespace's name while the row the move
+    stored in the shadow stays. Fails when the purge records no label for such a key: its
+    `deleted` edge would then record none, which a caller who reads every row of the
+    namespace counts. The row's label names the other name. Fails too when it records the
+    label of a move's tombstone there (a move back into the namespace left it, and the
+    retention window or an earlier call took the row here): that tombstone carries no
+    label of the decision, and it would record the namespace's name with no entry."""
+    a, b = _key("team", "decision:a"), _key("team", "decision:b")
+    shadow = shadow_of("team")
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, shadow, *a[1:]): _head("m-a", namespace=shadow, reach_removed=["r#0:default_label"]),
+        (ORG, shadow, *b[1:]): _head("m-b", namespace=shadow, memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    await app.purge_decisions(ORG, [a, b], cause="retention", pass_id="p", vectors="now")
+    assert world.labels == [{a: ("m-a", (shadow, ("r#0:default_label",)))}]
+    log = world.log
+    assert log.index("heads:other@fence") < log.index("labels@fence")
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
@@ -883,7 +1071,8 @@ async def test_postgres_record_heads_and_pending_rows_go_first_then_clickhouse(
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
     assert world.record_scrubs == [{"r1", "r2"}]
     assert world.deleted_records == [["r1", "r2"]]
-    steps = [step for step in world.log if step.endswith("@fence") and step != "names@fence"]
+    reads = ("names@fence", "heads@fence", "heads:other@fence")
+    steps = [step for step in world.log if step.endswith("@fence") and step not in reads]
     assert steps[:4] == ["pg@fence", "pg_records@fence", "sends@fence", "embeddings:now@fence"]
     assert world.record_heads == {} and world.pending_records == {}
     assert world.pg_sagas == [""]
@@ -1313,7 +1502,8 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
     ]
     assert world.log.index("key_derived") < world.log.index("incarnations")
     assert "embeddings:window@fence" in world.log and "embeddings:now@fence" not in world.log
-    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    edge_steps = {"edges", "set_edge_state", "labels", "focus_resting"}
+    assert not edge_steps & set(world.log)
     assert world.edge_writes == [] and world.focused == []
 
 
