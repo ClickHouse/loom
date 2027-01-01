@@ -212,6 +212,7 @@ export function documentRulesNewestFirst(rules: readonly RuleOut[]): RuleOut[] {
  *  release: the release deletes the copy without adding to the rule's `removed`. */
 export function documentRuleWhen(rule: Pick<RuleOut, "created_at" | "removed">): string {
   const when = utcDate(rule.created_at);
+  if (rule.removed === null) return when ? `added on ${when}` : "";
   if (rule.removed > 0) return when ? `on ${when}` : "";
   const held = "once no legal hold covers it";
   return when ? `${held} · added on ${when}` : held;
@@ -258,30 +259,41 @@ function uncheckedLine(n: number, reason: string, sourceKind: string): string {
 /** What an added rule's preview found, a line for each count and warning. */
 export function previewLines(preview: RulePreview, sourceKind: string, rule: RuleInput): string[] {
   const lines: string[] = [];
-  if (preview.rule_id && preview.matches === 0) lines.push(ruleAlreadySays(preview.rule_id));
-  else if (preview.matches > 0) lines.push(`Matches ${storedItems(sourceKind, preview.matches)}.`);
+  const matches = preview.matches ?? 0;
+  if (preview.counts_withheld) lines.push(RULE_COUNTS_WITHHELD);
+  else if (preview.rule_id && matches === 0) lines.push(ruleAlreadySays(preview.rule_id));
+  else if (matches > 0) lines.push(`Matches ${storedItems(sourceKind, matches)}.`);
   else lines.push(`Matches no ${storedItems(sourceKind, 1).replace(/^1 /, "")}.`);
-  if (preview.partial > 0)
+  const partial = preview.partial ?? 0;
+  if (partial > 0)
     lines.push(
-      `Also removes the matching messages from ${preview.partial} stored Slack ${preview.partial === 1 ? "day" : "days"}; the rest of each day stays.`,
+      `Also removes the matching messages from ${partial} stored Slack ${partial === 1 ? "day" : "days"}; the rest of each day stays.`,
     );
   const unchecked = preview.unchecked?.count ?? 0;
-  if (unchecked > 0) lines.push(uncheckedLine(unchecked, preview.unchecked.reason, sourceKind));
+  if (unchecked > 0) lines.push(uncheckedLine(unchecked, preview.unchecked?.reason ?? "", sourceKind));
   for (const warning of preview.warnings ?? []) {
     if (warning === "name_only")
       lines.push(`Matches anyone shown as '${rule.value.speaker_name ?? ""}'. Use an email to match one person.`);
     else if (warning === "over_half")
       lines.push(
-        `This rule matches ${storedItems(sourceKind, preview.matches)}, more than half of those stored. Check that it is not too broad.`,
+        `This rule matches ${storedItems(sourceKind, matches)}, more than half of those stored. Check that it is not too broad.`,
       );
   }
   return lines;
 }
 
+/** Why a rule's preview gives no count (`counts_withheld`). */
+export const RULE_COUNTS_WITHHELD =
+  "Your labels may hide stored items of this namespace, so no count is shown. The rule deletes every item it matches, including those you cannot read.";
+
 /** What adding a rule that deletes does, as its confirm says it: when, what, and what a
  *  person kept. */
 export function ruleDeleteLines(would: WouldDelete, previews: readonly RulePreview[]): string[] {
   const lines: string[] = [];
+  if (would.counts_withheld || would.documents === null || would.by_type === null)
+    return [
+      "What it matches will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ];
   const atLeast = would.decisions_exact ? "" : "at least ";
   if (would.documents > 0) {
     const one = would.documents === 1;
@@ -297,10 +309,11 @@ export function ruleDeleteLines(would: WouldDelete, previews: readonly RulePrevi
     lines.push(
       `The matching messages of ${partial} stored Slack ${partial === 1 ? "day" : "days"} will be removed 1 hour after you confirm.`,
     );
-  if (would.decisions_kept > 0) {
-    const one = would.decisions_kept === 1;
+  const kept = would.decisions_kept ?? 0;
+  if (kept > 0) {
+    const one = kept === 1;
     lines.push(
-      `${would.decisions_exact ? "" : "At least "}${would.decisions_kept} ${one ? "decision" : "decisions"} a person kept ${one ? "stays" : "stay"}, marked 'Source gone'.`,
+      `${would.decisions_exact ? "" : "At least "}${kept} ${one ? "decision" : "decisions"} a person kept ${one ? "stays" : "stay"}, marked 'Source gone'.`,
     );
   }
   const held = would.documents_on_hold ?? 0;
@@ -316,7 +329,9 @@ export function ruleAddedToast(source: string, changes: readonly PendingChange[]
   const added = `Added the exclusion rule to ${source}.`;
   const change = changes[0];
   if (!change) return `${added} Loom never ${ruleKind === "min_length" ? "stores" : "reads"} what it matches.`;
-  return `${added} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  // Counts the server withholds: the caller's labels may hide an item the rule matches.
+  const what = change.documents === null ? "What it matches" : typedCounts(change.by_type, change.documents);
+  return `${added} ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** What a rule matches, by its kind and the source's: "meetings", "meeting transcripts". */
@@ -343,10 +358,11 @@ export function ruleRowTail(rule: RuleOut): string {
   const when = utcDate(rule.created_at);
   const on = when ? ` on ${when}` : "";
   const by = rule.created_by ? ` by ${rule.created_by}` : "";
-  if (rule.kind === "document") return ` · ${rule.removed > 0 ? "deleted for good" : "added"}${on}${by}`;
+  const removed = rule.removed ?? 0;
+  if (rule.kind === "document") return ` · ${removed > 0 ? "deleted for good" : "added"}${on}${by}`;
   if (rule.kind === "unreadable") return "";
   const parts = [`added${by}${on}`];
-  if (rule.removed > 0) parts.push(`removed ${rule.removed}`);
+  if (removed > 0) parts.push(`removed ${removed}`);
   if (rule.pending_change) parts.push("deletion pending");
   return parts.map((p) => ` · ${p}`).join("");
 }
@@ -373,7 +389,7 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?
     min_length: `new ${items} shorter than ${rule.value?.chars ?? ""} characters`,
   };
   const lead = `Removing it: ${what[rule.kind] ?? "what it excluded"} will be read again.`;
-  const n = rule.removed;
+  const n = rule.removed ?? 0;
   if (n <= 0) return lead;
   const store = storeStill(sourceKind, backfillDays);
   return n === 1
@@ -382,10 +398,11 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?
 }
 
 /** "2 that Zoom still lists (last 30 days) come back now.": a removal's `returns_now`; ""
- *  for none. */
-export function returnsNowLine(n: number, exact: boolean, sourceKind: string, backfillDays?: number): string {
-  if (n <= 0) return "";
+ *  for none; with no count when the server withholds it (null). */
+export function returnsNowLine(n: number | null, exact: boolean, sourceKind: string, backfillDays?: number): string {
   const that = storeStill(sourceKind, backfillDays).that;
+  if (n === null) return `What it excluded ${that} comes back now.`;
+  if (n <= 0) return "";
   return `${exact ? n : `At least ${n}`} ${that} ${n === 1 ? "comes" : "come"} back now.`;
 }
 
@@ -411,7 +428,8 @@ export function removeRuleLine(rule: RuleOut, sourceKind: string): string {
 
 /** "N items these rules excluded come back at the next sync.": the removal of the rules
  *  Loom couldn't read. */
-export function returnsAtNextSync(n: number, exact: boolean): string {
+export function returnsAtNextSync(n: number | null, exact: boolean): string {
+  if (n === null) return "What these rules excluded comes back at the next sync.";
   const count = exact ? `${n}` : `At least ${n}`;
   const one = n === 1;
   return `${count} ${one ? "item" : "items"} these rules excluded ${one ? "comes" : "come"} back at the next sync.`;

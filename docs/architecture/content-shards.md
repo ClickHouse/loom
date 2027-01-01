@@ -2224,21 +2224,22 @@ and Loom Lite have no content shard:
    at most the shorter of the time left in the org's share and three seconds less than the
    client's own cut for a DDL statement (`ch_timeout_ddl_s`, or with none the driver's read
    timeout), so the error names the replicas that did not finish. It then reads the cache
-   back from each replica (`clusterAllReplicas`). A replica that does not answer or finish
-   the drop in that time, or a cluster name the service does not know, fails the read, and
-   the step waits rather than read one replica alone; a ClickHouse Cloud warehouse waits
-   while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its replicas. Then
-   each dedicated shard's namespaces get `dropped` rows, ids only and naming the cell, on
-   the cell's first pooled shard, read back, so a Postgres restore's reconcile still finds
-   the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where Loom backs it
-   up rather than a ClickHouse Cloud service, its backups deleted once no backup of it runs.
-   The caches are dropped again and must read back empty. The deletion records the dedicated
-   warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that held the
-   org's rows has expired: the longest of two `content_backup_window_days` where Loom backs
-   shards up and each of those Cloud services' backup period and retention together. Then
-   `content_directory.forget_org` deletes the org's lease rows, `content_moves` rows,
-   `content_namespaces` rows, dedicated `content_shards` rows, the warehouses left with no
-   shard, and `content_orgs` last.
+   back from each replica (`clusterAllReplicas`). A service that does not answer the
+   connect, a replica that does not answer or finish the drop in that time, or a cluster
+   name the service does not know, fails the read, and the step waits rather than read one
+   replica alone; any other failure to reach a service fails the step. A ClickHouse Cloud
+   warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its
+   replicas. Then each dedicated shard's namespaces get `dropped` rows, ids only and naming
+   the cell, on the cell's first pooled shard, read back, so a Postgres restore's reconcile
+   still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where
+   Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once no
+   backup of it runs. The caches are dropped again and must read back empty. The deletion
+   records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
+   backup that held the org's rows has expired: the longest of two
+   `content_backup_window_days` where Loom backs shards up and each of those Cloud services'
+   backup period and retention together. Then `content_directory.forget_org` deletes the
+   org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
+   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
@@ -3139,21 +3140,24 @@ refuses a backup that started before the flip of such a move when it writes its 
 while the namespace serves from the shard (`content_moves.check_backup`): only the target
 and its backups since the flip hold what the move copied. A whole restore points a claimed
 move at the shard it restored into, in the transaction that sets the target `replaced`
-(`content_moves.retarget`), and the run goes on with the drop from there. No worker runs a
-move, so the restore's report and its dry run name each such namespace (`moves_to_finish`):
-its source copy stays, and every erasure batch of it writes there, until `loom content move`
-runs the move again. They read the claimed moves on the shard the move points at, so a run
-stopped after that transaction and started again names it too, and keep those that flipped
-by the time the backup started, so neither names a move that flipped onto the new shard
-after that transaction. A run that finds the namespace set back, or being set back, writes
-nothing on the source copy. A restore of one org ends there when every namespace it had on
-the shard was set back, without restoring the backup. A backup of the target taken before a
-flip holds what the move had copied and no `placement` row of it, so a whole restore of the
-target also deletes the rows of every id that no `placement` row there names, without
-reading the move's row, which an org's deletion deletes. A move onto a target a whole
-restore closed does not flip; once the restore replaced the target, a move onto it that had
-not flipped ends at its next run, which aborts it under the namespace's leases and starts a
-new one, or at a namespace erasure, and neither reaches the lost shard.
+(`content_moves.retarget`), and the run goes on with the drop from there. That transaction
+ends `dropped` each claimed move whose namespace an erasure renumbered since the claim, as
+the move's next run would: the erasure drops both copies of the old id, and the restore
+deletes what its backup holds of that id. No worker runs a move, so the restore's report
+and its dry run name the namespace of each move it points (`moves_to_finish`): its source
+copy stays, and every erasure batch of it writes there, until `loom content move` runs the
+move again. They read the claimed moves on the shard the move points at, so a run stopped
+after that transaction and started again names it too, and keep those that flipped by the
+time the backup started, so neither names a move that flipped onto the new shard after that
+transaction. A run that finds the namespace set back, or being set back, writes nothing on
+the source copy. A restore of one org ends there when every namespace it had on the shard
+was set back, without restoring the backup. A backup of the target taken before a flip holds
+what the move had copied and no `placement` row of it, so a whole restore of the target also
+deletes the rows of every id that no `placement` row there names, without reading the move's
+row, which an org's deletion deletes. A move onto a target a whole restore closed does not
+flip; once the restore replaced the target, a move onto it that had not flipped ends at its
+next run, which aborts it under the namespace's leases and starts a new one, or at a
+namespace erasure, and neither reaches the lost shard.
 
 **The source lost.** After the flip the namespace serves from the target, but until the drop
 every erasure batch of it also writes on the source copy, so a source that does not answer

@@ -5,12 +5,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import reach
-from server.core.diagnostics import private_work
+from server.auth.fail_closed import private_answer
 from server.core.errors import ValidationError
 from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
@@ -173,7 +172,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     plan = await build_plan(input, parked=memory_page, served=served, named=named)
     expanding = await expanding_for(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
-    with private_work() if mirror_marked() else nullcontext():
+    with private_answer(mirror_marked()):
         _record_gap_miss(plan, payload, cov)
         memory = _MemoryServed.take(payload)
         team_block = payload.pop(SERVED_TEAM_BLOCK, None)

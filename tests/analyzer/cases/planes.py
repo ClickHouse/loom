@@ -2648,17 +2648,6 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
         now=_DT,
     )
-    # The pin section's count of the readers of every memory key of a namespace.
-    await receipt_reads.broad_readers(
-        ORG,
-        NS,
-        since=_DT,
-        recall_ops=["memory.search", "context.pack"],
-        min_readers=3,
-        min_days=3,
-        limit=2001,
-        ch=ch,
-    )
 
 
 async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3756,11 +3745,24 @@ async def _rows_along_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await triple_follow._rows_along_chains(scope, [_UUID], ch=ch)
 
 
+# The failed-run keys and the breadth read find as many keys as they ask for, so each
+# sends its statement again with the lookup of the keys a served row holds.
+_CURATOR_ROWS = rows_by_substring(
+    {
+        "ORDER BY fails DESC, key\n": [{"memory_key": "k1", "fails": 2}],
+        "ORDER BY readers DESC, item_key": [
+            {"item_key": "k1", "readers": 3, "sessions": 3, "days": 3}
+        ],
+    }
+)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
-    the stale code links and the citation read are statements of other modules."""
+    """The statements of `server.memory.store.curator` and the pin section's read of the
+    read record (`receipt_reads.broad_readers`). The status read of the harmed ids, the
+    stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
-    from server.memory.store import worklist
+    from server.memory.store import receipt_reads, worklist
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
@@ -3768,7 +3770,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The decisions people made on the proposals a stored opinion names.
     await store.decisions_by_people(ORG, NS, [_UUID], since_s=0, limit=5000, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
-    await store.failed_keys(ORG, NS, limit=20, ch=ch)
+    await store.failed_keys(ORG, NS, statuses=("active",), limit=1, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
     # The rows at the identities the namespace's open problem reports name.
     await store.rows_by_identity(ORG, NS, [("a", "-", "-", "k1")], statuses=("active",), ch=ch)
@@ -3801,6 +3803,20 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(
         ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=20, ch=ch
+    )
+    # The pin section's count of the readers of the memory keys, and of the keys a row it
+    # is served holds, under the installed scope.
+    await receipt_reads.broad_readers(
+        ORG,
+        NS,
+        since=_DT,
+        recall_ops=["memory.search", "context.pack"],
+        min_readers=3,
+        min_days=3,
+        limit=1,
+        statuses=("active", "conflicted"),
+        label=label_scope.without_requested(await label_scope.scope(ORG, [NS])),
+        ch=ch,
     )
     await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -5864,7 +5880,11 @@ def cases() -> list[Case]:
             {},
         )
     )
-    out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case(
+            "curator_status", "server.memory.store.curator", _curator_reads, {}, rows=_CURATOR_ROWS
+        )
+    )
     out.append(
         Case(
             "decision_sources",

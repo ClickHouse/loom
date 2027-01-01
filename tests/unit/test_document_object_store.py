@@ -2092,7 +2092,7 @@ def test_a_namespace_verify_counts_the_bucket_objects_left(
     monkeypatch.setattr("server.auth.aliases.verified_spellings", spellings)
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError):
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder, {"detail": ""}))
     assert holder["per_table"] == {"loom.chunks": 0, erasure_census.OBJECT_RESIDUE: 3}
     holder = {}
     assert asyncio.run(saga_steps._step_verify_residue("o", "user_id", "u", holder)) == 0

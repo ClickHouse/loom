@@ -79,12 +79,11 @@ from typing import Any, Final, Literal
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth
-from server.auth.fail_closed import keeping_unverified
+from server.auth.fail_closed import keeping_unverified, private_answer
 from server.core import governance_journal, leases, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -276,13 +275,15 @@ def _lease_key(org: str, tenant: str) -> str:
 def _mirror_reads(held: Iterable[KnowledgeSource]) -> contextlib.AbstractContextManager[None]:
     """The scope a read of `held`'s copies runs in: for any whose copies live in a mirror,
     private work on a request marked as reading one (503 where it cannot be marked, which
-    no op call meets). Only reads run in it, so a write keeps its traces; the marked
-    request keeps its logs and metrics private (`diagnostics.public_diagnostics`)."""
+    no op call meets), whose checks that could not verify still mark the answer the
+    server's, such as the label condition that names a retiring copy's items
+    (`fail_closed.private_answer`). Only reads run in it, so a write keeps its traces; the
+    marked request keeps its logs and metrics private (`diagnostics.public_diagnostics`)."""
     if not any(s.access in MIRROR_ACCESS for s in held):
         return contextlib.nullcontext()
     if not request_work.mark_mirrored():
         raise BackendUnavailableError("the registrations' copies cannot be read here")
-    return private_work()
+    return private_answer()
 
 
 async def _require_admin(input: KnowledgeSourceConsolidateInput) -> None:

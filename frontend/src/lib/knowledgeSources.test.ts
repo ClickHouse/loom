@@ -127,6 +127,7 @@ import {
   keptWithoutRetention,
   noRetentionLabel,
   pendingChangeLine,
+  pendingWhat,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -134,6 +135,7 @@ import {
   retentionSavedToast,
   retentionSentence,
   retentionSummary,
+  quietSentence,
   retireRetentionLines,
   takesRetention,
   waitingLine,
@@ -528,15 +530,18 @@ describe("syncBadge", () => {
     expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
       "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
     );
-    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", removed: 12, purged: 12 };
     expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
     expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
     );
-    // A caller who is not an admin is not told which holds.
+    // An answer that counts the deferred copies and names no hold.
     expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
+    // A signed-in caller is answered no count and no hold: the line says so.
+    const withheld = { ...times, state: "done" as const, done_at: done.done_at, hold_ids: null };
+    expect(revocationLine({ revocation: withheld })).toBe("Purged Apr 1, 2026, 09:40 UTC; counts withheld");
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
     expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
@@ -2044,6 +2049,12 @@ describe("retiredMessage", () => {
       "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
   });
+
+  // Fails when an assigned source's withheld count reads as every copy removed.
+  it("withholds an assigned source's count when the answer does", () => {
+    expect(retiredMessage("d", null, true, "namespace", true)).toBe("Retired d; its copies are being removed");
+    expect(retiredMessage("d", 0, true, "namespace", true)).toBe("Retired d; its copies are removed");
+  });
 });
 
 describe("removedForGoodMessage", () => {
@@ -3115,6 +3126,47 @@ describe("a source's retention in words", () => {
     const change = { id: "pc_2", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
     expect(retentionSavedToast(30, change, "slack", 3)).toMatch(
       /^Retention set to 30 days\. Older messages of 3 threads will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+  });
+
+  // Fails when a preview whose counts are withheld reads as deleting nothing, prints a
+  // count, or is saved without the typed confirm the server asks of it.
+  it("says a withheld preview deletes what it reaches and asks for the confirm", () => {
+    const counts = ["documents", "by_type", "decisions_deleted", "decisions_kept", "decisions_exact"] as const;
+    const withheld = {
+      ...W,
+      ...Object.fromEntries(counts.map((k) => [k, null])),
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    };
+    expect(previewSentences(withheld, "gdrive", "all", 30)).toEqual([
+      "Your labels may hide documents of this namespace, so no count is shown. Everything older than 30 days, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    expect(previewSentences(withheld, "recording", "all", 0, true)[0]).toContain(
+      "Every transcript Zoom deleted, including what you cannot read,",
+    );
+    expect(previewDeletes(withheld)).toBe(true);
+  });
+
+  // Fails when a change whose counts the server withholds reads as "0 documents will be
+  // deleted", or a change it answered no preview of claims no document is past it.
+  it("words a withheld change by what it reaches, with no count", () => {
+    const change = { id: "pc_3", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(retentionSavedToast(30, { ...change, cause: "retention" }, "recording")).toMatch(
+      /^Retention set to 30 days\. The documents past retention will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine({ ...change, cause: "retention" }, "slack")).toMatch(
+      /^A deletion is pending: the documents past retention will be deleted on /,
+    );
+    expect(pendingWhat({ ...change, cause: "store_check" })).toBe("the transcripts Zoom deleted");
+    expect(pendingWhat({ ...change, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [{ ...change, cause: "retention" }])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(quietSentence("recording", "all", 90, false)).toBe(
+      "This change deletes no meeting transcript the retention in force keeps. They will be deleted as they pass 90 days.",
     );
   });
 

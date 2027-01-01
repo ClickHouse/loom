@@ -555,7 +555,7 @@ server/knowledge/app/source_worker_turns.py::_retire_past_retention::1          
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
 server/knowledge/app/source_worker_turns.py::write_copy::refused::2                    answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
-server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner, listing state or people a source reads, as for a reader without the role
+server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner, listing state or people a source reads, as for a reader without the role, and counts the request as the server's failure
 server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
 server/knowledge/app/sources.py::_cancel_candidates::1                                write  # cancelling a removed source's retention candidates after the removal is committed; governance's orphan settle cancels what is left
 server/knowledge/app/sources.py::_labels_without_bot::1                                answer  # a label hint the bots could not be read for is answered null, which the output field documents; the mapping is stored either way
@@ -711,6 +711,8 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
+server/memory/app/conflicts.py::check_on_commit::1                                     settings
+server/memory/app/conflicts.py::check_on_commit::2                                     settings
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
@@ -1028,6 +1030,7 @@ server/memory/app/search/taken_up.py::_read::2                                  
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry
+server/memory/app/search/telemetry.py::_name_current_state::1                          telemetry
 server/memory/app/search/telemetry.py::_schedule_exposure::1                           telemetry
 server/memory/app/search/telemetry.py::_schedule_recall_credit._bg_usage::1            telemetry
 server/memory/app/search/telemetry.py::_schedule_trace_log._bg::1                      telemetry

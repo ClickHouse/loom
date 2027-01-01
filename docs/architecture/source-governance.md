@@ -780,6 +780,22 @@ one that matches, so a confirm a few minutes after the preview is answered as th
 saw it; one an hour later, or after documents changed, is refused with the new counts.
 The hash is never stored.
 
+A caller whose labels may hide a document of the namespace is answered no count: the dry
+run, the `CONFIRM_REQUIRED` refusal and a `preview_stale` one carry a `would_delete` with
+every count null and `counts_withheld: true`, and the hash covers the change's values
+alone, so it goes stale only when its bucket leaves the hour or the source's state moves
+under the lease. Whether such a caller's retention change may delete is told by its
+values alone (`source_controls.may_delete`): one that clears, lengthens or narrows
+retention is in force at once with no preview. One that may delete, and every rule such a
+caller adds but a `document` rule, takes the confirm, which is checked before any stored
+item is scanned or planned, and always opens a pending change, whatever it matches; the
+plan, read after the confirm, gives the change row its candidates. The answers and the
+`change_pending` refusal carry the pending changes, the rules' tallies and the store
+check without their counts, and a rule removal's preview with `returns_now` null. A
+confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one refusal
+that depends on documents such a caller is not served. The rule is in
+[labels](labels.md#counts-over-every-document).
+
 While a retention change is pending, another change of that source answers
 `PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
 already applied answers `change_applied`; an id the source does not hold answers
@@ -1903,7 +1919,11 @@ change left by an earlier request that failed before it retired the source never
 a later removal that keeps the copies restorable into one for good, even within the
 same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
-what is left, then emails the source's admins (a mirrored source's count withheld). The
+what is left, then emails the source's admins (a mirrored source's count withheld, and
+every count in an org that may hold labelled rows). It answers the counts null with
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace,
+and its audit row records them only in an org that may hold no labelled row
+([labels](labels.md#counts-over-every-document)). The
 sync worker's retirement of the removed source and the retirement queue's entry read the
 change first: with it, they remove the rest the same way, page by page, skip what is
 already deferred under the change, and clear the request once only held copies are left;
@@ -2115,10 +2135,19 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The receipt is filed and the entry written `done` under the sources lease, unless a
-home was added since the walk ended. A pass cut anywhere is run again whole:
-`privacy_remove` writes its records before its tombstones, the next pass reads them, and a
-pass that finds the entry's receipt filed already files no second one.
+counted. The row is stored whole, the compliance record. The counts take the copies at
+every home, the mirror's among them, which each reader reads through its own access list,
+and a named hold says a copy was deferred; the copies are gone once the purge has counted
+them, so no reader with a principal, a namespace admin included, can be judged to read them
+all. So the counts and the holds go only to a caller with no principal whose read is not
+narrowed to an audience (`context.reads_every_copy`): `audit.list` and `erasure.export`
+serve any other caller the row with its counts `null` and no `hold_ids`
+(`removals.uncounted_receipt`), and with auth off, for the caller alone, as stored ([audit
+log](../features/observability/audit.md#the-row)). The receipt is filed and the entry
+written `done` under the sources lease, unless a home was added since the walk ended. A
+pass cut anywhere is run again whole: `privacy_remove` writes its records before its
+tombstones, the next pass reads them, and a pass that finds the entry's receipt filed
+already files no second one.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work it can go on
@@ -2132,17 +2161,17 @@ as it stays stuck. The pass outcome counts the first three (`mode_unread`, `hold
 `knowledge.source.list` and `knowledge.source.inspect` answer the entry of a listed source
 as `sync.revocation`: its state, times and, once done, counts. It is shown to whom the rest
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
-a caller shown the source's details) and to a namespace admin, whose audit log holds the
-receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
-only for a source whose copies are not in a mirror. A source the list no longer shows, such
-as a connected source whose account was disconnected, has its pending entry in the list's
-`revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
-to every reader of the namespace, any other's to a namespace admin alone, as a stopped
-source's details are shown to no one. A read narrowed to an audience is answered throughout
-as a reader who is no admin is, so it names no hold. Once such a source's purge is done it
-leaves the list, and its receipt is in the audit log. The gauge
-`loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
-once the leg has run
+a caller shown the source's details) and to a namespace admin, who manages the source. Its
+counts and deferring holds follow the receipt's rule: a caller with no principal whose read
+is not narrowed to an audience reads them, and every other caller, a namespace admin
+included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. A
+source the list no longer shows, such as a connected source whose account was disconnected,
+has its pending entry in the list's `revoked_sources` (its name and `revocation`, the first
+100 by name): an assigned source's to every reader of the namespace, any other's to a
+namespace admin alone, as a stopped source's details are shown to no one. Once such a
+source's purge is done it leaves the list, and its receipt is in the audit log, with its
+counts for a caller with no principal. The gauge `loom.knowledge.revocation_purge_overdue`
+counts the pending entries past their `due_by` once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and
 the worker's `revocations_done` and `revocations_pending` count each pass. A legal hold
 placed on a rolling source answers a warning that its revocation purge waits for the

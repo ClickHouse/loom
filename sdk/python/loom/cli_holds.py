@@ -17,8 +17,8 @@ apply at once. show --waiting lists the documents whose deletion or erasure wait
 hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
 those that removing these targets lets go. A repository is named by its repo:<id> tag,
 its id or its git remote.
-list --all-namespaces lists the holds of every namespace of the org, for an org admin or a
-platform admin. The server checks the admin role on --namespace, else on the token's
+list --all-namespaces lists the holds of every namespace of the org, for an org admin's
+own token of the org. The server checks the admin role on --namespace, else on the token's
 default namespace; for an org other than the default namespace's, pass --namespace with a
 namespace of that org.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
@@ -313,7 +313,7 @@ def add_parser(sub: Any) -> None:
         listing,
         "--all-namespaces",
         switch=True,
-        help="every namespace of the org (org admins, platform admins)",
+        help="every namespace of the org (an org admin's own token)",
     )
     _flag(listing, "--include-released", switch=True, help="list released holds too")
     _flag(listing, "--limit", type=int, metavar="N", default=50, help="holds per page (1-200)")

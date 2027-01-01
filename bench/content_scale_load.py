@@ -385,7 +385,10 @@ async def write_batch(
     ) -> tuple[list[corpus.Document], dict[bytes, int]]:
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
         live = await _live_heads(shard, entry, part) if upserts else {}
-        groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
+        groups = [
+            layout.group_of(d.index, d.directory) if group_index is None else group_index
+            for d in part
+        ]
 
         def writes() -> list[Entry]:
             return [

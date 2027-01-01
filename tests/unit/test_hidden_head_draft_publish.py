@@ -21,7 +21,8 @@ a publish that leaves the hidden document under the other name live beside its r
 removes a version stored there since the draft was written, or one its author was
 served; a retry whose counted statements or stored draft tell that a hidden row changed;
 and a publish whose counted statements, or whose refusal when the holds cannot be read,
-tell that the address held a hidden document."""
+tell that the address held a hidden document, or whose read of the document beside it
+fills a memo of the request, notes a `degraded` note or logs a line with the request id."""
 
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
 from server.knowledge.app import document_rules, field_masking, legal_holds, writes
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.domain.legal_holds import HoldsUnreadable
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
 from server.observability import audit
@@ -59,6 +61,8 @@ from tests.unit.test_hidden_head_write_work import (
     _emptied,
     _held_by_a_hold,
     _held_row,
+    _in_request,
+    _noting_in_private,
     _retirements,
     _Seam,
     _sent,
@@ -92,14 +96,10 @@ async def _served_everything(org: str, targets: tuple[str, ...] | None) -> label
     return label_scope.LabelScope(targets=targets, shadows={}, unheld={})
 
 
-async def _published(
-    seam: _Seam, monkeypatch: pytest.MonkeyPatch, *, served: bool = False
-) -> tuple[dict[str, Any], Sent]:
-    """The person's publish of the draft the author's write just stored, under the
-    author's label scope or, `served`, one that holds `REMOVAL`: its answer without the
-    draft's id and times, and the statements it sent."""
+def _decide(seam: _Seam) -> KnowledgeDraftDecideInput:
+    """The publish of the draft the author's write just stored."""
     mine = _mine(seam)
-    decide = KnowledgeDraftDecideInput(
+    return KnowledgeDraftDecideInput(
         org=ORG,
         namespace=NS,
         source_uri=URI,
@@ -107,6 +107,15 @@ async def _published(
         decision="publish",
         approved_sha256=mine["content_sha256"],
     )
+
+
+async def _published(
+    seam: _Seam, monkeypatch: pytest.MonkeyPatch, *, served: bool = False
+) -> tuple[dict[str, Any], Sent]:
+    """The person's publish of the draft the author's write just stored, under the
+    author's label scope or, `served`, one that holds `REMOVAL`: its answer without the
+    draft's id and times, and the statements it sent."""
+    decide = _decide(seam)
     with monkeypatch.context() as person:
         if served:
             person.setattr(label_scope, "_loader", _served_everything)
@@ -239,6 +248,43 @@ async def test_a_draft_held_beside_a_hidden_document_publishes_over_its_removal(
         assert after.superseded_at is not None and after.version > theirs.version
         assert ("store documents.insert_one", True) in beside  # its tombstone
     assert (draft["unserved_version"], draft["beside_version"]) == recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "mirror-marked"])
+async def test_a_publish_reads_a_hidden_document_beside_it_apart_from_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, marked: bool
+) -> None:
+    """Fails when what the publish of a draft held beside another label's live document in
+    the derived shadow, which its author was not served, logs, notes or learns reading
+    that document under the claim (`writes._publish_under_claim`) reaches the request: a
+    line with the request id, a `degraded` note or a memo of the request, none of which
+    the same publish at an empty address leaves. The read runs as private work apart from
+    the request, its line logged for the operator from no request, or dropped in a
+    request a mirror leg marked, whose diagnostics withhold lines."""
+    docs, seam, names, _ = await _world(monkeypatch, _upsert)
+    names[SHADOW][URI] = _beside()
+    _deciding(monkeypatch, seam)
+    _noting_in_private(
+        monkeypatch, documents_repo, "get_one", "beside read", lambda k: bool(k.get("own_write"))
+    )
+    await _upsert()
+    decide = _decide(seam)
+    hidden, over_hidden, _ = await _in_request(
+        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog, marked=marked
+    )
+    _emptied(docs, seam, names)
+    await _upsert()
+    decide = _decide(seam)
+    none, at_empty, _ = await _in_request(
+        seam, lambda: drafts_app.handle_knowledge_draft_decide(decide), caplog, marked=marked
+    )
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+    assert over_hidden == at_empty
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert hidden.notes == []
+    assert ("beside read's line" in hidden.apart) is not marked
 
 
 @pytest.mark.asyncio
