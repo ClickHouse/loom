@@ -763,7 +763,7 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces`
+    scope, built before, as `label` (`id_namespace.apart_read`). A read of `namespaces`
     holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:

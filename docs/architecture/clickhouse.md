@@ -4909,9 +4909,7 @@ request's or a source removal's search for the admins to mail (`invites.tell_adm
 `admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
 subject's revocations by key (`revocation.stored`, `revocation._next_version`,
 `revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
-`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
-router index's reads of who still holds an address once an account or grant write took it
-off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+`machines._save`), the read of the bots that name a namespace (`machines.naming`) and the
 read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 An org's extractor serving index is read in no request at all: whichever caller misses it
