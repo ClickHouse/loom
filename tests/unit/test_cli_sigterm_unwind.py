@@ -6,16 +6,15 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
+from tests._inner_run import run_inner, start_inner, wait_inner
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -50,19 +49,10 @@ def test_sigterm_unwinds_a_code_subcommand_and_exits_143(tmp_path: Path) -> None
         """
     )
     env = {**os.environ, "OTEL_SDK_DISABLED": "true"}
-    proc = subprocess.Popen([sys.executable, "-c", script], cwd=ROOT, env=env)
-    try:
-        deadline = time.monotonic() + 20
-        while not started.exists():
-            assert proc.poll() is None, "the command exited before it started"
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+    with start_inner([sys.executable, "-c", script], started.exists, cwd=ROOT, env=env) as proc:
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=20) == TERMINATED_EXIT
+        assert wait_inner(proc) == TERMINATED_EXIT
         assert marker.exists()
-    finally:
-        if proc.poll() is None:
-            proc.kill()
 
 
 def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> None:
@@ -102,20 +92,11 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         """
     )
     env = {**os.environ, "OTEL_SDK_DISABLED": "true"}
-    proc = subprocess.Popen([sys.executable, "-c", script], cwd=ROOT, env=env)
-    try:
-        deadline = time.monotonic() + 20
-        while not started.exists():
-            assert proc.poll() is None, "the export exited before it started"
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+    with start_inner([sys.executable, "-c", script], started.exists, cwd=ROOT, env=env) as proc:
         assert (out / "namespaces.jsonl.gz").exists()
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=20) == TERMINATED_EXIT
+        assert wait_inner(proc) == TERMINATED_EXIT
         assert list(out.iterdir()) == []
-    finally:
-        if proc.poll() is None:
-            proc.kill()
 
 
 @pytest.mark.parametrize("during_setup", [False, True])
@@ -158,8 +139,8 @@ def test_sigterm_preserves_cleanup_started_by_sigint(tmp_path: Path, during_setu
             raise SystemExit(TERMINATED_EXIT)
         """
     )
-    result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=20, check=False)
-    assert result.returncode == 130
+    result = run_inner([sys.executable, "-c", script], cwd=ROOT)
+    assert result.returncode == 130, result.stdout + result.stderr
     assert marker.exists()
 
 

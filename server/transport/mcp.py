@@ -50,7 +50,14 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.auth import bot_flags
 from server.auth.context import caller_org, set_current_auth
 from server.code.domain.units import reply_chars
-from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
+from server.core import (
+    admission,
+    per_item_scope,
+    ratelimit,
+    request_tail,
+    request_work,
+    tenant_pool,
+)
 from server.core.admission import ServerBusyError
 from server.core.errors import (
     BackendUnavailableError,
@@ -78,6 +85,7 @@ from server.transport import gates, mcp_connect, mcp_listen, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
+from server.transport.lean_results import fence_structured, single_channel
 from server.transport.mcp_auth import (
     _audience_header_refused,
     _echo_request_id,
@@ -531,8 +539,6 @@ async def _dispatch_request(
         return _ok(req_id, {"resourceTemplates": [], **cache_hints(LIST_TTL_MS, "public")})
 
     if method == "tools/call":
-        from server.transport.lean_results import fence_structured, single_channel
-
         called = await _call_tool(
             req_id,
             params,
@@ -1230,8 +1236,12 @@ async def _route_with_recall(
     async def routed(call: dict[str, Any]) -> dict[str, Any] | None:
         call, early = route_loom_op(call, auth=auth, **listing)
         if early is not None:
-            # mcp_op.route classified this result with its own fields.
-            return early
+            # Help returns here, before the usual tools/call response handling.
+            return single_channel(
+                early,
+                _client_name_to_agent(client_name),
+                caller_type=invocation.declared("caller_type"),
+            )
         screened = await _screened(call, auth, listing["toolset"])
         if screened is not None:
             return screened
@@ -1391,6 +1401,10 @@ async def _session_end(request: Request, response: Response) -> Any:
 
     set_current_auth(auth)  # the run's close counts against the caller's quota
     org = caller_org(auth) or ""
+    if org:
+        # The route holds no tenant slot: its close counts against its token's org in the
+        # pools' tenant reserve, as a tool call's statements do.
+        tenant_pool.set_key(org)
     try:
         rl = gates.session_end_rate_limit(auth, org)
     except BackendUnavailableError as e:  # the limiter failed and its setting refuses

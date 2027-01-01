@@ -1189,7 +1189,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -2440,7 +2441,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -3529,7 +3531,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -4456,7 +4459,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -5818,7 +5822,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -7386,6 +7391,12 @@
       "string"
      ]
     },
+    "outcomes[].note": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "outcomes[].outcome": {
      "enum": [
       "published",
@@ -8199,7 +8210,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -16824,7 +16836,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -19853,7 +19866,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -25641,7 +25655,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -27276,7 +27291,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -28239,7 +28255,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -29215,7 +29232,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -33726,7 +33744,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -37639,7 +37658,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -39870,7 +39890,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -42296,7 +42317,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -43467,6 +43489,12 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "org_reach": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "private_notes": {

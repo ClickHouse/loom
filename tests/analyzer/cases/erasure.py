@@ -6,7 +6,8 @@ trained document centroids, and its delete of the rows a namespace and model at 
 the census (the Substrate registry), the exports, the request ledger reads, the entry
 list's reads; under a legal hold, the reads of what it keeps, the document steps and
 counts under each filter mode, and the hold-wait rows; a person's entity rows, the plan's
-reads and the step's deletes and counts."""
+reads and the step's deletes and counts; a label erasure's reads of the turns a capture
+stored apart."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from tests.analyzer.cases._common import ORG, rows_by_substring
+from tests.analyzer.cases._common import ORG, label_for, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 STEP_MODULES = (
@@ -508,8 +509,14 @@ async def _writes_left(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import writes_left
     from server.erasure.store.exports import Shown
 
+    # A caller with a principal counts under its org-wide label scope.
     await writes_left.memories_written_left(
-        ORG, "alice", ["alice"], shown=Shown(hidden=("h",), collections=("c",)), ch=ch
+        ORG,
+        "alice",
+        ["alice"],
+        shown=Shown(hidden=("h",), collections=("c",)),
+        label=label_for(None) if c["label"] else None,
+        ch=ch,
     )
 
 
@@ -678,7 +685,9 @@ _ERASED_ADDRESS = "n/decision:0123456789abcdef"
 
 def _decision_scrub_rows():
     """A resting page whose decision row names an erased address, so the scrub's
-    rewrite renders; each rewrite's count finds the row, then none left."""
+    rewrite renders; each rewrite's count finds the row, then none left, and its
+    mutation is done. The mutation read, which counts the replicas that list the
+    command, is answered before the counts."""
     from server.knowledge.domain import marks
 
     change = marks.PartChange(
@@ -706,6 +715,8 @@ def _decision_scrub_rows():
             return [row]
         if "SELECT DISTINCT namespace, source_uri FROM" in sql:
             return [{"namespace": "n3", "source_uri": "doc://r"}]
+        if "system.mutations" in sql:
+            return [{"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
         if "count()" in sql:
             counts[sql] = counts.get(sql, 0) + 1
             return [{"n": counts[sql] % 2}]
@@ -878,6 +889,24 @@ async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.mark_removed(ORG, [("n", "doc://a", _ID)], _ID, ch=ch)
     await store.delete_namespace(ORG, "n", ch=ch)
     await store.delete_user(ORG, "u", ch=ch)
+
+
+async def _label_reached_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A label erasure's reads of the turns a capture stored apart in a derived shadow: the
+    turns it takes under an org-wide or a scoped plan, without and with its target's
+    reach, the taken ids a key it leaves holds too, in the shadow and in the target, the
+    memories a held failure names that stay, and the held failures."""
+    from server.erasure.store import steps_labels as store
+    from server.memory.store import apart_turns
+
+    shadow, entries = "n~derived", ["r#5:everyone"]
+    admitted = None if c["plan"] == "org" else [7]
+    target = ([8], entries, admitted) if c["target"] else None
+    await store.reached_turns(ORG, shadow, [7], entries, admitted, target=target, ch=ch)
+    for namespace in (shadow, "n"):
+        await store.shared_ids(ORG, namespace, [7], entries, admitted, ch=ch)
+    await store.staying_ids(ORG, shadow, [7], entries, admitted, ids=[_ID], ch=ch)
+    await apart_turns.held_turns(ORG, [(shadow, "memory_belief_sources_apart")], ch=ch)
 
 
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1053,6 +1082,39 @@ async def _entry_list(ch: RecordingCH, c: dict[str, Any]) -> None:
     await saga_steps.naming_spellings(ORG, "u1", ["u1", "u1@example.com"])
 
 
+def _replica_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The org's namespaces counted, so the count's rows read as the job reads them."""
+    if "FROM loom.namespaces WHERE org IN" in sql:
+        return [{"org": ORG, "n": 1}]
+    return _ROWS(sql, params)
+
+
+async def _replica_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of what each replica holds that an erasure decides on, on the connected
+    server and on every server of a cluster: a step's pending mutation, a worker's newest
+    one, the wait before a saga's census, the org deletion's running delete and its count
+    of `loom.namespaces`, and the index table's partitions before their drop."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import org_scope, steps_index_vectors
+
+    async def cluster(_: Any) -> str:
+        return str(c["cluster"])
+
+    real = erasure_mutations.replica_cluster
+    erasure_mutations.replica_cluster = cluster  # type: ignore[assignment]
+    try:
+        await erasure_mutations.find_pending_mutation("loom.memory", "erasure:e:", ch=ch)
+        since = datetime(2026, 1, 1)
+        await erasure_mutations.latest_mutation("loom.memory", "t", since=since, ch=ch)
+        with erasure_mutations.saga_scope("erasure-corpus"):
+            await erasure_mutations.wait_for_saga_done(wait_s=0, ch=ch)
+        await org_scope.delete_running("loom.chunks", ch=ch)
+        await org_scope.count_orgs(org_scope.NAMESPACES, [ORG], ch=ch)
+        await steps_index_vectors.drop_partitions_by_namespace(ORG, "n", ch=ch)
+    finally:
+        erasure_mutations.replica_cluster = real
+
+
 def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
@@ -1143,7 +1205,7 @@ def cases() -> list[Case]:
             "erasure.writes_left",
             "server.erasure.store.writes_left",
             _writes_left,
-            {},
+            {"label": (False, True)},
             rows=_ROWS,
         ),
         Case(
@@ -1207,10 +1269,23 @@ def cases() -> list[Case]:
         ),
         Case("erasure.outside_rows", "server.erasure.store.outside_rows", _outside_rows, {}),
         Case(
+            "erasure.label_reached_turns",
+            "server.erasure.store.steps_labels",
+            _label_reached_turns,
+            {"plan": ("org", "scoped"), "target": (False, True)},
+        ),
+        Case(
             "erasure.entry_list",
             "server.auth.alias_rows",
             _entry_list,
             {},
             rows=_entry_list_rows,
+        ),
+        Case(
+            "erasure.replica_reads",
+            "server.erasure.store.mutations",
+            _replica_reads,
+            {"cluster": ("", "default")},
+            rows=_replica_rows,
         ),
     ]

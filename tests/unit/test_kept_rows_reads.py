@@ -1220,7 +1220,7 @@ async def test_the_score_list_answers_one_row_per_key_and_counts_the_keys(
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import per_item_marks, query
 
-    ch = LocalCH(ddl("memory"), ddl("memory_reinforcement"), *ROWS)
+    ch = LocalCH(ddl("memory"), ddl("memory_folds"), *ROWS)
     paged: list[tuple[str, str]] = []
     counted: list[tuple[str, str]] = []
 

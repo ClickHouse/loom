@@ -1538,10 +1538,10 @@ export function RetireSourceDialog({
       // A worker source's answer words its copies; an answer without the word, as of any
       // other source, keeps the sentence its kind and access give. A source assigned with
       // namespace access answers the copies still live, which says more than `retiring`,
-      // unless it withholds the count (`documents_withheld`); a mirrored one's copies are
-      // only queued for the mirror, so its answer counts none.
+      // or withholds the count, which `retiredMessage` words too; a mirrored one's copies
+      // are only queued for the mirror, so its answer counts none.
       const inNamespace = worker === "assigned" && access === "namespace";
-      const said = inNamespace && out.copies === "retiring" && !out.documents_withheld ? "" : copiesWords(out);
+      const said = inNamespace && out.copies === "retiring" ? "" : copiesWords(out);
       // A server a release behind retires the documents restorably: never said to be gone.
       const behind = forGood && notApplied(out, ["reason", "requester"]).length > 0;
       const retired = behind

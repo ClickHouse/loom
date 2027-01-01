@@ -188,7 +188,7 @@ def test_the_curator_rows_start_empty_and_keep_what_they_read(env) -> None:
     assert [_columns(r) for r in stored] == [("", "[]")] * 2
 
     held = {**opened, **STORED}
-    asyncio.run(h.close_pass(held, failed=False, metadata={}))
+    asyncio.run(h.close_pass(held, failed=False, metadata={}, duration_ms=0))
     asyncio.run(h.take_request({**requested, **STORED}, 1_765_000_002))
     *_, closed, taken = ch.inserted("agent_runs")
     assert [_columns(closed), _columns(taken)] == [(SUMMARY, REQUIREMENTS)] * 2

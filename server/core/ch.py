@@ -51,6 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -68,6 +69,9 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
+    opened_no_connection,
+    own_throw_if_refusal,
+    refused_at_admission,
     refused_before_it_ran,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
@@ -98,10 +102,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Every ClickHouse query names the operation that issued it.
-# The transports set this to "<op> <request_id>" per request and the worker
-# supervisor to "worker.<name>" per pass; the client passes it as the
-# `log_comment` setting on every query/command/insert, so system.query_log
-# joins loom's own telemetry by operation and by request. A setting, never
+# The transports set this to "<op> <request_id> <call tag>" per call
+# (`request_ids.bind_request`) and the worker supervisor to "worker.<name>" per
+# pass; the client passes it as the `log_comment` setting on every
+# query/command/insert, so system.query_log joins loom's own telemetry by
+# operation, by request and by the call tag the server minted. A setting, never
 # query text: plans and the normalised query hash are unaffected.
 query_tag_var: ContextVar[str] = ContextVar("ch_query_tag", default="")
 
@@ -146,8 +151,9 @@ async def _guard_statement(
     return extra
 
 
-# not a setting: room for the longest op name, a kept 64-character request id, two steps
-_QUERY_TAG_MAX = 200
+# not a setting: room for the longest op name, a kept 64-character request id, a call tag
+# and two steps
+_QUERY_TAG_MAX = 240
 
 
 def set_query_tag(tag: str) -> None:
@@ -182,10 +188,11 @@ def op_named() -> Iterator[None]:
     work sends an empty one. For work that runs private only so that the request's counted
     work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
     it read from the operator, who reads every row of `system.query_log`: its statements
-    still group under the op there. The request id stays off, in `log_comment` and in
-    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
-    since it would join the statements to the request's ledger row and count their compute
-    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    still group under the op there. The request id and the call tag stay off, in
+    `log_comment` and in `query_id`, which private work sends without them
+    (`ch_request_cost.request_query_id`), since the tag would join the statements to the
+    request's ledger row and count their compute in it (`insights.store.usage_measures`),
+    which the caller's org reads. The block's
     spans are not recorded, as no span of private work is, so `system.query_log` is where
     its reads are found."""
     token = _op_named_var.set(True)
@@ -202,18 +209,21 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
+def uncounted_in_request(
+    when: bool = True, *, memos_apart: str | None = None, logs_apart: bool = False
+) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
     work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
     `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
     first word of the current query tag in `log_comment` (the op, or a tag the read sets
     itself, such as `labels.sets_by_id`); its spans are not recorded, and the records it
-    logs are logged once it ends (`logs_after`). The request's time still includes it. For
+    logs are logged once it ends (`logs_after`), with `logs_apart` from no request, for
+    work its caller may not learn of. The request's time still includes it. For
     a read whose cost depends on rows the request's caller may not read, such as a derived
     shadow's rows read by address under every label and judged after the read. It keeps
     apart only what the request counts: the request's notes of what it served and of the
     handler checks a repeat must pass, and the audience cut's notes, are the request's
-    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    inside it too (`namespace_labels.apart_from_request` keeps those apart), as are its
     memos unless `memos_apart`. A block already inside private work runs as that work
     does, so its statements send the `log_comment` the enclosing work chose. Outside a
     request (a worker pass, a CLI) the read is for no caller and the block runs as
@@ -226,15 +236,22 @@ def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -
         yield
         return
     apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
-    with diagnostics.private_work(logs_after=True), op_named(), apart:
+    logs = diagnostics.private_work(logs_after=not logs_apart, logs_apart=logs_apart)
+    with logs, op_named(), apart:
         yield
+
+
+async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Start and gather `reads` in one `uncounted_in_request` block: they read past the caller."""
+    with uncounted_in_request():
+        return await gather_or_cancel(*(read() for read in reads))
 
 
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
-    the rest of its request, and the operation and the request id stay first, where
-    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
-    its end rather than `step` its name, which a reader matches whole."""
+    the rest of its request, and the operation, the request id and the call tag stay
+    first, where `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the
+    current tag loses its end rather than `step` its name, which a reader matches whole."""
     head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
     return f"{head} {step}".lstrip()
 
@@ -262,8 +279,9 @@ def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
-# the org's callers share (`org_quota_key`). Never taken from a request body; the
-# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
+# the org's callers share (`org_quota_key`). Never taken from a request body; a write a
+# request moves off its path keeps its request's key (`background.callers_keys`), unless it
+# sends none to share an async-insert buffer (`without_quota_key`).
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 
@@ -273,10 +291,10 @@ def set_quota_key(key: str) -> None:
 
 @contextmanager
 def without_quota_key() -> Iterator[None]:
-    """Statements in this block send no `quota_key`, as a detached task's do: a write of
-    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
-    insert's settings, the quota key among them, so a waited async insert every caller's
-    request sends shares one buffer only without it."""
+    """Statements in this block send no `quota_key`: a write of Loom's own that every
+    caller's requests send. ClickHouse keys an async-insert buffer by the insert's
+    settings, the quota key among them, so such an async insert shares one buffer only
+    without it, whether its request waits on it or not."""
     token = quota_key_var.set("")
     try:
         yield
@@ -342,13 +360,16 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
 # runs every read statement under these ceilings, whatever code issues it. As with
 # the caller-shaped ceilings, each only lowers the statement's own value, and a cap
 # fails the read rather than truncating it.
-_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+_ceilings_var: ContextVar[dict[str, float] | None] = ContextVar(
+    "ch_statement_ceilings", default=None
+)
 
 
 @contextmanager
-def statement_ceilings(**ceilings: int) -> Iterator[None]:
+def statement_ceilings(**ceilings: float) -> Iterator[None]:
     """Every read statement in this block runs at or under `ceilings`, ClickHouse
-    settings such as `max_memory_usage` or `max_result_bytes`."""
+    settings such as `max_memory_usage`, `max_result_bytes` or `max_execution_time` in
+    seconds, a fraction included."""
     token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
     try:
         yield
@@ -718,6 +739,33 @@ def quorum_writes() -> Iterator[None]:
         quorum_writes_var.reset(token)
 
 
+# The mark every mutation of rows a block sends carries (`marked_mutations`), '' for none.
+mutation_mark_var: ContextVar[str] = ContextVar("ch_mutation_mark", default="")
+_MARK_PARAM = "loom_mutation_mark"
+
+
+@contextmanager
+def marked_mutations(mark: str) -> Iterator[None]:
+    """Every mutation of rows this block sends through `CHClient.execute` (an
+    `ALTER TABLE … UPDATE|DELETE`, a lightweight `DELETE FROM`) carries `mark` in its
+    WHERE as a tautology, which system.mutations keeps in the command: a read of
+    system.mutations finds the block's mutations by it, whichever statement sent them."""
+    token = mutation_mark_var.set(mark)
+    try:
+        yield
+    finally:
+        mutation_mark_var.reset(token)
+
+
+def _marked(sql: str, params: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """`sql` and `params` with the block's mark, for a mutation of rows inside
+    `marked_mutations`; as they are otherwise."""
+    mark = mutation_mark_var.get()
+    if not mark or _MUTATION_RE.match(sql) is None:
+        return sql, params
+    return _tagged(sql, _MARK_PARAM), {**(params or {}), _MARK_PARAM: mark}
+
+
 def _mutation_table(sql: str) -> str | None:
     """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
     m = _MUTATION_RE.match(sql)
@@ -861,10 +909,10 @@ def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
     aside: how many the client started, and how many of those are known to have written
-    nothing: an attempt of a guarded insert that ended at the driver's read of the column
-    types, before its batch was sent, or one whose batch, sent once, ClickHouse refused
-    before the statement ran (`_count_refusal`). `around` is the tally of the block
-    around this one."""
+    nothing: an attempt that a check of its own ended before its send (`_unsent`), one of
+    a guarded insert that ended at the driver's read of the column types, before its
+    batch was sent, and one whose batch was sent once and of which nothing could run
+    (`_count_refusal`). `around` is the tally of the block around this one."""
 
     started: int = 0
     wrote_nothing: int = 0
@@ -873,8 +921,7 @@ class WriteAttempts:
     def none_may_land(self) -> bool:
         """The block started no attempt, or each one it started wrote nothing, so nothing
         of the block is in force or can still land. An attempt that ended any other way
-        may have written, whatever a later attempt was answered; one that a check of its
-        own ended before the send counts as such an attempt."""
+        may have written, whatever a later attempt was answered."""
         return self.started == self.wrote_nothing
 
 
@@ -887,13 +934,14 @@ def write_attempts() -> Iterator[WriteAttempts]:
     """Count in the tally it yields every attempt the client starts of each insert and
     statement of the block, reads aside: its first, and each one the client makes again.
     A send the driver makes again by itself (after a peer close, or a connection that
-    timed out) starts no attempt. Only an attempt of a guarded insert (one carried, or
-    sent under a lease) can count as having written nothing: `WriteAttempts` says which,
-    and `_count_refusal` what reads as refused. An attempt counts as it starts, in this
-    tally and in that of each block around this one, so a tally read while a block
-    inside it is open holds that block's attempts, and so does one read while a task
-    started in `shared_context()` sends. The attempts of an `uncounted_attempts` block
-    are counted in no block around it."""
+    timed out) starts no attempt. An attempt its own checks ended before the send counts
+    as having written nothing; of the attempts sent, only one of a guarded insert (one
+    carried, or sent under a lease) can: `WriteAttempts` says which, and `_count_refusal`
+    what reads as refused. An attempt counts as it starts, in this tally and in that of
+    each block around this one, so a tally read while a block inside it is open holds
+    that block's attempts, and so does one read while a task started in
+    `shared_context()` sends. The attempts of an `uncounted_attempts` block are counted
+    in no block around it."""
     tally = WriteAttempts(around=_write_attempts.get())
     token = _write_attempts.set(tally)
     try:
@@ -932,10 +980,22 @@ def _count_attempt(cls: str) -> None:
 
 
 def _count_nothing_written() -> None:
-    """One attempt of a guarded insert wrote nothing: counted in each `write_attempts`
-    block around it."""
+    """One attempt wrote nothing: counted in each `write_attempts` block around it."""
     for tally in _tallies():
         tally.wrote_nothing += 1
+
+
+@contextmanager
+def _unsent(cls: str) -> Iterator[None]:
+    """The checks an attempt of class `cls` makes of its own before its send: an attempt
+    one of them ends sent nothing, and counts as having written nothing where its start
+    counted (`_count_attempt`, which leaves reads out)."""
+    try:
+        yield
+    except Exception:
+        if cls != "read":
+            _count_nothing_written()
+        raise
 
 
 def _driver_release() -> str:
@@ -1038,14 +1098,46 @@ def _sent_once(resent: int) -> bool:
     return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
+def _note_answered(
+    query_id: str, handed: Sequence[_GuardedBatch], e: BaseException | None = None
+) -> None:
+    """A guarded send `query_id` answered with its rows, or with `e`: ended
+    (`rmt_carry.note_ended`) unless `e` is not the server's own answer (no exception code)
+    or does not end the query (`_NOT_ENDED_CODES`); resent when the driver may have sent a
+    batch of `handed` twice, and unsettled for `_UNKNOWN_STATUS_OF_INSERT`."""
+    from server.core import rmt_carry
+
+    code = None if e is None else error_code(e)
+    if e is not None and code in (None, *_NOT_ENDED_CODES):
+        return
+    rmt_carry.note_ended(
+        query_id,
+        resent=not all(_sent_once(b.resent) for b in handed),
+        unsettled=code == _UNKNOWN_STATUS_OF_INSERT,
+    )
+
+
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
-    only when ClickHouse refused it before the statement ran and the driver had not sent
-    the batch again. After a resend, the answer says nothing of the sends before it."""
+    only when the driver had not sent the batch again and nothing of it could run.
+    ClickHouse refused it before the statement ran (`refused_before_it_ran`) or was too
+    busy to admit it (`refused_at_admission`). Or the guard's own `throwIf` refused it
+    (`FENCE_MESSAGE`, `DEADLINE_MESSAGE`): the guard reads only `now64(3)`, one value per
+    query, and scalar subqueries, so every row of every block gets the same verdict, and
+    the first block is refused before any reaches the table. Each is read from the
+    server's own answer with its exception-code header. Or the driver opened no
+    connection to send it on (`opened_no_connection`), which is no answer at all. After a
+    resend, the answer says nothing of the sends before it."""
     if not _sent_once(resent):
         return
-    if refused_before_it_ran(answer, insert_into=qualify(table)):
+    if (
+        refused_before_it_ran(answer, insert_into=qualify(table))
+        or refused_at_admission(answer)
+        or own_throw_if_refusal(answer, FENCE_MESSAGE)
+        or own_throw_if_refusal(answer, DEADLINE_MESSAGE)
+        or opened_no_connection(answer)
+    ):
         _count_nothing_written()
 
 
@@ -1119,6 +1211,14 @@ def _driver_read_timeout_s() -> int:
     bounds = (settings.ch_timeout_read_s, settings.ch_timeout_write_s, settings.ch_timeout_ddl_s)
     t = max(float(b) or _DRIVER_DEFAULT_READ_TIMEOUT_S for b in bounds)
     return math.ceil(max(t, statement_timeout_var.get()))
+
+
+def client_cut_s(cls: str) -> float:
+    """Seconds after which the client gives up on a statement of class `cls` outside a
+    `statement_timeout()` scope: its class deadline, or with none the driver's read timeout.
+    Inside a scope longer than the read timeout the client connected with, that read timeout
+    cuts the statement first."""
+    return class_timeout_s(cls) or float(_driver_read_timeout_s())
 
 
 def _setting_seconds(t: float) -> float:
@@ -1684,6 +1784,10 @@ FENCE_MESSAGE = "rmt carry fence"
 # running (216, a driver re-send after a reset) and the connection's own failures
 # (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR).
 _NOT_ENDED_CODES = frozenset({209, 210, 216})
+# UNKNOWN_STATUS_OF_INSERT ends the query, but not the question of its write: Keeper was
+# lost as the part was committed, and the part may still be served. A claim that keeps a
+# batch the driver may have sent twice keeps this send too (`rmt_carry.note_ended`).
+_UNKNOWN_STATUS_OF_INSERT = 319
 DEADLINE_MESSAGE = "rmt carry deadline"
 # A carried send's server-side limit when the write class sets none: a write the
 # client gave up on must not run on past the barrier.
@@ -2154,6 +2258,15 @@ class CHClient:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
+                except BaseException:
+                    # A retired close waits for its statement, so a cut can land here: it
+                    # leaves no driver open. Forcing a driver that closed does nothing.
+                    for driver in retired:
+                        driver._force_close()
+                    if self._client is not None:
+                        self._client._force_close()
+                        self._client = None
+                    raise
             if self._client is not None:
                 await self._client.close()
                 self._client = None
@@ -2680,7 +2793,9 @@ class CHClient:
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
         128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
         instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
-        string); the driver keeps a longer statement's parameters in the URL."""
+        string); the driver keeps a longer statement's parameters in the URL. A mutation
+        of rows inside `marked_mutations` carries the block's mark."""
+        sql, params = _marked(sql, params)
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
@@ -2699,9 +2814,10 @@ class CHClient:
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
-            _check_attempt()
-            if inserts:
-                write_deadline.check("a ClickHouse insert")
+            with _unsent(cls):
+                _check_attempt()
+                if inserts:
+                    write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
@@ -2833,7 +2949,8 @@ class CHClient:
         settings = await _guard_statement(sql, table, wanted) or {}
 
         async def _q() -> int:
-            _check_attempt()
+            with _unsent("write"):
+                _check_attempt()
             summary = await self._statement_client().raw_insert(
                 table,
                 column_names=list(columns),
@@ -3030,10 +3147,11 @@ class CHClient:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
-            _check_attempt()
-            write_deadline.check("a ClickHouse insert")
-            # No attempt starts with stamps older than a writer may keep them.
-            retention_stamps.refuse_late_send(table)
+            with _unsent("write"):
+                _check_attempt()
+                write_deadline.check("a ClickHouse insert")
+                # No attempt starts with stamps older than a writer may keep them.
+                retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
@@ -3064,11 +3182,12 @@ class CHClient:
                 fenced["query_id"] = rmt_carry.carry_query_id(
                     str(fenced.get("query_id") or uuid.uuid4().hex)
                 )
-                deadline = (
-                    rmt_carry.clock_send_deadline(send_clock)
-                    if send_clock is not None
-                    else rmt_carry.send_deadline()
-                )
+                with _unsent("write"):  # a clock not measured yet refuses the send
+                    deadline = (
+                        rmt_carry.clock_send_deadline(send_clock)
+                        if send_clock is not None
+                        else rmt_carry.send_deadline()
+                    )
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
@@ -3077,18 +3196,9 @@ class CHClient:
                     res = await self._fenced_insert(
                         table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(
-                        str(fenced["query_id"]),
-                        resent=not all(_sent_once(b.resent) for b in handed),
-                    )
+                    _note_answered(str(fenced["query_id"]), handed)
                 except Exception as e:
-                    if error_code(e) not in (None, *_NOT_ENDED_CODES):
-                        # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(
-                            str(fenced["query_id"]),
-                            resent=not all(_sent_once(b.resent) for b in handed),
-                        )
-
+                    _note_answered(str(fenced["query_id"]), handed, e)
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
@@ -3439,6 +3549,9 @@ SHARD_SCAN_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
     "max_streams_for_merge_tree_reading": 0,
 }
+# For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
+# copy, not to the statement, so the client's read deadline would fail a long one.
+UNTIMED: Final = {"max_execution_time": 0}
 
 
 class ContentShardClient(CHClient):
@@ -3516,12 +3629,16 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown."""
-    clients = list(_content_shards.values())
+    """Close every content shard client this process reached, all at once: a close that
+    fails or hangs leaves none of the others open, and a cut cancels each close still
+    running, which closes its drivers' connections without waiting for them. The first
+    failure is raised once every close ended."""
+    clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    for client in clients:
-        if client.connected:
-            await client.disconnect()
+    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
+    for result in ended:
+        if isinstance(result, BaseException):
+            raise result
 
 
 def describe_cache_clear() -> None:
@@ -3724,10 +3841,10 @@ def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
     return m.group("table") if asked else ""
 
 
-def _tagged(sql: str) -> str:
-    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+def _tagged(sql: str, param: str = _TAG_PARAM) -> str:
+    """`sql` with the tautology of `param` ANDed to its WHERE, the last clause before any
     SETTINGS."""
-    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    tautology = f"\nAND ({{{param}:String}} = {{{param}:String}})\n"
     if m := _OWN_SETTINGS.search(sql):
         return sql[: m.start()] + tautology + sql[m.start() :]
     return sql + tautology

@@ -68,9 +68,8 @@ async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
     those the request reads (`label_scope.namespaces_sql`), live and not hidden, the
     namespaces of their retirements bound in `params` as `nss`. Each read that takes it
     scans the namespace by its names, so the request's store figures are held back by its
-    scope (`request_work.withhold_store_parts_under`) before it is built."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope (`request_work.decided_scope`) before it is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params)
     return f"org = {{org:String}} AND {names} AND embedding_model = {{model:String}} AND {_LIVE}"
@@ -170,9 +169,8 @@ async def section_counts(
     out: a person's kept document in the derived shadow and the shared one in the target
     at one address are two, each counted of its own chunks. Reads no text and no vector.
     The read scans the namespace by its names, so it holds the request's store figures
-    back by its scope (`request_work.withhold_store_parts_under`)."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    back by its scope (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
         "nss": label_scope.read_names(scope),
@@ -418,9 +416,8 @@ async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any
     passages' chunks left out as the comparison leaves them: a person's kept document and
     the shared one at one address count as two, as the comparison counts them. The count
     scans the namespace by its names, so it holds the request's store figures back by its
-    scope (`request_work.withhold_store_parts_under`)."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {"org": org, "nss": label_scope.read_names(scope), "model": model}
     names = label_scope.namespaces_sql(scope, params)
     row = await (ch or _default_client()).query_one(

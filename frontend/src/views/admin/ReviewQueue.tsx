@@ -23,6 +23,8 @@ import {
   type ResolverAcceptItem,
   type ResolverAcceptResult,
   listConflicts,
+  nextConflictCursor,
+  type ConflictCursor,
   resolveConflict,
   listAllowlist,
   removeAllowlist,
@@ -376,6 +378,7 @@ export const OTHER_KINDS = [
   "evidence_changed",
   "stale_section",
   "stale_term",
+  "skill_evidence_changed",
   "stale_verification",
   "review",
   "suite_draft",
@@ -1577,23 +1580,30 @@ async function readConflictRows(
   const rows = new Map<string, ConflictRow>();
   const seen = new Set<string>();
   const stop = queueReadSignal(signal);
-  let next: string | number | null = null;
+  let next: ConflictCursor | null = null;
   let left = resume?.limit ?? CONFLICT_PAGE;
   for (;;) {
     const limit = left > 0 ? Math.min(left, CONFLICT_LIMIT) : CONFLICT_PAGE;
     const page = await listConflicts(id, {
       limit,
       ...(fresh && { fresh }),
-      ...(next !== null && { before_version: next }),
+      ...next,
       signal: stop,
     });
     for (const row of page.rows) if (!rows.has(row.memory_id)) rows.set(row.memory_id, row);
-    next = page.next_version_cursor ?? page.next_before_version;
+    next = nextConflictCursor(page);
     if (!resume || next === null || signal.aborted) break;
     left -= limit;
-    if (left <= 0 && (resume.ids.every((key) => rows.has(key)) || Number(next) < resume.oldestVersion)) break;
-    if (seen.has(String(next))) throw new Error("The conflict list returned the same page twice.");
-    seen.add(String(next));
+    if (left <= 0 && (resume.ids.every((key) => rows.has(key)) || Number(next.before_version) < resume.oldestVersion))
+      break;
+    // A row cursor is sealed afresh on every answer, so it never repeats: that path relies
+    // on the server's strict keyset, which always moves past the last row, and on the 60 s
+    // bound of the read. A version alone can repeat, and that is checked here.
+    if (next.row_cursor === undefined) {
+      const at = String(next.before_version);
+      if (seen.has(at)) throw new Error("The conflict list returned the same page twice.");
+      seen.add(at);
+    }
   }
   return { rows: [...rows.values()], next };
 }
@@ -1975,7 +1985,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const [settledPage, setSettledPage] = useState(false);
   // The next older page (conflicts.list is keyed by version), and how many the namespace
   // holds in all.
-  const [next, setNext] = useState<number | string | null>(null);
+  const [next, setNext] = useState<ConflictCursor | null>(null);
   const [total, setTotal] = useState<ConflictCount | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
@@ -2482,7 +2492,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           { org: identity.org, namespace: identity.namespace },
           {
             limit: forSuggestions ? CONFLICT_LIMIT : CONFLICT_PAGE,
-            before_version: next,
+            ...next,
             ...(needsFreshRows() && { fresh: true }),
             signal: stop,
           },
@@ -2506,7 +2516,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         setSuggestionPage(null);
       }
       const shown = rowsNow.current ?? [];
-      const added = openRows(r.rows, shown, (r.next_version_cursor ?? r.next_before_version) !== null);
+      const added = openRows(r.rows, shown, nextConflictCursor(r) !== null);
       setSettledPage(r.rows.length > 0 && added.length === 0);
       const joined = (prev: ConflictRow[]) => {
         const have = new Set(prev.map((c) => c.memory_id));
@@ -2520,7 +2530,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       const had = new Set(before.map((q) => q.key));
       focusAdded.current = forSuggestions ? null : after.findIndex((q) => !had.has(q.key));
       setIndex((i) => follow(before, after, i));
-      setNext(r.next_version_cursor ?? r.next_before_version);
+      setNext(nextConflictCursor(r));
       return joined(shown);
     } catch (e) {
       if (!current()) return;
@@ -4272,14 +4282,17 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     [identity.org, identity.namespace, oldest, checkedVersion, wholeNamespace],
   );
 
+  // `memory.statuses` names no successor the reader may not read: a row retired behind one it
+  // cannot tell is taken as still retired behind this memory, which the guarded restore checks.
+  const retiredBehindOther = (r: AutoResolvedRow) =>
+    r.current?.status === "superseded" && r.current.superseded_by !== "" && r.current.superseded_by !== r.superseded_by;
   // A row retired again after an undo is retired, so the undo must be the later event, and
   // the row must no longer be retired behind that memory: an Undo record whose restore
   // failed names a row still retired. With the row's state unknown, Undo is offered: a
   // repeat Undo of a restored row answers restored.
   const undoneBefore = (r: AutoResolvedRow) => {
     const at = undone.get(r.memory_id);
-    const stillRetired =
-      r.current == null || (r.current.status === "superseded" && r.current.superseded_by === r.superseded_by);
+    const stillRetired = r.current == null || (r.current.status === "superseded" && !retiredBehindOther(r));
     return at != null && auditInstant(at) >= auditInstant(r.ts) && !stillRetired;
   };
   const known = (r: AutoResolvedRow) => undoneSince != null && auditInstant(r.ts) >= auditInstant(undoneSince);
@@ -4397,11 +4410,7 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     // Without the row it retired behind, an Undo could only be an unguarded restore.
     if (!r.superseded_by) return null;
     // A guarded restore cannot undo a later deletion or a different retirement.
-    if (
-      r.current?.status === "deleted" ||
-      (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
-    )
-      return "gone";
+    if (r.current?.status === "deleted" || retiredBehindOther(r)) return "gone";
     return !wholeNamespace || known(r) ? "undo" : "checking";
   };
   const opensMemory = (r: AutoResolvedRow) =>

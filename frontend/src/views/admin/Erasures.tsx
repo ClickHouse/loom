@@ -23,8 +23,8 @@ import {
 import { useIdentity, useStore, type SpeakerErasureStart } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { kindLabel } from "../../lib/knowledgeSources";
-import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
-import { hasWriterClaim } from "../../lib/namespaceUpdate";
+import { hasAdminClaim } from "../../lib/role";
+import { hasWriterClaim, orgWideAdmin } from "../../lib/namespaceUpdate";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -53,7 +53,7 @@ import {
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
-import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
+import { HELD_WITHHELD, holdBadge, holdCountsWithheld, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
@@ -89,9 +89,10 @@ function fromRequest(start: SpeakerErasureStart | null, namespace: string): Spea
  * rule its handler applies: erasing a namespace needs admin there (a grant counts) and a
  * flat claim of writer or above (the op is authorized for the org before the handler
  * reads the grant), exporting one an admin claim (the op is authorized for the org, where
- * only a claim reaches), and either for one user across the org an org admin claim. The
- * preview of one person's words takes what erasing the namespace takes, or an org admin
- * claim, and opens its page in place of the table.
+ * only a claim reaches), and either for one user across the org the org-wide view
+ * (`orgWideAdmin`: an org admin's own token of the org). The preview of one person's words
+ * takes what erasing the namespace takes, or that view, and opens its page in place of the
+ * table.
  */
 export function ErasuresPanel() {
   const identity = useIdentity();
@@ -118,7 +119,7 @@ export function ErasuresPanel() {
   // Namespace admins see the words speaker erasures keep out, under the table.
   const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null && !!identity.namespace;
 
-  const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
+  const orgWide: ScopeKind[] = orgWideAdmin(whoami, identity.org) ? ["user_id"] : [];
   // With no namespace picked there is no namespace to name: only the org-wide scope is left.
   const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
@@ -381,7 +382,7 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
               // The badges wrap in a narrow column, so none is cut off.
               <span className="inline-flex flex-wrap items-center gap-2">
                 <Badge text={r.status} state={ERASURE_STATE[r.status] ?? "neutral"} size="sm" />
-                <HoldBadge waiting={r.waiting_on_holds} />
+                <HoldBadge waiting={r.waiting_on_holds} withheld={holdCountsWithheld(r)} />
                 {r.reversals_count > 0 && (
                   <TipTarget
                     tip={`${r.reversals_count} memor${r.reversals_count === 1 ? "y" : "ies"} restored after the erasure — the "completed" status overstates what's actually erased.`}
@@ -754,7 +755,7 @@ function ErasureDetails({
                 state={ERASURE_STATE[status.status ?? ""] ?? "neutral"}
                 size="sm"
               />
-              <HoldBadge waiting={status.waiting_on_holds} />
+              <HoldBadge waiting={status.waiting_on_holds} withheld={holdCountsWithheld(status)} />
             </span>
           </MetaRow>
           <MetaRow label="Requester">{status.requester && <NameBadge name={actorText(status.requester)} />}</MetaRow>
@@ -791,11 +792,16 @@ function ErasureDetails({
               ) : (
                 "Counts unavailable"
               )
+            ) : residue.length === 0 && status.counts_withheld && status.status !== "completed" ? (
+              // A receipt whose counts are withheld: only a completed erasure left nothing.
+              "Counts withheld"
             ) : residue.length === 0 ? (
               <HeldLeft
                 // A user erasure's census covers only what is filed under the user id.
                 nothing={status.scope_type === "user_id" ? "Nothing filed under this user id" : "Nothing"}
                 waiting={status.waiting_on_holds ?? []}
+                withheld={holdCountsWithheld(status)}
+                holdFieldsWithheld={status.hold_counts_withheld === true}
                 onClose={onClose}
               />
             ) : (
@@ -808,7 +814,7 @@ function ErasureDetails({
           </MetaRow>
           {status.copies_reached && status.copies_reached.length > 0 && (
             <MetaRow label="Stores reached">
-              <StoresReached copies={status.copies_reached} />
+              <StoresReached copies={status.copies_reached} withheld={status.counts_withheld === true} />
             </MetaRow>
           )}
           <WrittenLeft status={status} />
@@ -850,19 +856,20 @@ const REACH_NOTES: Record<string, string> = {
   codes_only: "mirrors: codes only",
 };
 
-/** One line per store an erasure reached, by label: what it left, when a copy that
- *  expires by itself is gone, and why it is counted as it is. The stores that hold
- *  nothing and say nothing more are folded under a count. */
-function StoresReached({ copies }: { copies: CopyReached[] }) {
+/** One line per store an erasure reached, by label: what it left ("withheld" from a
+ *  receipt whose counts are), when a copy that expires by itself is gone, and why it is
+ *  counted as it is. The stores that hold nothing, or of a withheld receipt, and say
+ *  nothing more are folded under a count. */
+function StoresReached({ copies, withheld }: { copies: CopyReached[]; withheld: boolean }) {
   const line = (c: CopyReached) =>
     [
-      `${c.label || c.store}: ${c.residue ?? "not counted"}`,
+      `${c.label || c.store}: ${c.residue ?? (withheld ? "withheld" : "not counted")}`,
       c.gone_by ? `gone by ${listTimeTitle(c.gone_by)}` : "",
       reachNote(c),
     ]
       .filter(Boolean)
       .join(" · ");
-  const plain = (c: CopyReached) => c.residue === 0 && !c.gone_by && !c.note;
+  const plain = (c: CopyReached) => (withheld ? c.residue == null : c.residue === 0) && !c.gone_by && !c.note;
   const shown = copies.filter((c) => !plain(c));
   const folded = copies.filter(plain);
   return (
@@ -873,7 +880,8 @@ function StoresReached({ copies }: { copies: CopyReached[] }) {
       {folded.length > 0 && (
         <details>
           <Summary>
-            {folded.length.toLocaleString()} more {folded.length === 1 ? "store" : "stores"} with nothing left
+            {folded.length.toLocaleString()} more {folded.length === 1 ? "store" : "stores"}
+            {withheld ? ", counts withheld" : " with nothing left"}
           </Summary>
           {folded.map((c) => (
             <div key={c.store}>{line(c)}</div>
@@ -952,11 +960,11 @@ function userSpeakerStart(userId: string | null | undefined): SpeakerStart {
 
 /** What a speaker erasure did, from its record's counts. Preview again reopens the page
  *  with the erasure's namespaces; the identifiers are typed again, since the record holds
- *  only their hashes. Anyone but an org admin previews the namespace they are on, so they
- *  are told to switch to the erasure's namespace first. */
+ *  only their hashes. Anyone without the org-wide view previews the namespace they are on,
+ *  so they are told to switch to the erasure's namespace first. */
 function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker?: (start: SpeakerStart) => void }) {
   const identity = useIdentity();
-  const orgAdmin = hasOrgAdminClaim(useStore((s) => s.whoami));
+  const orgAdmin = useStore((s) => orgWideAdmin(s.whoami, identity.org));
   const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
   const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;
@@ -1204,9 +1212,10 @@ function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () 
 }
 
 /** The badge of an erasure whose documents wait on legal holds: admins of their
- *  namespaces only, since only they are answered the waits. */
-function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
-  const badge = holdBadge(waiting);
+ *  namespaces only, since only they are answered the waits; without a count where the
+ *  receipt withholds its hold counts (`holdCountsWithheld`). */
+function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined; withheld: boolean }) {
+  const badge = holdBadge(waiting, withheld);
   if (!badge) return null;
   return (
     <TipTarget tip={badge.tip}>
@@ -1215,9 +1224,33 @@ function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
   );
 }
 
-/** Nothing left behind, less the documents legal holds keep: each hold a link to it. */
-function HeldLeft({ nothing, waiting, onClose }: { nothing: string; waiting: WaitingOnHold[]; onClose: () => void }) {
+/** Nothing left behind, less the documents legal holds keep: each hold a link to it,
+ *  without a count where the receipt withholds its hold counts (`holdCountsWithheld`). Where
+ *  the hold fields are withheld (`hold_counts_withheld`), what the holds keep is never shown
+ *  as nothing. */
+function HeldLeft({
+  nothing,
+  waiting,
+  withheld,
+  holdFieldsWithheld,
+  onClose,
+}: {
+  nothing: string;
+  waiting: WaitingOnHold[];
+  withheld: boolean;
+  holdFieldsWithheld: boolean;
+  onClose: () => void;
+}) {
   const navigate = useStore((s) => s.navigate);
+  if (holdFieldsWithheld)
+    return (
+      <>
+        {nothing} outside legal holds{" · "}
+        <TipTarget tip={HELD_WITHHELD} underline>
+          any held documents not counted
+        </TipTarget>
+      </>
+    );
   if (waiting.length === 0) return <>{nothing}</>;
   return (
     <>
@@ -1227,7 +1260,7 @@ function HeldLeft({ nothing, waiting, onClose }: { nothing: string; waiting: Wai
         return (
           <span key={`${w.namespace}/${holdId ?? ""}`}>
             {" · "}
-            {waitsOn(w)}
+            {waitsOn(w, withheld)}
             {holdId === null ? null : (
               <>
                 {" "}

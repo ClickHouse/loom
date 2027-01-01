@@ -12,6 +12,7 @@ reuses the helpers here.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Callable
@@ -658,8 +659,8 @@ async def test_a_removal_that_lapses_between_the_call_and_its_page_withholds_its
     own cut left out: the seed's newer row is not what withholds it."""
     from tests.integration._op_timing import Statement
     from tests.integration.test_label_lapse_reads import (
-        _ADOPTED_S,
         _ENTRY,
+        _adopted_everywhere,
         _carry,
         _removals,
         _removals_tested,
@@ -701,16 +702,13 @@ async def test_a_removal_that_lapses_between_the_call_and_its_page_withholds_its
     assert all(cut["truncated"] for cut in cuts.values()) and 0 < kept["lacking"] < 8, kept
     lapsed = uris[kept["lacking"] + 1]  # a dropped document, neither the first nor the last
     _carry(ch_client, org, ns, lapsed, _ENTRY.format(removed=removed))
-    _removals(ch_client, org, ns, removed)
+    stored_at = _removals(ch_client, org, ns, removed)
+    await asyncio.to_thread(_adopted_everywhere, stored_at)
 
     request_id = f"parked-lapse-{uuid.uuid4().hex[:12]}"
     async with _client(control_plane_url, readers["lacking"]) as http:
-
-        async def hidden() -> bool:
-            at = {"org": org, "namespace": ns, "source_uri": lapsed}
-            return not (await _post(http, "knowledge.get", at))["found"]
-
-        await eventually(hidden, max_wait=_ADOPTED_S, description="the lapsed document hidden")
+        at = {"org": org, "namespace": ns, "source_uri": lapsed}
+        assert not (await _post(http, "knowledge.get", at))["found"]
         arguments = {**cuts["lacking"]["cut"]["next"]["arguments"], "reply_chars": _WHOLE_PAGE}
         page = await _post(http, "search.query", arguments, request_id=request_id)
     async with _client(control_plane_url, readers["holding"]) as http:

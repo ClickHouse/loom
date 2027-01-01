@@ -22,6 +22,7 @@ from server.code.api.models_repos import CodeRepoRemoveAllInput, CodeRepoRemoveI
 from server.code.app.index import retire
 from server.core.errors import ValidationError
 from server.operations.base import Role
+from tests.unit.principals import acting_as
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
@@ -286,6 +287,25 @@ async def test_remove_retires_registry_directory_and_rows(plane) -> None:
     assert any(
         "INSERT INTO loom.code_repos SELECT * REPLACE (false AS active" in s for s in plane.executed
     )
+
+
+@pytest.mark.asyncio
+async def test_remove_names_an_operator_of_another_org_as_its_requester(plane) -> None:
+    """An operator of org ops is `platform:<subject>` in this org, so the erasure its
+    removal starts is never requested by the member who shares its handle."""
+    operator = AuthInfo(
+        subject="alice@x",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    with acting_as(operator):
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    (req,) = plane.sagas
+    assert req.requester == "platform:alice@x"
 
 
 @pytest.mark.asyncio

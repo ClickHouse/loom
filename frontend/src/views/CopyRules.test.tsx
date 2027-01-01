@@ -1151,7 +1151,7 @@ describe("CopyRules: past runs", () => {
 
   // Fails when a withheld count reads as 0 or as a blank cell, or when the cells that
   // record a write into this namespace are lost with the source's counts.
-  it("Past runs prints withheld in the Proposed and Held back cells of a withheld preview", async () => {
+  it("Past runs prints withheld in the Proposed, Held back and Failed cells of a withheld preview", async () => {
     const scoped = {
       rule_id: "runbooks",
       revision: 3,
@@ -1162,8 +1162,8 @@ describe("CopyRules: past runs", () => {
     };
     vi.mocked(listAuditLog).mockResolvedValueOnce({
       rows: [
-        record("2026-03-05T12:00:00", PAVEL, { ...scoped, dry_run: true, applied: 0, failed: 0 }),
-        record("2026-03-05T11:00:00", OLGA, { ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] }),
+        record("2026-03-05T12:00:00", PAVEL, { ...scoped, dry_run: true, applied: 0 }),
+        record("2026-03-05T11:00:00", OLGA, { ...scoped, dry_run: false, applied: 4, applied_rows: [] }),
       ],
       next_cursor: null,
     });
@@ -1171,9 +1171,10 @@ describe("CopyRules: past runs", () => {
     const { container } = page();
     await openPast(user);
     expect(await pastRows()).toEqual([
-      ["runbooks revision 3", PAVEL, "Preview", "withheld", "withheld", "0"],
-      // A run's proposals were written here, so their count stays.
-      ["runbooks revision 3", OLGA, "Run", "4", "withheld", "1"],
+      ["runbooks revision 3", PAVEL, "Preview", "withheld", "withheld", "withheld"],
+      // A run's proposals were written here, so their count stays; its failed writes are
+      // the source's.
+      ["runbooks revision 3", OLGA, "Run", "4", "withheld", "withheld"],
     ]);
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -1292,11 +1293,12 @@ describe("CopyRules: past runs", () => {
       trigger: "request",
       authorized_by: OLGA,
     };
+    const { failed: _, ...withoutFailed } = asked;
     vi.mocked(listAuditLog).mockResolvedValueOnce({
       rows: [
         record("2026-03-05T12:00:00", "svc-sync", { ...SUBJECT, ...asked }),
         // The same record as a reader without the rule's source gets it.
-        record("2026-03-05T11:00:00", "svc-sync", { ...asked, source_counts: "withheld" }),
+        record("2026-03-05T11:00:00", "svc-sync", { ...withoutFailed, source_counts: "withheld" }),
       ],
       next_cursor: null,
     });
@@ -1305,7 +1307,7 @@ describe("CopyRules: past runs", () => {
     await openPast(user);
     expect(await pastRows()).toEqual([
       ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "4", "0"],
-      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "0"],
+      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "withheld"],
     ]);
     // The account is on a line of its own, which starts with its words: the comma closes
     // the owner's line.

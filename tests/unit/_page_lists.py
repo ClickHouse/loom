@@ -1,5 +1,6 @@
-"""The string lists a dashboard source file declares, read as the page sends them, and the
-keys of a record it declares."""
+"""The string lists a dashboard source file declares, read as the page sends them, the keys
+of a record it declares, and the bound a wire model puts on a field, which a number of the
+page or of its documentation must equal."""
 
 from __future__ import annotations
 
@@ -49,3 +50,12 @@ def record_keys(path: str, name: str) -> list[str]:
         other = re.match(r"//|/\*|[})\]]", line)
         assert other, f"{path}: {name} holds {line!r}, which is no key"
     return keys
+
+
+def field_bound(model: type, field: str, bound: str) -> int:
+    """The `bound` (`le`, `max_length`, ...) the wire model puts on `field`. A field that
+    carries none fails, and so does one that carries several: Pydantic applies each, so the
+    first is not the field's bound."""
+    held = [getattr(m, bound) for m in model.model_fields[field].metadata if hasattr(m, bound)]
+    assert len(held) == 1, f"{model.__name__}.{field} has {len(held)} {bound} bounds"
+    return int(held[0])

@@ -366,13 +366,15 @@ async def writing() -> AsyncIterator[None]:
         _carried.reset(token)
 
 
-def note_ended(query_id: str, *, resent: bool = False) -> None:
+def note_ended(query_id: str, *, resent: bool = False, unsettled: bool = False) -> None:
     """The server answered this send (its rows, or an error of its own): the query
     is over and holds nothing back. With `resent`, the driver may have sent the batch again
     by itself under the same id: the send before it may still run on another replica, so a
-    claim that asked for it keeps the id (`claim_writes`)."""
+    claim that asked for it keeps the id (`claim_writes`). With `unsettled`, the answer
+    does not say whether the write is in (UNKNOWN_STATUS_OF_INSERT), and such a claim
+    keeps the id too."""
     for claim in _claim_writes.get():
-        if not (resent and claim.keep_resent):
+        if not ((resent or unsettled) and claim.keep_resent):
             claim.pending.discard(query_id)
     write = _carried.get()
     if write is not None:
@@ -446,15 +448,23 @@ def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
 def claim_writes(
     ends_at: float | Callable[[], float], *, keep_resent: bool = False
 ) -> Iterator[set[str]]:
-    """Track sends without server completion in every enclosing claim; `ends_at` as
-    `under_lease` takes it. With `keep_resent`, a batch the driver may have sent again by
-    itself counts as unanswered whatever its answer, for a claim whose end says that no send
-    of it can still land."""
+    """`unanswered_sends` under a lease (`under_lease`, which takes `ends_at`)."""
+    with unanswered_sends(keep_resent=keep_resent) as pending, under_lease(ends_at):
+        yield pending
+
+
+@contextlib.contextmanager
+def unanswered_sends(*, keep_resent: bool = False) -> Iterator[set[str]]:
+    """Track in the set it yields the guarded sends of this block that the server has
+    not answered, in every enclosing block too: whether they can still run is
+    `unanswered_over`'s to say. With `keep_resent`, a batch the driver may have sent again
+    by itself counts as unanswered whatever its answer, and so does one answered with
+    UNKNOWN_STATUS_OF_INSERT (`note_ended`), for a block whose end says that no send of it
+    can still land."""
     pending: set[str] = set()
     token = _claim_writes.set((*_claim_writes.get(), _Claim(pending, keep_resent)))
     try:
-        with under_lease(ends_at):
-            yield pending
+        yield pending
     finally:
         _claim_writes.reset(token)
 
@@ -465,19 +475,43 @@ def unanswered_claim_writes() -> bool:
     return any(claim.pending for claim in _claim_writes.get())
 
 
-async def unanswered_over(ch: Any, ids: list[str], noticed: float) -> bool:
+async def unanswered_over(
+    ch: Any, ids: list[str], noticed: float, *, by: float | None = None
+) -> bool | None:
     """Whether the sends `ids`, found unanswered at `noticed` (monotonic), can no longer
     run: past their release time (`send_bound_s` on), or past their start deadline, which
     their start guard refuses them after, with none of them running on the server. A
-    content writer runs nothing else in their bucket until then."""
+    content writer runs nothing else in their bucket until then. With `by` (monotonic),
+    None once that cannot be known by then while their release time falls after it: now
+    is past `by`, their start deadline falls after it, or the server's processes cannot
+    be read."""
     now = time.monotonic()
-    if now >= noticed + send_bound_s():
+    released = noticed + send_bound_s()
+    if now >= released:
         return True
-    return now >= noticed + _TRANSIT_S and await _still_running(ch, ids) == 0
+    late = by is not None and released > by
+    if by is not None and late and (now >= by or noticed + _TRANSIT_S > by):
+        return None
+    if now < noticed + _TRANSIT_S:
+        return False
+    running = await _still_running(ch, ids)
+    if running is None:
+        return None if late else False
+    return running == 0
 
 
 def sent_under_lease() -> bool:
     return bool(_lease_ends.get())
+
+
+def lease_last_start() -> float | None:
+    """When (monotonic) a send made under the current lease can start on the server at
+    the latest: the lease's end plus the transit allowance, past which its start guard
+    refuses it (`_deadline_at`), less the clock reading's error (`_RELEASE_MARGIN_S`, as
+    `send_bound_s` allows it): the server's clock is read as a lower bound, so the guard
+    may refuse that much earlier. None outside a lease."""
+    end = lease_end()
+    return None if end is None else end + _TRANSIT_S - _RELEASE_MARGIN_S
 
 
 def lease_writes_end() -> float | None:

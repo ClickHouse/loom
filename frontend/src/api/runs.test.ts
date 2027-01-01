@@ -52,6 +52,23 @@ describe("listRunsPage", () => {
     expect(await listRunsPage(id, {})).toMatchObject({ total: 0, paged: true });
   });
 
+  // Fails when a page whose stored key lists the server answered unread reads as one whose
+  // lists are empty: the page drops `degraded`, and the view draws "no memory use".
+  it("tells a page whose stored key lists were not read from one whose lists are empty", async () => {
+    const answer = (out: object) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json(out)),
+      );
+    const id = { org: "dev", namespace: "team" };
+    answer({ runs: [], total: 0, degraded: ["run.list: stored_keys_unread (TimeoutError)"] });
+    expect(await listRunsPage(id, {})).toMatchObject({ listsUnread: true });
+    answer({ runs: [], total: 0, degraded: ["run.list: private_notes_unread (ConnectionError)"] });
+    expect(await listRunsPage(id, {})).toMatchObject({ listsUnread: false });
+    answer({ runs: [], total: 0 });
+    expect(await listRunsPage(id, {})).toMatchObject({ listsUnread: false });
+  });
+
   // Fails when a document's or a skill's key leaves without its kind (the server then reads
   // it as a memory key), or a memory key's request gains a field it did not carry.
   it("sends served_kind with a document or a skill key, and none with a memory key", async () => {

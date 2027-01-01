@@ -17,7 +17,8 @@ most 64 MiB and streams back whole; a moved table whose key puts other columns a
 `doc_key` reads a document's rows through its skip index on `doc_key`; and a namespace's
 reads open only its partition, a keyed `vectors` read reads one range of its granule, and
 over a stream of merged batches a key of an old version falls in at most two parts of
-`segments` or `vectors`. Under the ClickHouse-only authority no content database exists."""
+`segments` or `vectors`; and a failed close of one shard client still closes the others.
+Under the ClickHouse-only authority no content database exists."""
 
 from __future__ import annotations
 
@@ -141,6 +142,34 @@ async def test_two_shard_databases_each_hold_their_tables_under_their_own_ledger
         await ch.disconnect_content_shard_clients()
 
 
+async def test_a_failed_shard_client_close_still_closes_the_others(ch_client: Any) -> None:
+    databases = [f"cs_{uuid.uuid4().hex[:12]}" for _ in range(2)]
+    clients: list[ch.ContentShardClient] = []
+    try:
+        for database in databases:
+            ch_client.command(f"CREATE DATABASE {database}")
+            client = await ch.content_shard_client(
+                settings.ch_host, int(settings.ch_port), database
+            )
+            assert await client.query_one("SELECT 1 AS one") == {"one": 1}
+            clients.append(client)
+        first, second = clients
+
+        async def fails() -> None:
+            raise OSError("closing failed")
+
+        first.disconnect = fails  # type: ignore[method-assign]
+        with pytest.raises(OSError, match="closing failed"):
+            await ch.disconnect_content_shard_clients()
+        assert (first.connected, second.connected) == (True, False)
+    finally:
+        for client in clients:
+            await ch.CHClient.disconnect(client)
+        for database in databases:
+            ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
 async def test_every_run_sets_the_merge_figure_to_the_writer_services_pool(
     ch_client: Any, shard: str
 ) -> None:
@@ -223,9 +252,10 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
         if granularity:
             query = _create_query(ch_client, shard, table)
             assert f"index_granularity = {granularity}," in query, table
-    # The lexical layout: postings by level and the first 8 bytes of the document key, term
-    # counts by the same level, and each chunk's terms at vectors' granularity.
+    # The lexical layout: postings and pairs by level and the first 8 bytes of the document
+    # key, term counts by the same level, and each chunk's terms at vectors' granularity.
     assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
+    assert found["pair_postings"] == found["postings"]
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -480,7 +510,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
     free = _free_entries(ch_client)
     for table in _tables(ch_client, shard) - {"_migrations"}:
         query = _create_query(ch_client, shard, table)
-        ceiling = {"heads": 8, "postings": 128}.get(table, 4) << 30
+        ceiling = {"heads": 8, "postings": 128, "pair_postings": 128}.get(table, 4) << 30
         assert f"max_bytes_to_merge_at_max_space_in_pool = {ceiling}" in query, table
         assert f"number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free}" in query
         assert "primary_key_lazy_load = 0" in query, table

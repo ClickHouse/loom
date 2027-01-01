@@ -48,6 +48,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.copy_fakes import unlabelled_copies
 
 _MID = "11111111-1111-1111-1111-111111111111"
+# The policy generations a copy under the Postgres authority takes before its rule read.
+_GENERATIONS = {("", "*"): 3, ("o", "*"): 7}
 _VALUE = "Deploys freeze on Fridays after 3pm."
 
 
@@ -83,8 +85,10 @@ class _Writes:
     indexed: list[dict[str, Any]] = field(default_factory=list)
     source: MemoryRow = field(default_factory=lambda: _row("A"))
     # False while the publication is pending: `insert_documented_versions` answers it, and
-    # `insert_memory_versions` raises PublicationPending, as commit_and_publish does.
+    # `insert_memory_versions` raises PublicationPending, as its publish does.
     published: bool = True
+    # The policy generations each write was handed.
+    policies: list[Any] = field(default_factory=list)
 
     def rows(self) -> list[dict[str, Any]]:
         return self.plain + [row for row, _ in self.documented]
@@ -94,17 +98,22 @@ class _Writes:
 def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     seen = _Writes()
 
-    async def _plain(rows: list[dict[str, Any]], **_: Any) -> int:
+    async def _plain(rows: list[dict[str, Any]], **kw: Any) -> int:
         seen.plain.extend(rows)
+        seen.policies.append(kw.get("policy"))
         if not seen.published:
             raise pg_lease.PublicationPending()
         return len(rows)
 
     async def _documented(
-        rows: list[dict[str, Any]], documents: list[dict[str, Any]], **_: Any
+        rows: list[dict[str, Any]], documents: list[dict[str, Any]], **kw: Any
     ) -> bool:
         seen.documented.extend(zip(rows, documents, strict=True))
+        seen.policies.append(kw.get("policy"))
         return seen.published
+
+    async def _generations(org: str) -> dict[tuple[str, str], int]:
+        return dict(_GENERATIONS)
 
     async def _queued(rows: list[dict[str, Any]], **_: Any) -> None:
         seen.queued.extend(rows)
@@ -130,6 +139,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _plain)
     unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _documented)
+    monkeypatch.setattr("server.memory.store.pg_memory.policy_generations", _generations)
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", _queued)
     monkeypatch.setattr(memory_repo, "get_by_key", _by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)
@@ -372,7 +382,7 @@ async def test_a_copy_whose_publication_is_pending_answers_503_after_its_audit(
     """Under the Postgres authority a committed copy whose ClickHouse rows the lanes still
     owe answers PUBLICATION_PENDING, as memory.set does, once its audit row is filed, with
     or without a search document; the lane that publishes it folds it into the BM25
-    statistics."""
+    statistics. Its commit holds the policy generations it took before its rule read."""
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
     writes.published = False
     if high:
@@ -381,6 +391,7 @@ async def test_a_copy_whose_publication_is_pending_answers_503_after_its_audit(
         await copy()
     assert (len(writes.plain), len(writes.documented)) == ((1, 0) if high else (0, 1))
     assert len(writes.audited) == 1 and writes.indexed == []
+    assert writes.policies == [_GENERATIONS]
 
 
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])

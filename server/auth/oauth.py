@@ -79,6 +79,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
+from server.core.naming import sent_name_refusal
 from server.core.secrets_at_rest import (
     SealingUnavailable,
     open_sealed,
@@ -607,13 +608,18 @@ async def authorize_submit(request: Request) -> Response:
     )
     from server.auth.login import (
         LoginThrottled,
+        SignInUnavailable,
         password_org,
         refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
 
-    org = password_org(f.get("org", ""))
+    sent = f.get("org", "")
+    # Measured as /v1/auth/login measures it, before any account is read.
+    if refusal := sent_name_refusal("org", sent):
+        raise OAuthError("invalid_request", 400, description=refusal)
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         # The GET sends people to the IdP; a password posted here would skip it.
         raise OAuthError("password_sign_in_disabled", 404, description=refusal)
@@ -647,15 +653,25 @@ async def authorize_submit(request: Request) -> Response:
             "code_challenge": code_challenge,
             "mcp_state": state,
         }
-        return await _connect_consent(pending, resolved, "")
-    return await _redirect_with_code(
-        {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
-        resolved,
-        upstream_refresh="",
-        state=state,
-        since=issued_at,
-        iss=issuer(request),
-    )
+        return await _connect_consent(pending, resolved, "", provider="password")
+    try:
+        return await _redirect_with_code(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": code_challenge,
+            },
+            resolved,
+            upstream_refresh="",
+            state=state,
+            since=issued_at,
+            iss=issuer(request),
+        )
+    except SignInUnavailable as e:  # the provisioning read failed: a retry may pass it
+        raise _unavailable() from e
+    except OAuthError as e:  # the provisioning policy refused the person
+        await signin_denied(resolved[0], e.description, provider="password")
+        raise
 
 
 async def _redirect_with_code(
@@ -731,10 +747,10 @@ _starts_by_address = Attempts("oidc.start", 300, 900)
 # Callbacks that failed (cancelled, or a code the IdP would not exchange): a
 # flood of them costs audit rows and calls to the IdP.
 _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
-# Good passwords that start a session, per account and per address in an hour, whatever
-# became of the session (`admit_password_session`, on every password sign-in and sign-up):
-# each session holds a sign-in state key for 30 days (docs/operations/sso.md), so a loop of
-# good passwords cannot fill the store.
+# Good passwords whose provisioning read answered, per account and per address in an hour,
+# whatever became of the session (`admit_password_session`, on every password sign-in and
+# sign-up): each session holds a sign-in state key for 30 days (docs/operations/sso.md), so
+# a loop of good passwords cannot fill the store.
 _password_sessions_by_account = Attempts("signin.session.account", 20, 3600)
 _password_sessions_by_address = Attempts("signin.session.address", 100, 3600)
 
@@ -873,12 +889,15 @@ async def dashboard_sso(request: Request) -> Response:
     routing sends a sign-in (`platform_signin`)."""
     from server.auth import identity_index
 
+    named = request.query_params.get("org", "")
+    # Before the registry read and the sealed cookie, as a password sign-in measures it.
+    if refusal := sent_name_refusal("org", named):
+        raise OAuthError("invalid_request", 400, description=refusal)
     connection = await host_connection()
     if connection is None and settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
-    named = request.query_params.get("org", "")
     if named and not org_host.current() and identity_index.personal():
         waiting = await _org_not_active_here(named, request)
         if waiting is not None:
@@ -1460,11 +1479,18 @@ async def _signed_in_as(
 
 
 async def _refused_sign_in(
-    subject: str, pending: dict[str, Any], upstream: str, *, org: str = "", verified_email: str = ""
+    subject: str,
+    pending: dict[str, Any],
+    upstream: str,
+    *,
+    org: str = "",
+    verified_email: str = "",
+    provider: str = "oidc",
 ) -> Response | None:
     """A person refused by provisioning or by a login handle no token carries
     (`login.handle_refusal`), an org a call is refused in (`login.refuse_unadmitted_org`),
-    a retryable read failure, or None to carry on."""
+    a retryable read failure, or None to carry on. `provider`: how the person signed in,
+    for the refusal's audit row (`signin_denied`)."""
     from server.auth import device
     from server.auth.login import SignInUnavailable
 
@@ -1475,7 +1501,7 @@ async def _refused_sign_in(
         return sign_in_unavailable(restart_url(pending))
     if not why:
         return None
-    await signin_denied(subject, why)
+    await signin_denied(subject, why, provider=provider)
     await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
@@ -1727,7 +1753,8 @@ async def _declined_password_account(
         except (OrgSuspendedError, OrgNotFoundError) as e:
             reason, shown = _org_refusal(e)
             identity = None
-        except SignInUnavailable:
+        except SignInUnavailable as e:
+            log.warning("oidc sign-in: no account made: %s", e)
             await revoke_at(sign_in, upstream)
             return sign_in_unavailable(restart_url(sign_in))
     if identity is None:
@@ -1744,13 +1771,21 @@ async def _connect_consent(
     identity: Identity,
     upstream_refresh: str,
     verified_email: str = "",
+    *,
+    provider: str = "oidc",
 ) -> Response:
     """Under OIDC the IdP may sign the user in without a single click, so the
     MCP client gets its code only after the user approves here, on a page that
     names the client and where the authorization goes. A public client's page, after
-    either sign-in, shows what it would read as the person (`delegation_page`)."""
+    either sign-in, shows what it would read as the person (`delegation_page`).
+    `provider`: how the person signed in (`_refused_sign_in`)."""
     if refused := await _refused_sign_in(
-        identity[0], pending, upstream_refresh, org=identity[1], verified_email=verified_email
+        identity[0],
+        pending,
+        upstream_refresh,
+        org=identity[1],
+        verified_email=verified_email,
+        provider=provider,
     ):
         return refused
     if client_metadata.is_url_client(pending["client_id"]):
@@ -2119,8 +2154,8 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     `address`, `_password_sessions_by_address` start an hour. Audited as
     `auth.password_signin`, and a refused person as `auth.signin_denied`. Raises OAuthError:
     429 past a limit (`Retry-After`), a refusal, or 503 `temporarily_unavailable` when the
-    limits could not be read or the session could not be issued in time, which the person
-    retries."""
+    limits or the provisioning policy could not be read or the session could not be issued
+    in time, which the person retries."""
     subject, org, namespaces, roles = identity
     await admit_password_session(identity, address=address)
     family = new_jti()
@@ -2161,8 +2196,22 @@ async def admit_password_session(identity: Identity, *, address: str) -> None:
     """Count a good password that starts a session (a dashboard sign-in, a sign-up, the
     authorize form's, the device page's) against its account's and its client address's
     hourly limits, or raise: 429 past either, or while this process checks as many as it
-    takes at once; 503 when the counts cannot be read, so an unread limit admits nothing."""
+    takes at once; 503 when the counts or the provisioning policy cannot be read, so an
+    unread limit admits nothing.
+
+    Counted once the provisioning read answered, so a read that fails spends nothing. The
+    sign-in's own check of the policy comes later and reads the same `authz.remembered` key,
+    so while the memo keeps it (`LOOM_GRANT_CACHE_TTL_SECONDS`) no statement is added and
+    that check cannot fail after the count. A person the policy refuses is counted too: a
+    good password releases its sign-in attempt (`login.throttled`), so this count is what
+    bounds the audit row and the device denial of their refusal."""
+    from server.auth.login import SignInUnavailable
+
     subject, org, _namespaces, _roles = identity
+    try:
+        await scim.refuses_subject(subject, org=org)
+    except (SignInUnavailable, BackendUnavailableError) as e:
+        raise _unavailable() from e
     account, by_address = f"{org}/{subject}", address_key(address)
     gates = [(_password_sessions_by_account, account), (_password_sessions_by_address, by_address)]
     try:

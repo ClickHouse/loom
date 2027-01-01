@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -20,7 +21,7 @@ from unittest.mock import AsyncMock
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from tests.unit.claims_fake import memory_claims
@@ -29,9 +30,18 @@ from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
+from server.auth import (  # noqa: E402
+    jit,
+    login,
+    oauth,
+    oidc,
+    revocation,
+    scim,
+    self_signup,
+    sso_links,
+)
 from server.auth.jwt import verify_token  # noqa: E402
-from server.core import org_admins, pg  # noqa: E402
+from server.core import absorbs_here, org_admins, pg  # noqa: E402
 from server.core.errors import (  # noqa: E402
     BackendTimeoutError,
     BackendUnavailableError,
@@ -45,6 +55,8 @@ pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 _ISS = "https://idp.example.com"
 # The JIT alias check itself: every case but its own stubs it (`_no_alias_holders`).
 _HELD_AS_ALIAS = jit.held_as_alias
+# The SCIM deactivation read, which conftest stubs in every case.
+_DEACTIVATED = scim.deactivated
 _CLIENT_ID = "loom-oidc-client"
 # verify_id_token raises ValueError (nonce) or a PyJWT error (sig/aud/exp).
 _VERIFY_ERRORS = (pyjwt.PyJWTError, ValueError)
@@ -69,6 +81,14 @@ def _no_password_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
     """No person holds the signed-in email as a verified alias unless a test says so."""
     monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+
+
+@pytest.fixture(autouse=True)
+def _no_absorb_here(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """No absorb begun here claims an org unless a test says so (`absorbs_here`)."""
+    unlanded = AsyncMock(return_value={})
+    monkeypatch.setattr(absorbs_here, "unlanded", unlanded)
+    return unlanded
 
 
 @pytest.fixture
@@ -533,6 +553,29 @@ async def test_jit_hands_out_no_name_whose_state_it_cannot_read(monkeypatch, why
     assert asked == [("acme", jit.account_name("bob@acme.com"))]
 
 
+@pytest.mark.parametrize("local", [True, False])
+async def test_jit_makes_no_account_in_an_org_an_unlanded_absorb_brings(
+    monkeypatch, _no_absorb_here: AsyncMock, local: bool
+) -> None:
+    """With no router under the ClickHouse authority, a first sign-in into an org an absorb
+    begun here brings is told to sign in again and writes nothing. A cell or the Postgres
+    authority reads no claim."""
+    provisioned = _jit_on(monkeypatch)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    monkeypatch.setattr(org_admins, "local", lambda: local)
+    _no_absorb_here.return_value = {"acme": ("d2", "")}
+    if local:
+        with pytest.raises(login.SignInUnavailable, match="absorb begun here brings org 'acme'"):
+            await jit.jit_provision_for_email("bob@acme.com")
+        assert provisioned == {}
+        _no_absorb_here.assert_awaited_once()
+        assert _no_absorb_here.await_args.args[1] == ["acme"]
+    else:
+        assert await jit.jit_provision_for_email("bob@acme.com") is not None
+        assert provisioned["org"] == "acme"
+        _no_absorb_here.assert_not_awaited()
+
+
 async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monkeypatch) -> None:
     from server.auth import directory
     from server.identity.app.directory import IdentityDirectory
@@ -948,11 +991,29 @@ async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(
     else:
         sign_in = jit.jit_provision_for_email("bob@acme.com")
     with caplog.at_level(logging.WARNING, logger=jit.log.name):
-        with pytest.raises(login.SignInUnavailable):
+        with pytest.raises(login.SignInUnavailable) as failed:
             await sign_in
     # Not a store outage: the failure is unexpected and keeps its ERROR and traceback.
     logged = [r for r in caplog.records if r.name == jit.log.name]
     assert [(r.levelno, r.exc_info is not None) for r in logged] == [(logging.ERROR, True)]
+    step = "finishing the account" if path == "finish" else "the sign-up"
+    assert str(failed.value) == f"{step} failed (RuntimeError)"
+
+
+async def test_a_jit_sign_up_held_elsewhere_says_so(monkeypatch) -> None:
+    """Fails when a sign-up that finds the address's claim held elsewhere raises with no
+    message, which leaves the callback's warning ending in ': '."""
+    provisioned = _jit_on(monkeypatch)
+
+    @asynccontextmanager
+    async def held_elsewhere(*_a: Any, **_k: Any) -> Any:
+        yield False
+
+    monkeypatch.setattr(jit.leases, "holding", held_elsewhere)
+    with pytest.raises(login.SignInUnavailable) as failed:
+        await jit.jit_provision_for_email("bob@acme.com")
+    assert str(failed.value) == "the sign-up of this address is still running elsewhere"
+    assert provisioned == {}
 
 
 @pytest.mark.parametrize(
@@ -991,11 +1052,37 @@ async def test_a_store_outage_at_jit_logs_one_warning_and_no_traceback(
         with pytest.raises(login.SignInUnavailable) as failed:
             await sign_in
     assert type(failed.value.__cause__) is outage
+    # The callback's warning ends in this text: the cause's class, never ': '.
+    assert str(failed.value) == f"the store did not answer ({outage.__name__})"
     held.assert_awaited_once_with("acme", None)
     assert provisioned == {} and granted.await_count == 0
     logged = [r for r in caplog.records if r.name == jit.log.name]
     assert [(r.levelno, r.exc_info) for r in logged] == [(logging.WARNING, None)]
     assert logged[0].args[:3] == ("bob@acme.com", "acme", outage.__name__)
+
+
+async def test_an_unread_deactivation_at_the_callback_logs_one_warning_that_names_it(
+    monkeypatch, caplog
+) -> None:
+    """Fails when the callback's warning for a sign-in whose deactivation read failed ends
+    in ': ', which leaves the cause in no line: the read logs nothing of its own."""
+
+    class Away:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            raise RuntimeError("ClickHouse is away")
+
+    async def no_account(email: str, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(login, "resolve_identity_for_email", no_account)
+    monkeypatch.setattr(scim, "deactivated", _DEACTIVATED)
+    monkeypatch.setattr(scim, "get_client", lambda: Away())
+    with caplog.at_level(logging.WARNING):
+        page = await oauth._account_for("bob@acme.com", {"kind": "dashboard"}, "")
+    assert isinstance(page, Response) and page.status_code == 503
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        "oidc callback: the account could not be read: the deactivation read failed (RuntimeError)"
+    ]
 
 
 @pytest.mark.parametrize("granted_before", [False, True])

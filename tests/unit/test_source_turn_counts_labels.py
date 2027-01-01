@@ -3,14 +3,13 @@ namespace access follows the caller's labels. Such a copy is stored in the names
 its upload's label, which can carry a removal entry: once the entry's rule lapses, a
 reader of the namespace who does not hold it is not served the copy. So the counts a turn
 recorded once for every copy (the sync block's turn counts and held puts, the listing
-progress and last good passes, a revocation's counts) go only to a caller whose scope of
-the namespace leaves no row out, failing closed while the removals cannot be read, and
-every count Loom can make again for the caller counts only the copies it is served
-(`copies` of a removal and of a pause, a switch preview's `copies`, an acknowledgement's
-count). A namespace admin is no exception, for a revocation's holds and the turn's access
-counts too. A removal withholds what it leaves from such a caller, since which copies its
-bounded retirement reaches depends on the hidden ones, and a removal for good's audit row
-and administrators' mail withhold its counts wherever the org may hold a labelled row.
+progress and last good passes) go only to a caller whose scope of the namespace leaves no
+row out, failing closed while the removals cannot be read, and every count Loom can make
+again for the caller counts only the copies it is served (`copies` of a pause, a switch
+preview's `copies`, an acknowledgement's count). A namespace admin is no exception, for
+the turn's access counts too. A removal answers such a caller `retiring` and no count
+(`served_counts.counts_whole`), since which copies its bounded retirement reaches depends
+on the hidden ones.
 
 Each case runs two worlds: one where no copy carries a removal, and one where a copy
 carries a removal entry the caller does not hold. The cases under a fixed scope compare a
@@ -56,7 +55,6 @@ from tests.unit.test_assigned_switch_plan import _preview, _World
 from tests.unit.test_assigned_switch_plan import world as world  # the fixture
 
 ENTRY = "ops#1:everyone"
-SOURCE_ID = "11111111-2222-4333-8444-555555555555"
 # The scope of a reader who does not hold ENTRY, where a copy carries it; of one where no
 # copy carries a removal; and of one whose removals could not be read.
 UNHELD = LabelScope(targets=(HOME,), unheld={HOME: (ENTRY,)})
@@ -285,34 +283,6 @@ def _roles_from_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
 
 
-@pytest.mark.parametrize("caller", [VIEWER, ADMIN], ids=["reader", "namespace_admin"])
-@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_revocations_counts_go_to_a_reader_only_where_every_copy_is_served(
-    registry: _Registry,
-    worlds: _Worlds,
-    monkeypatch: pytest.MonkeyPatch,
-    hidden: bool,
-    caller: Any,
-) -> None:
-    """A namespace admin's role holds no removal entry: an admin whose scope may hide a
-    copy is answered as any other such reader, for a listed source and for one the list
-    no longer shows."""
-    source_id = _with_turn(registry)
-    worlds.enter(hidden)
-    gone = _revocation(SOURCE_ID, name="gone", removed=5)
-    _revocations(monkeypatch, _revocation(source_id), gone)
-    told = caller is ADMIN and not hidden
-    for entry in _shown(registry, caller):
-        revocation = entry.sync.revocation
-        counts = (revocation.removed, revocation.purged, revocation.deferred)
-        assert (revocation.state, counts) == ("done", (0, 0, 0) if hidden else (3, 2, 1))
-        assert revocation.hold_ids == ([source_ops.hold_label("hold-1")] if told else None)
-    [unlisted] = asyncio.run(_listed(caller)).revoked_sources
-    counted = (unlisted.revocation.removed, unlisted.revocation.purged)
-    assert counted == ((5, 4) if told else (0, 0))
-    assert unlisted.revocation.hold_ids == ([source_ops.hold_label("hold-1")] if told else None)
-
-
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
 def test_a_turns_access_counts_go_to_an_admin_only_where_every_copy_is_served(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
@@ -341,12 +311,11 @@ async def _listed(caller: Any) -> Any:
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_removal_answers_the_copies_its_caller_is_served(
+def test_a_removal_answers_no_count_to_a_caller_whose_scope_may_hide_a_copy(
     registry: _Registry, worlds: _Worlds, hidden: bool
 ) -> None:
-    """Fails when the removal's `copies` says `retiring` for copies its caller is served
-    none of, or when it answers a count of the copies it leaves to a caller whose scope
-    may hide one."""
+    """Fails when a removal answers a caller whose scope may hide a copy a count of the
+    copies it leaves, or `none` for copies it is served none of."""
     source_id = _assign().source_id
     registry.put(source_id, "page-1")
     worlds.removed[assigned_uri(source_id, "page-1")] = (ENTRY,) if hidden else ()
@@ -354,7 +323,7 @@ def test_a_removal_answers_the_copies_its_caller_is_served(
     registry.turn_busy = True  # the worker retires the copies, so one is left
     out = _remove()
     answered = (out.copies, out.documents_pending, out.documents_withheld)
-    assert answered == (("none", 0, True) if hidden else ("retiring", 1, False))
+    assert answered == (("retiring", None, True) if hidden else ("retiring", 1, False))
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -378,7 +347,7 @@ def test_a_restorable_removal_withholds_what_its_bounded_retirement_leaves(
     out = _remove()
     retired = hidden if copy == "hidden" else served
     assert registry.pages == [[assigned_uri(source_id, retired)]]
-    assert (out.copies, out.documents_pending, out.documents_withheld) == ("retiring", 0, True)
+    assert (out.copies, out.documents_pending, out.documents_withheld) == ("retiring", None, True)
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
@@ -404,50 +373,6 @@ def test_a_switch_preview_counts_the_copies_its_caller_is_served(
     worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,) if hidden else ()
     worlds.enter(hidden)
     assert _preview(access="mirrored").copies == (1 if hidden else 2)
-
-
-@pytest.mark.parametrize("labelled", [False, True], ids=["no_label", "org_labelled"])
-def test_a_removal_for_good_mails_its_counts_only_where_no_admin_can_be_hidden_a_copy(
-    monkeypatch: pytest.MonkeyPatch, labelled: bool
-) -> None:
-    """The namespace's administrators are not the caller, and the request holds none of
-    their scopes: the counts go to them only in an org that holds no labelled row."""
-    from server.identity.app import admin_mail
-    from server.knowledge.app import source_retirements
-    from server.knowledge.domain import source_controls as controls_domain
-
-    src = KnowledgeSource(
-        org=ORG,
-        namespace=HOME,
-        name="notes",
-        kind="mcp",
-        source_id=SOURCE_ID,
-        credential_mode="worker",
-        worker_subject="sa:fleet:scout",
-    )
-    change = controls_domain.removal_change(
-        SOURCE_ID,
-        "pc_1",
-        documents=4,
-        reason="privacy",
-        requester="",
-        confirmed_by="",
-        now=datetime(2026, 3, 1, tzinfo=UTC),
-    )
-    mailed: list[dict[str, Any]] = []
-
-    async def removed(*_: Any, **__: Any) -> int:
-        return 1
-
-    async def tell(*_: Any, **kw: Any) -> None:
-        mailed.append(kw)
-
-    monkeypatch.setattr(source_retirements, "remove_removed", removed)
-    monkeypatch.setattr(admin_mail, "tell_source_admins", tell)
-    finish = source_ops._finish_for_good(src, src, change, assigned=True, held=0, labelled=labelled)
-    assert asyncio.run(finish) == 1
-    [mail] = mailed
-    assert (mail["documents"], mail["withheld"]) == (4, labelled)
 
 
 def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
@@ -499,152 +424,6 @@ def test_an_acknowledgements_count_is_of_the_copies_its_caller_is_served(
     assert exposure.ack_hash(found, 3) == exposure.ack_hash(
         dataclasses.replace(found, counted=2), 3
     )
-
-
-def _for_good(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch, *, labelled: bool
-) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
-    """A removal for good of `notes` by an org admin served every copy, in an org that may
-    hold a labelled row when `labelled`, with every copy left to the worker: its answer,
-    the subject of the audit row the HTTP transport writes for it (`_audited`) and the
-    mail sent. MCP refuses `delete_documents`."""
-    from server.identity.app import admin_mail
-    from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-    from server.knowledge.app import legal_holds, source_retirements, source_rules
-    from server.knowledge.domain import source_controls as controls_domain
-
-    mailed: list[dict[str, Any]] = []
-
-    async def nothing(*_: Any, **__: Any) -> None:
-        return None
-
-    async def no_hold(*_: Any) -> int:
-        return 0
-
-    async def change(src: Any, *_: Any) -> tuple[Any, Any]:
-        found = sum(
-            1 for uri in registry.documents if uri.startswith(assigned_prefix(src.source_id))
-        )
-        now = datetime(2026, 3, 1, tzinfo=UTC)
-        return src, controls_domain.removal_change(
-            src.source_id,
-            "pc_1",
-            documents=found,
-            reason="privacy",
-            requester="",
-            confirmed_by="",
-            now=now,
-        )
-
-    async def left(src: Any, change: Any, **_: Any) -> int:
-        return change.documents
-
-    async def tell(*_: Any, **kw: Any) -> None:
-        mailed.append(kw)
-
-    async def may_hold(org: str) -> bool:
-        return labelled
-
-    monkeypatch.setattr(source_rules, "require_privacy_fleet", nothing)
-    monkeypatch.setattr(legal_holds, "held_count_of_source", no_hold)
-    monkeypatch.setattr(source_ops, "_write_removal_change", change)
-    monkeypatch.setattr(source_retirements, "remove_removed", left)
-    monkeypatch.setattr(admin_mail, "tell_source_admins", tell)
-    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
-    body = KnowledgeSourceRemoveInput(
-        org=ORG, namespace=HOME, name="notes", confirm="notes", delete_documents=True
-    )
-
-    async def call() -> Any:
-        with acting_as(principal("admin", subject=HOST, namespaces=(HOME,))):
-            return await source_ops.handle_knowledge_source_remove(body)
-
-    out = asyncio.run(call())
-    return out, _audited(monkeypatch, body, out.model_dump()), mailed
-
-
-def _audited(monkeypatch: pytest.MonkeyPatch, body: Any, answer: dict[str, Any]) -> Any:
-    """The subject of the op audit row the HTTP transport writes once the removal `body`
-    answered `answer`, from the input object the handler was given."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import post_rows
-
-    rows: list[dict[str, Any]] = []
-
-    async def emit(**row: Any) -> None:
-        rows.append(row)
-
-    monkeypatch.setattr("server.transport._common.emit_op_audit", emit)
-    written = post_rows.post_handler_rows(
-        OPERATIONS_BY_NAME["knowledge.source.remove"],
-        transport="http",
-        request_id="r",
-        org=ORG,
-        namespace=HOME,
-        agent="-",
-        actor=HOST,
-        input_obj=body,
-        elapsed_ms=0,
-        response_body=answer,
-        idem=(None, None),
-        replay_headers={},
-    )
-    asyncio.run(written)
-    [row] = rows
-    return row["subject"]
-
-
-def test_an_audit_row_the_handler_did_not_clear_records_no_count(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The audit row records the copies left only where the handler cleared the input's
-    mark: an input no handler saw, or a path that skips the decision, records none."""
-    from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-
-    body = KnowledgeSourceRemoveInput(
-        org=ORG, namespace=HOME, name="notes", confirm="notes", delete_documents=True
-    )
-    answer = {"name": "notes", "documents_pending": 2, "documents_on_hold": 0, "change_id": "c"}
-    assert _audited(monkeypatch, body, answer)["documents_pending"] is None
-    body._pending_withheld = False
-    assert _audited(monkeypatch, body, answer)["documents_pending"] == 2
-
-
-@pytest.mark.parametrize("copy", ["absent", "hidden"])
-def test_a_removal_for_goods_audit_row_counts_nothing_where_a_reader_may_be_hidden_a_copy(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
-) -> None:
-    """Fails when the audit row, which every reader of the namespace reads, records the
-    copies left of an assigned source in an org that may hold a labelled row: a reader who
-    does not hold the removal a copy carries would read 2 where a world without it reads 1.
-    The caller, served every copy, is still answered the count."""
-    source_id = _assign().source_id
-    registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
-    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
-    worlds.scope = EVERY  # the caller holds the entry
-    out, audited, [mail] = _for_good(registry, monkeypatch, labelled=True)
-    assert (out.documents_pending, out.documents_withheld) == (2 if copy == "hidden" else 1, False)
-    assert audited["documents_pending"] is None and mail["withheld"] is True
-
-
-def test_a_removal_for_goods_audit_row_counts_where_no_row_is_labelled(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    registry.put(_assign().source_id, "page-1")
-    out, audited, [mail] = _for_good(registry, monkeypatch, labelled=False)
-    assert (out.documents_pending, audited["documents_pending"], mail["withheld"]) == (1, 1, False)
-
-
-def test_a_removal_for_good_withholds_what_it_leaves_where_a_copy_is_hidden_from_its_caller(
-    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source_id = _assign().source_id
-    registry.put(source_id, "page-1", "page-2")
-    worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
-    worlds.scope = UNHELD
-    out, audited, _ = _for_good(registry, monkeypatch, labelled=True)
-    assert (out.documents_pending, out.documents_withheld) == (0, True)
-    assert audited["documents_pending"] is None
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -731,7 +510,7 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
         with acting_as(ADMIN):
             return await collection_wide_ack.exposure_of(registry.rows["notes"], adding=False)
 
-    shown = (0, 0, 0, 0, (0, 0, 0), None, (None, None, None), ("admitted", None))
+    shown = (0, 0, 0, 0, (None, None, None), None, (None, None, None), ("admitted", None))
     assert answers == [shown] * 4
     assert asyncio.run(exposed()).counted == 1
     paused = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))

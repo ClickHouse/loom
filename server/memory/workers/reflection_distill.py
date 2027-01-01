@@ -49,11 +49,12 @@ async def run_pass(cfg: DistillConfig | None = None) -> DistillResult:
             "contrast_candidates": result.contrast_candidates,
             "reflections_written": result.reflections_written,
             "unpaired": result.unpaired,
+            "keys_holding_facts": result.keys_holding_facts,
             "failures": len(result.failures),
         }
     log.info(
         "reflection distill pass: scanned=%d labelled=%d deferred=%d %s candidates=%d "
-        "written=%d unpaired=%d failures=%d",
+        "written=%d unpaired=%d keys_holding_facts=%d failures=%d",
         result.sessions_scanned,
         result.labelled,
         result.deferred,
@@ -61,6 +62,7 @@ async def run_pass(cfg: DistillConfig | None = None) -> DistillResult:
         result.contrast_candidates,
         result.reflections_written,
         result.unpaired,
+        result.keys_holding_facts,
         len(result.failures),
     )
     return result

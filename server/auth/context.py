@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -19,10 +19,15 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.auth import namespace_labels, reach, working
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
-from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.fail_closed import (
+    note_answered_unverified,
+    noting_unverified_private,
+    refused_unverified,
+    reset,
+)
 from server.auth.reader_identity import live_accounts_subject, reader_subject
-from server.core import label_scope, request_work
-from server.core.ch import set_quota_key
+from server.core import label_scope, request_work, tenant_pool
+from server.core.ch import set_quota_key, uncounted_in_request
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
@@ -46,19 +51,19 @@ def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
 
 
+def reads_every_copy() -> bool:
+    """Whether the request reads every row a count may take: it has no principal (auth
+    off) and its read is not narrowed to an audience. A count of rows each reader reads
+    through its own grants (a source purge's copies at a mirror, an erasure's rows) goes
+    to such a request alone, since any other reader may not read every row it counts."""
+    return current_auth() is None and not reach.narrowed()
+
+
 def caller_in(org: str) -> str:
     """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
     it; '' with no token or one that names no subject."""
     auth = current_auth()
     return subject_in(auth, org) if auth is not None and auth.subject else ""
-
-
-def current_caller() -> tuple[str, str | None]:
-    """(subject, org) of the current principal; auth-off gives ("", None)."""
-    auth = current_auth()
-    if auth is None:
-        return "", None
-    return auth.subject or "", auth.org
 
 
 def caller_org(auth: Any) -> str | None:
@@ -176,6 +181,17 @@ def org_quota_key(org: str) -> str:
     return f"{org}:"
 
 
+def set_org_keys(org: str) -> None:
+    """Make the running task's work `org`'s own, as a call's statements are: they send the
+    quota key the org's callers share (`org_quota_key`), and their units of the pools count
+    under the org's key in the tenant reserve (`tenant_pool.set_key`). For a read or task
+    of one org's data that no request holds, run in a context of its own: with one key and
+    not the other it would be charged or pooled under another tenant, the caller that
+    started it or `-` (docs/architecture/failure-and-recovery.md#tenant-reserve)."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
+
+
 def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
@@ -192,7 +208,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
 
 
 @contextmanager
-def request_memos_apart(shared: str | None = None) -> Iterator[None]:
+def request_memos_apart(shared: str | None = None, *, seeded: bool = False) -> Iterator[None]:
     """Inside the block, each memo `set_current_auth` binds for the request is one of the
     block's own, and the request's are bound again at its end. A read inside starts from
     a copy of the fan-outs, the creator grants, the repository answers, the caller's
@@ -201,13 +217,14 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     running reads and locks; the item loads share the request's `ApartLoads`. For work
     whose reads the rows a caller may not read decide (a write's citation,
     `namespace_labels.citing`): no later read of the request takes an answer read
-    inside, so none runs fewer statements for it. With `shared`, the memos are those of
-    every block of the request under that name while it reads as one principal
-    (`request_work.kept_apart`): the first takes the copies, and the others, a block
-    inside one too, read and fill them. Their gate checks and item loads start from
-    copies of what the request judged (`GateChecks.seeded`, `ItemMemo.seeded`), and each
-    block entered from the request adds to the copies what the request judged since
-    (`_take_newer`), so a scope a block builds again loads and checks nothing the
+    inside, so none runs fewer statements for it. With `seeded`, the block's gate checks
+    and item loads start from copies of what the request judged (`GateChecks.seeded`,
+    `ItemMemo.seeded`), so a scope it builds again loads and checks nothing the request
+    judged. With `shared`, the memos are those of every block of the request under that
+    name while it reads as one principal (`request_work.kept_apart`): the first takes the
+    copies, and the others, a block inside one too, read and fill them. They are seeded,
+    and each block entered from the request adds to the copies what the request judged
+    since (`_take_newer`), so a scope a block builds again loads and checks nothing the
     request judged before the blocks or between them; nothing goes the other way."""
     held = None if shared is None else request_work.kept_apart(shared)
     auth, bound = current_auth_var.get(), namespace_labels.items_memo.get()
@@ -215,7 +232,7 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     # for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
     kept: _Copies | None = None if held is None else held.principal
     if kept is None or kept.auth is not auth or not (bound is kept.taken_from or bound is kept.own):
-        kept = _copies(auth, bound, seeded=held is not None)
+        kept = _copies(auth, bound, seeded=seeded or held is not None)
         if held is not None and bound is not None:
             held.principal = kept
     elif bound is kept.taken_from:
@@ -303,6 +320,23 @@ def _take_newer(auth: AuthInfo | None, values: list[tuple[ContextVar[Any], Any]]
 
 def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:
     return None if memo is None else dict(memo)
+
+
+async def uncounted_apart[T](work: Coroutine[Any, Any, T], name: str) -> T:
+    """`work`'s answer, its statements counted in no part of the request
+    (`ch.uncounted_in_request`), for work whose reads follow rows the caller may not read.
+    It reads and fills copies of the request's memos and of those bound to its principal,
+    which every such block of the request under `name` shares (`request_work.memos_apart`,
+    `request_memos_apart`), so no later read of the request skips a statement for a fact
+    it learned. Inside private work, and outside a request in a pass that binds a work
+    bag, it counts as the work around it does and shares that work's request memos; the
+    memos bound to the principal stay apart. A check it could not verify still marks the
+    answer the server's, whether it answers or raises
+    (`fail_closed.noting_unverified_private`). `work` is an unstarted coroutine, awaited
+    inside the blocks."""
+    return await noting_unverified_private(
+        work, uncounted_in_request(memos_apart=name), request_memos_apart(name)
+    )
 
 
 # The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
@@ -517,18 +551,21 @@ def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
     from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
-    the grant maps instead."""
-    from server.core.ch import get_client
+    the grant maps instead. The table is sorted by `(org, namespace, subject)`, so the read
+    takes in every grant row of the org, whoever holds it: inside a request it is private
+    work (`ch.uncounted_in_request`), and a failed read still raises."""
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
-    rows = await get_client().query_all(
-        """
-        SELECT DISTINCT namespace
-        FROM (SELECT * FROM loom.namespace_grants FINAL)
-        WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": [s.lower() for s in subjects]},
-    )
+    with uncounted_in_request():
+        rows = await get_client().query_all(
+            """
+            SELECT DISTINCT namespace
+            FROM (SELECT * FROM loom.namespace_grants FINAL)
+            WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": org, "subs": [s.lower() for s in subjects]},
+        )
     return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
@@ -609,7 +646,7 @@ async def listing_hidden_from(org: str) -> list[str]:
 async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     """(`restricted_namespaces_hidden_from`'s list, whether a grant among them could not
     be read), for a caller that answers differently when it could not tell."""
-    from server.auth.authz import restricted_verdict
+    from server.auth.authz import held_grants, restricted_verdict
     from server.observability import degradations
     from server.operations.base import Role
 
@@ -626,10 +663,13 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
         note_answered_unverified()
         return ["*"], False
     # A listing the caller did not scope: a namespace left out does not mark the request
-    # the server's, and one whose grant could not be read is noted.
+    # the server's, and one whose grant could not be read is noted. Each verdict takes the
+    # caller's grant map, read once, and when the map is read, reads no namespace's grant
+    # rows.
     hidden, unverified = [], False
+    grants = await held_grants(auth, org) if names else None
     for ns in sorted(names):
-        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns)
+        verdict = await restricted_verdict(auth, Role.VIEWER, org, ns, grants=grants)
         unverified |= verdict is None
         if not verdict:
             hidden.append(ns)
@@ -873,14 +913,15 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth import sharing
-    from server.auth.authz import note_admitted, restricted_verdict
+    from server.auth.authz import held_grants, note_admitted, restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
         restricted = await directory().is_restricted(org, ns)
         if restricted:
-            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
+            grants = await held_grants(gate.auth, org)
+            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns, grants=grants)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
@@ -1125,6 +1166,7 @@ __all__ = [
     "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
+    "reads_every_copy",
     "reads_every_namespace",
     "reads_past_claims",
     "resolve_my_namespaces",

@@ -102,7 +102,7 @@ def pending(store: _Kept, monkeypatch: pytest.MonkeyPatch) -> _Kept:
 def short_claim(claims: FakeLeases, monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
     """`claims` whose blocks are real and end 0.4 s after their take."""
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
-    monkeypatch.setattr(kh, "_CLAIM_RESERVE_S", 0.1, raising=False)
+    monkeypatch.setattr(kh, "_CLAIM_RESERVE_S", 0.1)
     claims.real_ttl_s = 1.0
     return claims
 
@@ -213,7 +213,8 @@ async def test_a_draft_publish_not_yet_published_is_recorded(
     refusal = PublicationPending()
     refusal.answer = kh.CommitResult(3, 10, "d", [], AnchorOutcome())
     refusal.unapplied = errors.BackendUnavailableError("links down") if down else None
-    monkeypatch.setattr(drafts, "_claimed_reads", AsyncMock(return_value=(draft, prior, [draft])))
+    claimed = (draft, prior, [draft], None)
+    monkeypatch.setattr(drafts, "_claimed_reads", AsyncMock(return_value=claimed))
     monkeypatch.setattr(drafts, "_prepared", AsyncMock(return_value=(SimpleNamespace(), None)))
     monkeypatch.setattr(drafts, "_record", AsyncMock())
     monkeypatch.setattr(drafts.store, "insert", stored := AsyncMock())
@@ -412,6 +413,38 @@ async def test_a_pending_edit_whose_claim_is_kept_answers_when_to_send_reindex_a
     assert "reindex=true again" in str(e.value)
     assert 50 <= e.value.extra["retry_after_s"] <= 60
     assert (e.value.extra["reason"], len(claims.takes)) == ("source_busy", 1)
+    assert e.value.extra["committed"] is True
+
+
+async def test_the_repeat_of_a_pending_edit_whose_claim_was_kept_reindexes(
+    effects: Effects,
+    claims: FakeLeases,
+    world: World,
+    edits: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call the refusal asks for finds the metadata as sent and answers
+    `unchanged` with the reindex still not run."""
+    claims.real_ttl_s = source_claims.SOURCE_CLAIM_S
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    stored: list[str] = []
+
+    async def unanswered(_live: Any, row: Any, *_: Any, **__: Any) -> None:
+        stored.append(row["title"])
+        world.put(_doc(SHADOW, 3).model_copy(update={"title": row["title"]}))
+        for claim in rmt_carry._claim_writes.get():
+            claim.pending.add("the document row")
+        raise PublicationPending
+
+    monkeypatch.setattr(kh, "_store_edit", unanswered)
+    with pytest.raises(errors.OverloadedError, match="the metadata was committed"):
+        await _edit(title="New", reindex=True)
+    assert edits.reindexed == []
+    claims.busy.clear()  # the claim expired
+    out = await _edit(title="New", reindex=True)
+    assert (stored, len(edits.reindexed)) == (["New"], 1)
+    assert (out.outcome, out.chunks_reindexed) == ("updated", 1)
 
 
 async def test_a_pending_edit_that_gave_its_claim_up_reindexes(

@@ -6,12 +6,13 @@ A defect this fails on: a reach that misses an earlier incarnation or takes a la
 plan that admits a namespace its requester does not administer or a set it cannot read, or
 leaves out one whose admin check could not be read or a set its label scope could not read
 whole, a step that erases a row outside its plan or forgets its documents, deletes a key's
-reached version and leaves an older one to be served again, keeps a reached older version
-of a document whose latest version stays, runs its ClickHouse deletes before the Postgres
-heads', deletes a thread whole for its title, marks its Postgres half in the ledger row,
-decides what it takes from a read that is not sequentially consistent, drops a held
-document with no wait row, a release that takes a version written during the hold, or a
-request that starts a saga an older build would complete without the step.
+reached version and leaves an older one to be served again, keeps a reached older version of
+a document whose latest version stays or the mark episodes stamped with that version's
+label, runs its ClickHouse deletes before the Postgres heads', deletes a thread whole for
+its title, marks its Postgres half in the ledger row, decides what it takes from a read that
+is not sequentially consistent, drops a held document with no wait row, a release that takes
+a version written during the hold, or a request that starts a saga an older build would
+complete without the step.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import contextlib
 import json
 import re
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,9 +37,15 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, hold_waits, label_reach, saga_steps
 from server.erasure.store import steps_labels
 from server.erasure.store.steps_labels import ReachedDocument
-from server.knowledge.app import legal_holds
+from server.knowledge.app import legal_holds, mark_writes
+from server.knowledge.app.mark_writes import WavePlan
+from server.knowledge.domain import marks
+from server.knowledge.domain.marks import PartChange
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import labels
+from server.knowledge.store import document_marks, document_parses
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.document_marks import DocIdentity
+from server.memory.app import derived_erasure, labels, projection_failures
 from server.memory.app.labels import Reached
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import label_sets
@@ -288,7 +296,9 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
     stored: dict[str, Any], caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch, ready: bool
 ) -> None:
     async def fleet_at_cached(migration: int) -> bool:
-        assert migration == label_scope.DERIVED_LABEL_MIGRATION
+        # The build that takes a shadow's reached turns; it runs the step and takes the
+        # shadow's episodes too.
+        assert migration == label_scope.LABEL_REACH_TURNS_MIGRATION
         return ready
 
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
@@ -302,6 +312,21 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
         assert await label_reach.plan_detail("acme", ["r~derived"]) == ""
         return
     assert json.loads(await label_reach.plan_detail("acme", ["r"])) == {"label_reach": "org"}
+
+
+def test_the_step_waits_for_the_build_that_takes_a_shadows_turns() -> None:
+    """The plan's gate names the migration of the build that takes the turns a capture
+    stored apart, a later one than the build that labels a shadow's episodes, itself later
+    than the build that first ran the step."""
+    migrations = Path(__file__).parents[2] / "schemas" / "migrations"
+    (named,) = migrations.glob(f"{label_scope.LABEL_REACH_TURNS_MIGRATION}_*.sql")
+    assert named.name.endswith("_label_reach_turns_gate.sql")
+    (episodes,) = migrations.glob("*_document_mark_labels.sql")
+    assert (
+        label_scope.LABEL_REACH_TURNS_MIGRATION
+        > int(episodes.name.split("_", 1)[0])
+        > label_scope.DERIVED_LABEL_MIGRATION
+    )
 
 
 class _Keys:
@@ -354,8 +379,23 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "held": {"doc-held": (3,)},
         "hold_reads": [],
         "stored": {},
+        "orphans": [],
+        "episodes_deleted": [],
+        "drafts": {},
+        "turns": {},
+        "targets": [],
+        "held_turns": {},
     }
     seen["keys"] = _Keys({}, seen["order"])
+
+    async def reached_turns(org: str, ns: str, *_: Any, target: Any) -> dict[str, Any]:
+        seen["order"].append(f"turns:{ns}")
+        seen["targets"].append((ns, target))
+        return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> dict[str, frozenset[str] | None]:
+        seen["order"].append(f"held:{ns}")
+        return dict(seen["held_turns"])
 
     async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
         seen["before"] = before
@@ -400,6 +440,17 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["outside"].append((ns, admitted, dict(waiting)))
         return 0 if admitted is None else 2
 
+    async def reached_episodes(org: str, ns: str, *_: Any) -> list[tuple[str, ...]]:
+        seen["order"].append(f"episodes:{ns}")
+        return list(seen["orphans"])
+
+    async def delete_episodes(org: str, ns: str, keys: Any) -> None:
+        seen["episodes_deleted"].append(list(keys))
+
+    async def reached_drafts(org: str, ns: str, *_: Any) -> dict[str, list[str]]:
+        seen["order"].append(f"drafts:{ns}")
+        return dict(seen["drafts"].get(ns, {}))
+
     async def request_purge(spec: Any, org: str, ns: str, **_: Any) -> None:
         # Both memory indexes hold copies of the reached rows: each takes one request.
         if spec is MEMORY_CHUNK_INDEX:
@@ -416,6 +467,11 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
     monkeypatch.setattr(steps_labels, "count_outside", count_outside)
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
+    monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes)
+    monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
+    monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -441,11 +497,16 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     erased: dict[str, Any],
 ) -> None:
     n, detail = await _step("org")
-    per_ns = {p["ns"] for _t, _w, p in erased["deletes"]}
+    rows = [(t, w, p) for t, w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    per_ns = {p["ns"] for _t, _w, p in rows}
     assert per_ns == {"c~derived", "d"}
-    assert len(erased["deletes"]) == 2 * len(steps_labels.REACH_TABLES)
-    assert {t for t, _w, _p in erased["deletes"]} == set(steps_labels.REACH_TABLES)
+    assert len(rows) == 2 * len(steps_labels.REACH_TABLES)
+    assert {t for t, _w, _p in rows} == set(steps_labels.REACH_TABLES)
     assert not any("admitted" in w for _t, w, _p in erased["deletes"])
+    # The asks of the shadow's target that carry a set, and the target's that carry none.
+    asks = [(w, p["ns"]) for t, w, p in erased["deletes"] if t == steps_labels.CHANGE_REQUESTS]
+    assert [(("label_set_id != 0" in w), ns) for w, ns in asks] == [(True, "c"), (False, "d")]
+    assert "label_set_id = 0" in asks[1][0]
     assert erased["docs"] == [("c~derived", ["doc-1", "doc-held"])]
     # A document whose latest version stays loses its reached version alone.
     assert erased["versions"] == [("c~derived", {"doc-old": (1,)})]
@@ -463,7 +524,7 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     assert sorted(erased["purged"]) == sorted(erased["chunks_purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
     # doc-1 and doc-old's version; a held document stays, so it is not counted erased.
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2
     assert detail == {"label_reach": "org", "label_outside": 0}
     # The incarnation `namespace_incarnations.bump` wrote: no entry at or above it.
     assert erased["before"] == label_reach.incarnation_at(1767225600)
@@ -474,7 +535,10 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     erased: dict[str, Any], plan: dict[str, list[int]]
 ) -> None:
     _n, detail = await _step(plan)
-    assert {p["ns"] for _t, _w, p in erased["deletes"]} == {"c~derived"}
+    assert {(t == steps_labels.CHANGE_REQUESTS, p["ns"]) for t, _w, p in erased["deletes"]} == {
+        (False, "c~derived"),
+        (True, "c"),
+    }
     assert all(p["admitted"] == [7] for _t, _w, p in erased["deletes"])
     # `d` is outside the plan, or in it with no set the requester reads: nothing of it is
     # read or erased, and all of it is counted.
@@ -483,6 +547,65 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     assert {p["ns"] for _sql, p in erased["keys"].sent} == {"c~derived"}
     assert erased["purged"] == erased["chunks_purged"] == ["c~derived"]
     assert detail["label_outside"] == 4
+
+
+async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_stay_uncounted(
+    erased: dict[str, Any],
+) -> None:
+    """In a derived shadow, once its documents went, the episodes no version left carries
+    the label of go; a target's carry no label and are not read. A held address keeps its
+    episodes, and they are not counted outside the requester's reach: the requester reaches
+    them, and a hold keeps them."""
+    erased["held"] = {"doc-held": (3,), "doc-kept": (5,)}
+    at = ("acme", "c~derived")
+    erased["orphans"] = [
+        (*at, "doc-gone", "code", "m1"),
+        (*at, "doc-held", "code", "m2"),
+        (*at, "doc-kept", "code", "m3"),
+        (*at, "doc-kept", "decision", "m4"),
+    ]
+    _n, detail = await _step("org")
+    assert erased["order"].index("episodes:c~derived") > erased["order"].index("documents")
+    assert "episodes:d" not in erased["order"]
+    assert erased["episodes_deleted"] == [[(*at, "doc-gone", "code", "m1")]]
+    # One read of the holds for the documents, one for the episodes' addresses.
+    assert erased["hold_reads"][-1] == ["doc-gone", "doc-held", "doc-kept"]
+    assert detail["label_outside"] == 0
+
+
+async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
+    erased: dict[str, Any],
+) -> None:
+    """A draft with a reached version goes whole, by its id, after the head and derived
+    rows of every namespace and its namespace's documents; one at an address a hold
+    covers stays, not counted erased, and its address's wait row names it for the release
+    (`DRAFT_KEY`), on a row of its own scope type, as no document of the step's is held
+    there. A derived shadow stores no draft, and none is read there. Fails when the step
+    leaves a reached draft, whose text and the erased incarnation's removal its publish
+    would store, or names a held one on no wait row, which no release would then take."""
+    erased["held"] = {"doc-held": (3,), "held.md": (1,)}
+    erased["drafts"] = {"d": {"a.md": ["d-1", "d-2"], "held.md": ["d-3"]}}
+    n, _detail = await _step("org")
+    drafts = [(w, p) for t, w, p in erased["deletes"] if t == steps_labels.DRAFTS]
+    by_id = f"{steps_labels.NS_EQ} AND draft_id IN {{ids:Array(UUID)}}"
+    assert drafts == [(by_id, {"ns": "d", "ids": ["d-1", "d-2"]})]
+    assert erased["hold_reads"][-1] == ["a.md", "held.md"]
+    order = erased["order"]
+    assert "drafts:c~derived" not in order
+    rows = [i for i, what in enumerate(order) if what in steps_labels.REACH_TABLES]
+    assert order[-2:] == ["drafts:d", steps_labels.DRAFTS]
+    assert rows and rows[-1] < order.index("documents")
+    (wait,) = [w for w in erased["waits"] if w[2] == {"held.md": (1,)}]
+    assert wait == (
+        "d",
+        "label_reached_drafts",
+        {"held.md": (1,)},
+        {"held.md": ["draft:d-3"]},
+        "req-made-up-1",
+    )
+    assert label_reach.DRAFT_WAIT_SCOPE == "label_reached_drafts"
+    # each namespace's rows and its asks, and the documents, as without drafts, and one delete
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 1
 
 
 async def test_a_key_whose_latest_version_is_reached_goes_whole_with_its_history_and_copies(
@@ -764,6 +887,7 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     ch = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Less its vector codec, which refuses the empty vector: the view reads the width.
         re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", clickhouse_local.ddl("chunks")),
         clickhouse_local.ddl("chunk_terms"),
@@ -805,6 +929,498 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     assert await steps_labels.count_outside(*reach, None, ch=ch) == 0
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_reached_episode_goes_whole_once_no_version_carries_its_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a shadow's documents step, each episode with a reached version the plan admits
+    whose label no version left at its address carries goes with every version of it and
+    its open row: at `moved_on`, whose taken version 1 the step deleted, where a withheld
+    version of the same label followed (mark 3); at `purged`, whose versions a tombstone
+    purge deleted, and whose newest version an older build wrote with no label (mark 6); at
+    `retired`, whose set 7 version a retired-version purge deleted. The episodes of set 9,
+    which the plan does not reach, of set 8, which it leaves (counted outside), and of set
+    7 at `again`, whose version that stays carries set 7, stay. A held address keeps its
+    episodes, uncounted. Fails when such an episode or its open row stays, which no later
+    step finds once its version is gone, or when the delete takes an episode a version that
+    stays carries."""
+    versions = [
+        # (document, version, label set id): set 7 reached and admitted, 9 not reached
+        ("moved_on", 2, 9),
+        ("again", 2, 7),
+        ("retired", 3, 9),
+        ("held", 2, 9),
+    ]
+    entry = "r#5:everyone"
+    episodes = [
+        # (document, mark, version, label set id, removals, withheld)
+        ("moved_on", 1, 1, 7, "", 0),
+        ("moved_on", 1, 2, 7, "", 0),
+        ("moved_on", 2, 1, 9, "", 0),
+        ("moved_on", 3, 1, 7, "", 0),
+        ("moved_on", 3, 2, 7, "", 1),
+        ("moved_on", 4, 1, 8, "", 0),
+        ("again", 5, 1, 7, "", 0),
+        ("purged", 6, 1, 7, "", 0),
+        ("purged", 6, 2, 0, "", 0),
+        ("retired", 7, 1, 7, "", 0),
+        ("retired", 8, 1, 9, "", 0),
+        ("held", 9, 1, 7, "", 0),
+        # reached by its removal: a label no stored version carries
+        ("held", 10, 1, 7, entry, 0),
+    ]
+    rows = ", ".join(
+        f"('o', 'c~derived', '{uri}', 'x', {v}, toDateTime('2026-0{v}-05 00:00:00'), {set_id})"
+        for uri, v, set_id in versions
+    )
+    mark_id = "00000000-0000-4000-8000-{:012d}"
+    marks_sql = ", ".join(
+        f"('o', 'c~derived', '{uri}', 'code', '{mark_id.format(n)}', {v}, "
+        f"{set_id}, [{repr(removed) if removed else ''}], {withheld})"
+        for uri, n, v, set_id, removed, withheld in episodes
+    )
+    open_rows = ", ".join(
+        f"('o', 'c~derived', '{uri}', 's{n}', 'code', '{mark_id.format(n)}', 1)"
+        for uri, n in sorted({(uri, n) for uri, n, *_ in episodes})
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        clickhouse_local.ddl("memory_change_requests"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
+        f"label_set_id) VALUES {rows}",
+        # Each version stored: an insert's block would otherwise keep a key's newest alone.
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version, "
+        f"label_set_id, reach_removed, withheld) SETTINGS optimize_on_insert = 0 VALUES {marks_sql}",
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause, "
+        f"mark_id, version) VALUES {open_rows}",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        where = f"org = {{org:String}} AND {scope_where}"
+        (row,) = await ch.query_all(
+            f"SELECT count() AS n FROM {table} WHERE {where}", {"org": org, **params}
+        )
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE {where} SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return int(row["n"])
+
+    holds: list[list[str]] = []
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        holds.append(sorted(uris))
+        return {u: (1,) for u in uris if u == "held"}
+
+    async def left() -> list[tuple[str, int, int, int]]:
+        found = await ch.query_all(
+            "SELECT source_uri, toString(mark_id) AS mark, version, label_set_id "
+            "FROM loom.document_marks ORDER BY mark, version"
+        )
+        return [
+            (r["source_uri"], int(r["mark"][-2:]), r["version"], r["label_set_id"]) for r in found
+        ]
+
+    async def left_open() -> list[int]:
+        found = await ch.query_all(
+            "SELECT toString(mark_id) AS mark FROM loom.document_open_marks ORDER BY mark"
+        )
+        return [int(r["mark"][-2:]) for r in found]
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    reached = Reached((7, 8), (entry,))
+    await label_reach._erase_episodes("o", "c~derived", reached, [7])
+    assert await left() == [
+        ("moved_on", 2, 1, 9),
+        ("moved_on", 4, 1, 8),
+        ("again", 5, 1, 7),
+        ("retired", 8, 1, 9),
+        ("held", 9, 1, 7),
+        ("held", 10, 1, 7),
+    ]
+    assert await left_open() == [2, 4, 5, 8, 9, 10]
+    # One read of the holds, of the addresses whose episodes the step would take.
+    assert holds == [["held", "moved_on", "purged", "retired"]]
+    monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.document_marks",))
+    # mark 4, reached by set 8, which the plan leaves.
+    assert await steps_labels.count_outside("o", "c~derived", [7, 8], [entry], [7], ch=ch) == 1
+    # A plan that takes every reached row takes mark 4 as well.
+    await label_reach._erase_episodes("o", "c~derived", reached, None)
+    assert [m for _, m, _, _ in await left()] == [2, 5, 8, 9, 10]
+    assert await left_open() == [2, 5, 8, 9, 10]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_release_finds_the_episodes_of_its_taken_versions_labels(
+    tmp_path: Path,
+) -> None:
+    """A release of a held document written again during the hold reads the labels of the
+    versions it takes, then, before they go, each episode at the address with a version of
+    one of those labels that no version left there once they go carries: marks 1 and 2
+    (set 9, the second withheld). Mark 3 (set 7, which the version that stays carries) and
+    mark 4 (set 9 at another address, whose version stays) are not found, and with no
+    version left out the taken version keeps its own. Fails when the release leaves the
+    taken version's episodes, or takes one a version that stays carries."""
+    episodes = [("doc", 1, 9, 0), ("doc", 2, 9, 1), ("doc", 3, 7, 0), ("other", 4, 9, 0)]
+    marks_sql = ", ".join(
+        f"('o', 'c~derived', '{uri}', 'code', '00000000-0000-4000-8000-{n:012d}', 1, {set_id},"
+        f" {withheld})"
+        for uri, n, set_id, withheld in episodes
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES ('o', 'c~derived', 'doc', 'x', 1, toDateTime('2026-01-05'), 9),"
+        " ('o', 'c~derived', 'doc', 'y', 2, toDateTime('2026-02-05'), 7),"
+        " ('o', 'c~derived', 'other', 'z', 1, toDateTime('2026-01-05'), 9)",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id, withheld) VALUES {marks_sql}",
+    )
+    taken = await steps_labels.version_labels("o", "c~derived", {"doc": [1]}, ch=ch)
+    assert taken == [("doc", 9, [])]
+    left = await steps_labels.labelled_episodes("o", "c~derived", taken, leaving={}, ch=ch)
+    assert left == []
+    found = await steps_labels.labelled_episodes(
+        "o", "c~derived", taken, leaving={"doc": [1]}, ch=ch
+    )
+    assert [(k[2], int(k[4][-2:])) for k in found] == [("doc", 1), ("doc", 2)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_release_takes_an_episode_a_wave_wrote_while_its_versions_went(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release of a document written again during the hold, on the real tables: version 1
+    (set 9) is taken and version 2 (set 7) stays. Its sweep takes mark 1, of set 9, with its
+    open row. While the versions' steps run, a pass raises mark 3 from version 1's parse,
+    still in force, so it carries set 9, withheld, and writes its open row, before version
+    1's row goes. The sweep after the versions takes mark 3 too; mark 2, of set 7, stays.
+    Fails when the release sweeps only before the versions go: mark 3 and its open row,
+    which holds the erased version's section and parts, stay for good."""
+    ids = "00000000-0000-4000-8000-{:012d}"
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES ('o', 'c~derived', 'doc', 'x', 1, toDateTime('2026-01-05'), 9),"
+        " ('o', 'c~derived', 'doc', 'y', 2, toDateTime('2026-02-05'), 7)",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES ('o', 'c~derived', 'doc', 'code', '{ids.format(1)}', 1, 9),"
+        f" ('o', 'c~derived', 'doc', 'code', '{ids.format(2)}', 1, 7)",
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version) VALUES ('o', 'c~derived', 'doc', 's1', 'code', '{ids.format(1)}', 1),"
+        f" ('o', 'c~derived', 'doc', 's2', 'code', '{ids.format(2)}', 1)",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
+        assert versions == {"doc": [1]}
+        # The pass's wave, between the versions' first step and their rows' delete.
+        await ch.execute(
+            "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id,"
+            f" version, label_set_id, withheld) VALUES ('o', 'c~derived', 'doc', 'code',"
+            f" '{ids.format(3)}', 1, 9, 1)"
+        )
+        await ch.execute(
+            "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key,"
+            f" cause, mark_id, version) VALUES ('o', 'c~derived', 'doc', 's3', 'code',"
+            f" '{ids.format(3)}', 1)"
+        )
+        await ch.execute(
+            "ALTER TABLE loom.documents DELETE WHERE source_uri = 'doc' AND version = 1"
+            " SETTINGS mutations_sync = 2"
+        )
+        return 1
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
+    await label_reach.release_reached(
+        "o", "c~derived", ["doc"], erasure_id="e", rows=_waits({"doc": [1]})
+    )
+    for table in ("loom.document_open_marks", "loom.document_marks"):
+        rows = await ch.query_all(f"SELECT toString(mark_id) AS mark FROM {table}")
+        assert [r["mark"] for r in rows] == [ids.format(2)], table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_sweep_stopped_part_way_leaves_no_open_row_after_its_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep deletes a reached episode's open row before its versions, the rows a
+    rerun finds it by, so a sweep stopped after its first delete leaves no open row once
+    the step runs again. Fails when the versions go first: the rerun then finds no episode,
+    and its open row, which holds the erased version's section and parts and carries no
+    label, is served to every reader of the address for good."""
+    mark = "00000000-0000-4000-8000-000000000001"
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES ('o', 'c~derived', 'gone', 'code', '{mark}', 1, 7)",
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version) VALUES ('o', 'c~derived', 'gone', 's1', 'code', '{mark}', 1)",
+    )
+    calls: list[str] = []
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        calls.append(table)
+        if len(calls) == 2:
+            raise OverloadedError("the second delete fails")
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    reached = Reached((7,), ())
+    with pytest.raises(OverloadedError):
+        await label_reach._erase_episodes("o", "c~derived", reached, None)
+    await label_reach._erase_episodes("o", "c~derived", reached, None)
+    for table in ("loom.document_open_marks", "loom.document_marks"):
+        assert await ch.query_all(f"SELECT mark_id FROM {table}") == [], table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_swept_open_row_uncovers_no_other_episodes_open_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open key holds in turn the rows of several episodes: an episode's last row there
+    is its tombstone, written below the next episode's first. At key `s1` episode 1 closed
+    and episode 2 opened, and the sweep takes episode 2; at key `s2` episode 3 closed and
+    episode 4 opened, and the sweep takes episode 3. Deleting a swept episode's rows by its
+    id leaves `s1` closed and `s2` open with episode 4, as before. Fails when the delete
+    uncovers an older open row of another episode, or takes one it did not sweep."""
+    ids = "00000000-0000-4000-8000-{:012d}"
+    open_rows = [
+        # (section, mark, version, tombstoned)
+        ("s1", 1, 1, False),
+        ("s1", 1, 2, True),
+        ("s1", 2, 3, False),
+        ("s2", 3, 1, False),
+        ("s2", 3, 2, True),
+        ("s2", 4, 3, False),
+    ]
+    rows = ", ".join(
+        f"('o', 'c~derived', 'doc', '{section}', 'code', '{ids.format(n)}', {v},"
+        f" {'toDateTime64(1767225600, 3)' if gone else 'NULL'})"
+        for section, n, v, gone in open_rows
+    )
+    episodes = ", ".join(
+        f"('o', 'c~derived', 'doc', 'code', '{ids.format(n)}', 1, {set_id})"
+        for n, set_id in ((1, 9), (2, 7), (3, 7), (4, 9))
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES ('o', 'c~derived', 'doc', 'x', 2, toDateTime('2026-01-05'), 9)",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES {episodes}",
+        # Each version stored, as the rows of separate waves are.
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version, tombstoned_at) SETTINGS optimize_on_insert = 0 VALUES {rows}",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    await label_reach._erase_episodes("o", "c~derived", Reached((7,), ()), None)
+    served = await ch.query_all(
+        "SELECT section_key, toString(mark_id) AS mark FROM loom.document_open_marks FINAL"
+        " WHERE tombstoned_at IS NULL ORDER BY section_key"
+    )
+    assert [(r["section_key"], int(r["mark"][-2:])) for r in served] == [("s2", 4)]
+
+
+def _shadow_mark(section: str, at: datetime) -> marks.Mark:
+    """An open code mark of `doc://a.md` in c's shadow, one part, raised at `at`."""
+    change = PartChange(
+        key="k1",
+        kind="symbol",
+        channel="inline",
+        declared="src/billing.py#charge",
+        state="changed",
+        change_kind="body",
+        commit="c1",
+        author="ada",
+        place=None,
+        was=None,
+        repo_id="r1",
+        code_namespace="acme-billing",
+        row_version=5,
+    )
+    out = marks.raise_parts(
+        None,
+        [change],
+        namespace="c~derived",
+        source_uri="doc://a.md",
+        cause="code",
+        section_key=section,
+        section_path=("Guide", section),
+        section_sha256="h1",
+        at=at,
+        mark_id=marks.episode_id(
+            "o", "c~derived", "doc://a.md", section, "code", marks.opened_by(change)
+        ),
+    )
+    assert out is not None
+    return out
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_merged_episode_still_names_the_version_it_describes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer and the sweep together, over a merge. A document of set 9 opens `s1` at a
+    shadow address. A document of set 7 is stored there and its effects do not run, so a
+    pass opens `s3` from the stored parse, the set 9 document's. The set 7 document's
+    effects then close `s1` and open `s2` from its own parse. The erasure of set 9 takes the
+    set 9 version, and the episodes merge to their newest versions: `s1` and `s3` still
+    carry set 9, withheld from every reader, so the sweep finds them and takes each whole
+    with its open row, and `s2` stays. Fails when the close by the other document's wave or
+    the pass's episode is written with no label, which the sweep never finds once merged,
+    leaving the set 9 document's section and parts."""
+    ns, doc = "c~derived", "doc://a.md"
+    t0 = datetime(2026, 3, 1, 9)
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        *(
+            clickhouse_local.ddl(t)
+            for t in (
+                "documents",
+                "document_marks",
+                "document_open_marks",
+                "document_mark_events",
+                "document_parses",
+            )
+        ),
+        clickhouse_local.ddl_less_vector_codec("chunks"),
+        # A month apart: no merge or insert keeps one version over another.
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        f" label_set_id) VALUES ('o', '{ns}', '{doc}', 'x', 1, toDateTime('2026-01-05 00:00:00'),"
+        f" 9), ('o', '{ns}', '{doc}', 'y', 2, toDateTime('2026-02-05 00:00:00'), 7)",
+    )
+    head = {"label_set_id": 9, "reach_removed": [], "version": 1, "content_sha256": "text-1"}
+
+    async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        return {u: {"source_uri": u, **head} for u in uris}
+
+    async def no_options(writes: Any) -> dict[str, Any]:
+        return {}
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        where = f"org = {{org:String}} AND {scope_where}"
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE {where} SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    for module in (document_marks, document_parses, documents_repo, steps_labels):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+    monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads)
+    monkeypatch.setattr(mark_writes, "_wave_body_marks", no_options)
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+
+    def parse(version: int) -> Any:
+        at = {"org": "o", "namespace": ns, "source_uri": doc, "tombstoned_at": None}
+        return {
+            **at,
+            "doc_version": version,
+            "content_sha256": f"text-{version}",
+            "version": version,
+        }
+
+    who = DocIdentity("-", "-", "-")
+    s1 = _shadow_mark("s1", t0)
+    first = WavePlan(parses=[parse(1)])
+    first.marks.add("o", who, before=None, after=s1, actor="human:hal")
+    await mark_writes.write_wave(first, at=t0)
+
+    head.update(label_set_id=7, version=2, content_sha256="text-2")
+    t1, t2 = t0 + timedelta(hours=1), t0 + timedelta(hours=2)
+    s3 = _shadow_mark("s3", t1)
+    stale = WavePlan()
+    stale.marks.add("o", who, before=None, after=s3, actor="worker")
+    await mark_writes.write_wave(stale, at=t1)
+
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="human", channel="", at=t2)
+    closed = marks.close_parts(s1, {"k1"}, close)
+    assert closed is not None
+    s2 = _shadow_mark("s2", t2)
+    own = WavePlan(parses=[parse(2)])
+    own.marks.add("o", who, before=s1, after=closed, actor="human:ada")
+    own.marks.add("o", who, before=None, after=s2, actor="human:ada")
+    await mark_writes.write_wave(own, at=t2)
+
+    await ch.execute(
+        "ALTER TABLE loom.documents DELETE WHERE version = 1 SETTINGS mutations_sync = 2"
+    )
+    await ch.execute("OPTIMIZE TABLE loom.document_marks FINAL")
+    found = await steps_labels.reached_episodes("o", ns, [9], [], [9])
+    assert sorted(k[4] for k in found) == sorted([s1.mark_id, s3.mark_id])
+    newest = await ch.query_all(
+        "SELECT toString(mark_id) AS mark, label_set_id, withheld FROM loom.document_marks"
+    )
+    assert {r["mark"]: (r["label_set_id"], r["withheld"]) for r in newest} == {
+        s1.mark_id: (9, 1),
+        s2.mark_id: (7, 0),
+        s3.mark_id: (9, 1),
+    }
+
+    await label_reach._erase_episodes("o", ns, Reached((9,), ()), [9])
+    for table in ("loom.document_marks", "loom.document_open_marks"):
+        stays = await ch.query_all(f"SELECT DISTINCT toString(mark_id) AS mark FROM {table}")
+        assert [r["mark"] for r in stays] == [s2.mark_id], table
+
+
 # The tables a revision purge reads or deletes besides those the step deletes itself.
 _PURGED = (
     "chunk_supersessions",
@@ -822,11 +1438,11 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a taken version of a document whose latest version stays leaves its
-    chunks, postings, vector copies or parse behind, or when the delete takes a row of the
-    latest version or a copy of another namespace at the same address and version.
-    `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its version
-    2 (revision 2) stays. Each version is ingested in its own month, so each stays in its
-    own partition."""
+    chunks, postings, vector copies, parse or label head behind, or when the delete takes
+    a row of the latest version or a copy of another namespace at the same address and
+    version. `moved_on`'s version 1 (revision 1) carries a removal of the erased name; its
+    version 2 (revision 2) stays. Each version is ingested in its own month, so each stays
+    in its own partition."""
     from server.erasure.store import steps_memory
     from server.knowledge.app import speaker_documents
     from server.knowledge.store import document_purge
@@ -837,6 +1453,8 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     local = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_label_heads"),
+        clickhouse_local.view("document_label_heads_mv"),
         clickhouse_local.ddl_less_vector_codec("chunks"),
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
@@ -928,6 +1546,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         ]
         for table, version in (
             ("documents", "version"),
+            ("document_label_heads", "version"),
             ("chunks", "doc_version"),
             ("chunk_ivf", "doc_version"),
             ("document_parses", "doc_version"),
@@ -935,6 +1554,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     }
     assert left == {
         "documents": [("d", 2)],
+        "document_label_heads": [("d", 2)],
         "chunks": [("d", 2)],
         "chunk_ivf": [("d", 2), ("e", 1)],
         "document_parses": [("d", 2)],
@@ -971,10 +1591,107 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_pg, "delete_pg_reached", delete_pg_reached)
-    await _step({"c~derived": [7]})
+    await _step("org")
     order = erased["order"]
-    assert order[0] == "pg:c~derived" and order[-1] == "documents"
-    assert set(order[1:-1]) == set(steps_labels.REACH_TABLES)
+    # The turns a capture stored apart are judged once the heads of every namespace went,
+    # and go before the rows that name them, so a rerun finds them again through those
+    # rows; the links held for retry are read before the links.
+    assert order[:4] == ["pg:c~derived", "pg:d", "held:c~derived", "turns:c~derived"]
+    # Every namespace's rows, then the documents, and a target's drafts after them.
+    assert order[-3:] == ["documents", "episodes:c~derived", "drafts:d"]
+    # Each namespace's change request asks go with its rows.
+    rows = [*steps_labels.REACH_TABLES, steps_labels.CHANGE_REQUESTS]
+    assert sorted(order[4:-3]) == sorted(rows * 2)
+
+
+async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turns the shadow's reached rows name go through the person erasure's delete of
+    turns stored apart, chunks first, but the reached chunks, which the step takes after
+    them, and count among the rows erased; a target holds no such turn and is not read for
+    one."""
+    erased["turns"] = {
+        "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
+        "e2": steps_labels.NamedTurn({("s1", "p1")}, set()),
+    }
+    erased["held_turns"] = {"e2": None}  # a held link of the target's own rows names it
+    taken: list[tuple[str, Any, Any, bool]] = []
+
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
+    ) -> dict[str, int]:
+        taken.append((ns, named, reached, apply))
+        return {"loom.memory_chunks": 1, "loom.memory_evidence": 1}
+
+    monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
+    n, _detail = await _step("org")
+    reached = steps_labels.reached_where("c~derived", (7, 8), (), None)
+    assert taken == [("c~derived", {"e1": {("s1", "p1")}}, reached, True)]
+    assert "turns:d" not in erased["order"] and "held:d" not in erased["order"]
+    # The plan does not reach the shadow's target.
+    assert erased["targets"] == [("c~derived", None)]
+    # Each namespace's rows and its asks, the two documents, and the turns' two rows.
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 2
+
+
+async def test_a_shadows_turns_are_read_before_any_row_goes_with_its_targets_reach(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step reads a shadow's turns with the target's reach and the set ids the plan
+    admits there before it deletes a row of either, whichever order the reach lists them
+    in; then the shadow's rows go, right after its turns, then the target's, and the
+    documents only once every namespace's rows went."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {"c": Reached((), ("r#5:everyone",)), "c~derived": Reached((7,), ())}
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step({"c": [0], "c~derived": [7]})
+    order = erased["order"]
+    rows = [i for i, step in enumerate(order) if step in steps_labels.REACH_TABLES]
+    assert order.index("turns:c~derived") < rows[0] and rows[-1] < order.index("documents")
+    assert erased["targets"] == [("c~derived", ((), ("r#5:everyone",), [0]))]
+    tables = len(steps_labels.REACH_TABLES)
+    # An ask is bound to its target's name, whichever namespace's reach takes it.
+    namespaces = [p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    assert namespaces == ["c~derived"] * tables + ["c"] * tables
+
+
+async def test_each_shadows_rows_go_right_after_its_turns_in_a_plan_of_two_shadows(
+    erased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two derived shadows and their targets reached, the step reads a shadow's turns,
+    then deletes the rows of that shadow and of its target, before it reads the next
+    shadow's turns: no other namespace's deletes fall between a shadow's turns and its
+    rows."""
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        return {
+            "b": Reached((), ("r#5:everyone",)),
+            "b~derived": Reached((7,), ()),
+            "a": Reached((), ("r#5:everyone",)),
+            "a~derived": Reached((7,), ()),
+        }
+
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    await _step("org")
+    deletes = iter(p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS)
+    seen = [
+        step if step.startswith("turns:") else f"rows:{next(deletes)}"
+        for step in erased["order"]
+        if step.startswith("turns:") or step in steps_labels.REACH_TABLES
+    ]
+    tables = len(steps_labels.REACH_TABLES)
+    assert seen == [
+        "turns:a~derived",
+        *["rows:a~derived"] * tables,
+        *["rows:a"] * tables,
+        "turns:b~derived",
+        *["rows:b~derived"] * tables,
+        *["rows:b"] * tables,
+    ]
+    assert [ns for ns, _target in erased["targets"]] == ["a~derived", "b~derived"]
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -1155,11 +1872,11 @@ async def test_a_document_written_again_since_the_read_loses_the_versions_read_a
 async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reads of the documents, keys and threads the step takes, and the page's and the
-    release's read of the stored versions before a delete by address, see every replica's
-    newest versions: a version the first read missed and the page's saw would read as
-    written again and stay, a key would leave an older version to be served again, and a
-    delete by address would take a newer version."""
+    """The reads of the documents, keys, threads and episodes the step takes, and the
+    page's and the release's read of the stored versions before a delete by address, see
+    every replica's newest versions: a version the first read missed and the page's saw
+    would read as written again and stay, a key would leave an older version to be served
+    again, and a delete by address would take a newer version."""
     from server.core.ch import sequential_reads_active
 
     seen: list[bool] = []
@@ -1181,18 +1898,34 @@ async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
     assert found == {"doc-1": frozenset({2, 3})}
     await steps_labels.reached_documents("acme", "c~derived", [7], [], None)
     await steps_labels.erase_reached("acme", "c~derived", [7], [], None)
-    # The stored versions, the documents, each family's keys and the newest threads.
-    assert seen == [True] * (3 + len(steps_labels.FAMILIES))
+    await steps_labels.reached_episodes("acme", "c~derived", [7], [], None)
+    await steps_labels.version_labels("acme", "c~derived", {"doc-1": (2,)})
+    # The stored versions, the documents, each family's keys, the newest threads, the
+    # episodes no version left carries the label of, and the labels of versions a release
+    # takes: an episode a version on another replica carries stays.
+    assert seen == [True] * (5 + len(steps_labels.FAMILIES))
 
 
 @pytest.fixture
 def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The release runner over fakes: the stored versions of each document, the holds, and
     what it runs and deletes."""
-    seen: dict[str, Any] = {"held": {}, "stored": {}, "docs": [], "versions": []}
+    seen: dict[str, Any] = {
+        "held": {},
+        "stored": {},
+        "docs": [],
+        "versions": [],
+        "order": [],
+        "drafts": [],
+    }
 
     async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
         return {u: seen["held"][u] for u in uris if u in seen["held"]}
+
+    async def delete_drafts(org: str, ns: str, ids: Any) -> int:
+        seen["drafts"].append((ns, list(ids)))
+        seen["order"].append("drafts")
+        return len(ids)
 
     async def stored_versions(org: str, ns: str, uris: Any) -> dict[str, frozenset[int]]:
         return {u: frozenset(seen["stored"][u]) for u in uris if u in seen["stored"]}
@@ -1203,11 +1936,33 @@ def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
         seen["versions"].append(dict(versions))
+        seen["order"].append("versions")
+        if seen.get("fail_versions"):
+            # The rows of `loom.documents` go last: some went before the failure.
+            seen["fail_versions"] = False
+            for uri, vs in versions.items():
+                seen["stored"][uri] = set(seen["stored"][uri]) - set(vs)
+            raise OverloadedError("the versions' delete fails part way")
         return sum(map(len, versions.values()))
+
+    async def version_labels(org: str, ns: str, versions: Any) -> list[Any]:
+        seen["order"].append(("labels", dict(versions)))
+        return [(uri, 7, []) for uri in sorted(versions)]
+
+    async def labelled_episodes(org: str, ns: str, labels: Any, **kw: Any) -> list[tuple[str, ...]]:
+        seen["order"].append(("episodes", list(labels), dict(kw.get("leaving", {}))))
+        return [(org, ns, uri, "code", "m1") for uri, _set, _removed in labels]
+
+    async def delete_episodes(org: str, ns: str, keys: Any) -> None:
+        seen["order"].append(("deleted", list(keys)))
 
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
+    monkeypatch.setattr(steps_labels, "version_labels", version_labels)
+    monkeypatch.setattr(steps_labels, "labelled_episodes", labelled_episodes)
+    monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
+    monkeypatch.setattr(steps_labels, "delete_drafts", delete_drafts)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     return seen
 
@@ -1234,6 +1989,69 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     assert left.value.left == ("held",)
     assert released["docs"] == [["same", "gone"]]
     assert released["versions"] == [{"older": [1], "rewritten": [2]}]
+    # A shadow's taken versions' labels are read, and the episodes no version left once
+    # they go carries one of go, before the versions and again after them.
+    taken = {"older": [1], "rewritten": [2]}
+    labelled = [("older", 7, []), ("rewritten", 7, [])]
+    at = ("acme", "c~derived")
+    swept = [
+        ("episodes", labelled, taken),
+        ("deleted", [(*at, uri, "code", "m1") for uri in ("older", "rewritten")]),
+    ]
+    assert released["order"] == [("labels", taken), *swept, "versions", *swept]
+    released["order"].clear()
+    with pytest.raises(hold_waits.ReleaseLeft):
+        await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)
+    assert released["order"] == ["versions"]  # a target's episodes carry no label
+
+
+async def test_a_release_takes_each_draft_its_wait_row_names_and_runs_no_document_step_for_it(
+    released: dict[str, Any],
+) -> None:
+    """A wait row names the reached drafts the step left at a held address (`DRAFT_KEY`),
+    beside the versions of a held document or alone. Once no hold keeps the address each
+    named draft goes whole, by its id, before the documents. Fails when a named draft
+    stays, so its text and the erased incarnation's removal outlive the hold, or when an
+    address whose row names no version goes through the document steps, which would take
+    every other draft there and a document the step never reached."""
+    released["stored"] = {"same": {1}, "kept": {3}}
+    released["held"] = {"held": (9,)}
+    named = {
+        "same": ["version:1", "draft:d-1"],
+        "new.md": ["draft:d-2", "draft:d-3"],
+        "kept": ["draft:d-4"],
+        "held": ["draft:d-5"],
+    }
+    rows = [{"source_uri": uri, "decision_keys": keys} for uri, keys in named.items()]
+    with pytest.raises(hold_waits.ReleaseLeft) as left:
+        await label_reach.release_reached("acme", "c", list(named), erasure_id="e", rows=rows)
+    assert left.value.left == ("held",)
+    assert released["drafts"] == [("c", ["d-1", "d-2", "d-3", "d-4"])]
+    assert released["docs"] == [["same"]]
+    assert released["order"] == ["drafts", "versions"] and released["versions"] == [{}]
+    assert label_reach.draft_keys(["d-3", "d-2"]) == named["new.md"]
+    for scope_type in (label_reach.WAIT_SCOPE, label_reach.DRAFT_WAIT_SCOPE):
+        assert hold_waits.RELEASE_RUNNERS[scope_type].run is label_reach.release_reached
+
+
+async def test_a_release_stopped_once_its_versions_began_to_go_has_taken_their_episodes(
+    released: dict[str, Any],
+) -> None:
+    """A release whose delete of the taken versions fails part way, after some of their
+    rows of `loom.documents` went, has taken their episodes already: their labels were read
+    and the sweep ran before any version went. Its rerun reads the stored versions again,
+    finds none of the named ones left and completes. Fails when the sweep runs after the
+    versions: the rerun reads no label, so their episodes stay."""
+    released["stored"] = {"rewritten": {2, 3}}
+    released["fail_versions"] = True
+    rows = _waits({"rewritten": [2]})
+    with pytest.raises(OverloadedError):
+        await label_reach.release_reached(
+            "acme", "c~derived", ["rewritten"], erasure_id="e", rows=rows
+        )
+    await label_reach.release_reached("acme", "c~derived", ["rewritten"], erasure_id="e", rows=rows)
+    deleted = [step for step in released["order"] if step[0] == "deleted"]
+    assert deleted == [("deleted", [("acme", "c~derived", "rewritten", "code", "m1")])]
 
 
 async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_rebuild(
@@ -1423,10 +2241,14 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     assert kw == {"whole": ["c"], "namespaces": ["c"], "erasure": "e"}
     assert seen["purges"] == [({"doc": [1]}, {"pass_id": "e", "actor": label_reach.ERASURE_ACTOR})]
     seen["copies"].clear()
+    seen["order"].clear()
     await label_reach._erase_versions("acme", "e", "c~derived", {"doc": (1,)}, sleep=seen["sleep"])
     # A derived shadow's clusters, trained within its label sets, go whole: the erasure
     # drops them (`vector_ivf_maintenance.drop_shadow_clusters`).
     assert seen["copies"][0][1]["whole"] == ["c~derived"]
+    # A shadow's episodes go after its versions, by their own labels: the step's sweep
+    # and the release's (`_erase_episodes`, `release_reached`).
+    assert seen["order"][-2:] == ["revisions", "documents"]
 
 
 async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(
@@ -1540,6 +2362,7 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
     )
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
         f"ingested_at, label_set_id, blob_path, artifact_sha256) VALUES {rows}",
     )
@@ -1580,6 +2403,7 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("skills"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Each version its own unmerged part: sets 7 and 8 reached, 7 admitted, 9 not.
         _document_version("relabelled", 1, 1, 8),  # replaced by version 2 of its month
         _document_version("relabelled", 2, 1, 9),
@@ -1593,3 +2417,282 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.documents", "loom.skills"))
     # rewritten's version 2, older's version 1 and both acts of the skill.
     assert await steps_labels.count_outside("o", "c~derived", [7, 8], [], [7], ch=ch) == 4
+
+
+# The census of what the step leaves (`label_reach.residue`): a row stored after the step read
+# what the name reaches, by a write whose label was computed before the name's new
+# incarnation, shows in the namespace census and runs the step again.
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_left() -> None:
+    """One statement over every reach table: a reached row the plan admits counts, a
+    tombstone too, as the step deletes it; a reached row the plan leaves, a row of another
+    set and a row of another namespace do not. The change requests' asks, which it reads in
+    a statement of its own, hold none here."""
+    cols = "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, value"
+    ch = clickhouse_local.LocalCH(
+        *(
+            clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
+            for t in steps_labels.REACH_TABLES
+        ),
+        clickhouse_local.ddl("memory_change_requests"),
+        f"INSERT INTO loom.memory ({cols}, version, label_set_id, reach_removed, tombstoned_at) "
+        "VALUES "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'late', 'semantic', 'v', 1, 7, [], "
+        "NULL), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'gone', 'semantic', 'v', 1, 7, [], "
+        "now()), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'left', 'semantic', 'v', 1, 8, [], "
+        "NULL), "
+        "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'other', 'semantic', 'v', 1, 9, [], "
+        "NULL), "
+        "('o', 'e~derived', 'a', '-', '-', generateUUIDv4(), 'elsewhere', 'semantic', 'v', 1, 7, "
+        "[], NULL)",
+        "INSERT INTO loom.skills (org, namespace, name, seq, label_set_id) "
+        "VALUES ('o', 'c~derived', 'deploy', 1, 7)",
+    )
+    counts = await steps_labels.count_reached("o", "c~derived", [7, 8], [], [7], ch=ch)
+    assert counts == {"loom.memory": 2, "loom.skills": 1}
+    every = await steps_labels.count_reached("o", "c~derived", [7, 8], [], None, ch=ch)
+    assert every == {"loom.memory": 3, "loom.skills": 1}
+    assert await steps_labels.count_reached("o", "d", [], ["r#5:everyone"], None, ch=ch) == {}
+
+
+@pytest.fixture
+def census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The census's reads over fakes: what each reached namespace still stores, a held
+    document among them, the drafts at its addresses, and the Postgres heads."""
+    seen: dict[str, Any] = {"counted": [], "pg": [], "rows": {}, "before": None}
+
+    async def label_reached_rows(org: str, names: Any, *, before: int) -> Any:
+        seen["before"] = before
+        return {"c~derived": Reached((7, 8), ()), "d": Reached((), ("r#5:everyone",))}
+
+    async def count_reached(org: str, ns: str, sets: Any, entries: Any, admitted: Any) -> Any:
+        seen["counted"].append((ns, admitted))
+        return dict(seen["rows"].get(ns, {}))
+
+    async def documents(org: str, ns: str, *_: Any) -> list[ReachedDocument]:
+        if ns != "c~derived":
+            return []
+        return [ReachedDocument("doc-late", True, (1, 2)), ReachedDocument("doc-held", True, (4,))]
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {u: (3,) for u in uris if u == "doc-held"}
+
+    async def count_pg_reached(org: str, ns: str, reach: Any) -> dict[str, int]:
+        seen["pg"].append((ns, reach))
+        return {"pg:loom.working_memory": 1} if ns == "d" else {}
+
+    async def reached_drafts(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any
+    ) -> dict[str, list[str]]:
+        seen["drafts_read"].append((ns, admitted))
+        return {u: list(ids) for u, ids in seen["drafts"].items()}
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
+    monkeypatch.setattr(steps_labels, "count_reached", count_reached)
+    monkeypatch.setattr(steps_labels, "reached_documents", documents)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(label_reach.pg_steps, "count_pg_reached", count_pg_reached)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
+
+    async def reached_turns(
+        org: str, ns: str, sets: Any, entries: Any, admitted: Any, *, target: Any
+    ) -> Any:
+        seen["turns_read"].append((ns, admitted, target))
+        return dict(seen["turns"])
+
+    async def held_link_turns(org: str, ns: str) -> dict[str, frozenset[str] | None]:
+        return {}
+
+    async def shadow_turns(
+        org: str, ns: str, named: Any, *, reached: Any, apply: bool
+    ) -> dict[str, int]:
+        assert not apply
+        seen["reached"].append(reached)
+        return {"loom.memory_evidence": len(named)} if named else {}
+
+    seen |= {"turns": {}, "turns_read": [], "reached": [], "drafts": {}, "drafts_read": []}
+    monkeypatch.setattr(steps_labels, "reached_turns", reached_turns)
+    monkeypatch.setattr(projection_failures, "held_link_turns", held_link_turns)
+    monkeypatch.setattr(derived_erasure, "shadow_turns", shadow_turns)
+    return seen
+
+
+async def _residue(plan: Any) -> dict[str, int]:
+    from datetime import UTC, datetime
+
+    from server.erasure.store.mutations import recorded_scope
+
+    row: dict[str, Any] = {"detail": json.dumps({"label_reach": plan})} if plan else {}
+    with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        return await label_reach.residue("acme", ["r", "r~derived"], row)
+
+
+async def test_the_census_counts_what_a_late_write_left_where_the_step_erased(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under an org plan: each table's rows, and the versions of a document no hold
+    covers, by `REACHED_RESIDUE` key, read with the bound the step read with."""
+    census["rows"] = {"c~derived": {"loom.memory": 2}, "d": {"loom.conversations": 1}}
+    prefix = label_reach.REACHED_RESIDUE
+    assert await _residue("org") == {
+        f"{prefix}loom.memory": 2,
+        f"{prefix}loom.documents": 2,
+        f"{prefix}loom.conversations": 1,
+    }
+    assert census["counted"] == [("c~derived", None), ("d", None)]
+    assert census["before"] == label_reach.incarnation_at(1767225600)
+    # Under the Postgres authority, the heads the step erases or blanks too.
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert (await _residue("org"))[f"{prefix}pg:loom.working_memory"] == 1
+    assert [(ns, reach.admitted) for ns, reach in census["pg"]] == [
+        ("c~derived", None),
+        ("d", None),
+    ]
+
+
+async def test_the_census_counts_the_reached_drafts_a_late_write_left(
+    census: dict[str, Any],
+) -> None:
+    """A draft with a reached version, stored after the step read, is counted by its id as
+    the step would take it, at an address no hold covers; one at a held address waits
+    for the release, and a derived shadow, which stores no draft, is not read for one.
+    Fails when the census leaves such drafts out, so a saga completes beside them."""
+    census["drafts"] = {"doc-late": ["d1", "d2"], "doc-held": ["d3"]}
+    counts = await _residue("org")
+    assert counts[f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}"] == 2
+    assert census["drafts_read"] == [("d", None)]
+    census["drafts"] = {"doc-held": ["d3"]}
+    assert f"{label_reach.REACHED_RESIDUE}{steps_labels.DRAFTS}" not in await _residue("org")
+
+
+async def test_the_census_counts_by_the_plan_and_nothing_without_one(
+    census: dict[str, Any],
+) -> None:
+    """A scoped plan's census counts the sets it admits and skips a namespace it admits
+    nothing of, reading none of its drafts; a request row with no plan, as an older
+    build registered, counts nothing and reads nothing."""
+    census["rows"] = {"c~derived": {"loom.memory": 1}}
+    counts = await _residue({"c~derived": [7], "d": []})
+    assert counts == {
+        f"{label_reach.REACHED_RESIDUE}loom.memory": 1,
+        f"{label_reach.REACHED_RESIDUE}loom.documents": 2,
+    }
+    assert census["counted"] == [("c~derived", [7])]
+    assert census["drafts_read"] == []
+    census["counted"].clear()
+    assert await _residue(None) == {} and census["counted"] == []
+    assert census["drafts_read"] == []
+
+
+async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
+    census: dict[str, Any],
+) -> None:
+    """A turn a capture stored apart beside a reached row stored after the step read is
+    counted as the step would take it, beside the rows of its table; a target holds no
+    such turn and is not read for one. The target's drafts are read under the sets the
+    plan admits there, as the step reads them, so the census counts no draft the step
+    leaves outside the plan."""
+    census["rows"] = {"c~derived": {"loom.memory": 1}}
+    census["turns"] = {
+        "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
+        "e2": steps_labels.NamedTurn({("s1", "p1")}, set()),
+    }
+    counts = await _residue({"c~derived": [7], "d": [0]})
+    prefix = label_reach.REACHED_RESIDUE
+    assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
+    assert census["turns_read"] == [("c~derived", [7], None)]
+    assert census["drafts_read"] == [("d", [0])]
+    # The reached chunks are counted with their table, not again with the turns.
+    assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
+
+
+def test_a_reached_residue_runs_the_step_again() -> None:
+    from server.erasure.store import census as erasure_census
+
+    key = f"{erasure_census.REACHED_RESIDUE}pg:loom.memory_current"
+    assert erasure_census.steps_to_reopen({key: 1}, "namespace") == {label_reach.STEP}
+    assert erasure_census.steps_to_reopen({key: 0}, "namespace") == set()
+
+
+async def test_the_namespace_verify_fails_on_a_reached_row_left(
+    census: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from server.erasure.store import census as erasure_census
+    from server.erasure.store.mutations import recorded_scope
+
+    async def residue_census(*_: Any, **__: Any) -> dict[str, int]:
+        return {"loom.memory": 0}
+
+    async def bucket_census(*_: Any) -> tuple[dict[str, int], dict[str, Any]]:
+        return {}, {}
+
+    monkeypatch.setattr(erasure_census, "residue_census", residue_census)
+    monkeypatch.setattr(erasure_census, "bucket_census", bucket_census)
+    census["rows"] = {"d": {"loom.memory": 1}}
+    row: dict[str, Any] = {"detail": json.dumps({"label_reach": {"d": [0]}})}
+    holder: dict[str, Any] = {}
+    with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+        with pytest.raises(saga_steps.ErasureResidueError):
+            await saga_steps._step_verify_residue("acme", "namespace", ["r"], holder, row)
+    assert holder["per_table"][f"{label_reach.REACHED_RESIDUE}loom.memory"] == 1
+
+
+async def test_a_namespace_census_without_its_request_row_counts_nothing_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace census run without its request row passes: it could not
+    count the rows of other namespaces the erased names reach, so it would pass over
+    them."""
+    from server.erasure.store import census as erasure_census
+
+    counted: list[str] = []
+
+    async def residue_census(*_: Any, **__: Any) -> dict[str, int]:
+        counted.append("census")
+        return {}
+
+    monkeypatch.setattr(erasure_census, "residue_census", residue_census)
+    with pytest.raises(ValueError, match="request row"):
+        await saga_steps._step_verify_residue("acme", "namespace", ["r"], {})
+    assert counted == []
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_a_re_verify_of_a_completed_namespace_saga_counts_and_erases_what_it_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], resume: bool
+) -> None:
+    """A saga a build whose census did not count the reached rows completed: `loom
+    erasure-re-verify --completed-since` counts what its plan admits, and with `--resume`
+    runs the saga's own step under its plan and the saga's id, then counts again."""
+    from server.cli import hygiene
+    from server.erasure.store.mutations import current_saga
+
+    left = [3]
+    ran: list[tuple[str, Any, Any, tuple[str, str]]] = []
+
+    async def residue(org: str, scope: Any, row: Any) -> dict[str, int]:
+        return {f"{label_reach.REACHED_RESIDUE}loom.memory": left[0]}
+
+    async def erase(org: str, scope: Any) -> int:
+        ran.append((org, scope, label_reach._ROW.get(), current_saga()))
+        left[0] = 0
+        return 3
+
+    monkeypatch.setattr(label_reach, "residue", residue)
+    monkeypatch.setattr(label_reach, "erase_label_reached", erase)
+    row = {"id": "e1", "org": "acme", "detail": json.dumps({"label_reach": "org"})}
+    found = await hygiene._label_reached_left(row, "namespace", ["r"], resume=resume)
+    assert found == (0 if resume else 3)
+    if resume:
+        assert ran == [("acme", ["r"], row, ("e1", label_reach.STEP))]
+        assert "erased 3; left 0" in capsys.readouterr().out
+    else:
+        assert ran == []
+    assert await hygiene._label_reached_left(row, "user_id", "ann", resume=resume) == 0

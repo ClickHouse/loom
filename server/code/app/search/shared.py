@@ -29,6 +29,8 @@ async def fill_page(
     bodies: str,
     token_budget: int,
     section_tokens: int = 0,
+    preferred_body: int | None = None,
+    body_group: tuple[int, ...] = (),
 ) -> None:
     """Select what the caller will see before tracking ranks, attributing picks or tracing."""
     if bodies in ("preview", "paths"):
@@ -44,6 +46,8 @@ async def fill_page(
         ranked[result.page_offset : top_k],
         remaining_token_budget(token_budget, section_tokens),
         bodies=bodies,
+        preferred_body=preferred_body,
+        body_group=body_group,
     )
     result.tokens_returned += section_tokens
 

@@ -15,6 +15,7 @@ from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.numbers import WireFloat
 from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
@@ -121,6 +122,19 @@ MineUploadsField = Annotated[
         description="Whether decisions are mined from this namespace's uploads (the "
         "documents no source wrote), within the deployment's daily mining budget; null "
         "keeps the stored switch.",
+    ),
+]
+# The host of the org's embedding route a collection, a restricted namespace, a repository
+# or a namespace with a default label consents to, set by namespace.register and
+# collection.settings_set; a field left out keeps the stored host.
+EmbeddingRouteHostField = Annotated[
+    str | None,
+    Field(
+        max_length=253,
+        description="The host of the org's embedding route that may embed this namespace's "
+        "text, given by an admin of the namespace without an org admin's reach, for a "
+        "collection, a restricted namespace, a repository or a namespace with a default "
+        "label; '' withdraws it, null keeps the stored host.",
     ),
 ]
 DownRankFactorField = Annotated[
@@ -503,6 +517,8 @@ class NamespaceRegisterInput(BaseModel):
     decision_categories: DecisionCategoriesField = None
     # Written once every replica runs its migration (503 `OVERLOADED` until then).
     mine_uploads: MineUploadsField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    embedding_route_host: EmbeddingRouteHostField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -788,6 +804,9 @@ class NamespaceGetOutput(AudienceEcho):
     decision_categories: list[str] | None = None
     # Whether decisions are mined from its uploads; None when not found.
     mine_uploads: bool | None = None
+    # The host of the org's embedding route its admin consented to; '' for none, None when
+    # not found.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.
@@ -1117,7 +1136,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_key: str
     memory_type: str
     value: str  # already-serialized JSON
-    confidence: float
+    confidence: WireFloat
     source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
@@ -1167,7 +1186,7 @@ class _SnapshotMemoryRow(BaseModel):
     superseded_by: str = ""
     rejection_reason: Annotated[str, CONTENT] = ""
     temporal_anchor: datetime | None = None
-    temporal_confidence: float = 0.0
+    temporal_confidence: WireFloat = 0.0
     invalid_at: datetime | None = None
     char_limit: UInt32 | None = None
     reinforcement_count: UInt32 = 1
@@ -1374,8 +1393,10 @@ class NamespaceRestoreOutput(BaseModel):
     # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
     # and `labelled` counting those of them kept in the caller's own scope or labelled, and
     # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
-    # because a person entry names another person. On a replay, the counts its first
-    # restore recorded.
+    # because a person entry names another person, and `skipped_kind_row_apart` the
+    # decision's or another kind's rows not written because their label would store them
+    # apart from the namespace, beside no typed record, or because the caller is not served
+    # the stored version they match. On a replay, the counts its first restore recorded.
     counts: dict[str, int]
 
 
@@ -1412,11 +1433,14 @@ class NamespaceRollbackOutput(BaseModel):
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
-    # Keys created after as_of that were (or would be) tombstoned.
+    # Keys created after as_of that were (or would be) tombstoned, and keys whose head the
+    # caller reads over a version at as_of it does not read, which are tombstoned the same way.
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned.
+    # Keys created after as_of that are already tombstoned; where the caller may not read
+    # every row, also a key whose readable head deletes a version at as_of hidden from the
+    # caller, or whose head was written after the call read it.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

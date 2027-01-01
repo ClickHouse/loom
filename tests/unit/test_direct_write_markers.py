@@ -563,6 +563,7 @@ def _locked(namespace: str, targets: int) -> dict[str, Any]:
         "lease_token": pg_memory.FIRST_TOKEN,
         "vectors_follow": False,
         "lag_ms": 1.0,
+        "actor": "human:committer",
     }
 
 
@@ -650,8 +651,10 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
     # The revision's key and version are read by the insert itself from the journal row
     # the delivery points at; its search document's marker names the model it was built
-    # with.
-    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m")]]
+    # with, and each marker the writer the delivery names.
+    assert _marks(log) == [
+        [("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m", "human:committer")]
+    ]
     assert _kinds(log) == ["BEGIN", "mark", "COMMIT"]
     log.clear()
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
@@ -663,7 +666,9 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     await pg_memory.complete_each(
         [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
     )
-    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "")]]
+    assert _marks(log) == [
+        [("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "", "human:committer")]
+    ]
     # A search document's marker needs its model.
     with pytest.raises(ValueError, match="model"):
         await pg_memory.complete(

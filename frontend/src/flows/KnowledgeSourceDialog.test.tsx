@@ -2080,7 +2080,7 @@ describe("RetireSourceDialog", () => {
   it("retires an assigned source whose count is withheld as still removing its copies", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",
-      documents_pending: 0,
+      documents_pending: null,
       copies: "retiring",
       documents_withheld: true,
     });
@@ -2100,7 +2100,7 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs. Its stored copies will be removed.");
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its copies are being removed");
   });
 
   // Fails when a mirrored assignment's removal, whose copies are only queued for the

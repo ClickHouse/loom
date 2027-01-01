@@ -6,7 +6,9 @@ escaping of every line an agent reads."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -17,7 +19,9 @@ from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
 from server.core.field_classes import MASKED, Declaration, Held
+from server.core.invisible_chars import json_literal
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.api.models_covering import HookDocumentRow
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
 from server.knowledge.domain.covering_rank import tokens
@@ -31,6 +35,7 @@ from server.knowledge.store.pg_documents import Head
 from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._field_class_world import classed_world
 from tests.unit._hook_world import (
@@ -39,13 +44,14 @@ from tests.unit._hook_world import (
     AUTH_TEXT,
     BILLING,
     BILLING_LINE,
+    BILLING_TEXT,
     NOTE,
     PATH,
     copied_hook_world,
     hook_world,
     stale,
 )
-from tests.unit._served_marks import CHECKED, LATEST, mark, part
+from tests.unit._served_marks import CHECKED, LATEST, decision_mark, mark, part, superseded
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
@@ -591,6 +597,568 @@ async def test_a_value_of_a_hidden_field_class_is_masked_in_all_the_hook_prints_
     assert "validateToken" not in row.checkout.changes
     classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
     assert "validateToken" in (await _hook(path="docs/specs/auth.md")).rendered
+
+
+@pytest.mark.asyncio
+async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook that names a section (a document row's line,
+    short line or pointer, the label above a text shown in place of a nearer one, a mark
+    row's line, a section's edit line) holds a value of a field class hidden from the
+    caller inside a longer word of its location and does not read `masked` in place of
+    that word; when a row's field differs from the line printed; or when a word a line
+    holds beside its location (the symbol it describes, a mark's note), the row's note
+    or the section text printed reads `masked` in place of a longer word that holds the
+    value."""
+    hook_world(monkeypatch)
+    classed = classed_world(
+        monkeypatch,
+        [
+            Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol"),
+            Declaration(SESSION, "symbol", "customer_id", "facet:specs/symbol"),
+        ],
+    )
+    # `validation` and `validateToken` hold the first value, `Rounding` and `rounded` the
+    # second.
+    classed.value(AUTH, "valid", ns=TRUNK, field="symbol")
+    classed.value(BILLING, "Round", ns=SESSION, field="symbol")
+
+    got = await _hook()
+
+    nearest, shown = got.rows
+    located = f"docs/specs/auth.md › Token {MASKED}"
+    assert (nearest.line, nearest.short_line, nearest.pointer, nearest.note) == (
+        f"  - {located} (describes validateToken)",
+        f"  - {located}",
+        f"    Read it in your checkout: {located}",
+        NOTE,
+    )
+    billing = f"[specs/billing.md] Billing spec › {MASKED}"
+    assert (shown.line, shown.substituted, shown.text) == (
+        f"  - {billing} (covers src/**)",
+        f"    (nearer sections are possibly stale; showing {billing})",
+        "    Amounts are rounded half to even, to the cent, before tax is added.",
+    )
+    assert got.rendered.splitlines()[1:7] == [
+        nearest.line,
+        nearest.pointer,
+        nearest.note,
+        shown.line,
+        shown.substituted,
+        shown.text,
+    ]
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.edit_line_short == f"{located} describes validateToken in this file."
+    assert section.edit_line.startswith(f"{located} describes validateToken in this file;")
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert row.short_line == f"  - {located}"
+    assert row.line == f"  - {located}: " + NOTE.removeprefix("    ")
+    assert row.line == marks.rendered.splitlines()[1]
+    assert "validateToken" in row.mark.note
+
+
+def _inside_a_code(lines: Iterable[str]) -> set[str]:
+    """Three characters from inside the code of each fence marker `lines` hold."""
+    return {m[2][2:5] for line in lines for m in _FENCE.finditer(line)}
+
+
+def _headings_masked(text: str) -> str:
+    """`text` with the word of each heading of the hook world that holds a value of
+    `_classed_inside_loom_s_words`, and the word of the billing page's address that
+    holds one where a location names the page, read as `masked`."""
+    return (
+        text.replace("Token validation", f"Token {MASKED}")
+        .replace("Rounding", MASKED)
+        .replace("[specs/billing.md]", f"[specs/{MASKED}.md]")
+    )
+
+
+def _classed(
+    monkeypatch: pytest.MonkeyPatch, *, auth: Iterable[str] = (), billing: Iterable[str] = ()
+) -> None:
+    """The repository's document of the hook world holds each value of `auth`, and the
+    billing page each of `billing`, under a field class hidden from the caller."""
+    classed = classed_world(
+        monkeypatch,
+        [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
+    )
+    for value in auth:
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+    for value in billing:
+        classed.value(BILLING, value, ns=SESSION, field="symbol")
+
+
+def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
+    """Both documents of the hook world hold, under a field class hidden from the caller,
+    a value inside a word of their heading and values that lie inside the longer words
+    Loom adds to a line: both the code of each fence marker of `lines` and the marker's
+    `data`; the billing page the operation and argument names of a pointer's call and a
+    word of the label above a text shown in place of a nearer one; the repository's
+    document the words a location names a copied repository's file by. The billing page
+    holds one more inside a word of its address."""
+    codes = _inside_a_code(lines)
+    _classed(
+        monkeypatch,
+        auth=("valid", "ata", "path", "nam", *codes),
+        billing=("Round", "bil", "dat", "out", "edge", "name", "uri", "path", "poss", *codes),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_hook_line_keeps_the_words_loom_adds_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook reads `masked` in place of a longer word Loom
+    adds to it that holds a value of a field class hidden from the caller (the code or
+    the `data` of a fence marker, the operation or an argument name of the pointer's
+    call, a word of the label above a text shown in place of a nearer one, a word its
+    location names a copied repository's file by), so a fenced line no longer holds its
+    marker or a line that names the file by its field prints no path; or when the word
+    of a heading, or of the address its location names a document by, that holds a value
+    does not read `masked` in a line. A line's location, past the words that name a
+    copied repository's file, and its section path alone are read as texts that spell
+    cleaned headings, and the line composed around them by whole words."""
+    copied_hook_world(monkeypatch)
+    plain = await _hook()
+    (section,) = plain.anchored[0].sections
+    assert plain.rows[0].checkout is not None
+    fenced = [
+        *(x for r in plain.rows for x in (r.line, r.short_line, r.pointer, r.note) if "<<" in x),
+        plain.rows[0].checkout.changes,
+        plain.rows[0].checkout.predates,
+        section.edit_line,
+        section.edit_line_short,
+    ]
+    assert len(fenced) == 9 and all(prompt_fence.has_fence(line) for line in fenced)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook()
+
+    assert got.rendered == _headings_masked(plain.rendered)
+    assert got.header == plain.header
+    for row, stored in zip(got.rows, plain.rows, strict=True):
+        assert (row.line, row.short_line, row.pointer, row.note, row.substituted) == tuple(
+            _headings_masked(x)
+            for x in (
+                stored.line,
+                stored.short_line,
+                stored.pointer,
+                stored.note,
+                stored.substituted,
+            )
+        )
+    assert got.rows[1].pointer == (
+        f'    Read it: loom_op knowledge.outline {{namespace: "{SESSION}", '
+        f'source_uri: "{BILLING}", section_path: ["{MASKED}"]}}'
+    )
+    assert got.rows[0].checkout is not None
+    assert (got.rows[0].checkout.changes, got.rows[0].checkout.predates) == (
+        _headings_masked(plain.rows[0].checkout.changes),
+        _headings_masked(plain.rows[0].checkout.predates),
+    )
+    (masked,) = got.anchored[0].sections
+    assert (masked.edit_line, masked.edit_line_short) == (
+        _headings_masked(section.edit_line),
+        _headings_masked(section.edit_line_short),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_line_keeps_the_fence_of_the_decision_it_quotes_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the line of an open mark of the repository document read, or its
+    checkout line, reads `masked` in place of the code of the fence marker around the
+    decision text its note quotes, which holds a value of a field class hidden from the
+    caller, so the marks header no longer leads with the sentence on the markers; or
+    when the word of the mark's heading that holds a value does not read `masked`."""
+    decided = decision_mark(
+        superseded(),
+        section_key="tv",
+        section="Token validation",
+        section_path=("Token validation",),
+    )
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (decided,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    fenced = [stored.line, stored.checkout.predates]
+    assert all(prompt_fence.has_fence(line) for line in fenced)
+    assert plain.marks_header.startswith(UNTRUSTED_NOTE)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert (got.rendered, got.marks_header) == (
+        _headings_masked(plain.rendered),
+        plain.marks_header,
+    )
+    assert (row.line, row.short_line, row.checkout.changes, row.checkout.predates) == tuple(
+        _headings_masked(x)
+        for x in (stored.line, stored.short_line, stored.checkout.changes, stored.checkout.predates)
+    )
+    assert MASKED in row.line and prompt_fence.has_fence(row.line)
+
+
+@pytest.mark.asyncio
+async def test_a_mask_finds_a_value_as_a_hook_line_writes_a_character_that_renders_as_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line of the file hook writes a character that renders as nothing as `⟨U+XXXX⟩`
+    before a mask reads it. A value of a field class hidden from the caller that holds
+    such a character reads `masked` in the section text printed, in the anchor phrase of
+    a row's line and in a fenced title, as in the row's field beside each, and no served
+    string holds the character or its escape. Fails when a mask looks for no form of a
+    spelling with such a character so written."""
+    joiner = "\u200c"
+    text = f"## Token validation\n\nTokens are checked by validate{joiner}Token before any call.\n"
+    index, hashes = indexed(text, {("Token validation",): "tv"})
+    world = hook_world(monkeypatch, marked=False)
+    world.anchors[0]["section_sha256"] = hashes["tv"]
+    world.anchors[1]["declared"] = f"src/zo{joiner}ne/**"
+    world.indexes[(TRUNK, AUTH)] = index
+    world.texts[(TRUNK, AUTH)] = text
+    _classed(monkeypatch, auth=[f"validate{joiner}Token"], billing=[f"zo{joiner}ne"])
+
+    got = await _hook()
+
+    nearest, other = got.rows
+    assert nearest.text == f"    Tokens are checked by {MASKED} before any call."
+    assert other.line == BILLING_LINE.replace("src/**", f"src/{MASKED}/**")
+    assert other.anchor.declared == f"src/{MASKED}/**"
+    assert got.rendered.splitlines()[1:4] == [AUTH_LINE, nearest.text, other.line]
+    assert not [s for s in _served(got) if joiner in s or "⟨U+200C⟩" in s]
+
+    title = f"Bill{joiner}ing spec"
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title=title, source_class="external"),
+        ],
+    )
+    _classed(monkeypatch, billing=[f"Bill{joiner}ing"])
+
+    copied = await _hook()
+
+    page = copied.rows[1]
+    (nonce,) = {m[2] for m in _FENCE.finditer(page.line)}
+    fenced = f"<<data title {nonce}>> {MASKED} spec <</data {nonce}>>"
+    assert page.line == f"  - [specs/billing.md] › Rounding (covers src/**) (title: {fenced})"
+    assert page.title == f"{MASKED} spec"
+    assert not [s for s in _served(copied) if joiner in s or "⟨U+200C⟩" in s]
+
+
+_MARKER = re.compile(r"<</?data(?: \w+)? [0-9a-f]{8}>>")
+_LABEL = re.compile(r"(?<=<<data )\w+")
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Each string `value` holds, a dumped model or a list of them, in order."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list | tuple):
+        for v in value:
+            yield from _strings(v)
+
+
+def _served(got: HookDocuments) -> list[str]:
+    """Each string the documents part serves: its block, its two headers and the strings
+    of its rows, of its marks and of the sections that describe a symbol."""
+    models = [*got.rows, *got.marks, *got.anchored]
+    return [got.rendered, got.header, got.marks_header, *_strings([m.model_dump() for m in models])]
+
+
+def _markers(got: HookDocuments) -> list[list[str]]:
+    """The `data` markers of each served string (`_served`), in order."""
+    return [_MARKER.findall(text) for text in _served(got)]
+
+
+def _lines(row: HookDocumentRow) -> tuple[str, ...]:
+    return (row.line, row.short_line, row.pointer, row.note, row.substituted, row.text)
+
+
+@pytest.mark.asyncio
+async def test_a_hook_line_keeps_the_data_and_the_code_of_each_fence_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line the file hook composes is read as one text by whole words, with the
+    marker words of its `data` blocks left as composed: the `<<data` or `<</data` and
+    the code of each marker stand, and the label of a marker is read. Fails when a
+    composed line (a row's line, short line, pointer or note, the text printed, a
+    checkout line, an edit line) is read whole, or once more by the walk over its row,
+    so that a marker word that is a value of a field class hidden from the caller reads
+    `masked`; or when the label of a marker stands unread with its marker words."""
+    copied_hook_world(monkeypatch)
+    plain = await _hook()
+    codes = {m[2] for text in _served(plain) for m in _FENCE.finditer(text)}
+    assert len(codes) == 3  # of the repository's path, of the page's title and of the text
+    _classed(monkeypatch, auth=("data", *codes), billing=("data", *codes))
+
+    got = await _hook()
+
+    assert (got.rendered, got.header) == (plain.rendered, plain.header)
+    assert [_lines(row) for row in got.rows] == [_lines(row) for row in plain.rows]
+    checkout, stored = got.rows[0].checkout, plain.rows[0].checkout
+    assert checkout is not None and stored is not None
+    assert (checkout.changes, checkout.still_names, checkout.predates) == (
+        stored.changes,
+        stored.still_names,
+        stored.predates,
+    )
+    (section,), (described,) = got.anchored[0].sections, plain.anchored[0].sections
+    assert (section.edit_line, section.edit_line_short) == (
+        described.edit_line,
+        described.edit_line_short,
+    )
+    assert _markers(got) == _markers(plain) and any(_markers(plain))
+
+    labels = ("title", "repo_path", "content")
+    _classed(monkeypatch, auth=labels, billing=labels)
+
+    labelled = await _hook()
+
+    assert _markers(labelled) == [
+        [_LABEL.sub(MASKED, marker) for marker in found] for found in _markers(plain)
+    ]
+    assert list(map(prompt_fence.has_fence, _served(labelled))) == list(
+        map(prompt_fence.has_fence, _served(plain))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_text_the_hook_does_not_fence_is_read_by_whole_words_as_one_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text printed of a document the hook fences stands between the two markers of
+    its block; any other text holds no marker of Loom's. Fails when a text the hook does
+    not fence is not read by whole words as one text."""
+    text = f"## Token validation\n\nTokens are checked: <<data title {NONCE}>> validateToken.\n"
+    index, hashes = indexed(text, {("Token validation",): "tv"})
+    world = hook_world(monkeypatch, marked=False)
+    world.anchors[0]["section_sha256"] = hashes["tv"]
+    world.indexes[(TRUNK, AUTH)] = index
+    world.texts[(TRUNK, AUTH)] = text
+    _classed(monkeypatch, auth=("data", NONCE))
+
+    got = await _hook()
+
+    assert got.rows[0].text == (
+        f"    Tokens are checked: <<{MASKED} title {MASKED}>> validateToken."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_line_keeps_the_marker_of_the_decision_it_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the line of an open mark of the repository document read, or one of
+    its checkout lines, is read whole, so that the `data` or the code of the fence
+    marker around the decision text its note quotes, each a value of a field class
+    hidden from the caller, reads `masked` and the marks header no longer leads with the
+    sentence on the markers."""
+    decided = decision_mark(
+        superseded(),
+        section_key="tv",
+        section="Token validation",
+        section_path=("Token validation",),
+    )
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (decided,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    fenced = [stored.line, stored.checkout.predates]
+    assert all(prompt_fence.has_fence(line) for line in fenced)
+    codes = {m[2] for line in fenced for m in _FENCE.finditer(line)}
+    _classed(monkeypatch, auth=("data", *codes))
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert got.marks_header.startswith(UNTRUSTED_NOTE)
+    assert (got.rendered, got.marks_header) == (plain.rendered, plain.marks_header)
+    assert (row.line, row.short_line, row.checkout.changes, row.checkout.predates) == (
+        stored.line,
+        stored.short_line,
+        stored.checkout.changes,
+        stored.checkout.predates,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_checkout_line_stands_only_under_a_gone_name_the_mask_leaves_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key of `still_names` is a gone name, a text of the item: a mask of a field class
+    reads it by whole words, as it reads the entry of `gone_names`, and leaves out each
+    entry whose key it replaces the whole or one word of. Fails when the walk is handed
+    the mapping as built (the table of mappings keyed by a text does not name it, or
+    `changes` does not read the table); when the line of a name the mask leaves whole
+    is left out or is not the line as built; or when a request that reads the class is
+    not served the mapping as built."""
+    second = part(
+        key="p2",
+        declared="#parseToken",
+        place=ServedPlace("src/auth/read.ts", "readToken", 5, 9),
+        was=ServedPlace("src/auth/parse.ts", "parseToken", 3, 30),
+    )
+    third = part(key="p3", state="missing", declared="src/auth/legacy.ts#auth.oldName", place=None)
+    fourth = part(key="p4", state="missing", declared="#keptName", place=None, was=None)
+    marked = stale(parts=(part(), second, third, fourth))
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (marked,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    hidden = ("validateToken", "parseToken", "oldName")
+    for value in hidden:
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert row.checkout.gone_names == [MASKED, MASKED, f"auth.{MASKED}", "keptName"]
+    assert row.checkout.still_names == {"keptName": stored.checkout.still_names["keptName"]}
+    served = json.dumps([m.model_dump(mode="json") for m in (*got.rows, *got.marks)])
+    assert not [value for value in hidden if value in served]
+
+    hook_world(monkeypatch)
+    covered = await _hook()
+    checkout = covered.rows[0].checkout
+    assert checkout is not None
+    assert (checkout.gone_names, checkout.still_names) == ([MASKED], {})
+    assert "validateToken" not in json.dumps([r.model_dump(mode="json") for r in covered.rows])
+
+    classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
+    read = (await _hook()).rows[0].checkout
+    assert read is not None and read.gone_names == ["validateToken"]
+    assert list(read.still_names) == ["validateToken"]
+    assert "validateToken" in read.still_names["validateToken"]
+
+
+_CALL = (
+    '    Read it: loom_op knowledge.outline {{namespace: "{namespace}", source_uri: '
+    '"{source_uri}", section_path: ["{heading}"]}}'
+)
+_CALLED = {"namespace": SESSION, "source_uri": BILLING, "heading": "Rounding"}
+_CALL_WORDS = ("knowledge", "outline", "loom_op", "namespace", "source_uri", "section_path")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hidden", "read"),
+    [
+        *(pytest.param(word, {}, id=word) for word in _CALL_WORDS),
+        pytest.param("Rounding", {"heading": MASKED}, id="a heading"),
+        pytest.param("billing", {"source_uri": f"specs/{MASKED}.md"}, id="a word of the address"),
+        pytest.param("team", {"namespace": MASKED}, id="the namespace"),
+        pytest.param("tea", {}, id="inside the namespace"),
+    ],
+)
+async def test_the_call_of_a_pointer_is_composed_from_values_read_and_keeps_its_own_words(
+    monkeypatch: pytest.MonkeyPatch, hidden: str, read: dict[str, str]
+) -> None:
+    """The call of a pointer is composed from its namespace and its address, each read by
+    whole words, and from the headings of its section path, each read as a text that
+    spells cleaned headings, and is not read again. Fails when the composed call is read
+    by whole words, with the row's lines or by the walk over the row, so that its
+    operation or an argument name that is a value of a field class hidden from the
+    caller reads `masked`; or when the call is composed around its namespace or its
+    address as the row holds them."""
+    hook_world(monkeypatch)
+    _classed(monkeypatch, billing=[hidden])
+
+    got = await _hook()
+
+    assert got.rows[1].pointer == _CALL.format(**_CALLED | read)
+
+
+def _billing_page_alone(monkeypatch: pytest.MonkeyPatch, text: str = BILLING_TEXT) -> None:
+    """The hook world with the billing page the one document that covers the file: its
+    text is `text`, and its parse record and its anchor row name the first section of
+    `text`."""
+    path = hashed_sections(text)[0].path
+    index, hashes = indexed(text, {path: "rd"})
+    world = hook_world(monkeypatch, marked=False, definitions=[])
+    world.anchors[:] = [
+        world.anchors[1] | {"section_path": list(path), "section_sha256": hashes["rd"]}
+    ]
+    world.documents[:] = world.documents[1:]
+    world.indexes[(SESSION, BILLING)] = index
+    world.texts[(SESSION, BILLING)] = text
+
+
+@pytest.mark.asyncio
+async def test_a_block_prints_the_call_of_a_pointer_as_its_row_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call a block prints under a row that shows no text is not the
+    row's `pointer`, composed around the namespace as read with its operation as
+    composed."""
+    _billing_page_alone(monkeypatch)
+    _classed(monkeypatch, billing=("knowledge", "team"))
+
+    got = await _hook(budget=40)
+
+    (row,) = got.rows
+    assert got.rendered.splitlines() == [got.header, row.line, row.pointer]
+    assert row.pointer == _CALL.format(**_CALLED | {"namespace": MASKED})
+
+
+@pytest.mark.asyncio
+async def test_the_call_of_a_pointer_of_an_item_whose_values_were_not_all_read_reads_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call of a pointer of an item whose values could not all be read is read as
+    the row's other lines are. Fails when such a pointer, or the line a block prints for
+    it, does not read `masked` whole, or names the row's namespace, its address or a
+    heading of its section path."""
+    _billing_page_alone(monkeypatch)
+    _classed(monkeypatch, billing=["Round"])
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+
+    got = await _hook(budget=40)
+
+    (row,) = got.rows
+    assert row.pointer == MASKED
+    assert got.rendered.splitlines() == [got.header, row.line, row.pointer]
+    printed = got.rendered.splitlines()[-1]
+    assert not [name for name in (SESSION, BILLING, "Rounding") if name in printed]
+
+
+@pytest.mark.asyncio
+async def test_the_call_of_a_pointer_reads_each_heading_before_it_is_written_as_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A heading that holds a quote, a reverse solidus or a character that renders as
+    nothing is written with an escape in the call of a pointer. Fails when a heading is
+    read after it is written as JSON, so that a value of a field class hidden from the
+    caller that holds such a character is not found; or when the composed call is read,
+    so that the letters of an escape, being a value, read `masked` and the call no
+    longer parses."""
+    space = "\u200b"
+    heading = f'Zo{space}ne "Acme" pl\\an'
+    _billing_page_alone(monkeypatch, f"## {heading}\n\nAmounts are rounded half to even.\n")
+    plain = (await _hook()).rows[0].pointer
+    path = plain.partition("section_path: ")[2].removesuffix("}")
+    assert path == r'["Zo\u200bne \"Acme\" pl\\an"]' and json.loads(path) == [heading]
+
+    for hidden, read in (
+        ("Acme", [f'Zo{space}ne "{MASKED}" pl\\an']),
+        (f"Zo{space}ne", [f'{MASKED} "Acme" pl\\an']),
+        ("u200bne", [heading]),
+    ):
+        _classed(monkeypatch, billing=[hidden])
+        call = (await _hook()).rows[0].pointer
+        assert call == plain.replace(path, json_literal(read))
+        assert json.loads(call.partition("section_path: ")[2].removesuffix("}")) == read
 
 
 @pytest.mark.asyncio
