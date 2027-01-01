@@ -2643,7 +2643,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
      (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
-     order. A pass that reads a namespace whole, as the first sweep a build begins does
+     order. A pass that reads a namespace whole, as the first sweep a release begins does
      and a later sweep does for an org whose registry row changed since the sweep before
      began, first gives each row link written without its row's sort key that key (rules
      199 and 970). Every pass writes, by inserts only, a row link for each fact a row's
@@ -2668,7 +2668,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      current value until the worker's next sweep: a sweep is cut into passes of at
      most 900 seconds a minute apart, and the next sweep starts
      `graph_relink_interval_s` after one ends (3600 by default). The first sweep a
-     build begins reads every key link and row (rule 970); a later one reads the key
+     release begins reads every key link and row (rule 970); a later one reads the key
      links seen since the sweep before it began, and, for the links that take a row's
      text, the rows whose head was written since then, and every key link and row of an
      org whose registry row changed since then. The gauge
@@ -24065,16 +24065,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_disclosure_mixed_version.py` checks N-1's refusals against a
      server of the base build; the mixed-version gate does not check this rule.
 
-970. **A `graph_relink` sweep after a build's first reads what was written since it**
+970. **A `graph_relink` sweep after a release's first reads what was written since it**
      (migration `484_relink_window_indexes.sql`, minmax indexes on
      `loom.memory.updated_at` and on the `seen_at` of `loom.entity_triple_memories` and
      `loom.entity_edge_memories`; the eleventh and twelfth elements of the worker's
-     cursor). The first sweep a build begins reads every key link and row link and
+     cursor). The first sweep a release begins reads every key link and row link and
      runs the two legs that key row links (rule 199). The eleventh element names the
-     build that began it. A later sweep of that build reads the key links seen since
-     the sweep before began and the `loom.memory` rows written since then, less five
-     minutes of clock skew and the insert bound, in `loom.memory`'s order, and runs
-     neither key leg: both builds write a row's key on every link. In an org whose
+     release that began it. That sweep covers what an earlier release wrote, which may
+     have linked less. The builds that serve beside one another or one after another are
+     releases, N-1 and N, so another commit of the same release begins no full sweep: it
+     resumes the later sweeps, each of which reads from when the one before it began, so
+     every row written since the release's full sweep is still read. A change that needs
+     every row judged again brings its own boot step. A later sweep reads the key links
+     seen since the sweep before began and the `loom.memory` rows written since then,
+     less five minutes of clock skew and the insert bound, in `loom.memory`'s order, and
+     runs neither key leg: both builds write a row's key on every link. In an org whose
      registry row changed since the sweep before began, it reads every key link and row
      link and runs both key legs, as the first sweep does (rule 126). A full sweep pages
      the carried and declared legs by the link table's row ids, as N-1 does. A later
@@ -24082,17 +24087,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      element, leaving the seventh empty: N-1 reads a place there as a row id, so it
      reads that leg of the namespace from its start. N-1 resumes from the first ten
      elements and stores a cursor without the last two. N reads that cursor as a sweep
-     no build of its own began: it runs its first pass at start, resumes the sweep where
-     it stands, and begins its full sweep after the worker's short interval once that
-     sweep ends. Inserts and merges build the indexes, N-1's too. A part written before
-     the migration has none, and `loom.memory` is partitioned by month, so an old
+     no build of its release began: it runs its first pass at start, resumes the sweep
+     where it stands, and begins its full sweep after the worker's short interval once
+     that sweep ends. Inserts and merges build the indexes, N-1's too. A part written
+     before the migration has none, and `loom.memory` is partitioned by month, so an old
      month's parts rarely merge again and may never gain it: both reads of the rows
-     written since (the carried and declared legs) read such a part's whole range of
-     the namespace in every later sweep. The key-link tables are partitioned by the
-     month of `seen_at`, so a later sweep reads no part of a month before its window.
-     The migration sends no `MATERIALIZE INDEX`, a mutation over every part that a boot
-     would wait on. A rollback needs no step: the indexes stay, N-1 ignores the last
-     two elements, and the first sweep N begins once it is back is full.
+     written since (the carried and declared legs) read such a part's whole range of the
+     namespace in every later sweep. The key-link tables are partitioned by the month of
+     `seen_at`, so a later sweep reads no part of a month before its window. The
+     migration sends no `MATERIALIZE INDEX`, a mutation over every part that a boot
+     would wait on. A rollback needs no step: the indexes stay, N-1 ignores the last two
+     elements, and the first sweep N begins once it is back is full.
      `tests/unit/test_graph_relink_plan.py` checks the cursor's forms and the legs each
      sweep runs, `tests/integration/test_graph_relink.py` what a later sweep reads; the
      mixed-version gate does not check this rule.
