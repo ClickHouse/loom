@@ -290,8 +290,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:carried_by",
             "server.memory.app.graph_holders:edge_holders",
             "server.memory.app.graph_holders:live_holders",
-            "server.memory.app.key_supersession:keys_held_elsewhere",
-            "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",

@@ -1168,8 +1168,9 @@ export function DefinitionsPanel({
     moreLabel,
     showMore,
   } = useShowMore<DefinitionEntry, HTMLDivElement>(definitions, MORE_SHOWN, ROWS, null, () => panel.current);
-  // The terms are one tab stop, as every row list (lib/useRowNav).
-  const nav = useRowNav({ enabled: !inspectedMemoryKey && shown.length > 0 });
+  // The terms are one tab stop, as every row list (lib/useRowNav). The focus of a row that
+  // leaves is placed below, once the drawer is closed and both sections are read (`opener`).
+  const nav = useRowNav({ enabled: !inspectedMemoryKey && shown.length > 0, viewPlacesFocus: true });
   const terms = useMemo(() => new Map(definitions.map((d) => [d.memory_key, d.term])), [definitions]);
   // The terms more than one listed definition has, as written: their rows show the key too.
   const repeated = useMemo(() => {
