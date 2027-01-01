@@ -3233,9 +3233,8 @@ with its reason: a write that decides over every row (`memory.apply_everywhere`'
 groups); the reads of a namespace's records under a scope that leaves out a removal
 (`memory.record.query`, at present and at a past time, and `memory.record.conflicts`),
 which judge a record by its writer's row and so hide it only once ClickHouse holds that
-row; `profile.structured`, whose status compares a digest of the user's facts taken with
-no label condition; and a pass with no caller (the curator's worklist counts, a rollback's
-pass after its answer). A search reads its namespaces' gap from Postgres instead
+row; and a pass with no caller (the curator's worklist counts, a rollback's pass after its
+answer). A search reads its namespaces' gap from Postgres instead
 ([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
 delivery of the gap.
 
@@ -4623,7 +4622,14 @@ carry its head's label:
   labelled write's embedding is, and it writes no audit or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
-  them.
+  them. Both read their sources without such a row or a labelled one
+  (`profile_sources.CURRENT_FACTS`), and the structured profile's digest and count, its
+  tags and the status `profile.structured` answers, take in the same facts. Every reader
+  of the namespace reads each of them, so the status is the same whatever its caller is
+  served, and the profile row's tags count no fact hidden from a reader of the row. The
+  digest's scan reads the namespace's facts by its name, those a removal hides too, so
+  `profile.structured` holds its store figures back in an org that may hold a labelled row
+  (`request_work.withhold_store_parts_in`).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not

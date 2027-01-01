@@ -597,7 +597,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.pg_memory:kept_head_count",
-            "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
@@ -1289,6 +1288,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
+    ),
+    "server.memory.store.profile_sources:sources_digest": (
+        "the digest a user's profile is compared with, over the namespace's facts that carry "
+        "no label set and no removal entry (`CURRENT_FACTS`), which every reader of the "
+        "namespace reads: no row is served"
     ),
     "server.knowledge.store.documents:uris_at_address_sha256": (
         "locates the addresses at the hashes its caller names and serves none of them: "
