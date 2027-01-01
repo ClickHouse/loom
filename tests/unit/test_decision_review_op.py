@@ -1717,9 +1717,9 @@ class _PerItem:
         async def collection_of_id(org: str, mid: str) -> tuple[str, str] | None:
             return ("ns", PER_ITEM_MIRROR) if mid == MID else None
 
-        async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
+        async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
             assert (collection, mirror) == ("ns", PER_ITEM_MIRROR)
-            return set(keys) if item.admitted else set()
+            return GOVERNING if item.admitted else ""
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             item.roles.append((ns, role))
@@ -1738,7 +1738,7 @@ class _PerItem:
             return frozenset()
 
         monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
-        monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)
+        monkeypatch.setattr(dr.decision_mirror, "admitted_item", admitted_item)
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr, "_active_record", active_record)
         monkeypatch.setattr(
@@ -1803,6 +1803,61 @@ async def test_a_writer_reviews_a_per_item_decision_under_its_collection_and_say
     )
     subject = dr.review_audit_subject(inp, out.model_dump(mode="json"))
     assert subject["review_rule"] == "writer"
+
+
+async def test_a_per_item_review_s_audit_row_is_listed_only_to_a_reader_the_decision_admits(
+    op: _Op, per_item: _PerItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a viewer of the collection the item's list leaves out is served the
+    audit row of a participant's review of a per-item decision, filed under the
+    collection: it names the decision's id, its reviewer and when. The row carries the
+    decision's key and the entry of the item it governs from, by a keyed hash of its
+    address, so a reader the decision's own check admits through that item is served it,
+    and nobody once the decision governs from another item."""
+    import json
+
+    from server.core import audit_label, per_item_scope
+    from server.core.per_item_scope import RequestFacts
+    from server.observability.audit import audit_row
+
+    op.writers.clear()
+    per_item.participants = {GOVERNING: (frozenset({"ana@acme.com"}), frozenset())}
+    inp = DecisionReviewInput(
+        org="o", namespace="ns", memory_id=MID, action="confirm", if_match_sha256=SHA
+    )
+    with request_work.bind(request_work.RequestWork()):
+        out = await _review(ANA)
+        subject = dr.review_audit_subject(inp, out.model_dump(mode="json"))
+        stored = str(audit_row("decision.review", "o", out.namespace, ANA, subject)["subject"])
+    assert (out.namespace, out.review_rule) == ("ns", "participant")
+    governs = {"item": GOVERNING}
+
+    async def decisions(org: str, collection: str, mirror: str, keys: Any) -> dict[str, str]:
+        assert (collection, mirror) == ("ns", PER_ITEM_MIRROR)
+        if not per_item.admitted:
+            return {}
+        return {k: dr.decision_mirror.item_hmac(mirror, governs["item"]) for k in keys}
+
+    monkeypatch.setattr(audit_label, "_decision_items", decisions)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == ["ns"])
+    listing = per_item_scope.resolve(None, None, RequestFacts(op="audit.list", transport="http"))
+
+    async def listed() -> bool:
+        with request_work.bind(request_work.RequestWork()), per_item_scope.bound(listing):
+            return (await audit_label.served("o", [stored]))[0]
+
+    per_item.admitted = False  # a viewer of the collection the item's list leaves out
+    assert not await listed()
+    per_item.admitted = True  # the participant, whom the list admits
+    assert await listed()
+    governs["item"] = "https://chat.example.com/later"
+    assert not await listed()
+    digest = dr.decision_mirror.item_hmac(PER_ITEM_MIRROR, GOVERNING)
+    assert json.loads(stored)["memory_key"] == op.head.memory_key
+    assert json.loads(stored)[audit_label.FIELD] == [
+        audit_label.item_entry("ns", PER_ITEM_MIRROR, digest)
+    ]
+    assert GOVERNING not in stored
 
 
 async def test_a_participant_of_the_governing_item_reviews_as_a_writer_does(

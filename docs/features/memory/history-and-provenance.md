@@ -1352,9 +1352,13 @@ holds loses its operands stored with no hash with the rest. A version whose reas
 part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
 marker and counts as none, and so does a profile version a builder folded, which a
 redaction of a memory it was built from stamps while it deletes no operand at the
-profile's key. The worker reads each key once; a `memory.redact` of a version deletes its
-operands whenever the version was redacted
-([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+profile's key. Under the Postgres memory authority the worker starts once ClickHouse holds
+the row of every version redacted while a server process that stored no hash could still
+write; a parked delivery of such a version holds the start until it is sent (`loom
+deliveries release`), and the worker's log names the org and namespace of one such
+delivery. The worker reads each key once; a `memory.redact` of a version deletes its
+operands whenever the version was redacted ([rolling
+upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call

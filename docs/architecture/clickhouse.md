@@ -5228,6 +5228,13 @@ under no operation, worker or command.
 `server/core/ch.py`), the client caches the answers of three Python scans the driver runs
 over each statement's text, keyed by that text; `_cacheable` says which texts.
 
+**BFloat16 inserts.** On the driver release Loom locks (`_BFLOAT16_DRIVERS` in
+`server/core/ch.py`), the client writes an insert's `Array(BFloat16)` values with numpy in
+place of the driver's Python loop: the same bytes, each value's Float32 cut to its upper 16
+bits. A column numpy would read or round another way (nullable, not all numbers, long
+doubles, not finite as Float32) goes to the driver's own writer. The HTTP client and the
+driver's chDB client share the writer.
+
 ## Read-your-writes
 
 On a single self-hosted server a committed or batched insert is visible to the next read. On

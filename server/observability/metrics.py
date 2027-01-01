@@ -2330,7 +2330,7 @@ def _init_assistant_instruments(meter: Any) -> None:
         description=(
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
             " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts,"
-            " rows_cut or screened)"
+            " rows_cut, counts_misassigned, partial_values or screened)"
         ),
         unit="1",
     )

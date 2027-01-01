@@ -5,17 +5,53 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from server.code.domain import deadline as code_deadline
-from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+from server.code.domain.units import CodeUnit, remaining_token_budget
 
 if TYPE_CHECKING:
     from server.code.app.search.state import CodeSearchResult
     from server.code.store.index import CodeRepo
+
+
+def budget_search_page(
+    candidates: list[CodeUnit],
+    token_budget: int,
+    *,
+    bodies: str,
+    optional_signatures: Collection[str],
+    preferred_body: int | None = None,
+    body_group: tuple[int, ...] = (),
+) -> tuple[list[CodeUnit], int]:
+    """A declaration borrowed from another chunk must not displace a result."""
+    from server.code.domain.units import budget_units
+
+    def fit(units: list[CodeUnit]) -> tuple[list[CodeUnit], int]:
+        return budget_units(
+            units, token_budget, bodies=bodies, preferred_body=preferred_body, body_group=body_group
+        )
+
+    served, tokens = fit(candidates)
+    if (
+        optional_signatures
+        and len(served) < len(candidates)
+        and any(
+            u.signature and u.unit_id in optional_signatures for u in candidates[: len(served) + 1]
+        )
+    ):
+        plain = [
+            u.model_copy(update={"signature": ""}) if u.unit_id in optional_signatures else u
+            for u in candidates
+        ]
+        more, cost = fit(plain)
+        if len(more) > len(served):
+            return more, cost
+    return served, tokens
 
 
 async def fill_page(
@@ -42,10 +78,11 @@ async def fill_page(
             repo, org, ns, result, ranked[:top_k], token_budget, paths_only=bodies == "paths"
         )
         return
-    result.units, result.tokens_returned = budget_units(
+    result.units, result.tokens_returned = budget_search_page(
         ranked[result.page_offset : top_k],
         remaining_token_budget(token_budget, section_tokens),
         bodies=bodies,
+        optional_signatures=result.signature_parts,
         preferred_body=preferred_body,
         body_group=body_group,
     )

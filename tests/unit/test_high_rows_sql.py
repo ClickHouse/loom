@@ -338,7 +338,16 @@ async def test_the_ask_bridge_hop_never_answers_from_a_high_row(monkeypatch) -> 
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     hits = await completion.bridge_rows_by_key(
-        SimpleNamespace(org="o", namespace="n", agent="*", user_id="-", session_id=None),
+        SimpleNamespace(
+            org="o",
+            namespace="n",
+            scope="private",
+            agent="*",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+        ),
         "Acme Corp",
     )
     assert [h.memory_key for h in hits] == ["acme_corp_founded"]
@@ -386,7 +395,16 @@ async def test_ask_never_masks_with_a_high_rows_value(monkeypatch) -> None:
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     rows = await supersession.superseded_rows_for_pool(
-        SimpleNamespace(org="o", namespace="n", agent="*", user_id="-", session_id=None),
+        SimpleNamespace(
+            org="o",
+            namespace="n",
+            scope="private",
+            agent="*",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+        ),
         [
             SimpleNamespace(memory_key="door", source="fact"),
             SimpleNamespace(memory_key="tea", source="fact"),
@@ -993,6 +1011,7 @@ async def test_the_scheduled_sweep_applies_every_high_shape(monkeypatch) -> None
     # password assignment is high and must count as a credential, not `other`.
     from server.memory.app import sensitivity_sweep as sweep
     from server.memory.workers import sensitivity_sweep as worker
+    from server.observability import integrity_census
 
     ch = _memory(
         _row(_A, "gh", "the token is ghp_" + "a" * 36),
@@ -1005,7 +1024,11 @@ async def test_the_scheduled_sweep_applies_every_high_shape(monkeypatch) -> None
         applied.extend(c.memory_key for c in candidates)
         return sweep.ApplyResult()
 
+    async def _counted(*_a, **_k):  # the census's walk is in a table this database lacks
+        return 0
+
     monkeypatch.setattr(sweep, "apply", _apply)
+    monkeypatch.setattr(integrity_census, "stored_reading", _counted)
     await worker.run_pass(ch=ch)
     assert sorted(applied) == ["gh", "pw"]
 
