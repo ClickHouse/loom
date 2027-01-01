@@ -39304,7 +39304,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1454. **What a shared source's turns, the mining worker, the catalogue's copy counts,
+1457. **What a shared source's turns, the mining worker, the catalogue's copy counts,
       spend and fields and a source's retirement records counted goes only to a caller
       whose labels keep every row of the namespace, and so does an assigned source's
       mining** (no
