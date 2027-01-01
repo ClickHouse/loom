@@ -427,6 +427,7 @@ APPLIES = frozenset(
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
         "memory.app.labelled_list._derived",
+        "tasks.app.run._documents_read",
         "tracker.app.loom_gate.read_scope",
     }
 )
@@ -705,6 +706,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
         "knowledge.app.source_claims.served_document_heads",
+        "tasks.app.run._documents_read",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     # the label check of the addresses a request's exclusion names: an address whose newest

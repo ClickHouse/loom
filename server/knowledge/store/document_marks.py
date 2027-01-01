@@ -929,10 +929,13 @@ async def namespace_open_counts(
 ) -> dict[str, int]:
     """namespace -> its open marks a person can act on (no tombstone, not of returned
     parts alone), for those of `namespaces` that hold one: one grouped read over
-    prefixes of the open table's key."""
+    prefixes of the open table's key. The read scans the namespaces by name, so it holds
+    the request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     wanted = sorted(set(namespaces))
     if not wanted:
         return {}
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, count() AS marks FROM {OPEN} FINAL WHERE org = {{org:String}}"
         " AND namespace IN {nss:Array(String)} AND tombstoned_at IS NULL"
@@ -1243,7 +1246,10 @@ async def open_count(
     ch: _CHClient | None = None,
 ) -> int:
     """How many open marks of the namespace alarm (some open part is not back to the
-    text), counted up to `cap`, on the documents `exclude` keeps (`excluded_sql`)."""
+    text), counted up to `cap`, on the documents `exclude` keeps (`excluded_sql`). The
+    count scans the namespace by name, so it holds the request's store figures back where
+    the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     params: dict[str, Any] = {"org": org, "ns": namespace, "cap": int(cap)}
     where = _ALARMING + excluded_sql(params, exclude)
     rows = await (ch or _default_client()).query_all(
@@ -1264,7 +1270,10 @@ async def open_oldest(
     """The open marks of the namespace that alarm, the oldest alarm first, at most
     `limit`, on the documents `exclude` keeps (`excluded_sql`), which the statement
     leaves out before its LIMIT: `source_uri`, `section_key`, `section_path`, `mark_id`,
-    `worst_state` and `since`."""
+    `worst_state` and `since`. The read scans the namespace by name, so it holds the
+    request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": int(limit)}
     where = _ALARMING + excluded_sql(params, exclude)
     return await (ch or _default_client()).query_all(

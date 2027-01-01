@@ -22,6 +22,7 @@ from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app import code_link_pass, code_link_reads, code_links, code_state
 from server.memory.app import code_plane_reads as lessons
 from server.memory.app import for_file as mff
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as store
 from server.memory.store.rows import _hydrate
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -37,6 +38,8 @@ _KEPT = _SHARED | {"namespace": "n~derived"}
 # a copy restored into the same namespace under another agent keeps the id too
 _RESTORED = _SHARED | {"agent": "b"}
 local_sql = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+# the tombstone a move leaves on its key's row under the old name
+_MOVED = {"tombstoned_at": datetime(2026, 9, 20), "source_trace": SUPERSEDED_TRACE}
 
 
 def _link(who: dict[str, str], state: str, **over: Any) -> store.LinkRow:
@@ -78,6 +81,8 @@ def _head(who: dict[str, str], **over: Any) -> dict[str, Any]:
         "verified_sha256": "",
         "verified_at": None,
         "confirmed_at": None,
+        "source_trace": "",
+        "reach_removed": [],
         **over,
     }
 
@@ -631,7 +636,7 @@ async def test_a_row_moved_to_the_other_name_with_its_text_keeps_its_links_state
     links, their state, baseline, `changed_since` and changed callees as they were, left
     for the follow engine to check (`covered` 0), and the target's links are tombstoned.
     Run again over what the pass wrote, the pass writes nothing more."""
-    left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
+    left = _head(_SHARED, **_MOVED)
     moved = _head(_KEPT)
     was = _link(_SHARED, "changed", **_MARKED, **_FOLLOWED)
     rows, linking, written = await _worker_writes(monkeypatch, [left, moved], [was], page=page)
@@ -663,7 +668,7 @@ async def test_a_moved_row_read_before_its_old_names_tombstone_keeps_its_links_s
     tombstone: the head read finds the old name's row deleted, so the row takes copies of
     the old name's links, which stay until the pass that reads that tombstone drops them."""
     was = _link(_SHARED, "changed", **_MARKED)
-    left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
+    left = _head(_SHARED, **_MOVED)
     moved = _head(_KEPT)
     first = await _worker_writes(monkeypatch, [moved], [was], page=page, now=[left, moved])
     assert first[:2] == ([("n~derived", "src/a.py", "changed", "c" * 40, 0, False)], [])
@@ -680,7 +685,7 @@ async def test_a_row_rewritten_while_its_links_were_copied_is_linked_again(
     its copies of the old name's links landed: the pass reads the row again, as it reads
     the rows it links, and links the new text."""
     was = _link(_SHARED, "changed", **_MARKED)
-    left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
+    left = _head(_SHARED, **_MOVED)
     rewritten = _head(_KEPT, sha="b" * 64)
     rows, linking, _ = await _worker_writes(
         monkeypatch, [_head(_KEPT)], [was], page=page, now=[left, rewritten]
@@ -713,12 +718,114 @@ async def test_a_row_beside_a_live_row_of_its_id_under_the_other_name_takes_no_c
 
 @pytest.mark.asyncio
 @_PASSES
+@pytest.mark.parametrize("who", [_SHARED, _KEPT], ids=["shared", "kept"])
+@pytest.mark.parametrize("first", [True, False], ids=["with_the_delete", "before_the_delete"])
+async def test_a_row_beside_a_row_of_its_id_deleted_under_the_other_name_takes_no_copy(
+    monkeypatch: pytest.MonkeyPatch, page: bool, who: dict[str, str], first: bool
+) -> None:
+    """The other row was deleted, not left by a move, in the batch that wrote this one: a
+    person's delete of their kept version beside the shared row rewritten with its text,
+    or a delete of the shared row beside a kept version written with its text. The pass
+    reads the delete with the row, or reads the row first and finds the delete in its
+    head read. The deleted row's links hold that row's code state: the row is linked from
+    its own text and nothing is copied, as beside the row while it was live."""
+    other = _KEPT if who == _SHARED else _SHARED
+    written = _head(who)
+    deleted = _head(other, tombstoned_at=datetime(2026, 9, 20))
+    theirs = _link(other, "changed", **_MARKED, **_FOLLOWED)
+    batch = [deleted, written] if first else [written]
+    rows, linking, _ = await _worker_writes(
+        monkeypatch, batch, [theirs], page=page, now=[deleted, written]
+    )
+    dropped = [(other["namespace"], "src/a.py", "changed", "c" * 40, 1, True)] if first else []
+    assert (rows, linking) == (dropped, [[f"{who['namespace']}/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
+async def test_a_row_whose_id_holds_no_head_under_the_other_name_takes_no_copy(
+    monkeypatch: pytest.MonkeyPatch, page: bool
+) -> None:
+    """The other name holds links of the id made from the row's inputs and no head: no
+    tombstone says a move left them there, so the row is linked from its own text and
+    nothing is copied."""
+    was = _link(_SHARED, "changed", **_MARKED)
+    moved = _head(_KEPT)
+    rows, linking, _ = await _worker_writes(monkeypatch, [moved], [was], page=page, now=[moved])
+    assert (rows, linking) == ([], [["n~derived/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
+async def test_a_moves_tombstone_beside_another_head_of_its_name_and_id_gives_no_copy(
+    monkeypatch: pytest.MonkeyPatch, page: bool
+) -> None:
+    """The old name holds the move's tombstone and a live row of another identity at the
+    same name and id (a copy restored there under another agent), which shares the links
+    stored there: they hold that row's code state, so the moved row is linked from its own
+    text and nothing is copied."""
+    was = _link(_SHARED, "changed", **_MARKED)
+    moved = _head(_KEPT)
+    now = [_head(_SHARED, **_MOVED), _head(_RESTORED), moved]
+    rows, linking, _ = await _worker_writes(monkeypatch, [moved], [was], page=page, now=now)
+    assert (rows, linking) == ([], [["n~derived/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
+@pytest.mark.parametrize("first", [True, False], ids=["with_the_tombstone", "before_it"])
+async def test_a_row_restored_in_the_target_over_a_hidden_move_takes_none_of_its_state(
+    monkeypatch: pytest.MonkeyPatch, page: bool, first: bool
+) -> None:
+    """A labelled restatement moved the shared row to the derived shadow. A caller who does
+    not read the moved row's label is served the old name's tombstone and restores it, and
+    the restore tombstones the moved row with the move's trace. The moved row's links hold
+    a code state every reader of the target would be served: the restored row is linked
+    from its own text and nothing is copied. A declassification and `namespace.restore`
+    bring a row from the shadow into the target the same way."""
+    restored = _head(_SHARED)
+    left = _head(_KEPT, **_MOVED)
+    theirs = _link(_KEPT, "changed", **_MARKED, **_FOLLOWED)
+    batch = [left, restored] if first else [restored]
+    rows, linking, _ = await _worker_writes(
+        monkeypatch, batch, [theirs], page=page, now=[left, restored]
+    )
+    dropped = [("n~derived", "src/a.py", "changed", "c" * 40, 1, True)] if first else []
+    assert (rows, linking) == (dropped, [["n/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
+@pytest.mark.parametrize("first", [True, False], ids=["with_the_tombstone", "before_it"])
+async def test_a_row_restored_in_the_shadow_over_a_target_row_with_a_removal_takes_none_of_its_state(
+    monkeypatch: pytest.MonkeyPatch, page: bool, first: bool
+) -> None:
+    """A caller who reads the shadow row's label and does not hold a removal entry of the
+    target row restores the shadow row, or `namespace.restore` brings it back: the restore
+    tombstones the target row it was not served with the move's trace, as private work.
+    That row's links hold its code state and tell that it existed, and a reader of the
+    shadow row may not hold its removal entry: the shadow row is linked from its own text
+    and nothing is copied, as is a labelled restatement of a target row that carries a
+    removal entry."""
+    left = _head(_SHARED, **_MOVED, reach_removed=["x#1:r"])
+    restored = _head(_KEPT)
+    was = _link(_SHARED, "changed", **_MARKED, **_FOLLOWED)
+    batch = [left, restored] if first else [restored]
+    rows, linking, _ = await _worker_writes(
+        monkeypatch, batch, [was], page=page, now=[left, restored]
+    )
+    dropped = [("n", "src/a.py", "changed", "c" * 40, 1, True)] if first else []
+    assert (rows, linking) == (dropped, [["n~derived/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
 async def test_a_row_moved_with_another_text_is_linked_anew(
     monkeypatch: pytest.MonkeyPatch, page: bool
 ) -> None:
     """The old name's links were made from another text: the moved row is linked from its
     own, and the old name's links are tombstoned."""
-    left = _head(_SHARED, tombstoned_at=datetime(2026, 9, 20))
+    left = _head(_SHARED, **_MOVED)
     moved = _head(_KEPT, sha="b" * 64)
     was = _link(_SHARED, "changed", **_MARKED)
     rows, linking, _ = await _worker_writes(monkeypatch, [left, moved], [was], page=page)
@@ -761,6 +868,61 @@ async def test_a_pass_over_a_restored_copy_leaves_the_shared_rows_code_state(
 
 @local_sql
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left", "arrived", "removed"),
+    [(_SHARED, _KEPT, []), (_KEPT, _SHARED, []), (_SHARED, _KEPT, ["x#1:r"])],
+    ids=["into_the_shadow", "into_the_target", "into_the_shadow_over_a_removal"],
+)
+async def test_a_moved_row_keeps_its_code_state_only_in_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    left: dict[str, str],
+    arrived: dict[str, str],
+    removed: list[str],
+) -> None:
+    """On the real head read, the old name's row is the tombstone a move left. A row moved
+    into the derived shadow with its text takes copies of the old name's links, so
+    `memory.get` of it reads the state they had. A row that arrives in the target from the
+    shadow, as a restore over a hidden move, a declassification or `namespace.restore`
+    brings it, is linked anew from its text: the shadow row's code state would reach every
+    reader of the target. So is a row of the shadow whose target row carries a removal
+    entry, which a reader of the shadow row may not hold."""
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, status, tombstoned_at, source_trace, reach_removed, version) "
+        f"VALUES ('o', '{left['namespace']}', 'a', 'u', '-', 'k', '{_MID}', '\"v\"', "
+        f"'active', '2026-09-20 00:00:00', '{SUPERSEDED_TRACE}', {removed!r}, 2)"
+    )
+    linked: list[str] = []
+
+    async def link_repository(org, cns, memories, existing, result):
+        linked.extend(m["namespace"] for m in memories)
+        await store.insert(
+            [code_links._link_row(m, cns, "src/a.py", _QN, "h" * 40) for m in memories]
+        )
+        return [], [store.stored_at(m) for m in memories]
+
+    monkeypatch.setattr(code_links, "_link_repository", link_repository)
+    monkeypatch.setattr(code_links, "code_namespace_for", lambda org, ns, tags: _CNS)
+    _code_reads(monkeypatch)
+    await store.insert([store.link_row(_link(left, "changed", **_MARKED))])
+    await code_links._link_org("o", [_head(arrived)], code_link_pass.PassResult(), rereads=0)
+    if arrived == _KEPT and not removed:
+        assert (linked, await _get_state(arrived)) == (
+            [],
+            {_MID: ("changed", "c" * 40, [("src/a.py", "changed")])},
+        )
+    else:
+        assert (linked, await _get_state(arrived)) == (
+            [arrived["namespace"]],
+            {_MID: ("fresh", "", [("src/a.py", "fresh")])},
+        )
+
+
+@local_sql
+@pytest.mark.asyncio
 async def test_a_moved_row_written_again_after_its_delete_reads_its_copied_links(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -773,9 +935,9 @@ async def test_a_moved_row_written_again_after_its_delete_reads_its_copied_links
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     await ch.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, status, tombstoned_at, version) "
+        "memory_id, value, status, tombstoned_at, source_trace, version) "
         f"VALUES ('o', 'n', 'a', 'u', '-', 'k', '{_MID}', '\"v\"', 'active', "
-        "'2026-09-20 00:00:00', 2)"
+        f"'2026-09-20 00:00:00', '{SUPERSEDED_TRACE}', 2)"
     )
 
     async def link_repository(*_: Any) -> Any:

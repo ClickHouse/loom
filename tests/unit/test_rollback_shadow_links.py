@@ -26,6 +26,7 @@ import server.memory.store as store
 from server.core import label_scope
 from server.core.errors import BackendUnavailableError, ChecksRequiredError
 from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import evidence_reads
@@ -35,6 +36,7 @@ from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.rollback import plan_rollback
+from server.memory.domain.search_types import RowKey
 from server.memory.domain.suite_gate import SUITES_UNREAD
 from server.memory.store import apart_turns, pg_memory, protection_gate
 from server.observability import degradations
@@ -219,9 +221,13 @@ def _hit() -> _MemorySearchHit:
 
 async def _served(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> dict[str, Any]:
     """What each reader of the fact's links serves of its turns: the turns `memory.evidence`
-    reads its links to (by evidence id), the deep pass's turns and the source passage."""
-    asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key="fact")
-    links = await evidence_reads._belief_links(ch, asked, FACT, SHADOW)
+    reads its links to for alice's fact in the shadow under the whole-namespace read scope,
+    the deep pass's turns and the source passage."""
+    asked = MemoryEvidenceInput(
+        org="o", namespace=NS, agent="a", user_id="alice", memory_key="fact"
+    )
+    row = RowKey(SHADOW, "a", "alice", "-", "fact")
+    links = await evidence_reads._belief_links(ch, asked, FACT, row, WHOLE_NAMESPACE)
     with degradations.scoped():
         turns = await fetch_raw_evidence(
             search_input=MemorySearchInput(org="o", namespace=NS, query="q"),

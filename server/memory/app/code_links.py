@@ -38,7 +38,7 @@ from server.code.domain.anchor import (
 from server.code.domain.anchor_rows import FileRead
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.state import StateEntry
-from server.core import org_registry, pg
+from server.core import naming, org_registry, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.leases import Lease, cluster_lease
@@ -52,6 +52,7 @@ from server.memory.app.code_link_reads import (
 )
 from server.memory.domain import fix_record, session_change
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
+from server.memory.domain.labels import left_by_a_move
 from server.memory.store import code_links as store
 from server.memory.store import event_refs as refs_store
 from server.memory.store.code_links import LinkRow, StoredAt
@@ -147,7 +148,7 @@ async def _link_org(
     sort = _sort_out(org, rows, existing)
     others = sort.other_names()
     heads = await store.memory_heads(org, sorted({m for *_, m in others})) if others else []
-    copies, copied = sort.settle(_live(heads))
+    copies, copied = sort.settle(_moved(heads))
     out = store.tombstones(sort.stale) + copies
     result.unlinked += len(sort.stale)
     result.linked += len(copies)
@@ -165,16 +166,27 @@ async def _link_org(
         await _relink_rewritten(org, linked, read, result, rereads - 1)
 
 
-def _live(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
-    """The org, name and id each of `heads` that is not deleted is stored at."""
-    return {(str(h["org"]), *store.stored_at(h)) for h in heads if h["tombstoned_at"] is None}
+def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
+    """The org, name and id where every one of `heads` stored there is the version a move
+    left (`labels.left_by_a_move`), a write that stored its key under the other name
+    deleted it, and carries no removal entry. A live head there, or one a delete left, is
+    a row of its own. So is a move's tombstone that carries a removal entry: that entry is
+    the one thing that hides a row of a target from a reader of its shadow
+    (`label_scope.admits`), so a restore into the shadow may have tombstoned it unserved,
+    and its links' state would reach readers who do not hold the entry."""
+    moved: set[tuple[str, str, str]] = set()
+    held: set[tuple[str, str, str]] = set()
+    for h in heads:
+        left = left_by_a_move(h) and not h["reach_removed"]
+        (moved if left else held).add((str(h["org"]), *store.stored_at(h)))
+    return moved - held
 
 
 @dataclass
 class _Sorted:
     """One org's memories as `_sort_out` sorts them: those to link, by code namespace; the
-    links that no longer hold; and those that may take copies of their id's links under
-    the other name of their namespace, each with its code namespace and those copies
+    links that no longer hold; and the rows of a derived shadow that may take copies of
+    their id's links in its target, each with its code namespace and those copies
     (`_copied_across`)."""
 
     org: str
@@ -187,21 +199,23 @@ class _Sorted:
         return {(self.org, *store.other_name(store.stored_at(r))) for _, r, _ in self.across}
 
     def settle(
-        self, live: Collection[tuple[str, str, str]]
+        self, moved: Collection[tuple[str, str, str]]
     ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
-        """The copies of the memories of `across` that moved, whose row under the other
-        name is no longer `live`, and those memories. A move tombstones the old name's row
-        as it writes the new one. A memory beside a live row of its id under the other
-        name, a shared row and a person's kept version of it, holds a code state of its
-        own: it goes to `todo`, to be linked anew."""
+        """The copies of the memories of `across` that moved, whose rows in the target are
+        all `moved` (`_moved`), and those memories. A move tombstones the old name's row
+        with `labels.SUPERSEDED_TRACE` as it writes the new one. A memory beside another
+        row of its id in the target, live or deleted, holds a code state of its own: a
+        person's kept version beside the shared row, or written with the shared row's text
+        in the batch that deleted it. It goes to `todo`, to be linked anew, as does one
+        whose id holds no head there."""
         copies: list[LinkRow] = []
         copied: list[dict[str, Any]] = []
         for cns, r, links in self.across:
-            if (self.org, *store.other_name(store.stored_at(r))) in live:
-                self.todo[cns].append(r)
-            else:
+            if (self.org, *store.other_name(store.stored_at(r))) in moved:
                 copies += links
                 copied.append(r)
+            else:
+                self.todo[cns].append(r)
         return copies, copied
 
 
@@ -239,16 +253,21 @@ def _sort_out(
 def _copied_across(
     memory: dict[str, Any], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> list[LinkRow]:
-    """The links of `memory`, which holds none under its name, copied from the other name
-    of its namespace (`store.other_name`) when every live link its id holds there was made
-    from the same inputs. A pass writes them only for a row moved there with its text, a
-    labelled restatement or a declassification, whose row under the old name is deleted
-    (`_Sorted.settle`): the copies say what the old links say of the code. Each keeps its
-    state, baseline, `changed_since` and changed callees; the pass of the row left behind
-    drops the old ones. Each takes a fresh version, as a link made here does, so it
+    """The links of `memory`, a row of a derived shadow that holds none under its name,
+    copied from its target when every live link its id holds there was made from the same
+    inputs. A pass writes them only for a row moved into the shadow with its text, a
+    labelled restatement, whose row in the target is the version the move left
+    (`_Sorted.settle`): the copies say what the old links say of the code. A row of the
+    target takes none: one that comes from the shadow, by a declassification, a restore
+    over a move its caller was not served or `namespace.restore`, is linked anew, since
+    the shadow row's code state would reach every reader of the target. Each copy keeps
+    its state, baseline, `changed_since` and changed callees; the pass of the row left
+    behind drops the old ones. Each takes a fresh version, as a link made here does, so it
     outlasts a tombstone of an earlier copy at its own key, and the pass reads the row
     again after the insert, as it reads a row it links. Inserted under no lease, each is
     left uncovered, so the follow engine checks it at the head it was not checked at."""
+    if not naming.is_shadow(str(memory["namespace"])):
+        return []
     there = existing.get(store.other_name(store.stored_at(memory)), [])
     if not there or any(a["inputs_hash"] != memory["inputs"] for a in there):
         return []
@@ -447,16 +466,16 @@ async def _link_page(
         by_org[str(h["org"])].append(h)
     sorts = [_sort_out(org, org_heads, existing[org]) for org, org_heads in by_org.items()]
     others = sorted({at for s in sorts for at in s.other_names()})
-    live = _live(await store.memory_heads_in(others) if others else [])
+    moved = _moved(await store.memory_heads_in(others) if others else [])
     rows: list[LinkRow] = []
     todo: dict[tuple[str, str], list[dict[str, Any]]] = {}
     copied: list[dict[str, Any]] = []
     for s in sorts:
-        copies, moved = s.settle(live)
+        copies, settled = s.settle(moved)
         rows += store.tombstones(s.stale) + copies
         result.unlinked += len(s.stale)
         result.linked += len(copies)
-        copied += moved
+        copied += settled
         todo |= {(s.org, cns): memories for cns, memories in s.todo.items()}
     states = await code.index_states(list(todo), ["git_head"]) if todo else {}
     # the first failure outside `_build`'s own catch stops the other builds
