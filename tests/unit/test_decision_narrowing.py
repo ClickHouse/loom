@@ -1831,7 +1831,7 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
         assert namespace == MIRROR
         return 90
 
-    async def not_redacted(_org: str, namespace: str, stamps: Any, **_k: Any) -> set[str]:
+    async def not_redacted(_org: str, namespace: str, keys: Any, **_k: Any) -> set[str]:
         assert namespace == COLLECTION
         return set()
 
@@ -1847,7 +1847,7 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
     monkeypatch.setattr(moves, "_leased", leased)
     monkeypatch.setattr(moves.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(moves.decision_purge, "request_stamp", request_stamp)
-    monkeypatch.setattr(moves.store, "redacted_since", not_redacted)
+    monkeypatch.setattr(moves.store, "redacted_keys", not_redacted)
     monkeypatch.setattr(moves.store, "copy_change_requests", copy_asks)
     monkeypatch.setattr(moves.change_requests, "labelled_asks", no_labels)
     monkeypatch.setattr(moves.change_requests, "not_held_in", not_held_in)

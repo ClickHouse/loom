@@ -459,6 +459,7 @@ async def redact_other_name(
     scrubbed_at: MemoryKey | None = None,
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
+    keep_requests: bool = False,
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the key's other
     name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` (of
@@ -471,7 +472,8 @@ async def redact_other_name(
     ClickHouse's history counts as left: under the Postgres authority a write returns once
     its commit is in, and its rows reach ClickHouse with the commit's publication, which the
     publication lanes may finish later (`insert_versions_over_heads`), so the caller's next
-    call redacts it."""
+    call redacts it. `keep_requests`: the key's change requests stay
+    (`curation.redact_version`)."""
     if not found:
         return Redaction(left=False, refused=0)
     with pipeline_actor(CASCADE_ACTOR):
@@ -481,6 +483,7 @@ async def redact_other_name(
             found,
             reason=SOURCE_REMOVAL_SCRUB_REASON,
             redacted_by=CASCADE_ACTOR,
+            keep_requests=keep_requests,
         )
     left = await stating_under_other_name(
         org,
@@ -495,7 +498,12 @@ async def redact_other_name(
 
 
 async def redact_kept_history(
-    org: str, key: MemoryKey, row: MemoryRow, *, copy: MemoryRow | None = None
+    org: str,
+    key: MemoryKey,
+    row: MemoryRow,
+    *,
+    copy: MemoryRow | None = None,
+    keep_requests: bool = False,
 ) -> Redaction:
     """The redaction, before a purge of the whole decision `key` takes the namespace's name
     alone, of the history of `row`, the row a person or a process keeps under the key's
@@ -510,7 +518,8 @@ async def redact_kept_history(
     ClickHouse yet) answers left. So does a read that finds no record statement and no
     memory version, whose texts cannot be read: nothing is known clean. The caller logs
     what the redaction refused as the row's live head (`Redaction.refused`), which only a
-    head written there since the read can be."""
+    head written there since the read can be. `keep_requests`: the key's change requests
+    stay (`curation.redact_version`), for a move's purge to carry and delete."""
     at = key if copy is None else (str(copy.namespace), *key[1:4], str(copy.memory_key))
     texts = await whole_texts(org, at, row)
     unread = not texts.goes and not texts.scrubbed
@@ -527,6 +536,7 @@ async def redact_kept_history(
         scrubbed=texts.scrubbed,
         scrubbed_at=at,
         keeping=texts.keeping,
+        keep_requests=keep_requests,
     )
 
 
@@ -829,9 +839,16 @@ class _Redacted(NamedTuple):
 
 
 async def _redact_versions(
-    org: str, key: MemoryKey, versions: Collection[int], *, reason: str, redacted_by: str
+    org: str,
+    key: MemoryKey,
+    versions: Collection[int],
+    *,
+    reason: str,
+    redacted_by: str,
+    keep_requests: bool = False,
 ) -> _Redacted:
-    """`redact_decision_versions`, answering the versions it could not name too."""
+    """`redact_decision_versions`, answering the versions it could not name too;
+    `keep_requests` as `curation.redact_version` takes it."""
     wanted = sorted(set(versions))
     if not wanted:
         return _Redacted(0, 0)
@@ -853,6 +870,7 @@ async def _redact_versions(
             redacted_by=redacted_by,
             gated=False,
             stated_only=True,
+            keep_requests=keep_requests,
         )
         left += bool(out.refused_head)
     return _Redacted(left, len(wanted) - len(memory_ids))

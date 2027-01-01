@@ -1468,7 +1468,9 @@ every other edge of the key is written (`decision_purge._confirm`). Before the p
 the namespace's name under a row it keeps, that row's history there loses the texts a
 delete of the whole decision takes, its own text kept in either stage form, as before the
 cascade's delete under a row kept beside (`decision_purge.redact_kept_history`, over
-`decision_purge.whole_texts`), so the decision's words leave the source with the move. The
+`decision_purge.whole_texts`), so the decision's words leave the source with the move.
+Unlike `memory.redact`, that redaction leaves the key's change requests: the purge carries
+each one the target lacks and then deletes them under its own check. The
 purge a later call finishes reads those texts from the copy at the target, which holds
 every record and memory version the move copied, since the source's are gone: a row a
 person pinned, edited or restored after the first call judged it one to take is kept then.
@@ -2937,13 +2939,23 @@ what an earlier one left.
   `busy` and stops the move, and a request that carry brought here, which a redaction in
   the mirror deleted before the removal, is counted by this check too: nothing in the rows
   tells it from an ask filed on the copy. So the removal carries nothing back where the
-  mirror's key holds a version a redaction stamped in or after the second of the stamp the
-  check counts from (`redacted_at` holds whole seconds, too coarse to tell the two apart),
-  or where that read fails: the copy is left, with its requests, as for a key with no
-  stamp stored, until a removal finds no request there that the mirror lacks. The move's
+  mirror's key holds a redacted version, under either of its names and at any time, or where
+  that read fails: a version's `redacted_at` is when its redaction began, before it deleted
+  the key's change requests, so no stored time tells when a request went. The removal then
+  counts none of the copy's requests and removes the copy with all of them, an ask filed on
+  the copy since the stamp included, which is lost, as a removal on a build that carries
+  none takes it. A move's own redaction of a kept row's history under the mirror's shadow
+  counts as such a version too. The move's
   stamp stays stored while its copy is left, and the removal a later widening makes
   carries with the stamp; with none stored that removal carries none, and a copy holding a
-  request the mirror lacks is left there, as is that request.
+  request the mirror lacks is left there, as is that request. Under the Postgres authority a
+  removal left unconfirmed, at a request it could not carry back or a content send still on
+  its way, has deleted the copy's heads in the authority while its ClickHouse rows stay, and
+  a widening moves a key a person stands behind rather than removing its copy: so the next
+  move of the key, which finds those rows and no head in the namespace, removes that copy
+  first with the stored stamp, carrying the request back, and stores its own stamp only once
+  the copy is gone; while it is left the key is `busy` with nothing copied
+  (`decision_moves._finish_removals`).
   A key that holds other decisions' history, records or edges with no row of
   theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
   own earlier move left there, and only while it holds no head but the copy that move
@@ -2959,20 +2971,22 @@ what an earlier one left.
   memory id the decision's key holds where it stays, is carried there first, at that key,
   as a removal carries one; only those ids are checked, and the requests of the other
   decisions' ids go with the key. With no stamp stored none is carried, and the key stays
-  `busy` while that store lacks such a request, the request in place. So does a key whose
-  collection key shows a redaction since the stamp, with nothing carried back, as for a
-  removal (`decision_moves._unredacted`). The narrowing reads the stamp once before it
-  clears any key of the decision and passes it to each such purge and to its removal of
-  the decision's own copy at another key (`decision_moves.remove_moved`), which carries
-  with it and leaves it stored. Each checks and carries the requests of every memory id of
-  the decision, whichever its key holds: a carry raises the stamp's raise for the mirror
-  to the stamp it draws before its copy, which then stands for each id a later key's check
-  of the mirror counts from it. It deletes the stamp, as their carries raised it, only
-  once every key is clear, so a key left `busy` finds it at a later run. The purge is
-  confirmed only once none is left; each link another decision holds to the key is
-  dropped, and the key stays `busy` while one still names it or its holders cannot be
-  read, since the decision moved there next would be named by it. Such leftovers are no
-  live decision's: a removal not confirmed
+  `busy` while that store lacks such a request, the request in place. Where the collection
+  key holds a redacted version, or that read fails, nothing is carried back and the key
+  goes with every request on it, as a removal's copy does (`decision_moves._redacted`):
+  the carry raises the stamp's raise for the mirror above every version, so the decision's
+  other keys there carry none either. The narrowing reads the stamp once before it clears
+  any key of the decision and passes it to each such purge and to its removal of the
+  decision's own copy at another key (`decision_moves.remove_moved`), which carries with
+  it and leaves it stored. Each checks and carries the requests of every memory id of the
+  decision, whichever its key holds: a carry raises the stamp's raise for the mirror to
+  the stamp it draws before its copy, which then stands for each id a later key's check of
+  the mirror counts from it. It deletes the stamp, as their carries raised it, only once
+  every key is clear, so a key left `busy` finds it at a later run. The purge is confirmed
+  only once none is left; each link another decision holds to the key is dropped, and the
+  key stays `busy` while one still names it or its holders cannot be read, since the
+  decision moved there next would be named by it. Such leftovers are no live decision's: a
+  removal not confirmed
   leaves them, so does a memory retention window, which deletes a key's rows and versions
   but no record or edge, and so does an edge a document's new copy repointed after a
   removal confirmed. A decision's records with no version beside them are no write still
