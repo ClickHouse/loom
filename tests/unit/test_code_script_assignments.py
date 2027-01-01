@@ -7,9 +7,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from server.code.app.search.script_assignments import reserve_methods
+from server.code.app.search.script_assignments import select_methods
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.domain.deadline import Budget
+from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 from server.settings import settings
@@ -82,9 +84,11 @@ async def test_a_tight_page_can_show_both_the_installer_and_one_physical_line(
     state = _state()
     before = [u.model_copy() for u in rows]
     order = await _order(state, rows, _QUERY)
-    assert state.body_group == ("install",)
+    assert not state.body_group
     assert order == before == state.result.pool
-    getter = state.script_getter
+    choice = await select_methods(state, order, _QUERY, [])
+    assert choice and choice[0] == 4
+    getter = choice[1]
     assert getter and getter.body == _GETTER
     assert getter.granularity == "window" and getter.start_line == getter.end_line == 63
     cards, _ = budget_units(rows[:5], 0, bodies="none")
@@ -99,6 +103,35 @@ async def test_a_tight_page_can_show_both_the_installer_and_one_physical_line(
     assert await _order(_state(), rows, _QUERY, k=6) == order
 
 
+async def test_a_getter_that_cannot_fit_keeps_the_original_page() -> None:
+    rows, state = _rows(), _state()
+    rows[0].body = "interface Options {\n" + "  // option\n" * 7 + "}\n"
+    rows[0].end_line = len(rows[0].body.splitlines())
+    rows[1].body = rows[1].body.replace(
+        _GETTER, "  const current = () => count + " + " + ".join(["offset"] * 18) + ";\n"
+    )
+    state.script_parts = []
+    cards, _ = budget_units(rows[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*cards[:4], rows[4]]))
+    original, _ = budget_units(rows[:5], cap)
+    assert original[4].elided
+    assert await _serve(state, rows, cap) == original
+
+
+async def test_expired_or_unavailable_parser_cannot_move_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = Mock(side_effect=bounded_parse.ParseTimeout("busy"))
+    monkeypatch.setattr(bounded_parse, "parse", parser)
+    rows, state = _rows(), _state()
+    state.result.budget = Budget(0)
+    assert not await select_methods(state, rows, _QUERY, [])
+    assert state.result.partial
+    parser.assert_not_called()
+    assert not await select_methods(_state(), rows, _QUERY, [])
+    parser.assert_called_once()
+
+
 @pytest.mark.parametrize("path", ["src/menu.ts", "src/menu.js"])
 async def test_direct_assignments_can_also_supply_both_calls(path: str) -> None:
     rows, st = _rows(), _state()
@@ -108,8 +141,10 @@ async def test_direct_assignments_can_also_supply_both_calls(path: str) -> None:
         "function change(obj) {\n obj.start = () => 1;\n obj.stop = () => 2;\n}",
         path=path,
     )
-    await reserve_methods(st, rows, "What do motor.start() and motor.stop() return?", [])
-    assert st.body_group == ("change",) and not st.script_getter
+    assert await select_methods(st, rows, "What do motor.start() and motor.stop() return?", []) == (
+        4,
+        None,
+    )
 
 
 async def test_a_single_continuation_can_complete_the_parse() -> None:
@@ -119,11 +154,10 @@ async def test_a_single_continuation_can_complete_the_parse() -> None:
     rest = _unit("install", "  return seed;" + tail, start=rows[4].end_line + 1)
     rest.unit_id = "tail"
     rest.body = continuation_prefix("//") + _INSTALL.partition("\n")[0] + "\n" + rest.body
-    await reserve_methods(st, rows, _PAIR, [rest])
-    assert st.body_group == ("install",)
+    assert await select_methods(st, rows, _PAIR, [rest]) == (4, None)
     rest.start_line += 1
     other = _state()
-    await reserve_methods(other, rows, _PAIR, [rest])
+    assert not await select_methods(other, rows, _PAIR, [rest])
     assert not other.body_group
 
 
@@ -141,8 +175,8 @@ async def test_a_single_continuation_can_complete_the_parse() -> None:
 )
 async def test_mixed_and_unrelated_requests_do_not_change_priority(question: str) -> None:
     rows, st = _rows(), _state()
-    await reserve_methods(st, rows, question, [])
-    assert not st.body_group and not st.script_getter
+    assert not await select_methods(st, rows, question, [])
+    assert not st.body_group
 
 
 @pytest.mark.parametrize(
@@ -165,8 +199,8 @@ async def test_mixed_and_unrelated_requests_do_not_change_priority(question: str
 async def test_an_unverified_method_keeps_the_original_page(before: str, after: str) -> None:
     rows, st = _rows(), _state()
     rows[4] = _unit("install", _INSTALL.replace(before, after), start=80)
-    await reserve_methods(st, rows, _PAIR, [])
-    assert not st.body_group and not st.script_getter
+    assert not await select_methods(st, rows, _PAIR, [])
+    assert not st.body_group
 
 
 @pytest.mark.parametrize(
@@ -190,8 +224,8 @@ async def test_an_unproven_getter_does_not_displace_its_source(case: str) -> Non
     else:
         rows[2] = _unit("extra", source.replace("make", "extra"), path="lib/other.ts")
     rows[1] = _unit("make", source, path="lib/data.ts")
-    await reserve_methods(st, rows, _QUERY, [])
-    assert not st.body_group and not st.script_getter
+    assert not await select_methods(st, rows, _QUERY, [])
+    assert not st.body_group
 
 
 @pytest.mark.parametrize(
@@ -214,6 +248,5 @@ async def test_uncertainty_leaves_the_page_alone(reason: str) -> None:
         hidden.append(_unit("also", _INSTALL, path="lib/alt.ts"))
     elif reason == "late":
         rows[4], rows[5] = rows[5], rows[4]
-    await reserve_methods(st, rows, _QUERY, hidden)
+    assert not await select_methods(st, rows, _QUERY, hidden)
     assert st.body_group == (("item1",) if reason == "protected" else ())
-    assert not st.script_getter

@@ -23,7 +23,7 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
 from server.code.domain.extract.lang_typescript_nodes import _unwrap
 from server.code.domain.symbol_body import retained_source_lines
-from server.code.domain.units import CodeUnit, estimate_unit_tokens
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _CALL = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*(?:\.[a-z]\w*)?)\s*\(\s*\)")
 _FUNCTION = {"function_expression", "arrow_function", "function"}
@@ -239,9 +239,9 @@ def _candidate(ranked: list[CodeUnit], duplicates: list[CodeUnit], names: set[st
     return index
 
 
-async def reserve_methods(
+async def select_methods(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
-) -> None:
+) -> tuple[int, CodeUnit | None] | None:
     """Only change body priority for a unique implementation already on this page."""
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -254,7 +254,7 @@ async def reserve_methods(
         or len(ranked) + len(duplicates) > _MAX_UNITS
         or len(query) > 2048
     ):
-        return
+        return None
     query = " ".join(query.split())
     if (
         not query.endswith("?")
@@ -266,9 +266,9 @@ async def reserve_methods(
         or _LOOKUP.search(query)
         or is_generated_file(ranked[0].path)
     ):
-        return
+        return None
     if (index := _candidate(ranked, duplicates, names)) is None:
-        return
+        return None
     unit = ranked[index]
     if (
         unit.path != ranked[0].path
@@ -280,7 +280,7 @@ async def reserve_methods(
         or not _one_definition(unit, duplicates, python_parts=False)
         or not group_subject(query, ranked[:_FIRST_PAGE], (unit.unit_id,))
     ):
-        return
+        return None
     getters: list[CodeUnit] = []
 
     def select() -> tuple[int, ...]:
@@ -306,21 +306,40 @@ async def reserve_methods(
         return (index,)
 
     if await _checked(st, select, "script methods"):
-        st.body_group = (unit.unit_id,)
-        st.script_getter = getters[0] if getters else None
+        return index, getters[0] if getters else None
+    return None
 
 
-def fit_getter(st: _SearchState, group: tuple[int, ...], budget: int) -> None:
-    """A single physical line can fit in almost the same space as its card."""
-    getter = st.script_getter
-    result = st.result
-    if not getter or not group or group[0] >= len(result.units) or not result.units[group[0]].body:
-        return
-    for i, card in enumerate(result.units):
-        if card.unit_id != getter.unit_id or not card.elided:
-            continue
-        cost = result.tokens_returned - estimate_unit_tokens(card) + estimate_unit_tokens(getter)
-        if cost <= budget:
-            result.units[i] = getter
-            result.tokens_returned = cost
-        return
+async def fit_assignments(
+    st: _SearchState, ranked: list[CodeUnit], query: str, budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """Never displace the other requested getter to show a method assignment."""
+    page = st.result.units
+    if (
+        st.script_parts is None
+        or not 2 <= len(page) <= _FIRST_PAGE
+        or not any(u.elided for u in page)
+    ):
+        return None
+    selected = await select_methods(st, ranked, query, st.script_parts)
+    if not selected:
+        return None
+    index, getter = selected
+    if index >= len(page) or not page[index].elided:
+        return None
+    units, cost = budget_units(ranked[: len(page)], budget, body_group=(index,))
+    if len(units) != len(page) or not units[index].body:
+        return None
+    if getter:
+        for i, card in enumerate(units):
+            if card.unit_id != getter.unit_id:
+                continue
+            if card.elided:
+                cost += estimate_unit_tokens(getter) - estimate_unit_tokens(card)
+                if cost > budget:
+                    return None
+                units[i] = getter
+            break
+        else:
+            return None
+    return units, cost
