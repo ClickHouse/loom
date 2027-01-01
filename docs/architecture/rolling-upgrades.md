@@ -39148,7 +39148,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build's search ranks leaves such a key out at any depth. The change stores nothing,
       so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks
       N's side; the mixed-version gate does not check this rule.
-
 1452. **The decision purge deletes the conflict rows that name a record it deletes** (no
       migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
       N's decision purge, of extractor decisions and of derived rows alike, sends one more
@@ -39258,6 +39257,171 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       collection, a viewer the item's list leaves out included. A rollback needs no step:
       N-1 writes the rows without an entry again. `tests/unit/test_per_item_access_rows.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1455. **The versions of a key a run's receipts are matched on count only those the caller
+      may read toward the 512 they list of a writer under a name** (no migration, no
+      setting, no wire field; `past_time.ladder`, `run_as_served`, `reliance.resolve`,
+      `domain.past_time.decide`). Under a label scope whose condition reads label columns,
+      N's ladder lists each identity's versions of a key under each name down to its 512th
+      readable one, with every hidden one above it (all of them for a list with fewer), up
+      to 1,026 rows a list, each hidden one with an empty content hash, and reports a list
+      whose newest version the caller may read as cut past 512 readable versions or at
+      1,026 rows. N-1 lists each list's newest 512 versions whatever their labels, with
+      their hashes; both leave another person's kept versions out first. Where a key holds
+      hidden versions, `run.reliance` with `include_content` answers differently on the two
+      builds. N serves a revision that N-1 answers `match: "none"` below a list that hidden
+      versions filled, and lists no `cut` gap under memory for it. N matches a receipt's
+      hash to a readable version where N-1 can take a newer hidden version with the same
+      hash and answer `none`. A revision a hidden version may stand for answers `none` on
+      both builds, and N never reads that version. N-1 shows no `now` for its item where
+      the hidden version is another identity's, which N-1 counts as a second identity that
+      holds the key, or lies under the name of the identity's readable versions, where N-1
+      judges `now` at it; where it lies under the other name both builds show the same
+      `now`. For an item no revision matched, N judges `now` at the one readable identity's
+      newest readable version, where N-1 counts hidden identities and versions too and can
+      show no `now`. Under every scope, a receipt of a version an identity holds under both
+      names answers `version` on N, with the readable row where the other is hidden and
+      either where both are readable, where N-1 answers `none`. Each build reads the shared
+      copies for the revisions it answers `none` or by the nearest version, so the
+      statements differ: N-1 for a revision below a list that hidden versions filled, and
+      N for one that names a hidden version exactly, which N-1 answers by `version`
+      without that read. On a read by key about a world time, a key whose only versions
+      counted at the record time are hidden ones the walk passes over for their start
+      answers on N as one with no version there, `pending` while a write may still land at
+      or below that time, `cut` or `not_retained`, where N-1 answers
+      `no_recorded_assertion`. N's ladder statement under such a scope counts the readable
+      versions above each version with a window function: it reads the same rows and
+      about the same bytes as N-1's, with a few percent more memory, and returns up to
+      1,026 rows of a list where N-1 returns 513 (measured in the change). Under a scope
+      with nothing to leave out both builds send the same statement. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py`
+      and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1456. **An assistant answer over a cut read claims a lower bound only for a count the
+      cut can only lower** (no migration, no setting, no stored form; two wire fields
+      added, `insights.query`'s `counts` on each entry of `columns` and `tested` on each
+      entry of `doc_sets`, and two values added to `charts_dropped`'s `reason`,
+      `counts_misassigned` and `partial_values`; `receipts._insights`,
+      `receipts._knowledge`, `receipts._live_call`, `charts.check`). N marks a column
+      `counts: true` when a count is its outermost function or it is a comparison's count
+      (`Report.counted`), and a set `tested: true` when a `multiIf` tests it and it is not
+      the set after `FROM` (`Report.tested`). An answer reads the results of its own
+      process's calls. N's answer refuses a chart over a result with a cut tested set as
+      `counts_misassigned`, and as `partial_values` a chart whose `y` is no count over a
+      cut document set or an incomplete `knowledge.query`, a composite's query part
+      included, or any chart of a live call, or a composite's live part, that answered
+      `partial`, whose columns name no measure. Its instructions say that no count is a
+      bound when a cut set is tested, that any other value over a cut set covers only the
+      documents it kept, and that a live source whose call answered `partial` answered in
+      part, with none of its figures a bound. N-1 sends neither field, which a client
+      reads as false; its answer titles each such chart " (lower bound)" and tells the
+      model any count over a cut set is at least the one shown. While both serve, the same
+      question can get such a chart on N-1 and none on N. An N-1 dashboard or chat app
+      shows either new reason as a chart that could not be drawn, the words of a reason it
+      does not know. Nothing is stored in another shape, and a rollback needs no step.
+      `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1457. **What a shared source's turns, the mining worker, the catalogue's copy counts,
+      spend and fields and a source's retirement records counted goes only to a caller
+      whose labels keep every row of the namespace, and so does an assigned source's
+      mining** (no
+      migration, no setting, no stored form; one wire field, the catalogue card's
+      `counts_withheld`, and the update answer's `counts_withheld` also marks a
+      re-derivation's, a channel's and a preview's withheld counts;
+      `source_passes.counts_decided`, `sources._uncounted`, `sources._retirements_read`).
+      To a caller whose label scope may leave out a row of the namespace or of its
+      shadow, or cannot be read, N answers in `knowledge.source.list` and
+      `knowledge.source.inspect` a shared namespace source's `sync` block with its
+      counts, error, held files, block issues and containers at their defaults, marks its
+      entry `counts_withheld`, leaves out its `progress`, `last_good_pass`, extractor,
+      re-derivation, overlap, team and channel counts, and reads no mining counts, spend
+      or discovery for it, nor for a source assigned to a worker subject whose copies live
+      in the namespace. Inspect answers such an admin no `retirements`, with
+      `counts_withheld`, for any source whose copies live in the namespace, a worker's
+      registration included. `knowledge.catalog` answers the card of any source whose
+      copies live in the namespace, a source worker's registration included, no
+      `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at`, its
+      progress no figure and its `mode_advice` no `signals` and no `demote_live` move, and
+      marks the card `counts_withheld`; it reads the label scope of each namespace with
+      such a source when the request fills `items` or `mode_advice`, both filled by
+      default, `progress`, or `cost_30d` for a namespace admin, and no count generation or
+      ledger row of a source it withholds, where N-1 read the scope only when `progress`
+      was asked of a namespace with a source assigned to a worker subject with namespace
+      access. `search.query`'s catalogue section, whose item hits fill `items`, and
+      `knowledge.get` of a `catalog://` address decide the same, and hold back the
+      request's store figures where they withhold. N keeps a source's fields row, whose
+      missing fields every reader's card shows and whose probe flag follows them, over the
+      copies that carry no removal entry, where N-1 keeps it over every copy; while both
+      builds write, a card shows the fields row the last complete listing wrote, by
+      either build, and a row N-1 wrote stays until the source's next complete listing
+      under N.
+      `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
+      `knowledge.source.update` the channels, a re-derivation's counts and a profile
+      preview's backfill `items` decide the same, and each holds back the request's
+      statement count, rows and bytes read there; an update holds such a caller's unshare
+      bound to the sync turns' floor alone and accepts a larger one the source's pages
+      cannot hold. N-1 answers every reader those figures, reports its store figures and
+      refuses that bound. While both builds serve, the same caller can be answered a
+      source's counts, spend, advice figures, `demote_live` move and retirements by N-1
+      and none by N, and the same unshare
+      bound can be refused by N-1 and accepted by N. The dashboard and CLI of N say the
+      counts are not shown in place of N's zeros; those of N-1 show a shared source's
+      withheld zeros as counts, their mining lines print a withheld spend as $0, and they
+      show no retirements where N withholds them. A rollback needs no step.
+      `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_source_turn_counts_labels.py`,
+      `tests/unit/test_retirement_counts_labels.py`,
+      `tests/unit/test_item_derive_pass.py`, `tests/unit/test_source_duplicates.py`,
+      `tests/unit/test_slack_private_listing.py`, `tests/unit/test_catalog_cards.py`,
+      `tests/unit/test_catalog_card_advice.py`, `tests/unit/test_catalog_uri.py`,
+      `tests/unit/test_catalog_fields.py` and `tests/unit/test_source_items_view.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1458. **A list of memory at a past time counts a key it reads for a hidden version by the
+      name whose answer the list's rule picks** (no migration, no setting, no wire field;
+      `past_time.heads_behind`). For a caller whose labels read label columns, where the
+      naming statement leaves a key out for a hidden version that decides at the record
+      time and the head a read by key serves today is one the head check serves, N counts
+      the key as the check answers for the head of the name whose answer the list's rule
+      picks, as the list judges a key it names: a name where that rule serves the version
+      the caller may read that decides there first, then one the rule does not answer as
+      one that never existed, then the one with the newer version at or below the record
+      time the caller may read, which under a head the check serves is the version that
+      decides there where the caller may read it. N's statement that reads the heads a
+      list counts returns, under each name of such a key, that newest version, and the
+      version that decides there under the list's rule, about a world time the newest
+      above the last delete that holds then, with whether the rule finds it. N-1 counts
+      such a key only as `pending`, for another name's head above that name's history
+      whose life began by the record time. A key whose head the retention window removes
+      under the name that holds the caller's version at the record time, beside a live
+      head under a name that holds none, or whose hidden version decides under the name of
+      the head served today, or whose version the caller may read there is one the list's
+      rule does not serve (of a status the list does not serve, in a life the window
+      removed, with `as_of` ended by the world time, or with `stated_dates_only` one with
+      no stated start), beside another name's head the window removes, counts in no gap on
+      N-1 and once as `retention_window` on N. A namespace without the hidden versions
+      counts it so on both builds, but for a hidden version under the name of the head
+      served today, where it answers by the version the caller may read there, and in the
+      shapes the labels page lists, among them, with `as_of`, a bounded correction
+      (`memory.amend`) whose span ended by the world time, which N takes as a version that
+      ended then where the list's rule passes over it to the version below. A read of the
+      key answers `not_retained` on both, but where the two rules find different versions:
+      a read by key serves every status about the record alone, and hides a version past
+      its expiry at the record time, which the list serves and N counts in no gap. Where
+      the name the list's rule picks is another name whose head is above its history, N
+      counts `pending` whenever that head's life began. So `complete`, the gap counts and
+      the coverage sentence of a list page can differ between builds, and a page that
+      counts such a key reads the erasure ledger on N and not on N-1. A read by key and a
+      search answer the same on both builds. N's statement binds one more parameter, the
+      statuses the list serves, reads the same rows and up to about 2 MB more bytes of
+      about 310 MB, holds about 3 to 12 MB more memory of about 450 MB and takes about 35
+      to 90 ms more of about 690 ms (measured in the change). A cursor holds the same key
+      position on both builds. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_read.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

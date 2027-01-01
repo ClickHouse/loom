@@ -288,25 +288,49 @@ _W2 = ("writer-b", "-", "-")
     ("revision", "held", "expected"),
     [
         # 1. hash: the version with the hash the read held
-        (Revision(H1, (V1,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("hash", V1)),
+        (Revision(H1, (V1,)), [Held(_W1, V2, H2, True), Held(_W1, V1, H1, True)], ("hash", V1)),
         # a hash under several versions: the one the receipt names, else the newest
-        (Revision(H1, (V1,)), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V1)),
-        (Revision(H1, ()), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V3)),
-        (Revision(H1, (V2,)), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V3)),
+        (Revision(H1, (V1,)), [Held(_W1, V3, H1, True), Held(_W1, V1, H1, True)], ("hash", V1)),
+        (Revision(H1, ()), [Held(_W1, V3, H1, True), Held(_W1, V1, H1, True)], ("hash", V3)),
+        (Revision(H1, (V2,)), [Held(_W1, V3, H1, True), Held(_W1, V1, H1, True)], ("hash", V3)),
         # the hash decides before the version: a rewrite at the same stamp never stands in
-        (Revision(H1, (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("hash", V1)),
+        (Revision(H1, (V2,)), [Held(_W1, V2, H2, True), Held(_W1, V1, H1, True)], ("hash", V1)),
         # 2. version: no hash on the receipt, or a hash the history does not hold
-        (Revision("", (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("version", V2)),
-        (Revision("c" * 64, (V2,)), [Held(_W1, V2, H2)], ("version", V2)),
+        (Revision("", (V2,)), [Held(_W1, V2, H2, True), Held(_W1, V1, H1, True)], ("version", V2)),
+        # a writer's hidden row at the version under the other name: one version, readable
+        (Revision("", (V2,)), [Held(_W1, V2, "", False), Held(_W1, V2, H2, True)], ("version", V2)),
+        # the writer's readable rows at the version under both names: one version
+        (Revision("", (V2,)), [Held(_W1, V2, H2, True), Held(_W1, V2, H2, True)], ("version", V2)),
+        # a version the caller may not read alone: none, never the version below it
+        (Revision("", (V2,)), [Held(_W1, V2, "", False), Held(_W1, V1, H1, True)], ("none", None)),
+        (Revision("c" * 64, (V2,)), [Held(_W1, V2, H2, True)], ("version", V2)),
         # 3. nearest_version: the newest at or below, under one identity
-        (Revision("", (V3,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("nearest_version", V2)),
+        (
+            Revision("", (V3,)),
+            [Held(_W1, V2, H2, True), Held(_W1, V1, H1, True)],
+            ("nearest_version", V2),
+        ),
         # two writers hold the key at or below the version: not told apart
-        (Revision("", (V3,)), [Held(_W1, V2, H2), Held(_W2, V1, H1)], ("none", None)),
+        (Revision("", (V3,)), [Held(_W1, V2, H2, True), Held(_W2, V1, H1, True)], ("none", None)),
+        # the writer's hidden version between its readable one and the receipt's: none
+        (Revision("", (V3,)), [Held(_W1, V2, "", False), Held(_W1, V1, H1, True)], ("none", None)),
+        # its hidden row at the readable version under the other name: the readable one
+        (
+            Revision("", (V3,)),
+            [Held(_W1, V2, "", False), Held(_W1, V2, H2, True), Held(_W1, V1, H1, True)],
+            ("nearest_version", V2),
+        ),
+        # another writer's hidden version at or below the version: not told apart
+        (Revision("", (V3,)), [Held(_W1, V2, H2, True), Held(_W2, V1, "", False)], ("none", None)),
         # a second writer above the version does not count
-        (Revision("", (V2,)), [Held(_W2, V3, H2), Held(_W1, V1, H1)], ("nearest_version", V1)),
+        (
+            Revision("", (V2,)),
+            [Held(_W2, V3, H2, True), Held(_W1, V1, H1, True)],
+            ("nearest_version", V1),
+        ),
         # 4. none: nothing at or below, no version and no hash, or an empty history
-        (Revision("", (V1,)), [Held(_W1, V2, H2)], ("none", None)),
-        (Revision("", ()), [Held(_W1, V1, H1)], ("none", None)),
+        (Revision("", (V1,)), [Held(_W1, V2, H2, True)], ("none", None)),
+        (Revision("", ()), [Held(_W1, V1, H1, True)], ("none", None)),
         (Revision(H1, (V1,)), [], ("none", None)),
     ],
 )
@@ -314,17 +338,20 @@ def test_resolve_takes_the_first_rung_that_holds(
     revision: Revision, held: list[Held], expected: tuple[str, int | None]
 ) -> None:
     """Fails when a rung is skipped, when a hash held under several versions answers
-    with another than the receipt's, or when `nearest_version` is given for a key two
-    writers hold."""
+    with another than the receipt's, when `nearest_version` is given for a key two
+    writers hold, when a writer's rows at the version named under the two names are
+    taken for two writers, or when a rung answers with a version the caller may not
+    read."""
     found = resolve(revision, held)
     assert (found.match, found.held.version if found.held else None) == expected
+    assert found.held is None or found.held.readable
 
 
 def test_resolve_reads_the_shared_copy_at_the_receipts_version() -> None:
     """Fails when a version the history of shared copies holds answers `none` or a
     neighbour of the memory history, or when a shared copy stands in for a version the
     memory history holds or for a hash it holds."""
-    below = [Held(_W1, V1, H1)]
+    below = [Held(_W1, V1, H1, True)]
     assert resolve(Revision("", (V2,)), below, {V2}) == ("version", None, V2)
     assert resolve(Revision("", (V2,)), [], {V2}) == ("version", None, V2)
     # The memory history comes first: its hash, then its version.
@@ -340,7 +367,7 @@ def test_resolve_answers_none_below_the_lowest_version_of_a_cut_list() -> None:
     one it lists) may hold the version a receipt names below them. Fails when a version
     named below the floor is answered by a neighbour, by another writer's row at that
     version or by the shared copy: only a content hash names a version there."""
-    held = [Held(_W2, V3, H2), Held(_W1, V1, H1)]
+    held = [Held(_W2, V3, H2, True), Held(_W1, V1, H1, True)]
     # The second writer's list is cut at V3: it may hold V2, so the first writer's V1
     # is not the nearest version of the key.
     assert resolve(Revision("", (V2,)), held, floor=V3) == ("none", None, 0)

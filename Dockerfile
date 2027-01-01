@@ -43,6 +43,15 @@ FROM py-builder AS local-models
 RUN LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch bge-small \
     && LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch-reranker jina-v1-tiny
 
+# The cl100k BPE file the OpenAI, compatible, Gemini and Bedrock embedders count their
+# inputs with (server/embedding/_provider.py). tiktoken fetches it into the directory
+# TIKTOKEN_CACHE_DIR names, under the SHA-1 of its address, and the build checks it
+# against this pin, so the image counts exactly with no network.
+FROM py-builder AS cl100k
+ARG CL100K_SHA256=223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7
+RUN TIKTOKEN_CACHE_DIR=/tiktoken /opt/venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+    && printf '%s  /tiktoken/9b5ad71b2ce5302211f9c61530b329a4922fc6a4\n' "${CL100K_SHA256}" | sha256sum -c -
+
 FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS frontend-builder
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
@@ -270,10 +279,12 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=7777 \
     LOOM_BIND_HOST=0.0.0.0 \
     LOOM_LISTEN_HOST=0.0.0.0 \
-    LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models
+    LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models \
+    TIKTOKEN_CACHE_DIR=/app/tiktoken
 
 # Outside /app/var, which a deployment may mount over (the Helm chart's cache volume).
 COPY --from=local-models --chown=loom:loom /models /app/models
+COPY --from=cl100k /tiktoken /app/tiktoken
 
 EXPOSE 7777
 # Readiness, not liveness: healthy once the replica can serve (migrations, keys

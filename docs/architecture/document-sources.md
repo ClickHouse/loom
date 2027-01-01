@@ -334,12 +334,13 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. Of an assigned source whose copies live in the namespace, each carrying its
-upload's label, a caller whose labels may hide a document of the namespace, or could not be
-read, gets `scope: admitted` with no figure, as its card counts every copy
-(`source_passes.counts_shown_to`, [labels](labels.md#reading-labelled-rows)). A
-source's last good passes go only to a caller shown its `sync` block, read from the passes
-of the last seven days
+from its card. A document of a source with a shared connection can carry a removal entry,
+and a copy of an assigned source whose copies live in the namespace carries its upload's
+label; a pass counts each for every reader, so a caller whose labels may hide a document
+of the namespace, or could not be read, gets `scope: admitted` with no figure, as the card
+counts every document too (`source_passes.counts_shown_to`, [counts over every
+document](labels.md#counts-over-every-document)). A source's last good passes go only to a
+caller shown its `sync` block, read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -8108,7 +8109,9 @@ projects only. The turn is `source_sync_linear_teams`.
   streams' stamps and cursors, and `linear_removals` the page each removal reads next.
   `list` and `inspect` answer `teams` (at most 500, in name order) and `teams_total`,
   each team and its item judged as a channel is ([a private container in
-  listings](#a-private-container-in-listings)). A turn logs counts only.
+  listings](#a-private-container-in-listings)). A source with a shared connection
+  answers each team's `documents`, its turn's count over every issue, only to a caller
+  whose labels may hide no document of the namespace. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.

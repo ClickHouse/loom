@@ -788,18 +788,23 @@ def fit_documentation(
 ) -> tuple[list[CodeUnit], int] | None:
     """Only replace the served page when the whole group fits beside every card."""
     docs = [i for i in group if _javadoc(page[i])]
-    if len(docs) != 1:
-        return None
-    index = docs[0]
-    rest = [i for i in group if i != index]
-    trial = page.copy()
-    if len(rest) == 1:
-        index = rest[0]
+    if not docs and group == tuple(range(_FIRST_PAGE)):
+        # The contract for a pair of delegated calls can be in the outline itself.
+        index = 0
         replacement = _short_outline(page[index])
+    elif len(docs) == 1:
+        index = docs[0]
+        rest = [i for i in group if i != index]
+        if len(rest) == 1:
+            index = rest[0]
+            replacement = _short_outline(page[index])
+        else:
+            replacement = _linked_prefix(page[index], [page[i] for i in rest])
     else:
-        replacement = _linked_prefix(page[index], [page[i] for i in rest])
+        return None
     if replacement is None:
         return None
+    trial = page.copy()
     trial[index] = replacement
     units, used = budget_units(trial, budget, body_group=group)
     if len(units) != len(page) or not all(units[i].body and not units[i].elided for i in group):
