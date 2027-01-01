@@ -760,8 +760,9 @@ async def served_mark_namespaces(
     name is served unless the scope leaves out rows stored there (`LabelScope.leaves_out`:
     a row carrying a removal the caller does not hold, or any removal where the removals
     could not be read, and every row under a read of shadows alone), so only those
-    candidates are judged, under their own scope; the rest are kept with no read, and
-    where none is judged no statement is sent. Its caller holds the request's store
+    candidates are judged, under their own scope; the rest are kept with no read of the
+    marks, and where none is judged no judgement statement is sent, though the scopes'
+    builds read the label state as any build does. Its caller holds the request's store
     figures back before its first page of candidates and runs this judgement apart from
     the request, as private work (`marks_read._served_marks`)."""
     if not namespaces:

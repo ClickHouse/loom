@@ -1708,10 +1708,12 @@ scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces
 whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
 not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
 own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
-statement; a scope that leaves out no candidate's rows sends no statement for it. The judgement
-runs apart from the request (`namespace_labels.judged_apart`), so the candidates' scopes note
-nothing on it or on the run's record. Inspect's repository totals take every candidate the
-caller reads, with no such judgement.
+statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
+slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
+own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
+for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
+run's record. Inspect's repository totals take every candidate the caller reads, with no such
+judgement.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by

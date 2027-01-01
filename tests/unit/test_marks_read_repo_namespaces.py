@@ -3,8 +3,8 @@
 ones the caller cannot read dropped before the cap of 200, a cut list noted under the op
 reading it, one whose check could not be verified left out and noted, and the gate's own
 rules when auth is off. A `repo` list also drops, before the cap, a candidate holding no
-mark its label scope serves, judged in slices the cap has room for; inspect does not.
-No statement runs."""
+mark its label scope serves, judged in slices of the cap plus one, until past the cap;
+inspect does not. No statement runs."""
 
 from __future__ import annotations
 
