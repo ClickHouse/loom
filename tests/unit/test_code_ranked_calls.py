@@ -115,6 +115,24 @@ async def test_verified_path_keeps_the_prefix_and_pool(
     assert repo.reads == [r["scope"] for r in repo.defs[:-1]]
 
 
+@pytest.mark.parametrize("separator", ["  ", "\n", "\t"])
+async def test_cursor_retry_accepts_equivalent_whitespace(separator: str) -> None:
+    repo, st, rows = _case(lang="py")
+    rows.insert(0, rows.pop(2))
+    st.definition_rows = [repo.defs[0]]
+    st.work["named_definitions"] = 1
+    question = "In my test a stub caller invokes the callback. " + _DIRECT
+    first = await _order(repo, st, rows, question, 4)
+    assert first[3].symbol == rows[-1].symbol
+    retry = _state()
+    retry.ranked_symbols = st.ranked_symbols
+    retry.definition_rows = st.definition_rows
+    retry.work["named_definitions"] = 1
+    rest = await _order(repo, retry, rows, question.replace(" ", separator) + " ", 8)
+    assert first[:4] + rest[4:] == first == rest
+    assert st.body_group == retry.body_group
+
+
 async def test_path_sources_fit_together_within_the_requested_budget() -> None:
     repo, st, rows = _case()
     order = await place_ranked_calls(cast(Any, repo), "acme", "code-packets", st, rows, _DIRECT, [])

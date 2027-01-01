@@ -178,6 +178,8 @@ async def place_ranked_calls(
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
+    # A cursor retry can spell the same question with different whitespace.
+    query = " ".join(query.split())
     if (
         not st.ranked_symbols
         or st.work.get("called_helpers_reads")
