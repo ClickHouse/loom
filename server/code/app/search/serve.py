@@ -161,7 +161,7 @@ async def _serve_page(
         group: tuple[int, ...] = ()
         if prefer:
             allow_group = (st.body_group or st.named_method_id) and group_subject(
-                st.marker_question or question,
+                st.group_question or question,
                 ranked[:top_k],
                 st.body_group + st.supporting_ids or (st.named_method_id,),
             )

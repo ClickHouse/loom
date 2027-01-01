@@ -168,6 +168,10 @@ def _verified_repo(
         (_MARKER, True),
         (_METHOD, True),
         (_ASSIGNMENT, True),
+        *[
+            (_ASSIGNMENT.replace("write", verb), True)
+            for verb in ("declare", "define", "change the field to", "replace that field with")
+        ],
         ("What happens if I write size: record.NO_VALUE = record.field() inside a class?", True),
         ("What happens if I use size: record.NO_VALUE = record.field() in my class?", True),
         ("With `size: record.NO_VALUE = record.field()` on the class, what happens?", True),
@@ -326,7 +330,7 @@ async def test_a_default_value_lookup_does_not_change_the_subject() -> None:
     result = await _window(
         st, rows, "With size: record.NO_VALUE = record.field(), what is the default value?"
     )
-    assert not st.body_group and not st.marker_question
+    assert not st.body_group and not st.group_question
     assert result[0] == rows[0]
 
 
@@ -341,7 +345,7 @@ async def test_a_period_keeps_the_original_subject_for_the_last_sentence(query: 
     st = _state()
     await _window(st, _pool(), query)
     assert st.body_group == ("resolve",)
-    assert st.marker_question == ""
+    assert st.group_question == ""
 
 
 async def test_a_sentinel_check_can_take_an_unnamed_place_in_its_own_file(
@@ -597,7 +601,7 @@ async def test_explicit_placements_and_incomplete_searches_keep_their_order(quer
             await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, query, [])
             is rows
         )
-        assert not state.marker_question
+        assert not state.group_question
 
 
 @pytest.mark.parametrize("owner", ["Queue", "generated"])

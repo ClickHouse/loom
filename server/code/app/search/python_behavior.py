@@ -40,7 +40,7 @@ _ARGUMENT = re.compile(
 )
 _EFFECT = r"what happens(?: to (?:the )?(?:constructor|class|declaration))?"
 _CONDITION = (
-    r"(?:if|when) (?:I|we) (?:write|use|declare|add|specify|define|set|"
+    r"(?:if|when) (?:I|we) (?P<action>write|use|declare|add|specify|define|set|"
     r"(?:change|replace) (?:only )?(?:the )?(?:\w+ ){0,2}(?:declaration|field) (?:to|with))"
 )
 _EFFECT_FIRST = re.compile(rf"{_EFFECT}(?: (?:at|during) \w+(?: time)?)? {_CONDITION}", re.I)
@@ -240,7 +240,7 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     # can precede the example. A second request can share a question mark.
     *setup, before = re.split(r"(?<=[.?!]) ", query[: assignment.start()].strip())
     prefix = _EXAMPLE_FIRST if tail["question"] else _EFFECT_FIRST
-    if not prefix.fullmatch(before):
+    if not (condition := prefix.fullmatch(before)):
         return ""
     if setup and _ARGUMENT.fullmatch(setup[-1]):
         setup.pop()
@@ -251,8 +251,16 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
         or re.search(rf"\b(?:{re.escape(public)}|default|whether|return\w*)\b", setup[0], re.I)
     ):
         return ""
-    # Only the example's default can be left out of the subject check.
-    query = query[: assignment.start("default")] + query[assignment.end("default") :]
+    # In this conditional, "define" describes the input and "field" can
+    # name the part being changed. Neither is a request for the factory.
+    lead = query[: assignment.start()]
+    if action := condition["action"]:
+        lead = lead.removesuffix(action + " ") + "write "
+    query = (
+        lead
+        + query[assignment.start() : assignment.start("default")]
+        + query[assignment.end("default") :]
+    )
     # A class declaration in the setup and a caller supplying an argument
     # describe the example. Leave explicit requests for definitions and callers intact.
     if setup:
@@ -342,7 +350,7 @@ async def place_python_behavior(
     if not await binds_helper(repo, org, ns, st, owner, public, "" if method else name, helpers):
         return ranked
     if not method:
-        st.marker_question = _marker_question(query, owner, name, bare_name(public.symbol))
+        st.group_question = _marker_question(query, owner, name, bare_name(public.symbol))
     st.body_group = tuple(ranked[i].unit_id for i in selected)
     st.result.score_explanation_extra = reason
     return [
