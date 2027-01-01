@@ -193,13 +193,98 @@ def _path(
     return helper, *path
 
 
+def _words(node: Any) -> list[str]:
+    return re.findall(r"\b\w+\b", _INERT.sub(" ", _text(node)))
+
+
+def _returns_all(body: list[Any], tail: list[Any], inputs: set[str]) -> bool:
+    """Follow the visitor's accumulator through the return or a complete output loop."""
+    target, value = _binding(body[-1], "assignment_statement")
+    if not target.isidentifier() or not tail or not (result := _returned(tail[-1])):
+        return False
+    if any(target in _words(s) for s in body[:-1]):
+        return False
+    if _text(body[-1], "operator") == "+=":
+        return len(tail) == 1 and _text(result) == target
+    added = _parts(value, "arguments")
+    if (
+        _text(value, "function") != "append"
+        or len(added) != 2
+        or _text(added[0]) != target
+        or added[1].type not in {"identifier", "selector_expression"}
+    ):
+        return False
+    if len(tail) == 1:
+        args = _parts(result, "arguments")
+        return (
+            _text(result, "function") == "strings.Join"
+            and len(args) == 2
+            and _text(args[0]) == target
+            and args[1].type in {"interpreted_string_literal", "raw_string_literal"}
+        )
+    return len(tail) == 2 and _prints_rows(tail[0], result, target, inputs)
+
+
+def _prints_rows(statement: Any, result: Any, target: str, inputs: set[str]) -> bool:
+    """The writer must emit every row or its identifying prefix directly."""
+    if statement.type != "for_statement" or not (steps := _body(statement)):
+        return False
+    clause = _parts(statement)[0]
+    loop = re.fullmatch(rf"_, (\w+) := range {target}", _text(clause))
+    write = _call(steps.pop())
+    args = _parts(write, "arguments")
+    if (
+        not loop
+        or _text(write, "function") not in {"fmt.Fprint", "fmt.Fprintln"}
+        or len(args) < 2
+        or not (dest := _text(args[0])).isidentifier()
+        or _text(result) != f"{dest}.String()"
+    ):
+        return False
+    row = loop[1]
+    protected = {dest, target}
+    visible = {row}
+    for step in steps:
+        key, expr = _binding(step)
+        if (
+            not key.isidentifier()
+            or key == row
+            or not (inputs | protected).isdisjoint(_words(step))
+        ):
+            return False
+        parts = _parts(expr, "arguments")
+        if (
+            _text(expr, "function") in {"strings.Index", "strings.IndexByte"}
+            and len(parts) == 2
+            and _text(parts[0]) == row
+        ):
+            visible.add(f"{row}[:{key}]")
+    # A width can be passed to a formatter for the rest of the same row.
+    # Never let it slice the collection or change the destination.
+    for extra in args[2:]:
+        words = _words(extra)
+        if not protected.isdisjoint(words):
+            return False
+        if not inputs.isdisjoint(words) and (
+            not _text(extra, "function").isidentifier()
+            or row not in words
+            or any(
+                _text(a) not in inputs and not inputs.isdisjoint(_words(a))
+                for a in _parts(extra, "arguments")
+            )
+        ):
+            return False
+    return _text(args[1]) in visible
+
+
 def _skip_field(reader: _Function) -> str:
     """The reader must visit unconditionally and skip the item before emitting anything."""
     inputs = {name for name, _ in _params(reader.node)}
-    for step in _body(reader.node):
+    steps = _body(reader.node)
+    for index, step in enumerate(steps):
         # A wrapper argument can select a second filter. It may be used for
         # formatting once the visitor has finished collecting the items.
-        words = re.findall(r"\b\w+\b", _INERT.sub(" ", _text(step)))
+        words = _words(step)
         if not inputs.isdisjoint(words):
             return ""
         if step.type in {"var_declaration", "short_var_declaration"}:
@@ -214,6 +299,7 @@ def _skip_field(reader: _Function) -> str:
             or fn.type != "func_literal"
             or len(params := _params(fn)) != 1
             or not (body := _body(fn))
+            or not _returns_all(body, steps[index + 1 :], inputs)
         ):
             return ""
         match = re.fullmatch(rf"if {params[0][0]}\.(\w+) \{{\s*return\s*}}", _text(body[0]))

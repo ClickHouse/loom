@@ -385,3 +385,65 @@ async def test_a_second_filter_needs_the_readers_own_arguments(
     query = _QUERY.replace("Which items appear in c.List()?", question)
     assert await place_related(st, rows, query, []) is rows
     assert not st.body_group
+
+
+def _list_reader(tail: str) -> list[CodeUnit]:
+    rows = _POOL.copy()
+    buffer = "out := new(bytes.Buffer)" if "out.String()" in tail else ""
+    rows[5] = _unit(
+        "Catalog::render",
+        f"""func (c *Catalog) render(limit int) string {{
+    var keys []string
+    {buffer}
+    c.each(func(item *Record) {{
+        if item.Muted {{ return }}
+        keys = append(keys, item.Key)
+    }})
+    {tail}
+}}""",
+        45,
+    )
+    return rows
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        'if len(keys) > limit { keys = keys[:limit] }; return strings.Join(keys, ",")',
+        'return strings.Join(keys[:limit], ",")',
+        'keys = keys[1:]; return strings.Join(keys, ",")',
+        'keys = append(keys, "extra"); return strings.Join(keys, ",")',
+        'c.each(func(item *Record) { keys = append(keys, item.Key) }); return strings.Join(keys, ",")',
+        "for i, key := range keys { if i < limit { fmt.Fprintln(out, key) } }; return out.String()",
+        "for _, key := range keys { fmt.Fprintln(out, key[:limit]) }; return out.String()",
+        "for _, key := range keys { fmt.Fprintln(out, trim(key, limit)) }; return out.String()",
+        "for _, key := range keys { fmt.Fprintln(out, key, keys[:limit]) }; return out.String()",
+        "for _, key := range keys { fmt.Fprintln(out, key, reset(out, limit)) }; return out.String()",
+    ],
+)
+async def test_postprocessing_can_change_the_collection_selected_by_a_reader(tail: str) -> None:
+    rows = _list_reader(tail)
+    st = _state()
+    _pin(st, _INIT, _TYPE)
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        'return strings.Join(keys, ",")',
+        """for _, key := range keys {
+        cut := strings.Index(key, "=")
+        fmt.Fprintln(out, key[:cut], format(limit, key[cut+1:]))
+    }
+    return out.String()""",
+    ],
+)
+async def test_formatting_can_emit_every_collected_item(tail: str) -> None:
+    rows = _list_reader(tail)
+    st = _state()
+    _pin(st, _INIT, _TYPE)
+    placed = await place_related(st, rows, _QUERY, [])
+    assert placed[4].unit_id == _RAW.unit_id
+    assert st.body_group == (_SETUP.unit_id, _OUTPUT.unit_id, _RAW.unit_id)
