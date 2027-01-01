@@ -2529,10 +2529,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   `tenant-isolation` job gives its server and the suite in a Postgres mode
   (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
   repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
-  variables (`python -m tests.end_user_issuer <dir>`). The command deselects the cases that
-  skip under the Postgres authority, which `LEAKAGE_LEFT_OUT` in
-  `bench/content_scale_gates.py` lists by test function with the reason; the gate fails any
-  other case left out.
+  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
+  skips without it. The command deselects the cases that skip under the Postgres authority,
+  which `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
+  reason; the gate fails any other case left out.
 - `faults`: the fault gate's `content` profile
   ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
   content case, held when it breached no invariant and the run reached its end with its
