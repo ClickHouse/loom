@@ -281,6 +281,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.removals import SOURCE_REMOVED
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
@@ -7738,16 +7739,24 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
-    # The copies are counted for a caller whose labels hide none of them, and never for a
-    # mirror's removal for good.
-    counted = whole and not (mirrored and change is not None)
-    return KnowledgeSourceRemoveOutput(
-        name=src.name,
-        documents_pending=(0 if mirrored else pending) if counted else None,
-        documents_on_hold=on_hold if counted else None,
-        copies=copies,
-        documents_withheld=not counted,
-        change_id=change.change_id if change is not None else "",
+    # The copies are never counted for a mirror's removal for good, and are answered only
+    # to a caller whose labels hide none of them; the audit row records them whoever the
+    # caller (`served_counts.answered`).
+    counted = not (mirrored and change is not None)
+    out = served_counts.answered(
+        KnowledgeSourceRemoveOutput(
+            name=src.name,
+            documents_pending=(0 if mirrored else pending) if counted else None,
+            documents_on_hold=on_hold if counted else None,
+            copies=copies,
+            documents_withheld=not counted,
+            change_id=change.change_id if change is not None else "",
+        )
+    )
+    if whole:
+        return out
+    return out.model_copy(
+        update={"documents_pending": None, "documents_on_hold": None, "documents_withheld": True}
     )
 
 
@@ -9340,9 +9349,11 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     """Which source was removed and, for a removal with its documents, why, the requester
     sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
     and the change that records it, which holds the requester in full and the copies
-    found. Every reader of the namespace's audit lists the row, so it records the counts
-    only in an org where no reader is hidden a copy (`served_counts.recorded`), and none
-    where the answer withheld them (`documents_withheld`)."""
+    found. The counts are those of the answer before they were cut for its caller
+    (`served_counts.whole`), null for a mirror's removal for good, which counts none, with
+    the lapsed removal entries they were decided under (`served_counts.labels`): each
+    reader of the namespace's audit is served them where its labels hide no copy they
+    count (`served_counts.audit_subject`)."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
@@ -9351,16 +9362,14 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     }
     if not input.delete_documents:
         return subject
-    withheld = bool(response.get("documents_withheld"))
+    answer = served_counts.whole(response)
+    withheld = bool(answer.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
         **audit_requester(input.org, input.namespace, input.requester),
-        "documents_pending": None
-        if withheld
-        else served_counts.recorded(response.get("documents_pending", 0)),
-        "documents_on_hold": None
-        if withheld
-        else served_counts.recorded(response.get("documents_on_hold", 0)),
+        "documents_pending": None if withheld else answer.get("documents_pending", 0),
+        "documents_on_hold": None if withheld else answer.get("documents_on_hold", 0),
+        LABELS_FIELD: served_counts.labels(),
         "change_id": response.get("change_id", ""),
     }
 

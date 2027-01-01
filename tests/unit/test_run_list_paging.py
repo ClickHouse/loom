@@ -17,6 +17,9 @@ from pydantic import ValidationError
 
 from server.tasks.api.models_run import RunListInput
 from server.tasks.store.runs import LIST_ORDERS
+from tests.unit.test_run_ledger import (
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 
 
 class StubCH:

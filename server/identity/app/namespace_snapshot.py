@@ -173,6 +173,7 @@ async def handle_namespace_snapshot(
             # repository group edit's member names, the branches a trunk access change
             # wrote, the admins a label settings change names (counted, as for any reader
             # but an admin), an erasure's counts, a source purge's counts, a legal hold op's
+            # counts, a source removal's, a retention change's and an exclusion rule's
             # counts and the documents a write cited are withheld for every caller: the tail
             # leaves the server inside the snapshot, a file read later by people no scope
             # check saw.
