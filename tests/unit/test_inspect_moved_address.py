@@ -22,8 +22,8 @@ import pytest
 
 from server.core import naming, pg, request_work
 from server.knowledge.app import inspect as ki
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store import inspect as store
-from server.knowledge.store.documents import MAX_SHADOW_OWED, ShadowOwedTooMany
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
@@ -143,8 +143,12 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
         reads.append(None if owed is None else (owed.pages, owed.at))
     assert reports[0] == reports[1]
     shadow = naming.shadow_of("ns")
-    once = ([], [(shadow, (URI,))]) if one else ([(shadow, MAX_SHADOW_OWED + 1)], [])
-    assert reads == [None, None] if published else reads == [once, once]
+    if published:
+        assert reads == [None, None]
+    else:
+        page = (shadow, documents_store.MAX_SHADOW_OWED + 1)
+        once = ([], [(shadow, (URI,))]) if one else ([page], [])
+        assert reads == [once, once]
     _, timing, counted, calls = reports[0]
     assert timing == "app;dur=0"
     assert counted["pg_statements"] == 0
@@ -202,11 +206,11 @@ async def test_a_shadow_backlog_past_the_cap_names_the_sections_that_judge_a_mov
     `skipped` with `ShadowOwedTooMany`, a reason of its own, and no head is judged."""
     _reads(monkeypatch, 8)
     _Authority(monkeypatch)
-    backlog = [URI, *(f"docs/owed/{n:05d}.md" for n in range(MAX_SHADOW_OWED))]
+    backlog = [URI, *(f"docs/owed/{n:05d}.md" for n in range(documents_store.MAX_SHADOW_OWED))]
     asked = _moved_row_owed(monkeypatch, backlog)
     _on_local(monkeypatch, stubs, True, published=False)
     out, _, _ = await _report()
-    reason = ShadowOwedTooMany.__name__
+    reason = documents_store.ShadowOwedTooMany.__name__
     assert {"documents", "documents.retired_versions", "chunks", "ingestions"} <= {
         s.removesuffix(f": {reason}") for s in out["skipped"] if s.endswith(f": {reason}")
     }
