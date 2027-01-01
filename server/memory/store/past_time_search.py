@@ -126,8 +126,8 @@ class AsOfSet:
     sql: str
     params: dict[str, Any]
     # The second the statement tests the retention window of the readable heads today at
-    # (`HeadsToday.now_s`); None where it tests none: a scope with nothing to leave out, or
-    # no window can apply.
+    # (`HeadsToday.now_s`); None where it tests no head today against the window: a scope
+    # with nothing to leave out, whose statement reads none, or no window can apply.
     due_by_s: int | None = None
 
     def by_hash(self) -> str:
@@ -237,34 +237,7 @@ def as_of_set(
         label, search.query.namespace, params, table="loom.memory_versions"
     )
     where += unkept + _UNFENCED
-    tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
-    passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
-    if search.served is not None:
-        expires, valid_to = (
-            f"ifNull(toUnixTimestamp({column}), 0)" for column in ("expires_at", "valid_to")
-        )
-        tested += [expires, valid_to]
-        passes += [
-            "toString(status) IN {served:Array(String)}",
-            _NOT_PASSED.format(column=expires),
-            _NOT_PASSED.format(column=valid_to),
-        ]
-        params["served"] = list(search.served)
-    if search.memory_type is not None:
-        passes.append("toString(memory_type) = {mt:String}")
-        params["mt"] = search.memory_type
-    else:
-        passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
-        params["excluded_types"] = list(search.excluded_types)
-    if search.tag_filter is not None:
-        tested.append("tags")
-        passes.append(tag_where(search.tag_filter, params))
-    if search.run_id is not None:
-        tested.append("run_id")
-        passes.append("run_id = {run:String}")
-        params["run"] = search.run_id
-    state = _state(tested)
-    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
+    head, lowest, passes = _head_test(search, params)
     if label_scope.reads_shadows(label, [search.query.namespace], table="loom.memory_versions"):
         return _by_name(
             where,
@@ -281,7 +254,10 @@ def as_of_set(
     deleted = "tombstoned_at IS NOT NULL" + (f" AND {_READ}" if label.reads_labels else "")
     # For a scope with nothing to leave out, whose statement reads no head today, neither
     # does a delete the retention window removes as a head: where it is the key's head
-    # today the guards count the key `retention_window` before they read it.
+    # today the guards count the key `retention_window` before they read it. The window is
+    # tested at `today.now_s` and nothing refuses the guards past it: a delete that falls
+    # due after that second still ends the key here, which depends on no version the
+    # caller may not read.
     days = ""
     if not label.reads_labels:
         days, removed = _window_removed(today, search.query.namespace, params)
@@ -354,6 +330,42 @@ def as_of_set(
         params,
         _due_by_s(today),
     )
+
+
+def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[str, str, list[str]]:
+    """The head test of `as_of_set` and the orders that find a key's head version and tell
+    whether its rows differ: the head order, the same order over the opposite state of the
+    columns the test reads, and the test's conditions, which bind their parameters in
+    `params`."""
+    tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
+    passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
+    if search.served is not None:
+        expires, valid_to = (
+            f"ifNull(toUnixTimestamp({column}), 0)" for column in ("expires_at", "valid_to")
+        )
+        tested += [expires, valid_to]
+        passes += [
+            "toString(status) IN {served:Array(String)}",
+            _NOT_PASSED.format(column=expires),
+            _NOT_PASSED.format(column=valid_to),
+        ]
+        params["served"] = list(search.served)
+    if search.memory_type is not None:
+        passes.append("toString(memory_type) = {mt:String}")
+        params["mt"] = search.memory_type
+    else:
+        passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
+        params["excluded_types"] = list(search.excluded_types)
+    if search.tag_filter is not None:
+        tested.append("tags")
+        passes.append(tag_where(search.tag_filter, params))
+    if search.run_id is not None:
+        tested.append("run_id")
+        passes.append("run_id = {run:String}")
+        params["run"] = search.run_id
+    state = _state(tested)
+    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
+    return head, lowest, passes
 
 
 def _due_by_s(today: HeadsToday) -> int | None:
@@ -432,8 +444,9 @@ def _heads_today(
 # `head_shadow`: its version, whether it is a delete, whether the window removes it) and
 # the name's versions the request may read: there is such a head, the window does not
 # remove it, and it is a delete the history holds at its version, or is no delete and the
-# history holds a version at or above it. A read by key serves the version of a name the
-# check serves before any other name's (`app.past_time._picked`).
+# history holds a version at or above it. A read by key finds a version only of a name the
+# check serves, and serves a version it finds before any other answer
+# (`app.past_time._picked`).
 _TODAY_HEAD = f"if({_IN_SHADOW}, head_shadow, head_ns)"
 _SERVES = (
     f"({_TODAY_HEAD}.1 > 0 AND NOT {_TODAY_HEAD}.3"
@@ -461,12 +474,15 @@ def _by_name(
     delete, of a served status first (`_TURN_FLAGS`), then the newest, in one number
     (`n_rank`), which an aggregate holds in less memory than a tuple. Where rows of a
     name's head version differ, the flags are read from one of them, and the key passes
-    untested (`head_differs`). Before those, a name whose head today the head check
-    serves (`_SERVES`) goes before one whose head it removes, drops or finds the history
-    behind: a read by key serves no version of such a name, so where the window removes
-    the namespace's head it serves the shadow's version though the namespace's is newer.
-    The check is judged at `today.now_s`, at or after the guards' instant, so a head that
-    falls due between the two counts as removed here and served there.
+    untested (`head_differs`). Before those goes a name a read by key finds a version of:
+    one whose head today the head check serves (`_SERVES`) and whose head at the bound
+    passes the tests, or goes untested. The read finds none of a name whose head today the
+    check removes, drops or finds the history behind, nor of one whose head at the bound
+    is a delete: where the window removes the namespace's head it serves the shadow's
+    version though the namespace's is newer, and where the shadow's head at the bound is a
+    delete it judges the namespace's. The check is judged at `today.now_s`, at or after
+    the guards' instant, so a head that falls due between the two counts as removed here
+    and served there.
 
     Each name's head at the bound, its rows, whether they differ and their count are
     those of the versions the request may read, and a name gives the key a head only
@@ -536,10 +552,13 @@ def _by_name(
         else ""
     )
     join, first = _heads_today(today, namespace, params, where, by_name=True)
-    # The order a read by key picks a name's version in: a name whose head today the head
-    # check serves first, then `n_rank`. Every head `n_rank` orders is one the request may
-    # read, so its `flag(3)` term, that the request may read it, is the same for each.
-    pick = f"bitOr(bitShiftLeft(toUInt128({_SERVES}), 67), n_rank)"
+    # The order a read by key picks a name's version in (`app.past_time._picked`): a
+    # version it finds first, which is that of a name whose head today the head check
+    # serves and whose head at the bound passes the tests (or may, where its rows differ),
+    # then `n_rank`. Every head `n_rank` orders is one the request may read, so its
+    # `flag(3)` term, that the request may read it, is the same for each.
+    found = f"{_SERVES} AND (n_head_passes OR n_head_differs)"
+    pick = f"bitOr(bitShiftLeft(toUInt128({found}), 67), n_rank)"
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (

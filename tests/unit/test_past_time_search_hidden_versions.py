@@ -1161,6 +1161,57 @@ async def test_a_hit_shows_the_name_a_read_by_key_serves_beside_a_head_the_windo
     assert counted == counted_without
 
 
+# When the shadow's delete of the reader's own version of `m` was written: after that
+# version, before the namespace's and the time asked.
+_SHADOW_DELETED = _WRITTEN + timedelta(hours=12)
+
+
+@pytest.mark.parametrize(
+    ("check", "verdict"), [("expired", "not_retained"), ("pending", "pending")]
+)
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_name_deleted_by_the_time_asked_leaves_the_key_to_the_other_names_head(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+    world_time: bool,
+    check: str,
+    verdict: str,
+) -> None:
+    """A key whose shadow version a delete ended before the time asked, that delete its
+    head today, and whose namespace version at the time asked has a head today the
+    retention window removes (`expired`, past its own expiry) or the history lacks
+    (`pending`, a newer version, with no window), is no hit for a reader of the shadow and
+    counts once in that gap, as a read of it by key answers: neither head is live, or the
+    namespace's alone is, so the read judges the namespace's head, which the head check
+    answers for. The answer and the statements the request counts, with their parameters,
+    are those of the namespace without a hidden version below both. Fails when the set
+    ranks the key by a name whose head today the check serves though that name's version
+    at the time asked is a delete: the key then leaves the set and counts in no gap."""
+    deleted = replace(_MINE, at=_SHADOW_DELETED, deleted=True)
+    if check == "expired":
+        monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+        history = heads = (_MINE, deleted, _EXPIRED)
+    else:
+        history = (_MINE, deleted, _readable(at=_BETWEEN))
+        heads = (deleted, _readable(at=_TODAY, text="harbor crane mike, today"))
+    key = await _read_by_key(clickhouse, history, heads, READER, world_time=world_time)
+    assert (key[0], key[2]) == (verdict, None)
+    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    answer, counted = await _search(
+        clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=heads
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, history, world_time=world_time, reader=READER, heads=heads
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    gap = "retention_window" if check == "expired" else "pending"
+    assert _gap(answer_without, gap) == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
 # The readers of a key under one name: one with nothing to leave out, whose set tests no
 # label, and those of `_LAYOUTS`.
 _ONE_NAME_READERS = ("nothing-to-leave-out", *_LAYOUTS)
@@ -1201,6 +1252,39 @@ async def test_a_key_deleted_since_whose_delete_the_window_removes_counts_as_a_r
     hidden = _hidden_as(layout, at=_BETWEEN)
     answer_with, counted_with = await _search(
         clickhouse, (*history, hidden), world_time=world_time, reader=reader, heads=(delete,)
+    )
+    assert answer_with == answer
+    assert counted_with == counted
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("layout", _LAYOUTS)
+async def test_a_key_deleted_since_whose_later_head_the_history_lacks_counts_as_a_read_by_key(
+    clickhouse: Any, layout: str, world_time: bool
+) -> None:
+    """A key a delete ended after the time asked, whose head today is a version of a
+    later life that the history lacks, is no hit for a reader whose labels can leave a
+    version out and counts once in `pending`, as a read of it by key answers: the head
+    check answers for the key before the rule reads the delete. So for a reader who reads
+    no shadow and one who reads it, beside a hidden version that decides the time asked
+    or without it: the answer and the statements the request counts, with their
+    parameters, are the same. Fails when the set of such a reader leaves out every key a
+    delete ended since, whatever the head check answers for its head today."""
+    readable = _readable_in(layout)
+    delete = replace(readable, at=_LATER, deleted=True)
+    text = "harbor crane mike, today"
+    today = _readable_in(layout, at=_TODAY, text=text, first_write=_TODAY)
+    reader, history = _reader(layout), (readable, delete)
+    key = await _read_by_key(clickhouse, history, (today,), reader, world_time=world_time)
+    assert (key[0], key[2]) == ("pending", None)
+    answer, counted = await _search(
+        clickhouse, history, world_time=world_time, reader=reader, heads=(today,)
+    )
+    assert _hits(answer) == _WITHOUT_M
+    assert _gap(answer, "pending") == 1
+    hidden = _hidden_as(layout, at=_BETWEEN)
+    answer_with, counted_with = await _search(
+        clickhouse, (*history, hidden), world_time=world_time, reader=reader, heads=(today,)
     )
     assert answer_with == answer
     assert counted_with == counted

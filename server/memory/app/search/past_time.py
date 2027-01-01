@@ -5,14 +5,16 @@ the history of its shared copies, and nothing else. The set searched is the as-o
 (`server.memory.store.past_time_search`): each key's head at the record bound, chosen,
 scoped and fenced in one statement, less every key that may not come back by meaning
 (deleted since, redacted or anonymized, `high` in any version, written by a
-consolidation), but for a key deleted since that the head check answers for first, which
-the guards count as a gap. Two legs rank it: the stored vectors whose text is unchanged since the
-bound, and the words of each head's text. Their orders are fused by reciprocal rank,
-and the candidates then pass the guards of a read of each key
+consolidation). A key deleted since stays where the guards count it as a gap before they
+read the delete: under a label scope, where a readable head today is one the retention
+window removes or the history lacks; for a caller with nothing to leave out, where the
+window removes the delete, its head today. Two legs rank it: the stored vectors whose text
+is unchanged since the bound, and the words of each head's text. Their orders are fused by
+reciprocal rank, and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. Every field of a hit that describes the
-version served comes from the version row. A served hit only the words leg returned
-whose text has its stored vector is given that vector's similarity (`_measure_words_hits`).
+version served comes from the version row. A served hit only the words leg returned whose
+text has its stored vector is given that vector's similarity (`_measure_words_hits`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over

@@ -516,13 +516,17 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     window_fallback: int | None,
 ) -> None:
     """Under a scope that reads label columns the set reads each key's heads today, and
-    keeps a key it leaves out for a hidden version where a readable head today is above
-    every version it reads or the window removes one: the head check answers for that key
-    before the label check, as in a namespace without the hidden version. The heads and
+    keeps a key it leaves out for a hidden version, or for a delete that ended it after
+    the bound, where a readable head today is above every version it reads or the window
+    removes one: the head check answers for that key before the label check and before
+    the rule reads the delete, as in a namespace without the hidden version. The heads and
     the versions it reads are judged by label in their aggregates alone, so no filter of
     the statement tests a label column, and the window is tested only where one may
-    apply, at the second the search passes (`HeadsToday`). Fails when the set leaves such
-    a key out whatever its readable head today is, or judges a hidden head today."""
+    apply, at the second the search passes (`HeadsToday`). For a scope with nothing to
+    leave out the set reads no head today, and a delete the window removes as a head ends
+    no key. Fails when the set leaves such a key out whatever its readable head today is,
+    judges a hidden head today, or lets a delete the window removes end a key of a scope
+    with nothing to leave out."""
     labelled = _as_of(_LABELLED, window_fallback=window_fallback)
     sql, params = labelled.sql, labelled.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
@@ -560,22 +564,24 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     window_fallback: int | None,
 ) -> None:
     """For a request that reads a shadow the statement that judges each name apart keeps
-    a key its tests leave out for a hidden version where the same tests over the versions
-    the request may read pass and a readable head today under a name is above that name's
-    readable versions, or the window removes one, with the head those tests pick. The
-    heads are judged by label in their aggregates alone, and the window is tested only
-    where one may apply. Fails when that statement leaves such a key out whatever its
-    readable heads today are, or compares one name's head with the other's versions."""
+    a key its tests leave out for a hidden version, or for a delete that ended it after
+    the bound, where the same tests over the versions the request may read pass and a
+    readable head today under a name is above that name's readable versions, or the
+    window removes one, with the head those tests pick. Each pick puts first a name whose
+    head today the check serves, judged from that name's readable head today and newest
+    readable delete. The heads are judged by label in their aggregates alone, and the
+    window is tested only where one may apply. Fails when that statement leaves such a
+    key out whatever its readable heads today are, compares one name's head with the
+    other's versions, or picks a name whatever the check answers for its head today."""
     shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
     sql, params = shadowed.sql, shadowed.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
     assert "FROM loom.memory FINAL" in heads
     assert "AS live_ns" in heads and "AS live_shadow" in heads
     assert "AS head_ns" in heads and "AS head_shadow" in heads
-    # The heads are joined onto each name's row, before the rows are grouped by key.
+    # The heads are joined onto each name's row, so the test is in aggregates.
     grouped = "HAVING named OR (readable AND (max(live_ns) > newest_ns OR max(live_shadow) >"
     assert grouped in sql
-    assert ") USING (agent, user_id, session_id, memory_key)\n            GROUP BY" in sql
     assert "if(named, named_version, read_version) AS head_version" in sql
     # A name whose head today the check serves goes first in each pick, and the tests of
     # the versions the request may read read no delete that ended the key.
