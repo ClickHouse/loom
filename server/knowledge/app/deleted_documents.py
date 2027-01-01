@@ -6,8 +6,8 @@ document").
 A document removed for privacy is left out: its privacy record of that very `doc_id`, filed
 under the name it is stored under (the namespace or its derived shadow), says it is
 deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the address's move row, else its newest delete row, and for a page with source copies
-the active sources, their exclusion lists as they stand and the source retirement
+the row's own move row, else its address's newest delete row, and for a page with source
+copies the active sources, their exclusion lists as they stand and the source retirement
 rows."""
 
 from __future__ import annotations
@@ -172,25 +172,17 @@ def _sources(row: Mapping[str, Any]) -> list[str]:
 
 
 async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
-    """The reads behind each row's reason: one events read for each name the page's rows
-    are stored under, each row's from its own deletion time, so a target's row and a
-    shadow's row at one address are not both read from one of their times; for a page
-    with source copies one sources read and one exclusion-lists read, and one retirement
-    read when a copy has no event of its own. The events are read under `ns`, where a
-    delete files its row whichever name the document is stored under; that row names no
-    stored name, so of two such rows on the page the older answers no event of a later
-    removal of the newer (`_later_events_left_out`)."""
+    """The reads behind each row's reason: one events read, keyed by the name each row is
+    stored under and its address, each row's from its own deletion time: a delete's row,
+    filed under `ns` whichever name the document is stored under, counts for either name,
+    and a move's own row only for the row under the name it left; for a page with source
+    copies one sources read and one exclusion-lists read, and one retirement read when a
+    copy has no event of its own."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
-    by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
-        by_name[str(r["namespace"])].append(r)
-    events: dict[tuple[str, str], RemovalEvent] = {}
-    for name, named in sorted(by_name.items()):
-        found = await document_state.removal_events(
-            org, ns, {r["source_uri"]: r["deleted_at"] for r in named}
-        )
-        events.update(((name, uri), event) for uri, event in found.items())
+    events = await document_state.removal_events(
+        org, ns, {_stored_at(r): r["deleted_at"] for r in rows}
+    )
     events = _later_events_left_out(rows, events)
     copies = [r for r in rows if _sources(r)]
     if not copies:

@@ -35913,6 +35913,128 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read skips the granules holding none of the ids; the mixed-version gate does not check
       this rule.
 
+1357. **A rewrite or a copy of a decision record writes a field the record stores `absent`
+      again with its evidence id while its value is empty** (no migration, setting or wire
+      field; the field rows of a rewritten or copied record differ by build). A record
+      whose writer sent a field with the state `absent` and an evidence id holds a field
+      row in that state with the id. When a rewrite in place (such as an erasure's scrub,
+      a review's restamp of the people fields or a backfill) or a copy of a decision
+      between the two stores of its collection writes that record again with no value for
+      the field, N writes the row `absent` with its evidence id; N-1 writes it `absent`
+      with no evidence id. That holds for a field that stays empty, for one the change
+      empties (a scrub of its text, a change that sets it null) and for one whose stored
+      value its field refuses, which both builds write null in the JSON. Beside a value
+      the written record's JSON holds, both builds write the field as a `value` row that
+      holds the value, with no evidence id. A row N-1 rewrote holds no evidence id and
+      stays so on N, which finds none to keep. A rewrite by N-1 after one by N drops the
+      id again: the row it writes holds none, the erasure form deletes the lower field
+      rows, and in the other form its row serves in their place under `FINAL`. The
+      Postgres head and the publish job of a rewrite take the same rows on each build.
+      `tests/unit/test_record_rewrite_stored_values.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1358. **A purge records the label a purged decision counts by, and the cascade's counts
+      leave out a decision moved out of its caller's reach** (migration 554 adds
+      `loom.decision_sources.purged_label`; no setting, no wire field;
+      `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
+      `decision_sources.kept_edges`, `decision_sources.record_purged_labels`,
+      `decision_purge._record_labels`, `label_sets.carried_removals`). For these counts this
+      rule takes the place of rule 1183 where the two differ: a purged decision's `deleted`
+      edge, which rule 1183 counts for no caller whose scope leaves rows out, counts on N by
+      the label its purge recorded, and a caller whose scope leaves no row out, which rule
+      1183 says counts every edge on both builds, leaves out on N the edges named below. On
+      N, a caller whose label scope leaves rows of the namespace out counts an edge of
+      `knowledge.inspect`'s `cascade` and of `knowledge.source.inspect`'s and
+      `knowledge.source.list`'s `cascade` only while that scope admits its decision's row by
+      key and id, never by the plain tombstone a move into the shadow leaves; an earlier
+      incarnation's edge counts for no such caller. A caller whose scope leaves no row out
+      counts every other edge, but in an org that may hold a labelled row not that of a
+      decision with a row it is not served, a move's tombstone aside: one a move stored in a
+      set of the shadow it does not read, whether the tombstone stays or the retention
+      window removed it. N's purge records on the key's edges, inside its fence, the label
+      of the head it reads there, under the key's other name where the namespace holds none,
+      joined with the label each edge records where that names one of the key's two names,
+      so no record loosens a known label; its `deleted` edge keeps it. N counts that edge
+      for a caller whose scope leaves rows out while its condition on the namespace's own
+      rows admits the label, and for no caller where the label names another namespace, as a
+      move's tombstone under the namespace's name records the key's other name. A label not
+      known counts only for a caller whose scope leaves no row out. N counts a `deleted`
+      edge a decision move's own clean-up writes (cause `moved`) for no caller. N-1 counts
+      every edge for every caller, so while both serve, one report can count differently by
+      the replica that answers it. N-1 records no label: its purge writes `deleted` rows
+      with none, and a rewrite through its edge store names its columns and so drops the
+      label N recorded on that edge. N's confirming write keeps the label the decision's
+      other edges record, so a decision's label is lost only where N-1 purged it, where it
+      was purged before the migration, or where N-1 rewrote every edge of it between N's
+      record and N's confirm. N also holds back the store figures of the curator's citing
+      check (`Server-Timing` has no `ch` and no `pg` part, and the ledger row carries no
+      statement count, rows or bytes read) where the caller's scope reads a label column or
+      the org may hold a labelled row, as rule 1183 says of the counts; N-1 sends them. N's
+      `loom reconcile` after a Postgres restore also stores the removal entries a recorded
+      label carries (`label_sets.carried_removals`); N-1's does not, so run it from N. A
+      rollback needs no step: N-1 ignores the column and counts every edge again.
+      `tests/unit/test_cascade_counts_labels.py`
+      (`test_a_purged_decision_counts_by_the_label_its_purge_recorded`,
+      `test_a_caller_who_reads_every_row_of_the_namespace_counts_no_decision_moved_away`,
+      `test_a_decision_whose_move_s_tombstone_expired_counts_for_no_reader_of_another_set`,
+      `test_a_decision_a_move_took_elsewhere_counts_as_deleted_for_no_caller`,
+      `test_the_kept_edges_hold_the_store_figures_before_their_read`),
+      `tests/unit/test_decision_purged_label.py` and `tests/unit/test_decision_purge.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1359. **A curator pass starts at its tick's start** (no migration, no setting, no stored
+      form, no wire field; `curator._tick`, `run.close_pass`, `PASS_DEAD_SECONDS`). N
+      reads the clock before any of the tick's work, its requests and passes, and every
+      pass of the tick takes that second as its start: its `run_id`, its row's
+      `started_at`, the day and version of its finding counts, the day whose report window
+      its question walk reads, and the erasures it reads; N-1's walk reads the clock's day.
+      N closes a pass row at the start plus the time the pass ran, a dead row at the start
+      of the pass that follows it, and stores `computed_at` on the same time. N-1 takes a
+      pass's start from the clock after the tick's earlier work and closes its row at the
+      clock, so the rows N-1 writes still carry how long the work before the pass ran. N
+      reads an `active` pass row as dead 960 s after its start, N-1 240 s after: N-1 reads
+      the row of a live pass of N whose tick started more than 240 s before as dead, finds
+      the namespace's lease held and counts the namespace busy, and once the pass closed
+      its row reads it closed under the lease and skips the namespace. N closes a dead row
+      N-1 wrote 720 s later than N-1 would. While both builds serve, a pass
+      row follows the build that ran the pass. A rollback needs no step.
+      `tests/unit/test_curator_worker.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1360. **A removal that the deleted list or the decision cascade reads is the removal of
+      the row under its own name, from an audit row whose labels its reader is served**
+      (no migration, no setting, no stored form, no wire field;
+      `deletions.removal_events`, `document_state.removal_events`,
+      `audit_label.answered_labels`, `decision_causes._events`). N reads the events of
+      the rows of `knowledge.list` with `deleted_only` in one statement, keyed by the name
+      each row is stored under, the namespace or its derived shadow, and its address: a
+      delete row counts for the address under either name, and a move's own row only for
+      the row under the name in its `from_namespace`. The decision cascade reads them so
+      too, one statement per namespace for the documents cited under it or its shadow. N
+      reads each key's rows once per label list they carry, drops each whose labels the
+      request is not served, as `audit.list` judges them, and takes the move, else the
+      newest delete, of those left: a delete the caller is not served counts for no row.
+      N reads no event for a key whose candidate rows carry more than
+      `deletions.LABEL_LISTS_MAX` distinct label lists, the unlabelled list included,
+      served or not. When a row it shows takes its removal from an audit row whose label
+      set the caller's scope reads through items, N marks the answer as one that read a
+      mirror, as `audit.list` does, so it holds back the store parts of `Server-Timing`
+      and marks the ledger row. The cascade runs with no caller, so on N it is served no
+      labelled audit row, and the rules after the audit rows decide the cause of a
+      tombstone whose delete carries a label. N-1 reads the events by address, one
+      statement per name the page's rows are stored under, takes every audit row whatever
+      its labels and marks no such answer: a listed shadow row can read a move of the
+      namespace's row at its address whose own row lands within its window, a row's
+      `deleted_reason`, `deleted_by` and `moved_to` can come from an audit row the caller
+      is not served, and in the cascade a labelled delete after a restore answers
+      `deleted` and a document cited under the derived shadow reads no delete row. While
+      both serve, those fields and the answer's `Server-Timing` follow the build that
+      served the request, and a cascade cause follows the build that ran the pass. A
+      rollback needs no step. `tests/unit/test_knowledge_list_deleted.py`,
+      `tests/unit/test_removal_events_sql.py` and
+      `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
