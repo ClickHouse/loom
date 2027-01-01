@@ -2678,8 +2678,10 @@ class CodeSettings(BaseModel):
     # either way. false = the body is searched as sent.
     code_search_report_prose: bool = False
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
-    # decay^excess before the cut; a file's best unit never decays. 0 = off.
-    # Skipped under path_prefix, symbol routes and test intent.
+    # decay^excess in the first page; a file's best unit never decays. A unit the
+    # decay moves past that page stays in the pool in the order the legs ranked
+    # it, and every page depth uses that same cut. 0 = off. Skipped under
+    # path_prefix, symbol routes and test intent.
     code_search_file_saturation: float = 0.5
     # CSV of vector-model specs a request may name as `vector_model` (e.g.
     # "prefix:512:text-embedding-3-large"); only the vector leg switches. Empty = the

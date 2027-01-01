@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import (
     _calls_initialism,
+    _keep_window_then_rank,
     _order_window,
     _same_path_in_window,
     _saturate_files,
@@ -275,6 +276,21 @@ def test_setting_turns_it_on_and_path_prefix_skips(monkeypatch: Any) -> None:
     assert [u.path for u in scoped.units] == ["src/A.cpp"] * 3
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     assert "saturation" not in _run().score_explanation, "0 = off"
+
+
+def test_a_unit_decay_moves_past_the_window_stays_in_the_pool_at_its_leg_rank() -> None:
+    """The window stays spread. A later unit of that file keeps the place the
+    legs gave it, ahead of a weaker file the decay would have promoted."""
+    a1 = _u("src/A.cpp", 0.20, 1, "A::f")
+    a2 = _u("src/A.cpp", 0.10, 2, "A::g")
+    b = _u("src/B.cpp", 0.08, 1, "B::x")
+    c = _u("src/C.cpp", 0.06, 1, "C::y")
+    before = [a1, a2, b, c]
+    saturated, _ = _saturate_files(before, 0.5, top_k=2)
+    assert [u.unit_id for u in saturated[:2]] == [a1.unit_id, b.unit_id]
+    kept = _keep_window_then_rank(before, saturated, 2)
+    assert [u.unit_id for u in kept] == [a1.unit_id, b.unit_id, a2.unit_id, c.unit_id]
+    assert kept[2].score == 0.10, "the pool keeps the leg score, not the decayed one"
 
 
 def test_cursor_pool_keeps_the_served_order_after_file_saturation(monkeypatch: Any) -> None:

@@ -46,6 +46,10 @@ from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
+# The largest code.search page. File decay spreads this prefix at every depth,
+# so a later page and a wider retry read one order.
+_PAGE_CAP = 25
+
 
 async def _order_window(
     repo: CodeRepo,
@@ -254,9 +258,15 @@ async def _spread_files(
         if skip:
             saturation_explain = f"saturation=skipped({skip})"
         else:
+            before = ranked
             ranked, moved = _saturate_files(
                 ranked, decay, top_k, fixed, distinct_count=len(distinct) if refillable else None
             )
+            # Decay spreads the first page. A unit it moves past that page stays in
+            # the pool in the order the legs ranked it, so a later page can still
+            # reach a file the page already shows. The cut is the page cap, not this
+            # request's depth, so a wider retry reads the same order.
+            ranked = _keep_window_then_rank(before, ranked, _PAGE_CAP)
             work["saturation_moved"] = moved
             saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
     return ranked, saturation_explain, resolved
@@ -563,6 +573,15 @@ def _fixed_prefix(reranked: frozenset[str], pool: Iterable[CodeUnit]) -> int:
     if not reranked:
         return 0
     return max((i for i, u in enumerate(pool, 1) if u.unit_id in reranked), default=0)
+
+
+def _keep_window_then_rank(
+    before: list[CodeUnit], saturated: list[CodeUnit], top_k: int
+) -> list[CodeUnit]:
+    """The decayed window, then every other unit in the order the legs ranked it."""
+    head = saturated[:top_k]
+    shown = {unit.unit_id for unit in head}
+    return head + [unit for unit in before if unit.unit_id not in shown]
 
 
 def _saturate_files(

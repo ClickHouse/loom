@@ -2699,7 +2699,10 @@ files. It is skipped for an explicit path, a symbol route, test intent, or a
 code-shaped identifier named in the query that matches a qualified symbol
 component in the relevance window. This keeps related definitions together for
 questions about a named identifier. An unmatched identifier does not disable
-saturation. Per-symbol deduplication still removes repeated chunks of one definition,
+saturation. A unit the decay moves past the first page stays in the pool in the
+order the legs ranked it, so a later page can still reach a file the page already
+shows. Every page depth uses that same cut.
+Per-symbol deduplication still removes repeated chunks of one definition,
 and continuation pages retain the final served order.
 
 A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
