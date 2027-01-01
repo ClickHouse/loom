@@ -37,6 +37,12 @@ _ARGUMENT = re.compile(
     r"((?:pass|supply|specify|provide|set|give) \w+(?: to (?:the )?(?:generated )?constructor)?\?)",
     re.I,
 )
+_DECLARATION = re.compile(
+    r"\b(?:what happens(?: (?:at|during) [\w ]+)? (?:if|when)\b|"
+    r"what happens(?: to (?:the )?(?:constructor|class|declaration))? *\?|"
+    r"how (?:does|will|would) (?:the )?(?:constructor|class) behave *\?)",
+    re.I,
+)
 
 
 def _visible(unit: CodeUnit) -> CodeUnit:
@@ -233,10 +239,15 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     if "?" in before:
         return ""
     after = query[assignment.end() :]
+    # A request for the value of the expression still needs the factory.
+    # Only transfer space for a question about the declaration's effect.
+    subject = before + " " + after
+    if not _DECLARATION.search(subject):
+        return ""
     if "?" in after.rstrip("?") or re.search(
         rf"\b(?:{re.escape(public)}|it|its|this|that|calls?|factory|function|initializer|"
-        r"method|returns?|implementation)\b",
-        before + " " + after,
+        r"method|returns?|implementation|expression|evaluat\w*|right[- ]hand|rhs)\b",
+        subject,
         re.I,
     ):
         return ""

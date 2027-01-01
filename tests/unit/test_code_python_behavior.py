@@ -189,6 +189,23 @@ def _verified_repo(
         ("Show me the implementation of record.field(). " + _ASSIGNMENT, False),
         ("Explain what record.field() returns. " + _ASSIGNMENT, False),
         ("Describe the factory implementation. " + _ASSIGNMENT, False),
+        (
+            "With size: record.NO_VALUE = record.field(), what does the right-hand side evaluate to?",
+            False,
+        ),
+        (
+            "With size: record.NO_VALUE = record.field(), what does the default expression evaluate to?",
+            False,
+        ),
+        ("What value is assigned if I write size: record.NO_VALUE = record.field()?", False),
+        (
+            "With size: record.NO_VALUE = record.field(), what happens to the expression on the right?",
+            False,
+        ),
+        (
+            "What happens if I use size: record.NO_VALUE = record.field(), and what is the default value?",
+            False,
+        ),
         ("My record.define class declares two fields. " + _ASSIGNMENT, True),
         (
             "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
@@ -272,6 +289,16 @@ async def test_a_tight_budget_keeps_the_source_of_the_decision_together(
         assert state.result.units == chosen
         assert state.result.tokens_returned <= budget
         assert state.result.pool == pool
+
+
+async def test_a_default_value_lookup_does_not_change_the_subject() -> None:
+    st = _state()
+    rows = _pool()
+    result = await _window(
+        st, rows, "With size: record.NO_VALUE = record.field(), what is the default value?"
+    )
+    assert not st.body_group and not st.marker_question
+    assert result[0] == rows[0]
 
 
 async def test_a_spaced_selector_is_not_trailing_prose() -> None:
