@@ -37629,6 +37629,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1407. **The lineage worker purges the rows a purge of the namespace's name alone left in
+      its derived shadow** (no migration, no setting, no wire field;
+      `decision_residue.sweep`, `decision_sources.shadow_keys`,
+      `decision_purge.purge_other_name`'s `held_at`, `decision_cascade._residue_leg`).
+      N's lineage worker reads each namespace's derived shadow, a page of 2,000 of the
+      extractor's keys a turn, at a process's first turn of the namespace, at each turn
+      while the last one cut its page or left a purge, and every six hours, and purges
+      there each key every edge of which under the namespace reads `deleted`, one of them
+      naming the memory id of its newest version there and none a decision move's, whose
+      newest version there is over an hour old, unless a person or a process stands behind
+      its served row there and the cause is neither a provider's terms nor the orphaned
+      purge. Each head it takes is audited `deleted` under its row's label and counted in
+      the pass's `deleted`. N-1 reads no shadow, and its purges take the namespace's name
+      alone (rule 1406), so while both builds serve, a decision an N-1 replica purged stays
+      served to the shadow's readers, with its text in the shadow's history, until N's
+      worker next reads the namespace, at most six hours and a pass later; N's worker
+      purges at its first turn of each namespace what every purge before the upgrade left
+      there. A speaker erasure that completes in that time can be reported clean while such
+      a row quotes the person: it finds a decision through the edges that serve it, and a
+      `deleted` edge keeps no address. Neither build finds the rows a purge under an
+      erasure cause left there, since such a purge deletes every edge of its keys. A turn
+      an N-1 worker takes of a namespace reads no page, and N reads the namespace at its
+      own next turn. Neither build writes an edge here. A rollback needs no step: N-1
+      leaves the rows its purges leave, and N purges them once it serves again.
+      `tests/unit/test_decision_shadow_residue.py`,
+      `tests/unit/test_decision_cascade_backfill.py`
+      (`test_the_cascade_sweeps_when_its_documents_or_mark_move`) and
+      `tests/unit/test_decision_purge.py`
+      (`test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing`) check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
