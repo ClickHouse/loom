@@ -4576,7 +4576,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations until every replica lists it done); past it the saga fails naming the mutation. A wait inside a worker pass ends a minute before the worker pass's deadline at the latest, without counting the attempt, so in the erasure recovery worker a value over about 840 has no effect."
         },
         "erasure_preview_org_max_namespaces": {
           "default": 100000,

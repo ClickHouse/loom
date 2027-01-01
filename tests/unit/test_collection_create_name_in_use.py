@@ -17,13 +17,26 @@ from server.identity.app import collections
 from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 
+# An admin of every namespace of the org: the gate's ADMIN check still refuses it a `col-`
+# name the collection tree does not hold.
+_EVERY_NAMESPACE = AuthInfo(
+    subject="user:mallory",
+    org="acme",
+    namespaces=("*",),
+    roles=(Role.ADMIN,),
+    is_service_account=False,
+)
 
-@pytest.mark.parametrize("admin", [False, True])
+
+@pytest.mark.parametrize(
+    "auth", [_EVERY_NAMESPACE, None], ids=["admin-of-every-namespace", "sign-in-off"]
+)
 def test_a_collection_name_holding_data_is_taken(
-    monkeypatch: pytest.MonkeyPatch, admin: bool
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo | None
 ) -> None:
-    """Refused unless the gate's ADMIN check passes on the name (a platform admin, for a
-    name outside the tree), which then creates it."""
+    """Refused unless the gate's ADMIN check passes on the name (`refused_as_in_use`),
+    which no token does on a `col-` name the tree does not hold; with sign-in off it
+    passes, and the create goes on."""
 
     @asynccontextmanager
     async def _held(*_a: Any) -> Any:
@@ -37,9 +50,6 @@ def test_a_collection_name_holding_data_is_taken(
 
     async def _in_use(self: Any, org: str, namespace: str, **_k: Any) -> bool:
         return (org, namespace) == ("acme", "col-x")
-
-    async def _admin(*_a: Any, **_k: Any) -> bool:
-        return admin
 
     writes: list[Any] = []
 
@@ -65,26 +75,17 @@ def test_a_collection_name_holding_data_is_taken(
     monkeypatch.setattr(collections, "get_client", _CH)
     monkeypatch.setattr(collections.grants_repo, "list_active", _no_grants)
     monkeypatch.setattr(collections, "resolve_subject", lambda *_a, **_k: "user:mallory")
-    monkeypatch.setattr("server.auth.authz.row_reach", _admin)
     monkeypatch.setattr(IdentityDirectory, "in_use", _in_use)
-    context.set_current_auth(
-        AuthInfo(
-            subject="user:mallory",
-            org="acme",
-            namespaces=("*",),
-            roles=(Role.WRITER,),
-            is_service_account=False,
-        )
-    )
+    context.set_current_auth(auth)
     create = collections.handle_collection_create(
         CollectionCreateInput(org="acme", namespace="col-x")
     )
     try:
-        if admin:
+        if auth is None:
             assert asyncio.run(create).created
         else:
             with pytest.raises(CollectionNameTakenError, match="already used"):
                 asyncio.run(create)
     finally:
         context.set_current_auth(None)
-    assert bool(writes) is admin
+    assert bool(writes) is (auth is None)
