@@ -339,7 +339,7 @@ from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
-from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
 from server.memory.domain.rollback import RollbackAction
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
@@ -2910,7 +2910,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
         # No author read: the frozen rule is never guessed, so the row stays.
         assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
-            {"k": 3}, {"k": there}, set()
+            {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
         )
 
     async def query_all(

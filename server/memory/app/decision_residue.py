@@ -16,20 +16,19 @@ its newest version there, and that version is older than `SETTLE_NS` (the extrac
 a row before its edges). The purges of this build leave a key's row in the shadow on
 purpose only where a person or a process stands behind it (`decision_purge.purge_keys`'
 `kept_there`: the cascade's and the expiry's delete, and a decision move's purge of its
-source). When the row's own `kept` edge records a restore, whatever reason comes first,
-that purge writes the restore, the one reason the row itself cannot show, to `kept_by` of
-the edges it writes `deleted` (`restored`), and the pass keeps a key so marked while its
-row there is served, and takes it once the row is tombstoned, rejected or gone; it judges
-any other kept row from the row, as it judges every residue row, so a row whose pin is
-removed goes at the next turn, as the cascade deletes a row once nothing freezes it. Of
-the keys a decision move wrote `deleted` (`moved`), the pass judges only those a restore
-marks, which only a move of this build writes: a move of an earlier build took the
-source's name alone, judged nothing in its shadow and deleted the `kept` edge that
-recorded a restore, so a row a person restored there reads as one no one stands behind.
-The rows such a move left stay, and so does a row a move of this build keeps for a reason
-the row shows (a pin, an attestation, an edit, an outcome, or an author not read), whose
-`deleted` edges carry no mark and read the same. Every other purge of this build takes
-both names, so no residue key calls for a retire.
+source), and write why to `kept_by` of the edges they write `deleted`: a restore the row's
+own `kept` edge records, whatever reason comes first, the one reason the row itself cannot
+show, else the reason the row shows or, for a move's keep of a row whose author was not
+read, `AUTHOR_UNREAD`. The pass keeps a key whose restore is marked while its row there is
+served, and takes it once the row is tombstoned, rejected or gone; it judges any other kept
+row from the row, as it judges every residue row, so a row whose pin is removed goes at the
+next turn, as the cascade deletes a row once nothing freezes it. Of the keys a decision
+move wrote `deleted` (`moved`), the pass judges only those a mark names, which only a move
+of this build writes: a move of an earlier build, or of a build N-1 replica, took the
+source's name alone, judged nothing in its shadow and deleted the `kept` edge that recorded
+a restore, so a row a person restored there reads as one no one stands behind. The rows
+such a move left stay. Every other purge of this build takes both names, so no residue key
+calls for a retire.
 
 Each residue key is judged as the cascade judges a decision's row in the shadow, over the
 head read at the version the page read (a head at another version, written since or not in
@@ -133,17 +132,16 @@ def residue_cause(found: ShadowKey, settled_before: int) -> Residue | None:
     whether a purge of the key marked a restore (`kept_by`), or None where they are not
     its residue: a key with an edge that is not `deleted` (the cascade judges its row
     there), one no `deleted` edge of which names the memory id of its newest version
-    (another incarnation's), one a decision move wrote `deleted` with no restore marked
-    (a move of an earlier build, which kept no record of a restore, or a row a move kept
-    for a reason the row shows, which reads the same), and one whose newest version is at
-    or after `settled_before` (nanoseconds, the writer's clock). Of several causes, a
-    provider's terms first, then the first by name."""
+    (another incarnation's), one a decision move wrote `deleted` with no mark (a move of
+    an earlier build or of a build N-1 replica, which kept no record of a restore), and
+    one whose newest version is at or after `settled_before` (nanoseconds, the writer's
+    clock). Of several causes, a provider's terms first, then the first by name."""
     if found.standing_edges or found.version >= settled_before:
         return None
     own = [(cause, kept) for memory_id, cause, kept in found.purges if memory_id == found.memory_id]
     causes = sorted({cause for cause, _kept in own})
     restored = any(kept == RESTORED for _cause, kept in own)
-    if not causes or (MOVED_CAUSE in causes and not restored):
+    if not causes or (MOVED_CAUSE in causes and not any(kept for _cause, kept in own)):
         return None
     cause = next((c for c in causes if c in TERMS_CAUSES), causes[0])
     return Residue(cause, restored)

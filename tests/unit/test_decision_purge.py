@@ -26,6 +26,7 @@ from server.memory.app import decision_moves
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
+    AUTHOR_UNREAD,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     MOVED_CAUSE,
@@ -1294,16 +1295,20 @@ async def test_a_moves_purge_takes_the_decisions_rows_under_the_source_s_shadow(
 
 
 @pytest.mark.parametrize(
-    ("there", "author"),
+    ("there", "author", "mark"),
     [
-        ({**_PLAIN, "pinned": True}, SYNC_WORKER_ACTOR),
-        (_PLAIN, "alice"),
-        (_PLAIN, None),
+        ({**_PLAIN, "pinned": True}, SYNC_WORKER_ACTOR, "pinned"),
+        (_PLAIN, "alice", "edited"),
+        (_PLAIN, None, AUTHOR_UNREAD),
     ],
     ids=["pinned", "a person's edit", "its author not read"],
 )
 async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_through_a_move(
-    world: _World, monkeypatch: pytest.MonkeyPatch, there: dict[str, Any], author: str | None
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    there: dict[str, Any],
+    author: str | None,
+    mark: str,
 ) -> None:
     """The served row beside the head under the source's derived shadow is one a person
     stands behind, as the cascade judges such a row (a pin, a person's edit, or an author
@@ -1313,7 +1318,10 @@ async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_throug
     cascade's delete leaves such a row. Fails too when that row's history keeps a version
     stating a text of the decision, which the move takes to its target, or when that
     version is redacted after the purge under `team`, which deletes the records and
-    memory versions the redaction reads its texts from: the row's own text stays."""
+    memory versions the redaction reads its texts from: the row's own text stays. Fails
+    too when the `deleted` edges the confirm writes do not say why the row stays
+    (`kept_by`): the lineage worker's residue pass judges a key a move wrote `deleted`
+    only by that mark, and takes the row from it once nothing freezes it."""
     _authors(monkeypatch, author)
     _history_there(world, monkeypatch)
     shadow = shadow_of("team")
@@ -1322,7 +1330,8 @@ async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_throug
     assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
     assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
     assert (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
-    assert len(world.edge_writes) == 1
+    [(_written, kw)] = world.edge_writes
+    assert kw["kept_by"] == mark
     log = world.log
     assert log.index("stated") < log.index("redacted:[3]") < log.index("rows@fence")
 
@@ -1383,7 +1392,9 @@ async def test_a_row_a_person_restored_under_the_shadow_stays_and_its_edges_keep
     records, and may have pinned it since. Fails when the move's purge takes that row, or
     when the `deleted` edges its confirm writes do not carry the restore (`kept_by`): the
     row cannot show it, and once the `kept` edge is gone nothing else records why the row
-    stays. Under Postgres the authority's head there stays too."""
+    stays. Fails too when the `kept` edge is written with the other edges rather than in a
+    write of its own once they are written. Under Postgres the authority's head there
+    stays too."""
     monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
     _authors(monkeypatch, SYNC_WORKER_ACTOR)
     _history_there(world, monkeypatch)
@@ -1396,20 +1407,22 @@ async def test_a_row_a_person_restored_under_the_shadow_stays_and_its_edges_keep
     assert (ORG, shadow, *a[1:]) in world.heads and world.shadow_left == {"decision:a"}
     if storage == "postgres":
         assert world.pg_pairs == [[("team", "m-a")]]
-    [(written, kw)] = world.edge_writes
-    assert kw["kept_by"] == RESTORED and [e.state for e in written] == ["kept", "live"]
+    (first, kw1), (last, kw2) = world.edge_writes
+    assert kw1["kept_by"] == kw2["kept_by"] == RESTORED
+    assert [e.state for e in first] == ["live"] and [e.state for e in last] == ["kept"]
 
 
 async def test_a_rerun_after_a_confirm_cut_short_keeps_a_row_kept_for_a_restore_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A move's purge kept a row a person restored under the source's derived shadow, and
-    its confirm stopped after its first chunk: the `kept` edge went, its restore written to
-    `kept_by` of the key's address-less `deleted` edge, and the other edge is still live,
-    so the key is unconfirmed. A later call (`decision_moves._finish_gone`, the same purge
-    once the source's rows are gone, with no review lease) judges the row again. Fails when
-    that call takes the row, whose restore alone keeps it and which no `kept` edge names
-    any more, or confirms the key with a `deleted` edge that drops the restore."""
+    """A move's purge kept a row a person restored under the source's derived shadow. Its
+    confirm wrote the key's other edge `deleted`, the restore in `kept_by` of the key's
+    address-less `deleted` row, then found the `kept` edge rewritten since its read (a
+    placement made it live again), so the key is unconfirmed. A later call
+    (`decision_moves._finish_gone`, the same purge once the source's rows are gone, with
+    no review lease) judges the row again. Fails when that call takes the row, whose
+    restore alone keeps it and which no `kept` edge names any more, or confirms the key
+    with a `deleted` edge that drops the restore."""
     _authors(monkeypatch, SYNC_WORKER_ACTOR)
     _history_there(world, monkeypatch)
     a = _key("team", "decision:a")
@@ -1417,19 +1430,20 @@ async def test_a_rerun_after_a_confirm_cut_short_keeps_a_row_kept_for_a_restore_
         world, edges=[_edge(a, "kept", kept_by=RESTORED), _edge(a, source_uri="b.md")], **_PLAIN
     )
     write = app.decision_sources.set_edge_state
-    cut = [True]
 
-    async def cut_short(edges: list[Any], **kw: Any) -> int:
+    async def rewritten_since(edges: list[Any], **kw: Any) -> int:
         await write(edges, **kw)
-        if not cut:
+        if len(world.edge_writes) != 2:
+            world.edges[a] = [e for e in world.edges[a] if e not in edges]
             return len(edges)
-        cut.clear()
-        # The first chunk landed: its edge is the key's address-less `deleted` row.
-        world.edges[a] = [_edge(a, kw["state"], kw["cause"], kw["kept_by"], source_uri="")]
-        world.edges[a] += edges[1:]
-        return 1
+        # The first write landed: the key's address-less `deleted` row carries the restore.
+        world.edges[a] = [
+            _edge(a, kw["state"], kw["cause"], kw["kept_by"], source_uri=""),
+            _edge(a),
+        ]
+        return 0
 
-    monkeypatch.setattr(app.decision_sources, "set_edge_state", cut_short)
+    monkeypatch.setattr(app.decision_sources, "set_edge_state", rewritten_since)
     done = await decision_moves._purge(
         ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
     )
@@ -1440,9 +1454,47 @@ async def test_a_rerun_after_a_confirm_cut_short_keeps_a_row_kept_for_a_restore_
     assert again == ({"decision:a"}, set())
     assert all(ns == "team" for _, ns in world.deleted_under)
     assert world.shadow_left == {"decision:a"}
-    (first, kw1), (second, kw2) = world.edge_writes
-    assert kw1["kept_by"] == kw2["kept_by"] == RESTORED
-    assert [e.source_uri for e in second] == ["b.md"]
+    assert [kw["kept_by"] for _edges, kw in world.edge_writes] == [RESTORED] * 3
+    written = [[(e.state, e.source_uri) for e in edges] for edges, _kw in world.edge_writes]
+    assert written == [[("live", "b.md")], [("kept", "a.md")], [("live", "a.md")]]
+
+
+async def test_the_kept_edge_of_a_restore_no_mark_can_hold_goes_only_after_the_other_edges(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person restored the row under the source's derived shadow, as its own `kept` edge
+    records, and the key's address-less row holds a deletion the counts take (an earlier
+    decision at the key, purged for good before the key was mined again), so a move's
+    confirm writes no row there and no mark (`decision_sources.set_edge_state`). The
+    confirm finds the other edge rewritten since its read and leaves the key unconfirmed.
+    Fails when the `kept` edge went in that write: nothing would record the restore any
+    more, and the next call (`decision_moves._finish_gone`) would take the row a person
+    restored. The `kept` edge goes in a write of its own once every other edge is written,
+    so the next call reads the restore there, keeps the row and confirms the key."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch)
+    a = _key("team", "decision:a")
+    kept, other = _edge(a, "kept", kept_by=RESTORED), _edge(a, source_uri="b.md")
+    _moved_with_a_row_apart(world, edges=[kept, other], **_PLAIN)
+
+    async def counted_held(edges: list[Any], **kw: Any) -> int:
+        world.edge_writes.append((list(edges), kw))
+        # No address-less row is written, and the first write finds b.md rewritten since.
+        landed = [e for e in edges if len(world.edge_writes) > 1 or e is not other]
+        world.edges[a] = [e for e in world.edges[a] if e not in landed]
+        return len(landed)
+
+    monkeypatch.setattr(app.decision_sources, "set_edge_state", counted_held)
+    done = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert done == (set(), set()) and world.edges[a] == [kept, other]
+    again = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic(), moved_to=None, both_names=True
+    )
+    assert again == ({"decision:a"}, set())
+    assert world.shadow_left == {"decision:a"}
+    assert (ORG, shadow_of("team"), *a[1:]) in world.heads
 
 
 async def test_a_pinned_row_under_the_shadow_goes_with_a_decision_the_orphaned_purge_marked(
