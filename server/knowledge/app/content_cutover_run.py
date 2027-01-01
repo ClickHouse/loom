@@ -16,7 +16,8 @@ carried waits done, deletes the migrated namespaces' originals from main's store
 documents-class rows from every census table that keeps other classes beside them, empties
 the guard's tables, deletes the documents' content keys and drops the Postgres tables
 content shards replace (`DROPPED_PG`). The copy's end is final: a run after it copies
-nothing, and a namespace main names with no verified copy then is a `CutoverMismatch`.
+nothing, and a namespace main names with no verified copy then holds step 9 alone, whose
+refusal names the step an operator takes for it.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from server.knowledge.app.content_cutover import CutoverMismatch
 from server.knowledge.domain import content_seal
 from server.knowledge.store import blobs, content_restores, pg_blobs
 from server.knowledge.store import content_cutover as store
+from server.knowledge.store.content_restores import Run
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -95,7 +97,8 @@ async def run() -> Report:
     under the `content-cutover` lease; a run stopped anywhere starts again where it stopped,
     its verified namespaces and backups recorded. Nothing under ClickHouse alone, which has
     no content shards. CutoverMismatch, once every org is tried, when a namespace did not
-    verify; steps 8 and 9 wait for a run in which every one does."""
+    verify before the copy ended; steps 8 and 9 wait for a run in which every one does.
+    After the end, step 9's CutoverRefused while it cannot run (`_check_finishable`)."""
     report = Report()
     if not pg.enabled():
         return report
@@ -118,12 +121,11 @@ async def run() -> Report:
 async def _copy_all(report: Report) -> datetime:
     """Run steps 1-7 for every org, the namespaces copied added to `report`, unless a run
     ended them already; when they ended for every org. Their end is final: the deployment
-    may serve from then on, and a namespace that a document head or a sync member of main
-    names with no verified copy raises CutoverMismatch and is not copied."""
+    may serve from then on, and no run copies again, so a namespace that a document head or
+    a sync member of main names with no verified copy then holds step 9 alone
+    (`_check_finishable`)."""
     recorded = await store.record(store.COPIED)
     if recorded:
-        if owed := await store.unverified():
-            raise CutoverMismatch(_owed_text(owed))
         return datetime.fromisoformat(recorded)
     refused = 0
     for org in await store.orgs():
@@ -141,14 +143,17 @@ async def _copy_all(report: Report) -> datetime:
 
 
 def _owed_text(owed: Sequence[tuple[str, str]]) -> str:
-    """Why the namespaces `owed` names hold the cutover once the copy ended: main holds
-    documents of them with no verified copy, which only a bug leaves, and no run copies
-    them."""
+    """Why the namespaces `owed` names hold step 9 once the copy ended, and what an operator
+    does for each: main holds documents of them with no verified copy, which only a broken
+    rule leaves, and no run copies them."""
     listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
     return (
         f"namespaces with documents on main and no verified copy after the copy ended, "
-        f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, so "
-        "step 9 refuses while main holds them"
+        f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, and "
+        "step 9 keeps main's tables while main holds them. Where a cleared mark left one, "
+        "check that its shard holds what main holds of it; where main took documents after "
+        "the copy ended, write the ones still wanted again through the deployment; then mark "
+        "its copy verified (`store.content_cutover.set_done`)"
     )
 
 
@@ -279,10 +284,12 @@ async def rebuild(
     whole shard's restore whose base is main's tables (`content_restore.Base`): its
     namespaces go `restoring`, steps 2-7 copy them again into `database` of `warehouse` (by
     default `<database>_r<shard>` of the lost shard's), then the batch logs and the erasure
-    ledger since step 7 ended replay and they serve again. Under the `content-cutover`
-    lease, so no run verifies or drops meanwhile. CutoverRefused before step 7 ended for
-    every org, once the shard's backup verified, once step 9 dropped main's tables, or once
-    the batch logs may drop a row the replay needs before it reads them."""
+    ledger since step 7 ended replay and they serve again. A rebuild stopped midway goes on
+    where it stopped. Under the `content-cutover` lease, so no run verifies or drops
+    meanwhile. CutoverRefused before step 7 ended for every org, once the shard's backup
+    verified, once step 9 dropped main's tables, or once the batch logs may drop a row the
+    replay needs before it reads them (`_check_reach`); `content_restore.ShardRefused` while
+    a restore of the shard from a backup is open."""
     async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
         copied = await store.record(store.COPIED)
         if not copied:
@@ -293,21 +300,40 @@ async def rebuild(
             )
         if await store.heads_dropped():
             raise CutoverRefused("step 9 dropped main's document tables: restore from a backup")
-        copied_at = datetime.fromisoformat(copied)
-        # The replay reads the logs from an hour before the copy ended, after the copy onto
-        # the new shard: both must end before the logs drop those rows.
-        since = copied_at - content_restore.LOG_MARGIN
-        if datetime.now(UTC) + _REBUILD_TIME > since + timedelta(days=backups.BATCH_LOG_DAYS):
-            raise CutoverRefused(
-                f"content shard {shard_id}: the batch logs may drop writes made since the copy "
-                f"ended at {copied} before a rebuild replays them; restore the shard from a "
-                "backup that started after that end (`content_restore.restore_shard`). With "
-                "none, no restore brings back every write the shard took since the copy"
-            )
-        base = content_restore.Base("cutover", copied_at, _copy_onto)
+        run = await content_restores.open_run(shard_id, "")
+        # An open restore from a backup is refused by the restore itself.
+        if run is None or run.backup == content_restore.BASE_NAME:
+            _check_reach(shard_id, copied, run)
+        base = content_restore.Base(datetime.fromisoformat(copied), _copy_onto)
         return await content_restore.restore_shard(
             shard_id, warehouse, database=database, base=base
         )
+
+
+def _check_reach(shard_id: int, copied: str, run: Run | None) -> None:
+    """CutoverRefused when a rebuild of shard `shard_id` may replay the batch logs after they
+    drop a write made since an hour before the copy ended at `copied`, where its replay
+    starts. One that still copies the shard from main's tables, a new one or the stopped
+    `run` short of its copy's end, leaves itself a day (`_REBUILD_TIME`) for the copy and
+    the replay; a stopped one past its copy need only start its replay before then."""
+    since = datetime.fromisoformat(copied) - content_restore.LOG_MARGIN
+    left = since + timedelta(days=backups.BATCH_LOG_DAYS) - datetime.now(UTC)
+    replays_only = run is not None and run.past("restored")
+    if left >= _REBUILD_TIME or (replays_only and left > timedelta(0)):
+        return
+    dropped = f"the batch logs may drop writes made since the copy ended at {copied} before"
+    if run is None:
+        raise CutoverRefused(
+            f"content shard {shard_id}: {dropped} a rebuild replays them; restore the shard "
+            "from a backup that started after that end (`content_restore.restore_shard`). With "
+            "none, no restore brings back every write the shard took since the copy"
+        )
+    # Its namespaces are `restoring`, and a restore from a backup refuses an open run.
+    raise CutoverRefused(
+        f"content shard {shard_id}: {dropped} its rebuild, open as restore run {run.run_id}, "
+        "replays them, and no other restore takes its namespaces over: no restore brings back "
+        "every write the shard took since the copy"
+    )
 
 
 async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:

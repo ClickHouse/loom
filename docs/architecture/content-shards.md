@@ -1868,10 +1868,15 @@ while one holds the lease raises `LeaseBusy` at once. Each step records its end 
 `loom.cursors`: the namespaces verified, when the copy ended for every org (recorded only
 once every org's namespaces verified), each shard's verified backup and step 9's end, so a
 run stopped anywhere starts again where it stopped. A run after the copy ended copies
-nothing. A namespace that a document head or a sync member of main names with no verified
-copy then (`store.unverified`) can only follow a broken rule, such as a cleared mark or a
-write the previous release served on main: the run raises `CutoverMismatch` naming it, and
-step 9 refuses while it is there. Under ClickHouse alone the run sends no statement.
+nothing and goes on to steps 8 and 9, so it never stops a deployment from serving: the
+shards serve every namespace by then. A namespace that a document head or a sync member of
+main names with no verified copy then (`store.unverified`) can only follow a broken rule,
+such as a cleared mark or a write the previous release served on main. Step 9 refuses while
+it is there, naming it and what an operator does: for a cleared mark, check that its shard
+holds what main holds of it; for documents main took after the copy ended, write the ones
+still wanted again through the deployment; then mark the namespace verified
+(`store.content_cutover.set_done`), and step 9 drops main's rows of it. Under ClickHouse
+alone the run sends no statement.
 
 8. For each shard that holds a copied namespace, it checks that the shard still holds the
    namespace's `placement` row, then waits for a backup that started after the copy ended,
@@ -1909,6 +1914,10 @@ kept `BATCH_LOG_DAYS`, may drop a row written since an hour before the copy's en
 rebuild leaves itself a day to copy and replay. The shard is then restored from a backup
 that started after the copy's end; a restore refuses an older one, which lacks the copied
 rows. With no such backup, no restore brings back every write the shard took since the copy.
+A rebuild stopped midway is its restore's open run, which a restore from a backup does not
+take over. Run again, it goes on where it stopped: one short of its copy's end needs the
+same day, and one past it needs only that the batch logs still hold that row. Otherwise its
+refusal names the run.
 
 ## Stale readers
 
@@ -3276,9 +3285,9 @@ A whole shard restores into a new shard:
    so no holder lands a head insert after the replay starts.
 2. The backup is restored as a new database, registered as a new shard that stays `closed`
    until the run ends; a run started again restores into that shard and refuses a
-   `--warehouse` or `--database` naming another. On a warehouse Loom backs up, the run
-   restores the database as `<database>_r<shard>`, which the warehouse must not hold yet,
-   from the newest complete backup, or the one `--backup` names, on the lost shard's
+   `--warehouse`, `--database` or `--backup` naming another. On a warehouse Loom backs up,
+   the run restores the database as `<database>_r<shard>`, which the warehouse must not hold
+   yet, from the newest complete backup, or the one `--backup` names, on the lost shard's
    warehouse or `--warehouse`; ClickHouse reads an increment's chain back to its full
    backup. A restore whose `system.backups` row is gone, which a restart of the service or a
    read on another server of it brings about, fails, and the run started again restores
@@ -3335,7 +3344,8 @@ namespaces are set `restoring` and fenced, and the run waits out the directory c
 staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
 still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
 a scratch database of the run's own on the shard's service, so two orgs of a shard restore
-at once, deletes the org's rows from every table but `writer_epochs`, `metering`,
+at once (a run started again restores the backup it started from and refuses a `--backup`
+naming another), deletes the org's rows from every table but `writer_epochs`, `metering`,
 `placement` and `vector_codes_org`, copies them back from the scratch database (`vectors` in
 `content_version` order, so the parts stay in write order), and drops it. The org's
 `metering` rows stay: they count the usage that happened, and its running counts are moved

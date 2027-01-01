@@ -192,16 +192,38 @@ class Report:
 # -- the backup ---------------------------------------------------------------------------
 
 
+# What a whole shard's run from a `Base` records as its backup: no backup is named so.
+BASE_NAME: Final = "cutover"
+
+
 @dataclass(frozen=True)
 class Base:
     """A whole shard's base that is no backup: the content tier's cutover copy from main's
-    tables, which take no write after it (`content_cutover_run.rebuild`). `name` names it on
-    the run's row, the replay reads the batch logs from an hour before `started_at`, and
-    `copy` copies the namespaces restored onto the new shard, whose id it is given."""
+    tables, which take no write after it (`content_cutover_run.rebuild`). The run's row
+    names it `BASE_NAME`, the replay reads the batch logs from an hour before `started_at`,
+    and `copy` copies the namespaces restored onto the new shard, whose id it is given."""
 
-    name: str
     started_at: datetime
     copy: Callable[[int, Sequence[Entry]], Awaitable[None]]
+
+
+def _check_resumed(run: Run, backup: str, base: Base | None = None) -> None:
+    """ShardRefused when the open run `run` is started again from another source than its
+    own: a `backup` other than the one it restores, a `base` for a run from a backup, or
+    none for a run from a base."""
+    what = f"shard {run.shard}'s open restore run {run.run_id}"
+    if run.backup == BASE_NAME and base is None:
+        raise ShardRefused(
+            f"{what} copies the shard from main's tables: run it again with "
+            "`content_cutover_run.rebuild`"
+        )
+    if run.backup != BASE_NAME and base is not None:
+        raise ShardRefused(f"{what} restores backup {run.backup}: run the restore again")
+    if backup and backup != run.backup:
+        raise ShardRefused(
+            f"{what} restores backup {run.backup}, not {backup}: run it again naming that "
+            "backup or none"
+        )
 
 
 async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
@@ -290,6 +312,7 @@ async def plan(
             if org:
                 await content_moves.check_no_split(conn, shard_id, org)
     else:
+        _check_resumed(run, backup)
         name, started = run.backup, run.backup_started_at
     moved = [m for m in await content_moves.flipped_onto(shard_id) if not org or m.org == org]
     sole = await _sole_copies(shard_id, org, started)
@@ -1129,27 +1152,30 @@ async def restore_shard(
     `warehouse` is the new service the operator restored the service backup `backup`
     into, and `database` can only be the lost shard's; otherwise the run restores the
     newest complete backup by default into `<database>_r<shard>` of `warehouse`, the lost
-    shard's own by default. A run started again restores into the shard it registered. On a
-    shard such a run replaced, only that run's last step runs again (`_drop_lost`). Each
-    flipped move off the shard ends with it, `dropped` where its drop was claimed and
-    `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
-    held of such a namespace, which serves from the move's target. Each move onto the shard
-    whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace, but one whose namespace an older build's erasure renumbered since
-    the claim ends `dropped` (`content_moves.retarget`). With `base`, the new shard is a
-    database of `warehouse` that the base's copy fills, on any warehouse (`_copy_base`)."""
+    shard's own by default. A run started again restores into the shard it registered, from
+    the source it started from (`_check_resumed`). On a shard such a run replaced, only that
+    run's last step runs again (`_drop_lost`). Each flipped move off the shard ends with it,
+    `dropped` where its drop was claimed and `source_lost` where not
+    (`content_moves.end_from`): the restore deletes what the backup held of such a
+    namespace, which serves from the move's target. Each move onto the shard whose drop was
+    claimed goes on from the shard the run restores into, and the report names its
+    namespace, but one whose namespace an older build's erasure renumbered since the claim
+    ends `dropped` (`content_moves.retarget`). With `base`, the new shard is a database of
+    `warehouse` that the base's copy fills, on any warehouse (`_copy_base`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
     if _end_only(lost, run, warehouse=warehouse, database=database, backup=backup):
         target = (await store.restores()).replaced.get(shard_id, 0)
         return Report("", shard_id, target, left_over=await _drop_lost(lost))
+    if run is not None:
+        _check_resumed(run, backup, base)
     warehouse, database = await _target_of(run, lost, warehouse, database, copied=bool(base))
     if run is None or not run.target:
         await _check_target(lost, warehouse, database, copied=bool(base))
     if run is None:
         _check_states(await _on(shard_id))
-        name, started = (base.name, base.started_at) if base else await _backup_of(lost, backup)
+        name, started = (BASE_NAME, base.started_at) if base else await _backup_of(lost, backup)
         run = await store.start_run(shard_id, "", name, started)
     if not run.past("fenced"):
         # Before the namespaces are read: no namespace is placed on the shard after.
@@ -1549,9 +1575,10 @@ def _scratch_name(shard: Shard, run: Run) -> str:
 async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     """Restore `org`'s namespaces on shard `shard_id` in place from the shard's backup
     `backup` (the newest complete one by default), every other org's rows serving
-    throughout. The backup goes into a scratch database on the shard's own service, so a
-    warehouse ClickHouse Cloud backs up, whose backups restore only into a new service,
-    is refused here."""
+    throughout; a run started again restores the backup it started from (`_check_resumed`).
+    The backup goes into a scratch database on the shard's own service, so a warehouse
+    ClickHouse Cloud backs up, whose backups restore only into a new service, is refused
+    here."""
     ch.set_query_tag("content_restore")
     shard = await content_directory.get_shard(shard_id)
     warehouse = await content_directory.get_warehouse(shard.warehouse)
@@ -1561,6 +1588,8 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
             "service; restore the whole shard instead"
         )
     run = await store.open_run(shard_id, org)
+    if run is not None:
+        _check_resumed(run, backup)
     if run is None:
         entries = await _on(shard_id, org)
         if not entries:
@@ -1640,6 +1669,7 @@ async def _copy_back(
 
 
 __all__ = [
+    "BASE_NAME",
     "Base",
     "Logged",
     "Report",

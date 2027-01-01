@@ -12,10 +12,11 @@ tables' rows as the copy carries them and the erasure waits it carries or refuse
 the namespace is placed. Then the run (server/knowledge/app/content_cutover_run.py): nothing
 under ClickHouse alone, a rebuild under the run's lease, a shard lost only when it answers
 without its tables or copies, whether it connects or queries first, the copy's end recorded
-once and final, a run after it refusing a namespace main holds documents of with no verified
-copy, a rebuild's replay from the copy's end and its refusal a day before the batch logs may
-drop the rows it replays, step 8's check of the copies after each backup, and step 9's
-refusals."""
+once and final, a run after it backing up and leaving step 9 refused on a namespace main
+holds documents of with no verified copy, a rebuild's replay from the copy's end, its
+refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
+going on while they hold what it replays, step 8's check of the copies after each backup,
+and step 9's refusals."""
 
 from __future__ import annotations
 
@@ -944,7 +945,10 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 
 OWED_TEXT = (
     "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
-    "'acme/later'; no run copies them, so step 9 refuses while main holds them"
+    "'acme/later'; no run copies them, and step 9 keeps main's tables while main holds them. "
+    "Where a cleared mark left one, check that its shard holds what main holds of it; where "
+    "main took documents after the copy ended, write the ones still wanted again through the "
+    "deployment; then mark its copy verified (`store.content_cutover.set_done`)"
 )
 
 
@@ -1115,26 +1119,59 @@ async def test_a_run_after_the_copy_ended_copies_nothing(monkeypatch: pytest.Mon
     assert did == [] and report.copied == []
 
 
-async def test_a_run_after_the_copy_ended_refuses_a_namespace_main_holds_documents_of(
+async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a run after the copy ended copies a namespace main holds documents of
-    with no verified copy, or goes on past it: a copy from main's tables deletes the rows
-    the deployment served on its shard since, and only a broken rule leaves such a
-    namespace. The run names it and changes no mark and no record."""
-    did = _copies(monkeypatch, COPIED_AT, [("acme", "later")])
-    report = content_cutover_run.Report()
-    with pytest.raises(content_cutover.CutoverMismatch) as refused:
-        await content_cutover_run._copy_all(report)
+    with no verified copy, or stops before step 8 on it: a copy from main's tables deletes
+    the rows the deployment served on its shard since, and a boot that runs the runner
+    before it serves would serve nothing, while the shards serve every namespace. Step 8
+    runs, and step 9 refuses naming the namespace and the step an operator takes."""
+    did: list[str] = []
+
+    async def record(name: str, key: str = "") -> str:
+        return COPIED_AT if name == cutover_store.COPIED else ""
+
+    async def unverified() -> list[tuple[str, str]]:
+        return [("acme", "later")]
+
+    async def dropped() -> bool:
+        return False
+
+    async def orgs() -> list[str]:
+        raise AssertionError("a run after the copy ended copied")
+
+    @asynccontextmanager
+    async def lease(_name: str, **_: Any) -> AsyncIterator[None]:
+        yield
+
+    async def back_up_all(copied_at: datetime) -> list[int]:
+        did.append(f"step 8 since {copied_at.isoformat()}")
+        return [1]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(cutover_store, "record", record)
+    monkeypatch.setattr(cutover_store, "unverified", unverified)
+    monkeypatch.setattr(cutover_store, "heads_dropped", dropped)
+    monkeypatch.setattr(cutover_store, "orgs", orgs)
+    monkeypatch.setattr(content_cutover_run, "back_up_all", back_up_all)
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
+        await content_cutover_run.run()
     assert str(refused.value) == OWED_TEXT
-    assert did == [] and report.copied == []
+    assert did == [f"step 8 since {COPIED_AT}"]
 
 
-def _rebuilt(monkeypatch: pytest.MonkeyPatch, copied: str) -> list[datetime]:
+def _rebuilt(
+    monkeypatch: pytest.MonkeyPatch, copied: str, run: content_restores.Run | None = None
+) -> list[datetime]:
     """A cell whose copy ended at `copied`, no shard's backup verified and main's tables
-    kept, where a rebuild takes the lease at once: the bases the rebuild's restores start
-    from."""
+    kept, where a rebuild takes the lease at once and shard 1's open restore is `run`: the
+    bases the rebuild's restores start from."""
     bases: list[datetime] = []
+
+    async def open_run(_shard: int, _org: str) -> content_restores.Run | None:
+        return run
 
     async def record(name: str, key: str = "") -> str:
         return copied if name == cutover_store.COPIED else ""
@@ -1152,6 +1189,7 @@ def _rebuilt(monkeypatch: pytest.MonkeyPatch, copied: str) -> list[datetime]:
     monkeypatch.setattr(leases, "cluster_lease", lease)
     monkeypatch.setattr(cutover_store, "record", record)
     monkeypatch.setattr(cutover_store, "heads_dropped", dropped)
+    monkeypatch.setattr(content_restores, "open_run", open_run)
     monkeypatch.setattr(content_restore, "restore_shard", restore_shard)
     return bases
 
@@ -1161,8 +1199,10 @@ def _hours_ago(hours: float) -> str:
 
 
 # The replay reads the logs from an hour before the copy's end, kept BATCH_LOG_DAYS, and a
-# rebuild leaves itself a day: the last hour after the copy's end a rebuild may start in.
+# rebuild leaves itself a day: the last hour after the copy's end a rebuild may start in,
+# and the last one a rebuild past its copy may go on in.
 _LAST_HOUR = (BATCH_LOG_DAYS - 1) * 24 - 1
+_LAST_REPLAY_HOUR = BATCH_LOG_DAYS * 24 - 1
 
 
 async def test_a_rebuild_replays_from_the_copys_end(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1187,3 +1227,52 @@ async def test_a_rebuild_refuses_within_a_day_of_the_batch_logs_dropping_its_fir
         "With none, no restore brings back every write the shard took since the copy"
     )
     assert bases == []
+
+
+def _open(step: str, copied: str, backup: str = content_restore.BASE_NAME) -> content_restores.Run:
+    started = datetime.fromisoformat(copied)
+    return content_restores.Run("", uuid.UUID(int=3), 1, step, started, backup, started)
+
+
+@pytest.mark.parametrize(
+    ("step", "hours", "goes_on"),
+    [
+        ("fenced", _LAST_HOUR - 0.1, True),
+        ("fenced", _LAST_HOUR + 0.1, False),
+        ("restored", _LAST_HOUR + 0.1, True),
+        ("restored", _LAST_REPLAY_HOUR - 0.1, True),
+        ("restored", _LAST_REPLAY_HOUR + 0.1, False),
+    ],
+    ids=("copying", "copying-late", "replaying", "replaying-last-hour", "replaying-late"),
+)
+async def test_a_stopped_rebuild_goes_on_while_the_batch_logs_hold_what_it_replays(
+    monkeypatch: pytest.MonkeyPatch, step: str, hours: float, goes_on: bool
+) -> None:
+    """Fails when a rebuild stopped past its copy is held to the day a copy needs, though
+    only its replay is left and its namespaces stay `restoring` until it ends, or when a
+    stopped one goes on once the batch logs may drop what it replays. Its refusal names
+    the open run, which a restore from a backup does not take over."""
+    copied = _hours_ago(hours)
+    bases = _rebuilt(monkeypatch, copied, _open(step, copied))
+    if goes_on:
+        await content_cutover_run.rebuild(1)
+        assert bases == [datetime.fromisoformat(copied)]
+        return
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
+        await content_cutover_run.rebuild(1)
+    assert f"its rebuild, open as restore run {uuid.UUID(int=3)}, replays them" in str(
+        refused.value
+    )
+    assert bases == []
+
+
+async def test_a_rebuild_leaves_an_open_restore_from_a_backup_to_the_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rebuild judges an open restore of the shard from a backup by its own
+    bound on the batch logs: the restore refuses to go on from another source, and names
+    the run's own."""
+    copied = _hours_ago(_LAST_REPLAY_HOUR + 1)
+    bases = _rebuilt(monkeypatch, copied, _open("fenced", copied, backup="b1"))
+    await content_cutover_run.rebuild(1)
+    assert bases == [datetime.fromisoformat(copied)]

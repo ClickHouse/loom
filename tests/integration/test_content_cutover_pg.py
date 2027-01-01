@@ -1868,15 +1868,16 @@ async def _copied_then_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_cutover_run, "finish", finish)
 
 
-async def test_a_run_after_the_copy_ended_refuses_the_namespaces_main_names_with_no_mark(
+async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_names_unmarked(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once the copy ended, the deployment writes a document on the copied namespace's
     shard, makes a namespace on its shard with a document and a source's sync head there,
     then two rules break: main takes a document into a new namespace, and the copied
-    namespace's mark is cleared. The next run refuses, naming both and not the one made on
-    its shard, copies nothing and changes no mark or record; the served documents stay,
-    step 9 refuses and main's tables stay."""
+    namespace's mark is cleared. The next run copies nothing and changes no mark or record,
+    and its step 9 refuses, naming both and not the one made on its shard; the served
+    documents and main's tables stay. Once an operator marks both verified, as the refusal
+    says, a run ends step 9 and the served documents stay."""
     _shard_writes(monkeypatch)
     org = unique_org("cutover-owed")
     await _one_document(org)
@@ -1908,19 +1909,26 @@ async def test_a_run_after_the_copy_ended_refuses_the_namespaces_main_names_with
         await copy(c, e, shard, waiting)
 
     monkeypatch.setattr(content_cutover, "copy_namespace", spied)
-    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
     assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
+    assert str(refused.value).endswith("(`store.content_cutover.set_done`)")
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed
     assert await _entry(org) == entry and await _entry(org, "made-since") == made
     assert (await _current(entry, "doc://served")).state == "live"
     assert (await _current(made, "doc://fresh")).state == "live"
-    with pytest.raises(content_cutover_run.CutoverRefused, match="after the copy ended, 2 in"):
-        await content_cutover_run.finish()
     assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
+
+    await store.set_done(org, NS)
+    await store.set_done(org, "later")
+    report = await content_cutover_run.run()
+    assert report.finished and copies == []
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads')") is None
+    assert (await _current(entry, "doc://served")).state == "live"
+    assert (await _current(made, "doc://fresh")).state == "live"
 
 
 async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Shards) -> None:

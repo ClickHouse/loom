@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -2081,6 +2082,49 @@ async def test_a_backup_taken_before_the_cutover_copy_ended_is_refused(
         await restore._backup_of(LOST, "bk-1")
     cutover["copied"] = AT.isoformat()
     assert await restore._backup_of(LOST, "bk-1") == ("bk-1", AT)
+
+
+async def test_a_run_started_again_refuses_another_source_than_its_own(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run started again takes no notice of the source it is given: it would
+    restore its own backup and replay from that backup's start while the operator named
+    another, or restore a rebuild's copy from main's tables as a backup no destination
+    holds. The dry run refuses as the run does."""
+    warehouses["registry"] = _registry([Shard(5, "pooled", "", "other", "shard_5", "closed", 1)])
+    opened = {"run": _run(step="fenced")}
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return opened["run"]
+
+    async def copy(_target: int, _entries: Sequence[Entry]) -> None:
+        raise AssertionError("copied")
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    base = restore.Base(AT, copy)
+    other = f"shard 5's open restore run {uuid.UUID(int=1)} restores backup b1, not b2: "
+    for call in (
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.restore_org(5, "acme", backup="b2"),
+        lambda: restore.plan(5, backup="b2"),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(other)):
+            await call()
+    with pytest.raises(ShardRefused, match="restores backup b1: run the restore again$"):
+        await restore.restore_shard(5, base=base)
+    restore._check_resumed(opened["run"], "b1")
+    restore._check_resumed(opened["run"], "")
+
+    opened["run"] = dataclasses.replace(opened["run"], backup=restore.BASE_NAME)
+    rebuilt = "copies the shard from main's tables: run it again with `content_cutover_run"
+    for call in (
+        lambda: restore.restore_shard(5),
+        lambda: restore.restore_shard(5, backup="b2"),
+        lambda: restore.plan(5),
+    ):
+        with pytest.raises(ShardRefused, match=re.escape(rebuilt)):
+            await call()
+    restore._check_resumed(opened["run"], "", base)
 
 
 async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
