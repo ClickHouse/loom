@@ -77,6 +77,7 @@ def test_each_card_prints_on_its_lines_and_the_filters_are_sent_as_lists(
     cards = [
         _card("runbooks"),
         _card("tickets", mode=None, documents=None, description=None, state="behind"),
+        _card("pages", documents=None, counts_withheld=True, description=None),
     ]
     repo_set = _card("acme/api", type="repository_set", kind="git", description="")
     pushed = {
@@ -95,6 +96,7 @@ def test_each_card_prints_on_its_lines_and_the_filters_are_sent_as_lists(
         "eng/runbooks  web source  mode rolling(28)  current  12 documents",
         "  The team's runbooks.",
         "eng/tickets  web source  mode -  behind  - documents",
+        "eng/pages  web source  mode rolling(28)  current  documents withheld",
         "eng/acme/api  git repository_set  mode rolling(28)  current  12 documents",
         "eng  pushed set release  3 documents, newest 2026-12-01 09:30 UTC",
     ]
@@ -319,9 +321,15 @@ def test_field_names_match_the_generated_ops() -> None:
         spec.output
     )
     card = {"namespace", "name", "kind", "type", "state", "documents", "description", "mode"}
-    assert card | {"card_lint", "continued", "cost_30d", "rate", "probe", "items"} <= _keys(
-        "CatalogCard"
-    )
+    assert card | {
+        "card_lint",
+        "continued",
+        "cost_30d",
+        "counts_withheld",
+        "rate",
+        "probe",
+        "items",
+    } <= _keys("CatalogCard")
     assert "key" in _keys("CatalogItem")
     assert {"embedding_usd", "extraction_usd", "includes_mirrors", "window_days"} <= _keys(
         "CostView"

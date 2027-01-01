@@ -5,7 +5,8 @@ namespace whose rows carry the removal `ENTRY` (`carries`), `rollback` runs the 
 (`rollback_input`) and waits for the pass it leaves (`pass_done`), `answer`, `audit` and
 `served` reduce what it answered and audited, and `ApplyWorld` plays `apply_rollback` over
 the heads and versions of one name, the namespace or its shadow. `memory_row` builds a
-row of either name and `memory_rows` an insert of rows into a table."""
+row of either name, `memory_rows` an insert of rows into a table and `stored` a row as a
+writer stored it."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from server.identity.app import namespace_rollback as handler
 from server.memory.app import blacklist_guard
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.domain import rollback as svc
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store import key_slices
 
 NS, SHADOW = "n", "n~derived"
@@ -73,6 +75,15 @@ def memory_row(namespace: str, key: str, version: int, value: object, label: Any
         expires_at=None,
         **over,
     )
+
+
+def stored(row: Any, **raw: Any) -> dict[str, Any]:
+    """`row` as a writer stored it, with the columns of `raw` as given, whatever the row
+    builder would write: a column left None takes its default, but the reinforcement
+    stamp, which a written row carries, holds the row's `created_at`."""
+    built = store.build_memory_version_row(row) | raw
+    built["last_reinforced_at"] = built.get("last_reinforced_at") or row.created_at
+    return {k: v for k, v in built.items() if v is not None}
 
 
 def _state(row: Any) -> tuple[Any, ...]:
@@ -420,9 +431,25 @@ class World:
 
     def _then(self, namespace: str, key: str, version_at: int) -> Any:
         """The version of a key as of `version_at`: the newest of its history at or before
-        it, else its one version then."""
+        it, else its one version then; and, where an `anonymize` expiry wrote a version of
+        the key above that one, the newest version that carries the expiry's marker, its
+        head among them, or none when the version then is a delete: the expiry's version
+        is of a life begun since."""
         older = [r for r in self.history.get((namespace, key), []) if r.version <= version_at]
-        return older[-1] if older else self.at.get((namespace, key))
+        was = older[-1] if older else self.at.get((namespace, key))
+        if was is None:
+            return None
+        held = [*self.history.get((namespace, key), []), self.heads.get((namespace, key))]
+        marked = [
+            r
+            for r in held
+            if r is not None
+            and r.version > was.version
+            and r.redaction_reason.startswith(ANONYMIZED_REASON)
+        ]
+        if marked and was.tombstoned_at:
+            return None
+        return max(marked, key=lambda r: r.version, default=was)
 
     def _stamp(self) -> int:
         """The version of the next row written: past `clock`, when set."""
@@ -619,7 +646,7 @@ def pass_done() -> Any:
 class ApplyWorld:
     """`apply_rollback` over the heads and versions of one name, the namespace or its
     shadow, as the store reads them, with the rows it inserts and the pattern hits it
-    counts. `apply` applies a plan of the shadow."""
+    counts. `apply` applies a plan of the shadow, or of `name`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
@@ -672,11 +699,11 @@ class ApplyWorld:
             AsyncMock(side_effect=lambda **kw: _HIT if "refused" in kw["value"] else None),
         )
 
-    async def apply(self, plan: Any, *, apart: bool = True) -> Any:
+    async def apply(self, plan: Any, *, apart: bool = True, name: str = SHADOW) -> Any:
         applied = memory_rollback.Applied(labels=[])
         await memory_rollback.apply_rollback(
             "o",
-            SHADOW,
+            name,
             plan,
             applied_at=datetime(2026, 2, 1),
             ch=self.ch,

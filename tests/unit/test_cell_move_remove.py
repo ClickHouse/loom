@@ -21,6 +21,7 @@ from server.cli.cell_restore_pg import NotRestored
 from server.core import org_move, pg_code_repos
 from server.erasure.store import census
 from server.router import moves
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
 # The content leg, which `test_cell_move_content.py` tests, finds no content.
 pytestmark = pytest.mark.usefixtures("no_cell_move_content")
@@ -138,15 +139,23 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     async def records(store, the):
         events.append("records")
 
+    async def stamps(store, org, before):
+        assert (org, before) == (THE.org, guard)
+        await before()
+        events.append("stamps")
+        return 2, True
+
     monkeypatch.setattr(cell_move_copy, "clear_pg", clear_pg)
     monkeypatch.setattr(cell_move_copy, "clear_ch", clear_ch)
     monkeypatch.setattr(remove, "_pg_holds", exists)
     monkeypatch.setattr(remove, "_pg_tables", pg_found)
     monkeypatch.setattr(remove, "_ch_tables", ch_found)
     monkeypatch.setattr(remove, "_move_records", records)
+    monkeypatch.setattr(remove, "delete_stamps", stamps)
     deleted = await remove.empty(remove.Store(None, None, {}), THE, guard)
     assert deleted["postgres_rows"]["loom.namespaces"] == 1
-    assert deleted["clickhouse_tables"] == ch_tables
+    assert deleted["postgres_rows"]["loom.control_state"] == 2
+    assert deleted["clickhouse_tables"] == [*ch_tables, "loom.control_state"]
     deletes = [e for e in events if e != "guard"]
     # Every delete follows its own read of the target.
     assert all(events[events.index(d) - 1] == "guard" for d in deletes if d != "records")
@@ -154,8 +163,10 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     last_ch = max(i for i, d in enumerate(deletes) if d.startswith("ch "))
     assert deletes.index("pg namespaces") > last_ch
     assert deletes.index("pg code_repos") > last_ch
+    # The stamps hold namespace names: they go before the namespaces.
+    assert last_ch < deletes.index("stamps") < deletes.index("pg namespaces")
     assert deletes[-1] == "records"
-    assert len(deletes) == len(pg_tables) + len(ch_tables) + 1
+    assert len(deletes) == len(pg_tables) + len(ch_tables) + 2
     # Each batch of `code_repos` marks the org for every process's next registry read.
     assert marked.pop("code_repos") is pg_code_repos.mark
     assert set(marked.values()) == {None}
@@ -199,14 +210,114 @@ async def test_removal_reads_each_clickhouse_table_once(monkeypatch):
     async def records(store, the):
         events.append("records")
 
+    async def stamps(store, org, before):
+        events.append("stamps")
+        return 0, False
+
     monkeypatch.setattr(remove, "_pg_tables", pg_found)
     monkeypatch.setattr(remove, "_ch_tables", ch_found)
     monkeypatch.setattr(remove, "_move_records", records)
+    monkeypatch.setattr(remove, "delete_stamps", stamps)
     store = remove.Store(None, _CountedCH(events, first), {})
     deleted = await remove.empty(store, THE, guard)
     # The read that finds the org decides the delete, which follows its own guard.
-    assert events == [f"read {first}", "guard", f"DELETE FROM {first}", f"read {second}", "records"]
+    assert events == [
+        f"read {first}",
+        "guard",
+        f"DELETE FROM {first}",
+        f"read {second}",
+        "stamps",
+        "records",
+    ]
     assert deleted == {"postgres_rows": {}, "clickhouse_tables": [first]}
+
+
+# The control-state keys of a cell: the org's decision move stamps, another org's whose
+# name starts with the org's, one under an org named `acme/team`, and another feature's.
+_ACME_STAMPS = [
+    "decision_move_stamp:acme/11111111-1111-4111-8111-111111111111",
+    "decision_move_stamp:acme/22222222-2222-4222-8222-222222222222",
+]
+_OTHER_KEYS = [
+    "decision_move_stamp:acme-two/33333333-3333-4333-8333-333333333333",
+    "decision_move_stamp:acme/team/44444444-4444-4444-8444-444444444444",
+    "run_reads:gate",
+]
+
+
+def _stamp_of(prefix: str, key: str) -> bool:
+    return key.startswith(prefix) and "/" not in key[len(prefix) :]
+
+
+class _StampPg:
+    """A cell's Postgres control state, its keys, deleting as the removal's statement does."""
+
+    def __init__(self, keys: list[str], events: list[str]) -> None:
+        self.keys, self.events = set(keys), events
+
+    async def fetchval(self, sql: str, name: str) -> bool:
+        return name == "loom.control_state"
+
+    async def execute(self, sql: str, prefix: str) -> str:
+        assert sql == remove._PG_STAMPS
+        gone = {k for k in self.keys if _stamp_of(prefix, k)}
+        self.keys -= gone
+        self.events.append("pg stamps")
+        return f"DELETE {len(gone)}"
+
+
+class _StampCh:
+    """A cell's ClickHouse control state (a KeeperMap table), its keys."""
+
+    def __init__(self, keys: list[str], events: list[str]) -> None:
+        self.keys, self.events = set(keys), events
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+        assert sql == f"SELECT count() AS n FROM c1.control_state WHERE {remove._CH_STAMPS}"
+        return {"n": sum(_stamp_of(params["prefix"], k) for k in self.keys)}
+
+    async def execute(self, sql: str, params: dict[str, Any]) -> None:
+        assert sql == f"ALTER TABLE c1.control_state DELETE WHERE {remove._CH_STAMPS}"
+        self.keys = {k for k in self.keys if not _stamp_of(params["prefix"], k)}
+        self.events.append("ch stamps")
+
+
+async def test_removal_deletes_the_orgs_decision_move_stamps_from_both_stores() -> None:
+    """A decision move stores its stamp in the control state under a key naming the org
+    and the memory id, with one of the org's namespace names, until its purge is
+    confirmed; the cell keeps those of a move that stopped, in Postgres, and in ClickHouse
+    those written before it moved to Postgres. Fails when removal leaves such a key at
+    the source, which no move there reads again, deletes one before its read of the
+    target, or takes a key of another org, one whose name starts with the org's and a `/`
+    included, or of another feature."""
+    events: list[str] = []
+
+    async def guard() -> None:
+        events.append("guard")
+
+    pg, ch = (
+        _StampPg([_ACME_STAMPS[0], *_OTHER_KEYS], events),
+        _StampCh([_ACME_STAMPS[1], *_OTHER_KEYS], events),
+    )
+    store = remove.Store(pg, ch, {"loom": "c1"})
+    assert await remove.delete_stamps(store, "acme", guard) == (1, True)
+    assert events == ["guard", "pg stamps", "guard", "ch stamps"]
+    assert sorted(pg.keys) == sorted(ch.keys) == sorted(_OTHER_KEYS)
+    events.clear()
+    assert await remove.delete_stamps(store, "acme", guard) == (0, False)
+    assert events == ["guard", "pg stamps"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_clickhouse_stamp_filter_names_the_orgs_keys_alone() -> None:
+    """Fails when the filter removal deletes the ClickHouse control state's keys by takes a
+    key of another org or feature, or leaves one of the org's stamps."""
+    rows = await LocalCH().query_all(
+        "SELECT key FROM (SELECT arrayJoin({keys:Array(String)}) AS key) "
+        f"WHERE {remove._CH_STAMPS} ORDER BY key",
+        {"keys": [*_ACME_STAMPS, *_OTHER_KEYS], "prefix": "decision_move_stamp:acme/"},
+    )
+    assert [r["key"] for r in rows] == _ACME_STAMPS
 
 
 @pytest.mark.parametrize(
