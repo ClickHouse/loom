@@ -1875,15 +1875,24 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import change_requests
 
-    # the namespace's open changes, then one memory's, or those of one user's session
-    await change_requests.open_changes(ORG, NS, ch=ch)
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    # the namespace's open changes, then those below the last one read: of one user's
+    # session, or the older ones of the memories a list of one user's holds; the change a
+    # decision names, and the texts of a page's changes
+    found = await change_requests.open_changes(ORG, NS, ch=ch)
     if c["scoped"]:
-        await change_requests.open_changes(ORG, NS, memory_id=_REF_MID, ch=ch)
+        await change_requests.open_changes(ORG, NS, read=own_user, ch=ch)
+        await change_requests.open_changes(
+            ORG, NS, memory_ids=[_REF_MID], read=own_user, below=found[-1], ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], read=own_user, ch=ch)
     else:
-        read = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-        await change_requests.open_changes(ORG, NS, read=read, ch=ch)
+        await change_requests.open_changes(ORG, NS, read=own_session, below=found[-1], ch=ch)
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
-    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
     # the labelled asks a decision move records the labels of
     await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)

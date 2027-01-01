@@ -629,18 +629,18 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   or one session, holds up to 200 for each, and a writer kept to one session holds up to
   200 for each session it writes in. An agent's own ask counts toward its own limit only
   while every ask of that change is one it is shown.
-- **What a read of the queue costs.** The list, the worklist and the limit group the open
-  changes of the caller's slice of the queue in one statement: a caller kept to a user or
-  a session groups only the changes asked of its memories, with every decision on them,
-  and a caller of the whole namespace groups the namespace's. That statement reads the
-  namespace's change rows whoever calls, and answers at most the 5,000 last asked. The
-  heads of their memories are then read 400 changes at a time: the limit stops once it
-  has counted 200 shown changes, and the list and the worklist once they hold 1,000
-  cards, with the older changes of those memories. A caller shown fewer than 200 changes
-  reads the heads of the whole answer on each request. Changes past the 5,000 last asked
-  in the caller's slice, those the caller is not shown included, are neither listed nor
-  counted: which of its own fall past them depends on changes it cannot see, and the
-  limit does not count those of its own that do. The cut says nothing in the answer.
+- **What a read of the queue costs.** The list, the worklist and the limit read the open
+  changes of the caller's slice of the queue, the last asked first, 5,000 a statement: a
+  caller kept to a user or a session groups only the changes asked of its memories, with
+  every decision on them, and a caller of the whole namespace groups the namespace's.
+  Each statement reads the namespace's change rows whoever calls. The heads of their
+  memories are read 400 changes at a time, and while a statement comes back full the next
+  reads the 5,000 below its last: the limit stops once it has counted 200 shown changes,
+  and the list and the worklist once more than 1,000 memories have a card, then read the
+  older changes of the memories they hold. A caller shown fewer than 200 changes reads
+  its whole slice on each request. Changes the caller is not shown add to what a read
+  costs and to nothing it answers: the list, the limit and a decision find a change
+  below any number of newer ones, and the answer leaves out its store figures.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -709,6 +709,11 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   409 `MEMORY_MOVED` with the memory as it is now, and nothing is written. A pin on another
   memory of the key or a lock refuses an accept as it refuses that person's own edit, and
   the request stays open.
+- A decision judges every ask of the change. A person kept to one user or session lists
+  the changes asked of its memories, with the text of the last ask there, and decides one
+  only when it is served every ask of it, one under another copy of the memory included,
+  as a restore can keep a memory's id under another user. One it is not served answers
+  `decided: false` with no `state`, and nothing is written.
 - A change that does not wait answers `decided: false` with its `state`, whichever version
   the call names, and nothing is written. The op keeps no stored answer, so a decision
   sent again with its `Idempotency-Key` is decided again and answers the state the first

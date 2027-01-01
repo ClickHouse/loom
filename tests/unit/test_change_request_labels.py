@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
@@ -242,11 +243,50 @@ def _scope(monkeypatch: pytest.MonkeyPatch, *, reads_asked: bool) -> None:
     _shadow(monkeypatch, stored=every, copy=every, reads=every if reads_asked else set(SETS))
 
 
-async def _pinned(store: MemoryStore) -> str:
-    """A pinned memory at `OLD`, stored in the target with no label; its id."""
-    memory_id = await _set(HELD, key=OLD, label=None)
+async def _pinned(store: MemoryStore, *, key: str = OLD, user_id: str = "-") -> str:
+    """A pinned memory at `key` under `user_id`, stored in the target with no label; its
+    id."""
+    memory_id = await _set(HELD, key=key, label=None, user_id=user_id)
     store.versions[-1]["pinned"] = 1
     return memory_id
+
+
+async def _asks(
+    table: KeptCH,
+    store: MemoryStore,
+    memory_id: str,
+    *,
+    key: str = OLD,
+    n: int,
+    prefix: str,
+    at: int = 0,
+    labelled: bool = False,
+) -> list[str]:
+    """`n` open changes of the memory at `key`, one ask of `REWRITTEN` each, asked `at`
+    seconds and on past a fixed moment, one a second; with `labelled`, each asker read a
+    row of `ASKED_SET`. Their fingerprints, the oldest first."""
+    (head,) = _live(store, key).values()
+    await table.execute(
+        """
+        INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint,
+          requester, memory_key, agent, user_id, session_id, action, suggested_value, reason,
+          base_version, base_sha256, asked_by, asked_agent, asked_session, asked_at, state,
+          decided_by, decided_at, version, input_namespaces, label_set_id, reach_removed,
+          label_recorded)
+        SELECT {org:String}, {ns:String}, {mid:UUID},
+          lower(hex(SHA256(concat({prefix:String}, toString(number))))),
+          concat({prefix:String}, toString(number)), {key:String}, 'a', {user:String}, '-',
+          'text', {value:String}, '', {version:UInt64}, '', 'process:sa:helper', 'bot', '',
+          toDateTime64('2026-12-01 09:00:00', 3) + toIntervalSecond({at:UInt32} + number),
+          'open', '', NULL, 1, if({labelled:Bool}, [{read:String}], []),
+          if({labelled:Bool}, {set:UInt64}, 0), [], 1
+        FROM numbers({n:UInt32})
+        """,
+        {"org": ORG, "ns": NS, "mid": memory_id, "key": key, "user": head["user_id"],
+         "value": json.dumps(REWRITTEN), "version": int(head["version"]), "prefix": prefix,
+         "at": at, "labelled": labelled, "read": READ_S, "set": ASKED_SET, "n": n},
+    )  # fmt: skip
+    return [hashlib.sha256(f"{prefix}{i}".encode()).hexdigest() for i in range(n)]
 
 
 def _bot_reads(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
@@ -494,23 +534,7 @@ async def test_the_limit_counts_no_change_its_caller_is_not_shown(
     changes read is refused at the limit: its list shows none of them, so the refusal would
     tell it that changes it cannot list wait. A caller who reads them is refused."""
     memory_id = await _pinned(store)
-    await table.execute(
-        """
-        INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint,
-          requester, memory_key, agent, user_id, session_id, action, suggested_value, reason,
-          base_version, base_sha256, asked_by, asked_agent, asked_session, asked_at, state,
-          decided_by, decided_at, version, input_namespaces, label_set_id, reach_removed,
-          label_recorded)
-        SELECT {org:String}, {ns:String}, {mid:UUID}, lower(hex(SHA256(toString(number)))),
-          concat('r', toString(number)), {key:String}, 'a', '-', '-', 'text', {value:String},
-          '', {version:UInt64}, '', 'process:sa:helper', 'bot', '',
-          toDateTime64('2026-12-01 09:00:00', 3) + number, 'open', '', NULL, 1,
-          [{read:String}], {set:UInt64}, [], 1
-        FROM numbers({n:UInt32})
-        """,
-        {"org": ORG, "ns": NS, "mid": memory_id, "key": OLD, "value": json.dumps(REWRITTEN),
-         "version": _version(store), "read": READ_S, "set": ASKED_SET, "n": domain.MAX_OPEN},
-    )  # fmt: skip
+    await _asks(table, store, memory_id, n=domain.MAX_OPEN, prefix="r", labelled=True)
     _bot_reads(monkeypatch)
     _scope(monkeypatch, reads_asked=False)
     listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
@@ -519,6 +543,90 @@ async def test_the_limit_counts_no_change_its_caller_is_not_shown(
     _scope(monkeypatch, reads_asked=True)
     with pytest.raises(ChangeRequestLimitError):
         await _suggest(memory_id, "Deploys freeze on Monday.")
+
+
+@pytest.mark.parametrize(("listed_max", "cards"), [(2, 2), (1, 1)], ids=["all", "first"])
+async def test_the_changes_a_caller_is_shown_below_newer_hidden_ones_are_all_read(
+    store: MemoryStore,
+    table: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_max: int,
+    cards: int,
+) -> None:
+    """Fails when the open changes are read up to a number of the newest and no further:
+    the 6 changes newer than any the caller is shown fill two reads of 3, so the count
+    would find none of its 6, file a 7th over the limit, list no card and answer a decision
+    on its oldest change as for one closed. Each read below the last one's last change
+    finds them: the limit refuses, the list holds every shown change of each card it
+    lists, both memories' or, past `LISTED_MAX`, the first's and `truncated`, and the
+    decision records."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
+    monkeypatch.setattr(app, "MAX_OPEN", 6)
+    monkeypatch.setattr(app, "LISTED_MAX", listed_max)
+    first = await _pinned(store)
+    second = await _pinned(store, key="builds")
+    oldest, *_ = await _asks(table, store, first, n=3, prefix="older", at=1)
+    await _asks(table, store, second, key="builds", n=1, prefix="second", at=4)
+    await _asks(table, store, first, n=2, prefix="newer", at=5)
+    await _asks(table, store, first, n=6, prefix="hidden", at=10, labelled=True)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    with pytest.raises(ChangeRequestLimitError):
+        await _suggest(first, "Deploys freeze on Thursday.")
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    held = [(c.memory_id, len(c.suggestions) + c.more_suggestions) for c in listed.cards]
+    assert held == [(first, 5), (second, 1)][:cards]
+    assert (listed.total, listed.truncated) == (cards, cards < 2)
+    count, capped, entries = await app.waiting_for_worklist(ORG, NS, 10, None)  # type: ignore[arg-type]
+    assert (count, capped, [e.ref for e in entries]) == (cards, cards < 2, [first, second][:cards])
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    decision = _decision(first, _version(store), "reject").model_copy(
+        update={"fingerprint": oldest}
+    )
+    said = await app.decide(decision)
+    assert (said.decided, said.state) == (True, "rejected")
+
+
+async def test_a_person_kept_to_a_user_is_judged_by_every_ask_of_the_change_they_decide(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person kept to their own user decides a change by its asks under their
+    user alone, or is shown the text of an ask under another: a restore keeps a memory's id
+    under another user's key, so its change can hold an ask under each. The list shows the
+    text asked under the caller's user, and a decision on a change one of whose asks
+    another user's asker filed from what the person does not read answers as for no
+    change, with no row written."""
+    memory_id = await _pinned(store, user_id="u1")
+    version = _version(store)
+    ask = {**_asked_by_an_older_build(memory_id, version), "label_recorded": 1}
+    await table.insert(
+        "loom.memory_change_requests",
+        [
+            {**ask, "user_id": "u1", "reason": "under u1"},
+            {**ask, "requester": "r-copy", "user_id": "u2", "reason": "under u2",
+             "asked_at": datetime(2026, 12, 1, 9, 5), "input_namespaces": [READ_S],
+             "label_set_id": ASKED_SET},
+        ],
+    )  # fmt: skip
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(app, "request_scope", lambda: read)
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    (card,) = listed.cards
+    (shown,) = card.suggestions
+    assert (shown.value, shown.reason, shown.asked) == (REWRITTEN, "under u1", 1)
+    for decision in ("reject", "accept"):
+        said = await app.decide(_decision(memory_id, version, decision))
+        assert (said.decided, said.state) == (False, "")
+    assert len(await _rows(table, "requester")) == 2
+    assert (
+        await table.query_all("SELECT 1 FROM loom.memory_change_requests WHERE requester = ''")
+        == []
+    )
 
 
 @pytest.mark.parametrize(

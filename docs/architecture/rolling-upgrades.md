@@ -37589,11 +37589,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refuses an ask whose label its asker's labels no longer read (422 `label_too_wide`,
       cause `unheld`), so an ask it files is one its own list shows while no other ask of
       that change is hidden from it, and a caller kept to a user or a session reads only
-      the changes asked of its memories. N reads at most the 5,000 open changes last asked
-      in one statement, and its list and worklist hold at most 1,000 cards, with
-      `truncated` on the list and `capped` on the worklist past them. N-1 counts every open
-      change of the namespace, whoever may read it, files the ask N refuses, lists every
-      card and sends no `truncated`, which a client reads as false. So while both builds
+      the changes asked of its memories, with the text of the last ask under them. N reads
+      the open changes 5,000 a statement, the next below the last while one comes back
+      full, and its list and worklist hold at most 1,000 cards, with `truncated` on the
+      list and `capped` on the worklist past them. N-1 counts every open change of the
+      namespace, whoever may read it, files the ask N refuses, lists every card with the
+      text of the change's last ask and sends no `truncated`, which a client reads as
+      false. Both builds decide a change only for a caller served every ask of it. So while both builds
       serve, N-1 can refuse a request that N files, and N files past 200 open changes in a
       namespace whose readers are shown different changes; N-1 then refuses every new
       request there until a person decides enough of them, as it does after a rollback. An

@@ -4072,7 +4072,12 @@ agent asks again. A reader is shown a change, its count and its history, in
 `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
 when their label scope admits every ask's label as it admits a row of that label in the
 memory's namespace; any other reader is answered as for a change that nobody asked for.
-So is the limit on open changes a new ask meets: it counts those the caller is shown. An
+So is the limit on open changes a new ask meets: it counts those the caller is shown. The
+open changes are read 5,000 a statement, the last asked first, and while one comes back
+full the next reads those below its last, so a change the caller is shown is counted and
+listed whatever number of newer ones it is not; only what the read costs grows with them,
+and the answer leaves out its store figures. A decision judges every ask of the change
+it names, one under another copy of the memory than the caller's read scope keeps too. An
 ask whose label the agent's own label scope does not admit, as after a grant removed since
 its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
 namespace: its own list would not show it. That check judges the ask's label as a write
