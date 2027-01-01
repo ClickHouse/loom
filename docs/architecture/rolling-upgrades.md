@@ -38799,7 +38799,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       versions asked. Under a scope whose labels read label columns, N's statements count
       the readable versions above each version with a window function and return up to 512
       rows of a key under a name where N-1 returns 256: a read of a page of 4,096 keys
-      reads the same rows and bytes as on N-1 and took about a quarter more time. N's
+      reads the same rows and bytes as on N-1 and took a fifth to a quarter more time. N's
       erasure fence under a user erasure, and the guards of N's search where they test a
       key for a version a consolidation wrote, judge a key's hidden versions among each
       name's newest 256, as N-1 does, and the readable ones it reads below them, so under
