@@ -537,7 +537,9 @@ export interface ConsolidateAnswer {
    *  `identity: source_opens_unverified`; one whose counts are withheld because your labels
    *  could not be read notes `knowledge.source.consolidate: label_scope_unread`, and
    *  because the org holds more removal entries than the server reads
-   *  `knowledge.source.consolidate: label_removals_past_bound`. */
+   *  `knowledge.source.consolidate: label_removals_past_bound`; an offer whose sources'
+   *  item counts went unjudged because your labels could not be read notes
+   *  `knowledge.source.consolidate: opens_label_scope_unread`. */
   degraded?: string[];
 }
 

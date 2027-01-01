@@ -782,15 +782,14 @@ async def _offers(plan: _Plan, keeps: Mapping[str, int]) -> list[ConsolidateGran
 async def _opened(
     survivor: KnowledgeSource, leaving: set[str]
 ) -> tuple[list[ConsolidateOpened], bool]:
-    """The other active sources a grant on the survivor's namespace opens to each reader
-    it adds: those every reader of their namespace reads (`counts_shown`), at it and in
-    the collections under it that the caller reads (`authz.readable_among`), each with the
-    items it holds where the caller is served every copy of its namespace
-    (`served_counts.copies_served`), at most CONSOLIDATE_OPENS_MAX, counted side by side:
-    never the survivor, nor a registration the consolidation retires or may retire
+    """The other active sources a grant on the survivor's namespace opens to each reader it
+    adds: those every reader of their namespace reads (`counts_shown`), at it and in the
+    collections under it that the caller reads (`authz.readable_among`), each with the items
+    it holds where the caller is served every copy of its namespace, each judged apart
+    (`served_counts.copies_served_apart`), at most CONSOLIDATE_OPENS_MAX, counted side by
+    side: never the survivor, nor a registration the consolidation retires or may retire
     (`leaving`). A source read per item or by its owner alone is none: a grant opens of its
-    copies only those an item's list admits, and their count is a figure no caller is
-    shown."""
+    copies only those an item's list admits, and their count is a figure no caller is shown."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
@@ -808,7 +807,9 @@ async def _opened(
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    kept = await served_counts.copies_served(org, (s.namespace for s in shown), op=OP)
+    kept = await served_counts.copies_served_apart(
+        org, (s.namespace for s in shown), op=OP, unread="opens_label_scope_unread"
+    )
     counts = await bounded_gather(_AT_ONCE, [_held_if(org, s, s.namespace in kept) for s in shown])
     out = [
         ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)

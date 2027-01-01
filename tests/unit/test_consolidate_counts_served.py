@@ -64,26 +64,31 @@ def _labels(
     *,
     partial: frozenset[str] = frozenset(),
     unread: Unread | None = None,
+    unread_in: str | None = None,
     labelled: bool = False,
 ) -> None:
     """The request's label scope, as the loader builds it: each shadow holds a set the
     caller reads, one that carries items and one it does not hold, so no namespace's rows
     are kept whole (`label_scope.keeps_every_row`). Each namespace has a lapsed removal
     entry, which the caller holds except in `partial`. `unread`: the loader raises, the
-    removals went unread, the gate check that holds the retiring namespace's entry could
-    not verify, or the org holds more removal entries than `label_removals_max`, each as
-    `namespace_labels._scope` builds it. `labelled`: whether the org may hold a labelled
-    row."""
+    removals went unread, the gate check that holds a namespace's entry, the retiring one's
+    unless `unread_in` names another, could not verify, or the org holds more removal
+    entries than `label_removals_max`, each as `namespace_labels._scope` builds it; with
+    `unread_in`, only for a scope over that namespace. `labelled`: whether the org may hold
+    a labelled row."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
-        if unread == "raises":
+        state = unread if unread_in is None or unread_in in names else None
+        if state == "raises":
             raise BackendUnavailableError("the label state could not be read")
-        if unread == "removals":
+        if state == "removals":
             return LabelScope(targets=names, summary_unread=True, removals_unverified=True)
-        if unread == "past_bound":
+        if state == "past_bound":
             return LabelScope(targets=names, summary_unread=True)
-        left_out = partial | ({TEAM} if unread == "gate" else set())
+        gate = unread_in or TEAM
+        failed = state == "gate" and gate in names
+        left_out = partial | ({gate} if failed else set())
         shadows = [naming.shadow_of(n) for n in names]
         return LabelScope(
             targets=names,
@@ -93,7 +98,7 @@ def _labels(
             items_judged={s: frozenset({ITEMS}) for s in shadows},
             unheld={n: (ENTRY,) for n in names if n in left_out},
             lapsed_held={n: (ENTRY,) for n in names if n not in left_out},
-            removals_unverified=unread == "gate",
+            removals_unverified=failed,
         )
 
     async def possible(org: str) -> bool:
@@ -334,4 +339,51 @@ def test_an_offer_counts_only_the_items_of_a_source_whose_copies_the_caller_is_s
         (OPS, "notes", None),
         (TEAM, "notes", 2),
     ]
+    assert ("held_items", f"source:notes@{OPS}") not in world.reads
+
+
+@pytest.mark.parametrize(
+    ("partial", "unread", "unread_in", "withheld", "items", "noted"),
+    [
+        # A gate check of a namespace only an offer opens could not verify.
+        (frozenset({SURVIVOR}), "gate", OPS, True, [None, 2], []),
+        (frozenset(), "gate", OPS, False, [None, 2], []),
+        # The offers' scope alone could not be read.
+        (frozenset(), "raises", OPS, False, [None, None], ["opens_label_scope_unread"]),
+        # The org's removals went unread, or are past their bound.
+        (frozenset(), "removals", None, True, [None, None], ["label_scope_unread"]),
+        (frozenset(), "past_bound", None, True, [None, None], ["label_removals_past_bound"]),
+    ],
+)
+def test_an_offer_judges_each_namespace_apart_and_notes_nothing_the_counts_note(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    partial: frozenset[str],
+    unread: Unread,
+    unread_in: str | None,
+    withheld: bool,
+    items: list[int | None],
+    noted: list[str],
+) -> None:
+    """Fails when a gate check that could not verify in one namespace an offer opens nulls
+    the items of a source in another, or when the offers' judgment notes
+    `label_scope_unread` or `label_removals_past_bound`, which the dialog reads as the
+    reason the counts are withheld: those come only from the decision on the counts, and
+    an offers' scope that cannot be read is noted under its own effect."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{OPS}"] = {"n1"}
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws3")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2"}
+    _labels(monkeypatch, partial=partial, unread=unread, unread_in=unread_in)
+    degradations.begin()
+    out = _call()
+    [offer] = out.offers
+    assert out.counts_withheld is withheld
+    assert [(o.namespace, o.items) for o in offer.opens] == list(
+        zip([OPS, TEAM], items, strict=True)
+    )
+    notes = degradations.on_response(out.model_dump()).get("degraded", [])
+    effects = [n.removeprefix("knowledge.source.consolidate: ").split(" (")[0] for n in notes]
+    assert effects == noted
     assert ("held_items", f"source:notes@{OPS}") not in world.reads

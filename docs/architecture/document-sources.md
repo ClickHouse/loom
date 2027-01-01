@@ -3577,7 +3577,12 @@ labelled row (`label_scope.may_hold_labelled_rows`), and is null for a registrat
 per item elsewhere. The dashboard then warns, while the registration holds an item only it
 holds, that rows labelled with one may be served to nobody and listed for deletion. An
 offered grant counts the items of a source it opens only where the caller is served every
-copy of that source's namespace, and answers them null otherwise. In an org that may hold
+copy of that source's namespace, and answers them null otherwise. Each namespace is
+judged apart (`served_counts.copies_served_apart`): a gate check that could not verify
+nulls that namespace's sources alone, and removals unread or past `label_removals_max`
+null them all, noted only by the counts. A label scope that cannot be read nulls them all
+and notes `knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread`
+and `label_removals_past_bound` come only from the decision on the counts. In an org that may hold
 a labelled row the request's store figures are held back (`served_counts.held_back`). The
 `labels_not_repointable` check below still reads whether any labelled row of the org
 carries a per-item copy a collection-wide survivor holds, for a caller answered the

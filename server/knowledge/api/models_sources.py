@@ -6728,7 +6728,11 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     copies_unresolved while a registration's copies cannot be found; 409
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
     a collection-wide survivor holds. A caller whose labels may hide a copy in a namespace
-    it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out."""
+    it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out.
+    While the org's removal entries cannot be read, or number more than
+    label_removals_max, every caller is answered no count and a confirm is refused 503
+    label_state_unavailable: past the bound, again until the org holds fewer entries or an
+    operator raises LOOM_LABEL_REMOVALS_MAX."""
 
     org: str = Field(..., description="The org.")
     survivor: KnowledgeSourceRegistration = Field(
@@ -6920,6 +6924,8 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     counts_withheld: bool = Field(
         False,
         description="True when your labels may hide a copy in a namespace the consolidation "
-        "counts: each retiring registration's counts are null and no item is named, and only "
-        "a caller whose labels hide none confirms it.",
+        "counts, or the org's removal entries could not be read or number more than "
+        "label_removals_max: each retiring registration's counts are null and no item is "
+        "named. Only a caller whose labels hide no copy confirms it, and no caller while the "
+        "entries cannot be judged (503 label_state_unavailable).",
     )

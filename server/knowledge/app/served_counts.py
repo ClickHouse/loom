@@ -6,15 +6,16 @@ answers. Each counts every document it reaches, those its caller is not served i
 since that is what it deletes. So the counts go to a caller whose label scope keeps every
 row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
 state alone before any count is read; a consolidation's, over several namespaces, to one
-whose label scope leaves out no copy of each (`copies_served`). A pending change is listed
-to every reader, so only in an org where no reader is hidden a row may what a change finds
-decide whether it waits its hour (`held_back`, `plan_decides`). The audit row records the
-counts whole, whoever sent the op (`answered`, `whole`). Each op counts the source's copies
-in their home alone, never in a derived shadow, so a counted copy carries no label set and
-is hidden from a reader only by a removal entry whose rule lapsed: the row records the keyed
-hash of each lapsed removal entry of the namespace the counts were decided under (`labels`),
-and each reader is served them where its labels hide no row they count
-(`audit_counts_shown`, `served_counts.audit_subject`)."""
+whose label scope leaves out no copy of each (`copies_served`), and a figure beside them per
+namespace (`copies_served_apart`). A pending change is listed to every reader, so only in an
+org where no reader is hidden a row may what a change finds decide whether it waits its hour
+(`held_back`, `plan_decides`). The audit row records the counts whole, whoever sent the op
+(`answered`, `whole`). Each op counts the source's copies in their home alone, never in a
+derived shadow, so a counted copy carries no label set and is hidden from a reader only by a
+removal entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry
+of the namespace the counts were decided under (`labels`), and each reader is served them
+where its labels hide no row they count (`audit_counts_shown`,
+`served_counts.audit_subject`)."""
 
 from __future__ import annotations
 
@@ -123,6 +124,35 @@ async def copies_served(
         degradations.partial(op, "label_scope_unread", e)
         scope = None
     kept = frozenset() if scope is None else _copies_kept(scope, names, op, refuse_unread)
+    if len(kept) < len(names):
+        request_work.withhold_store_parts()
+    return kept
+
+
+async def copies_served_apart(
+    org: str, namespaces: Iterable[str], *, op: str, unread: str
+) -> frozenset[str]:
+    """Those of `namespaces` whose every stored copy of a source the request's caller is
+    served, each judged apart (`LabelScope.leaves_out`), for a figure an op shows beside
+    the counts `copies_served` decides and decides nothing by: the item counts of the
+    sources a consolidation's offered grant opens. A namespace whose own lapsed entry the
+    caller does not hold, or whose gate check could not verify, is left out alone, and
+    removals unread or past `label_removals_max` leave out every one. None of that is
+    noted: the op's counts note the removals (`copies_served`), and a null figure says
+    the rest. A scope that cannot be read keeps none, noted in `degraded` under `unread`,
+    an effect of the figure's own. The scope is taken inside `request_work.uncollected()`,
+    and where it leaves one out the request's store figures are held back. A request with
+    no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, names)
+        kept = frozenset(n for n in names if not scope.leaves_out(n))
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the figure, not the op
+        degradations.partial(op, unread, e)
+        kept = frozenset()
     if len(kept) < len(names):
         request_work.withhold_store_parts()
     return kept

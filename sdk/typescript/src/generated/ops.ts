@@ -15123,7 +15123,7 @@ export interface KnowledgeSourceConsolidateOutput {
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
-  /** True when your labels may hide a copy in a namespace the consolidation counts: each retiring registration's counts are null and no item is named, and only a… */
+  /** True when your labels may hide a copy in a namespace the consolidation counts, or the org's removal entries could not be read or number more than… */
   counts_withheld?: boolean;
 }
 
