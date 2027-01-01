@@ -4,11 +4,11 @@ idle nearly as long as a server keeps it: the server may be closing that one."""
 from __future__ import annotations
 
 import asyncio
-import time
-from types import SimpleNamespace
 
 import pytest
 from loom.transport import Transport
+
+from tests.unit.clock_fake import ManualClock
 
 
 @pytest.mark.parametrize(("idle_s", "connections"), [(3.5, 1), (4.5, 2)])
@@ -32,17 +32,14 @@ async def test_a_call_after_an_idle_connection_ages_out_opens_another(
         finally:
             writer.close()
 
-    skipped = 0.0
-    # The pool's own clock, moved on without waiting.
-    monkeypatch.setattr(
-        "httpcore._async.http11.time", SimpleNamespace(monotonic=lambda: time.monotonic() + skipped)
-    )
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr("httpcore._async.http11.time", clock)  # the pool's own clock
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     transport = Transport(f"http://127.0.0.1:{port}", api_key="")
     try:
         await transport.request("GET", "/v1/health")
-        skipped = idle_s
+        clock.advance(idle_s)
         await transport.request("GET", "/v1/health")
     finally:
         await transport.close()
