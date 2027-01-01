@@ -1934,7 +1934,7 @@ async def heads_behind(
     (`store.HiddenKey`), judged as a read by key judges them (`judge_names`): the head a
     read by key serves today (`served_head`), under the head check of its name
     (`head_verdict`), which answers before the label check, and beside a head that check
-    serves the head of the name whose answer that read picks, or another name's head the
+    serves, the head of the name whose answer that read picks, or another name's head the
     history lacks (`_hidden_answering`). One counts once, where that check answers
     `pending` or `not_retained`.
 
@@ -2040,10 +2040,10 @@ def _picked_name(held: store.HiddenKey, window: Window | None, now: datetime) ->
     """Of the names of a key a list reads for a hidden deciding version, the one whose
     answer a read by key picks (`_picked`), from what the heads statement reads of each:
     a name whose head the check serves where a version the request may read decides
-    there, which that read serves, first; then a name it does not answer as one that
-    never existed, which a head the check drops or, under a head it serves, a deciding
-    version the request may not read makes; then the newest version at or below the bound
-    the request may read there; the first name in order on a tie. A name with no head the
+    there and that read finds it, first; then a name it does not answer as one that never
+    existed, which a head the check drops or, under a head it serves, a deciding version
+    the request may not read makes; then the newest version at or below the bound the
+    request may read there; the first name in order on a tie. A name with no head the
     request may read answers as one that never existed."""
 
     def rank(name: str) -> tuple[bool, bool, int]:
