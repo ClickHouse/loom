@@ -841,10 +841,12 @@ _UNMERGED_PURGES = frozenset(
         "DELETE FROM loom.memory_embeddings WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (user_id = '-') AND (session_id = '-') AND (memory_key = 'k')"
         " AND (((if(match(content_sha256, '^[0-9a-f]{64}$'), content_sha256 != 'live',"
-        " (content_excerpt NOT IN _CAST(['excerpt'], 'Array(String)'))))"
+        " (content_excerpt NOT IN _CAST(['excerpt'], 'Array(String)')))"
+        " OR (arrayMap(c -> lower(hex(SHA256(c))), applies_when) != _CAST([], 'Array(String)')))"
         " AND ((version <= _CAST(1, 'UInt64')) OR (NOT (match(content_sha256, '^[0-9a-f]{64}$')))))"
         " OR (content_sha256 = 'redacted')) AND (NOT ((content_excerpt = '') AND (embedding_dim = 0)"
-        " AND empty(entities) AND empty(concepts))) SETTINGS lightweight_deletes_sync = 2",
+        " AND empty(entities) AND empty(concepts) AND empty(applies_when)))"
+        " SETTINGS lightweight_deletes_sync = 2",
     )
 )
 # An erasure step reads system.mutations until ClickHouse has finished the mutation it
