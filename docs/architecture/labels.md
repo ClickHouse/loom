@@ -831,14 +831,14 @@ only the rows every reader of the namespace reads.
   the transfer worker or `loom instance import` ([the map](../operations/consolidation.md#the-map)).
 
 So a row that carries a removal entry whose rule lapsed decides none of their verdicts.
-These writes with no caller rewrite a row they read, held to its hash, and take that scope
-for their peers alone (`label_scope.peers_judged_as`): the conflict check's candidates
-(the rows a write may merge into, be stored as a duplicate of, be refused by, flag in
-conflict or refine), the other rows of its key, and the rows a restored row was a
-duplicate of or in conflict with (`label_scope.judging_peers`). Every other read, of the
-write's own row among them, takes the plain filter, as a read with no caller does, so a
-row of their own that carries a lapsed entry is still found and rewritten, where the
-whole scope would answer it as missing and refuse or skip the write.
+The writes below run in no request too, but rewrite a row they read, held to its hash, so
+they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
+check's candidates (the rows a write may merge into, be stored as a duplicate of, be
+refused by, flag in conflict or refine), the other rows of its key, and the rows a
+restored row was a duplicate of or in conflict with (`label_scope.judging_peers`). Every
+other read, of the write's own row among them, takes the plain filter, as a read with no
+caller does, so a row of their own that carries a lapsed entry is still found and
+rewritten, where the whole scope would answer it as missing and refuse or skip the write.
 
 - The decision extractor: the `decision_mining` and `code_pr_decisions` workers,
   `loom decisions extract` and `loom decisions extract-pr`
@@ -849,6 +849,8 @@ whole scope would answer it as missing and refuse or skip the write.
 - The split of a narrowed source's decisions the retirement worker runs
   ([narrowing a source](decision-lineage.md#narrowing-a-source)).
 - The code link worker's revision of a memory's text to a rename its links followed.
+- The close that submits a correction the curator prepared, which revises the reported
+  fact ([prepared corrections](curator.md#prepared-corrections)).
 
 So a row whose removal lapsed decides none of their verdicts either. In the scope of no
 principal, a read whose scope was never loaded is refused, as under an installed loader
@@ -4052,6 +4054,13 @@ person. Who reads such a decision is the current list of the item it governs fro
   finds stated by the document's quotes. Joining them would pass the removals a decision
   took from its other sources on to every decision of the document, and keep each of its
   candidates off every decision that lacks them.
+- **Verdicts.** The run writes in no request and judges the peers of each decision it
+  writes in the scope of no principal ([reading labelled rows](#reading-labelled-rows)),
+  as the cascade, re-derivation and a narrowing's split do: a decision that carries a
+  removal entry whose rule lapsed flags none of the run's decisions `conflicted`, takes
+  none in as a duplicate or a merge, and refuses none. The run's own rows, the placement
+  search and the comparisons above read with the plain filter, as a read with no caller
+  does.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept only beside its

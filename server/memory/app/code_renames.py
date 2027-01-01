@@ -143,13 +143,15 @@ async def revise(
     written and the failure is noted on the worker's pass. Past the commit only that
     read and the insert of the link rows can fail and leave the links to the queue.
     The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
-    makes (the embedding) are for the memory's writer. It is judged beside only the rows
-    every reader of the namespace reads (`label_scope.peers_judged_as`). A revision the write refuses
-    (`_REFUSED`) keeps the text, and so does one the namespace's review rule refuses,
-    counted once under `review_required` in `result`. Any other failure that leaves the
-    text as it was raises, so its memory stays due: a file the memory names that does not parse
-    (`code.ParseFailed`), a model call held for the writer (`customer.HOLDS`), a key
-    whose lock another write kept (`KeyBusy`)."""
+    makes (the embedding) are for the memory's writer. Its peers are judged in the label
+    scope of no principal, only the rows every reader of the namespace reads
+    (`label_scope.peers_judged_as`), and the memory's own row is read as any read with no
+    caller reads it. A revision the write refuses (`_REFUSED`) keeps the text, and so does
+    one the namespace's review rule refuses, counted once under `review_required` in
+    `result`. Any other failure that leaves the text as it was raises, so its memory stays
+    due: a file the memory names that does not parse (`code.ParseFailed`), a model call
+    held for the writer (`customer.HOLDS`), a key whose lock another write kept
+    (`KeyBusy`)."""
     from server.memory.app import update
 
     current = code_link_reads.current(org, head, [link for link in links if belongs_to(head, link)])

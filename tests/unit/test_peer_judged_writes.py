@@ -3,12 +3,12 @@
 
 The decision extractor (the `decision_mining` and `code_pr_decisions` workers, `loom
 decisions extract` and `extract-pr`), the decision cascade, the re-derivation worker, a
-narrowing's split in the retirement worker and the code link worker's revisions run in no
-request: no token is bound, so a read that takes the request's label scope reads the plain
-filter, every row of the namespace, a row that carries a removal entry whose rule lapsed
-among them. Such a row is served only to a reader the gate admits to the removed
-namespace, while what a write's verdict leaves (the row stored or refused, its status, a
-peer's flag) is served to every reader.
+narrowing's split in the retirement worker, the code link worker's revisions and the close
+of a correction the curator prepared run in no request: no token is bound, so a read that
+takes the request's label scope reads the plain filter, every row of the namespace, a row
+that carries a removal entry whose rule lapsed among them. Such a row is served only to a
+reader the gate admits to the removed namespace, while what a write's verdict leaves (the
+row stored or refused, its status, a peer's flag) is served to every reader.
 
 Each of them rewrites a row it read, held to its hash, so the scope of no principal cannot
 bind all its reads (`label_scope.judged_as`): its own row would read as missing when it
@@ -20,6 +20,7 @@ own row is read as it is read outside.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -416,6 +417,142 @@ async def test_a_code_link_revision_beside_a_row_some_reader_is_not_served_lands
     assert missing["answer"] == ("written", "clear")
 
 
+# --- the curator's prepared correction --------------------------------------------------
+
+_FACT_ID = "00000000-0000-0000-0000-0000000000f1"
+
+
+def _reported(removed: str) -> MemoryRow:
+    """The reported fact, at the key the `memory.set` harness writes, carrying `removed`."""
+    return MemoryRow(
+        memory_id=_FACT_ID,
+        org=ORG,
+        namespace=NS,
+        agent="cursor",
+        user_id="-",
+        session_id="-",
+        memory_key="release_day",
+        memory_type="semantic",
+        value="Deploys happen on Thursday",
+        confidence=0.9,
+        version=1,
+        pinned=False,
+        created_at=update_conflict._NOW,
+        expires_at=None,
+        reach_removed=[removed] if removed else [],
+    )
+
+
+def _correcting(
+    monkeypatch: pytest.MonkeyPatch, fact: MemoryRow, ended: list[str], bound: Any = None
+) -> Any:
+    """A write for the `memory.set` harness: the curator's correction step prepares a plan
+    revising `fact` to the value (`curator_corrections._planned`), inside `bound` when one
+    is given, and `ended` keeps the code the fact ends with. The close runs the checks of
+    the plan that read memory rows as `correction_plan.checked` runs them: the read of the
+    fact by id, which the store answers as the current label scope admits it, and the dry
+    run of the write, which reads the fact's key (`memory_repo.live_heads_of_key`, every
+    head whatever the scope admits) and its peers. The checks of the plan's citations and
+    reports are left out. Answers the dry run's answer."""
+    import server.memory.store as memory_repo
+    from server.knowledge.app import correction_plan, corrections
+    from server.memory.app import curator_corrections as cc
+    from tests.unit.test_worker_write_label_scope import _answered, _answering
+
+    async def close(
+        org: str, namespace: str, correction_id: str, result: str, reason: str, _: Any, plan: Any
+    ) -> None:
+        await correction_plan.checked(
+            {"org": org, "namespace": namespace}, plan, admin=False, person=None
+        )
+
+    async def cancel(org: str, namespace: str, correction_id: str, code: str, _: Any) -> None:
+        return None
+
+    async def none(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    async def uncited(row: Any, plan: Any) -> tuple[list[list[Any]], list[Any]]:
+        return [[] for _ in plan.items], []
+
+    async def heads(identity: Any, memory_key: str, **_: Any) -> list[MemoryRow]:
+        return [fact] if memory_key == fact.memory_key else []
+
+    async def correct(value: str) -> Any:
+        seen: list[Any] = []
+        other = memory_repo.get_by_id
+        honest = _label_honest(fact)
+
+        async def by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+            read = honest if memory_id == fact.memory_id else other
+            return await read(memory_id, **kw)
+
+        monkeypatch.setattr(write_mod, "handle_memory_set", _answering(seen))
+        monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+        monkeypatch.setattr(memory_repo, "live_heads_of_key", heads)
+        monkeypatch.setattr(corrections, "close_correction", close)
+        monkeypatch.setattr(corrections, "cancel_correction", cancel)
+        monkeypatch.setattr(correction_plan, "_refuse_unshared", none)
+        monkeypatch.setattr(correction_plan, "_references", uncited)
+        monkeypatch.setattr(correction_plan, "_supported", none)
+        monkeypatch.setattr(correction_plan, "_resolved", none)
+        at = cc._Pass(ORG, NS, 0.0, "run-1", "full", True)
+        report = SimpleNamespace(report_id="report-1", version=1)
+        sha = served_content_sha256(fact.value)
+        reported = cc._Fact(report, fact.memory_id, fact.version, sha, fact.value)  # type: ignore[arg-type]
+        with bound or nullcontext():
+            ended.append(await cc._planned(at, reported, "correction-1", value, []))
+        return _answered(seen) if seen else None
+
+    return correct
+
+
+async def _corrected(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, removed: str | None
+) -> dict[str, Any]:
+    """What the curator's correction step leaves when its plan revises the reported fact
+    to `verdict`'s case's value beside a peer under another key carrying `removed` (None:
+    no such row): the dry run's answer and the code the fact ends with, `prepared` or the
+    refusal that cancels the correction."""
+    ended: list[str] = []
+    left = await _set(
+        monkeypatch, verdict, removed, write=_correcting(monkeypatch, _reported(""), ended)
+    )
+    return {**left, "code": ended}
+
+
+@pytest.mark.parametrize("verdict", ["merge", "conflict", "rejected"])
+async def test_a_prepared_correction_beside_a_row_some_reader_is_not_served_ends_as_without_it(
+    monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """Two worlds for the curator's correction step: the namespace holding a peer that
+    carries an entry lapsed for some of its readers, and holding none. The close's dry run
+    of the plan's write leaves the same answer in both, and the reported fact ends
+    `prepared`. Fails when the close judges the peers with the plain filter: a merge
+    cancels the correction as `already_stated` and a pinned peer as `pinned_conflict`."""
+    hidden = await _corrected(monkeypatch, verdict, LAPSED)
+    missing = await _corrected(monkeypatch, verdict, None)
+    assert hidden == missing
+    assert missing["answer"][0] == "clear" and missing["code"] == ["prepared"]
+
+
+async def test_a_prepared_correction_of_a_fact_that_carries_a_lapsed_entry_ends_prepared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reported fact itself carries a lapsed entry: the close reads it as a read with
+    no caller does, and the fact ends `prepared`, beside no peer. Fails when the close is
+    judged in the scope of no principal for every read (`label_scope.judged_as`), which
+    answers the fact as missing and cancels the correction `target_not_found`."""
+    fact = _reported(LAPSED)
+    ended: list[str] = []
+    left = await _set(monkeypatch, "conflict", None, write=_correcting(monkeypatch, fact, ended))
+    assert left["answer"][0] == "clear" and ended == ["prepared"]
+    whole = label_scope.judged_as(namespace_labels.unattended_loader())
+    ended.clear()
+    await _set(monkeypatch, "conflict", None, write=_correcting(monkeypatch, fact, ended, whole))
+    assert ended == ["target_not_found"]
+
+
 # --- the writer's own row -----------------------------------------------------------------
 
 
@@ -518,7 +655,12 @@ async def test_a_settle_moves_a_decisions_row_that_carries_a_lapsed_entry(
 
     async def move() -> bool:
         return await decision_current._move_row(
-            ORG, NS, row.memory_key, record, payload, {}  # type: ignore[arg-type]
+            ORG,
+            NS,
+            row.memory_key,
+            record,
+            payload,
+            {},  # type: ignore[arg-type]
         )
 
     with _unattended():

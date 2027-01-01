@@ -36446,6 +36446,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       so a rollback needs no step. `tests/unit/test_worker_write_label_scope.py` checks
       N's side; the mixed-version gate does not check this rule.
 
+1374. **The decision extractor, the decision cascade, the re-derivation worker, a narrowed
+      source's split, the code link worker's revisions and the close of a correction the
+      curator prepared judge their peers beside only the rows every reader of the
+      namespace reads** (no migration, no setting, no stored form, no wire field;
+      `label_scope.peers_judged_as`, `label_scope.judging_peers`,
+      `namespace_labels.unattended_loader`). N binds the label scope of no principal
+      around each of these writes for the reads of its peers alone: the conflict check's
+      candidates, the other rows of the key, and a restored row's duplicate original and
+      conflict peers. Both builds read the writes' own rows with the plain filter. N-1
+      judges the peers with the plain filter too, and weighs every row, one that carries a
+      removal entry whose rule lapsed included. While both serve, a decision that N-1's
+      extractor, cascade or re-derivation writes, restores or revises, or that a split N-1
+      runs rewrites, can be merged, stored as a duplicate, refused or flagged `conflicted`
+      beside such a row, and flag it `conflicted`; a revision N-1's code link worker makes
+      can be merged or refused beside one or flag it; and a correction N-1's curator
+      prepares can be cancelled `already_stated` or `pinned_conflict`, where N judges each
+      as beside no such row. A row N-1 judged so keeps its status and links after the
+      upgrade. Neither build stores anything new, so a rollback needs no step.
+      `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
