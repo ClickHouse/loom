@@ -8642,18 +8642,19 @@ class Scenario:
         turned on first (rule 1079). A base build without its write path refuses it as a
         grant to the reserved subject, 422 `public_reserved`, and its dry run with a
         422, and writes no grant; one that answers the dry run itself is printed, not
-        judged. The base build is asked once it lists `p` to its creator: it reads the
-        collection tree it keeps until its next watermark poll, and before that refuses the
-        grant 403 as for a collection that does not exist. While a base build without the
-        audience gate serves, N refuses the dry run 503 `rollout_incomplete` with a
-        30-second retry: that build would serve a child of a collection granted to
-        `public` under it. Beside a base build that carries the gate, N grants `p` after
-        its dry run, and a read for the audience `public` on the base build serves `p`
-        within `GRANT_WAIT_S` and never its child `c`. The base build answers every
-        reader of `p` the dry run's record as stored, so its `audit.list` of it holds no
-        place and no count the caller's reach, read scope or removal entries decide, and
-        not the hash N answered, which covers the removal entries of the caller's places
-        (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        judged. The base build is asked once it lists `p` to its creator: it keeps the
+        org's collection tree and grant maps until its next watermark poll or their TTL,
+        and before that refuses the grant 403 as for a collection that does not exist.
+        While a base build without the audience gate serves, N refuses the dry run 503
+        `rollout_incomplete` with a 30-second retry: that build would serve a child of a
+        collection granted to `public` under it. Beside a base build that carries the
+        gate, N grants `p` after its dry run, and a read for the audience `public` on the
+        base build serves `p` within `GRANT_WAIT_S` and never its child `c`. The base
+        build answers every reader of `p` the dry run's record as stored, so its
+        `audit.list` of it holds no place and no count the caller's reach, read scope or
+        removal entries decide, and not the hash N answered, which covers the removal
+        entries of the caller's places (rule 867 of
+        `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
