@@ -295,6 +295,33 @@ async def _run_list(monkeypatch: pytest.MonkeyPatch) -> Any:
         return published, [note.split(" (")[0] for note in degradations.current()]
 
 
+async def _run_reliance(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.reliance's one wait before it judges the keys a run's row and receipts store
+    (`run._stored_keys_published`), over every namespace the request names, another one
+    first, and their readable shadows, under one scope loaded over all of them: the world's
+    scope answers a load whose targets hold the namespace it is of, and any other load the
+    plain namespace filter, which reads no shadow's set. A wait that runs out lists no
+    memory item, `degraded` naming `stored_keys_unread`, rather than a 503. Its answer:
+    whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.app import run
+
+    world = label_scope.scope
+
+    async def loaded(org: str, targets: Any) -> label_scope.LabelScope:
+        if targets is not None and _NS in targets:
+            return await world(org, targets)
+        return label_scope.LabelScope(targets=None if targets is None else tuple(targets))
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published("run.reliance", _ORG, ["m", _NS], held)
+        return published, [note.split(" (")[0] for note in degradations.current()]
+
+
 async def _validate(monkeypatch: pytest.MonkeyPatch) -> Any:
     """namespace.validate, whose checks read the namespace and its readable shadow: a wait
     that runs out is a `skipped` line of its report rather than a 503."""
@@ -372,6 +399,7 @@ _PUBLISHED_READS = [
     pytest.param(_trace_hits_read, True, id="served-hits"),
     pytest.param(_run_keys_served, True, id="run-served-keys"),
     pytest.param(_run_list, True, id="run.list"),
+    pytest.param(_run_reliance, True, id="run.reliance"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
 _REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
