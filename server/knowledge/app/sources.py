@@ -5930,11 +5930,10 @@ async def _set_screening(
     administrator, sent with no other change, once every live replica screens with them
     and, for the authors, stores author kinds, and for the bot thread rule, stores it and
     any channel name prefixes it sends (503 `rollout_incomplete` before: an older build's
-    controls write would drop them). Each
-    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
-    source's controls under the sources lease, its other controls carried; a value the
-    source already holds writes nothing, and controls this build cannot read refuse the
-    change (`stored_for_change`)."""
+    controls write would drop them). Each pattern compiles under RE2's bound (422 naming
+    what RE2 refused). Written into the source's controls under the sources lease, its
+    other controls carried; a value the source already holds writes nothing, and controls
+    this build cannot read refuse the change (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
     sent = domain.changed_fields(input)
@@ -5987,7 +5986,7 @@ async def _set_screening(
 
 def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
     """The bot thread rule an update sent, as stored: each list without repeats, in the
-    order sent (the prefixes in the lowercase the model takes them in)."""
+    order sent (the prefixes casefolded, as the model takes them)."""
     return controls_domain.BotThreads(
         sent.exclude,
         tuple(dict.fromkeys(sent.keep_channels)),

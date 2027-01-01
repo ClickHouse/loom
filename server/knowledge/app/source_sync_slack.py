@@ -532,7 +532,7 @@ class _Turn:
         return {"permissions": self.acls.get(cid, access_list.UNREAD)}
 
     def name(self, cid: str) -> str:
-        return str(self.entries.get(cid, {}).get("name") or cid)
+        return self.channel_name(cid) or cid
 
     def channel_name(self, cid: str) -> str:
         """The channel's name as its entry holds it, which the turn's channel lookup sets

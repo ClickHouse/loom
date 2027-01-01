@@ -1,5 +1,5 @@
 -- A chat source's bot thread rule keeps the bot-only threads of each channel whose current
--- name starts with one of `bot_threads_keep_channel_prefixes` (lowercase; `BotThreads` in
+-- name starts with one of `bot_threads_keep_channel_prefixes` (casefolded; `BotThreads` in
 -- server/knowledge/domain/source_controls.py), beside the channels named by id in
 -- `bot_threads_keep_channels`. Empty by default. knowledge.source.update writes a prefix,
 -- and a sync turn keeps a channel by its name, only once every live process runs this

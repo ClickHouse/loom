@@ -6552,12 +6552,16 @@ round, with cause `excluded_author` and the entry `bot_thread`
 (`slack_domain.BOT_THREAD_MARK`) as its rule id. No pass removes the stored copies when
 the rule changes. A thread left out with no copy is kept in the sync state at its
 revision (`slack_bot_threads_left_out`, a map keyed by document, so under the Postgres
-authority a turn writes only the entries it changed), under a digest of the rule's lists,
-`exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
-that revision, by leg 1 or by the daily walk, leaves it out again unread, unless the rule
-keeps the thread's channel by then (a rename to a kept prefix, which changes no list); a reply moves
-the revision, so the thread is read and written once a person replies, and a listing at
-another revision or of a stored copy drops the entry. So does a listing of a thread a
+authority a turn writes only the entries it changed), under a digest of the rule's
+channel and author lists, `exclude_authors` and the retention days
+(`slack_bot_threads_lists`). The digest leaves the prefixes out: whether one keeps a
+channel turns on the channel's current name, which a rename changes with no change to the
+rule, so every listing checks the rule's channel keep again instead
+(`_left_out_unchanged`), and that check is also what takes a thread back once a prefix is
+added. A later listing at that revision, by leg 1 or by the daily walk, leaves the thread
+out again unread unless the rule keeps its channel by then; a reply moves the revision, so
+the thread is read and written once a person replies, and a listing at another revision or
+of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
 messages the cut would remove, unless the rule left the thread out while a hold kept
 those messages in its render: that entry is stored as `{"revision": ..., "uncut": true}`
@@ -6573,7 +6577,8 @@ runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold kee
 (`keep`) the copies it deferred under the rule. It applies the prefixes only once every
 live process runs migration 561 (`BOT_THREAD_PREFIXES_MIGRATION`), and a released hold
 judges a deferred copy by the same rule, reading the channel's name from the source's
-sync state (`keep` when that state cannot be read).
+sync state (`keep` when that state cannot be read); a mirror's copy is judged by the rule
+and sync state of the source in the namespace the mirror serves.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

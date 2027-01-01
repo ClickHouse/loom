@@ -78,15 +78,9 @@ async def channel_change(
     again after the change; `keep` (asked next pass) when the state cannot be read."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
-    try:
-        with sequential_reads():
-            states = await sources_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}
-            )
-    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
-        log.warning("slack channel_change release: sync state unread: %s", type(e).__name__)
+    detail = await _sync_detail(src, "channel_change")
+    if detail is None:
         return {r.removal_id: "keep" for r in removals}
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
     raw = detail.get("slack_channels")
     entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
     items = {i["id"]: i for i in channel_items(src.items)}
@@ -155,15 +149,9 @@ async def credential_revoked(
     (asked next pass) when the sync state cannot be read. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
-    try:
-        with sequential_reads():
-            states = await sources_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}
-            )
-    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
-        log.warning("slack credential_revoked release: sync state unread: %s", type(e).__name__)
+    detail = await _sync_detail(src, "credential_revoked")
+    if detail is None:
         return {r.removal_id: "keep" for r in removals}
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
     since = parse_iso_aware(detail.get("revoked_since"))
     return {r.removal_id: _revoked_verdict(r, since) for r in removals}
 
@@ -212,18 +200,26 @@ async def excluded_author(
     return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live, names) for r in removals}
 
 
-async def _channel_names(src: KnowledgeSource) -> dict[str, str] | None:
-    """{channel id: name} as the source's sync state holds them, the names its last turn's
-    channel lookups read; None when the state cannot be read."""
+async def _sync_detail(src: KnowledgeSource, cause: str) -> dict[str, Any] | None:
+    """The detail of the source's sync state, read at sequential consistency; None when the
+    state cannot be read, which decides nothing (`cause` names the evaluator in the log)."""
     try:
         with sequential_reads():
             states = await sources_store.read_states(
                 src.org, src.namespace, {src.name: src.source_id}
             )
     except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
-        log.warning("slack excluded_author release: sync state unread: %s", type(e).__name__)
+        log.warning("slack %s release: sync state unread: %s", cause, type(e).__name__)
         return None
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    return json_object((states.get(src.name) or {}).get("detail", ""))
+
+
+async def _channel_names(src: KnowledgeSource) -> dict[str, str] | None:
+    """{channel id: name} as the source's sync state holds them, the names its last turn's
+    channel lookups read; None when the state cannot be read."""
+    detail = await _sync_detail(src, "excluded_author")
+    if detail is None:
+        return None
     raw = detail.get("slack_channels")
     entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
     return {cid: str(e.get("name") or "") for cid, e in entries.items() if isinstance(e, dict)}
@@ -247,12 +243,11 @@ def _excluded_verdict(
     `cancel`. A bot thread record is `keep` until the rule is live on every process
     (`rule_live`), and while the channel names it needs are unread (`names` None)."""
     named = _named(r)
-    bot_thread = slack_domain.BOT_THREAD_MARK in named
-    if bot_thread and (not rule_live or names is None):
-        return "keep"
-    if bot_thread:
+    if slack_domain.BOT_THREAD_MARK in named:
+        if not rule_live or names is None:
+            return "keep"
         channel = slack_domain.channel_of(r.source_uri)
-        if not rule.keeps_channel(channel, (names or {}).get(channel, "")):
+        if not rule.keeps_channel(channel, names.get(channel, "")):
             listed = listed | {slack_domain.BOT_THREAD_MARK}
     return "remove" if named and named <= listed else "cancel"
 

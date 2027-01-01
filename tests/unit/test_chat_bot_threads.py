@@ -117,7 +117,7 @@ def test_the_rule_keeps_a_thread_by_its_channel_or_an_author_named_as_exclude_au
     [
         ("alerts-db-1", True),
         ("alerts-", True),  # the prefix alone is a name that starts with it
-        ("Alerts-DB-1", True),  # matched in lowercase
+        ("Alerts-DB-1", True),  # matched casefolded
         ("ops-db", True),  # any of the prefixes
         ("alerts", False),  # shorter than the prefix
         ("db-alerts-1", False),  # a prefix, not a part of the name
@@ -172,7 +172,7 @@ def test_a_stored_rule_reads_back_as_written() -> None:
         ({"bot_threads_keep_channels": "C0123ALRT"}, "slack"),
         ({"bot_threads_keep_authors": ["not valid!"]}, "slack"),
         ({"bot_threads_keep_authors": ["U1"] * 101}, "slack"),
-        ({"bot_threads_keep_channel_prefixes": ["Alerts-"]}, "slack"),  # not lowercase
+        ({"bot_threads_keep_channel_prefixes": ["Alerts-"]}, "slack"),  # not casefolded
         ({"bot_threads_keep_channel_prefixes": [""]}, "slack"),
         ({"bot_threads_keep_channel_prefixes": ["on call"]}, "slack"),
         ({"bot_threads_keep_channel_prefixes": ["#alerts-"]}, "slack"),
@@ -258,7 +258,7 @@ def test_an_admin_sets_channel_prefixes_once_every_replica_stores_them(
     fake: _Store, controls: list[Controls], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the prefixes are stored in another form than the rule matches them
-    (lowercase, each once), or while a replica still runs a build whose controls writes
+    (casefolded, each once), or while a replica still runs a build whose controls writes
     leave their column to its default; a rule without prefixes waits only for the rule's
     own migration."""
     from server.auth import machines
@@ -315,6 +315,10 @@ def test_the_rule_is_set_in_its_own_call(fake: _Store, controls: list[Controls])
         {"exclude": True, "keep_channel_prefixes": ["x" * 81]},
         {"exclude": True, "keep_channel_prefixes": ["ops-"] * 101},
         {"exclude": True, "keep_channel_prefixes": [7]},
+        # Whitespace to the stored-form check though not to the pattern's engine: a prefix
+        # stored past the model would make the source's controls unreadable.
+        {"exclude": True, "keep_channel_prefixes": ["a\x1cb"]},
+        {"exclude": True, "keep_channel_prefixes": ["a\x1fb"]},
     ],
 )
 def test_a_rule_past_its_bounds_is_refused_before_the_handler(rule: dict[str, Any]) -> None:
@@ -324,10 +328,18 @@ def test_a_rule_past_its_bounds_is_refused_before_the_handler(rule: dict[str, An
         KnowledgeSourceBotThreads.model_validate(rule)
 
 
-def test_channel_prefixes_are_taken_in_lowercase_without_surrounding_spaces() -> None:
-    sent = {"exclude": True, "keep_channel_prefixes": [" Alerts-", "OPS-", "x" * 80]}
+def test_channel_prefixes_are_taken_casefolded_without_surrounding_spaces() -> None:
+    """Fails when a prefix is stored in a form the stored-form check refuses or the match
+    does not compare: `lower` turns a final capital sigma into a final small one, which
+    no channel name that goes on after it starts with once folded."""
+    sent = {"exclude": True, "keep_channel_prefixes": [" Alerts-", "OPS-", "x" * 80, "ΑΣ"]}
     rule = KnowledgeSourceBotThreads.model_validate(sent)
-    assert rule.keep_channel_prefixes == ["alerts-", "ops-", "x" * 80]
+    assert rule.keep_channel_prefixes == ["alerts-", "ops-", "x" * 80, "ασ"]
+    stored = app._bot_threads(rule)
+    sc._check_bot_threads(stored, "slack")  # the stored-form check reads it back
+    assert stored.keeps_channel(OTHER, "ΑΣΔ-db") and stored.keeps_channel(OTHER, "ΑΣ")
+    with pytest.raises(sc.ControlsUnreadable):
+        sc._check_bot_threads(BotThreads(True, keep_channel_prefixes=("ας",)), "slack")
 
 
 def test_the_audit_counts_the_stored_lists_and_names_no_id() -> None:

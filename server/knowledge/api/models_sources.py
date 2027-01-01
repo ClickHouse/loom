@@ -111,6 +111,7 @@ from server.knowledge.domain.slack import (
     BOT_THREAD_PREFIX_RE,
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
+    bot_thread_prefix,
 )
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -580,7 +581,7 @@ class KnowledgeSourceBotThreads(ClosedModel):
             default_factory=list,
             max_length=BOT_THREAD_KEEPS_MAX,
             description="Channel name prefixes, such as `alerts-` (1-80 characters, no "
-            "space or `#`, taken in lowercase), whose channels' bot-only threads are kept "
+            "space or `#`, matched case-insensitively), whose channels' bot-only threads are kept "
             "while the channel's current name starts with one, a name the sync has not read "
             "matching none; none by default.",
         )
@@ -588,11 +589,21 @@ class KnowledgeSourceBotThreads(ClosedModel):
 
     @field_validator("keep_channel_prefixes", mode="before")
     @classmethod
-    def _lowercase_prefixes(cls, v: Any) -> Any:
-        """Each prefix as the rule stores and matches it: in lowercase, without
-        surrounding spaces."""
+    def _casefold_prefixes(cls, v: Any) -> Any:
+        """Each prefix as the rule stores and matches it: casefolded, without surrounding
+        spaces."""
         if isinstance(v, list):
-            return [p.strip().lower() if isinstance(p, str) else p for p in v]
+            return [p.strip().casefold() if isinstance(p, str) else p for p in v]
+        return v
+
+    @field_validator("keep_channel_prefixes")
+    @classmethod
+    def _stored_prefixes(cls, v: list[str]) -> list[str]:
+        """Refuse a prefix the stored check (`bot_thread_prefix`) would refuse: the pattern
+        runs on the wire's regex engine, whose whitespace class is narrower than Python's,
+        and a stored rule the check refuses blocks the source."""
+        if not all(bot_thread_prefix(p) for p in v):
+            raise ValueError("a channel name prefix holds whitespace or `#`")
         return v
 
 

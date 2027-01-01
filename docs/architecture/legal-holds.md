@@ -431,6 +431,10 @@ records that no active hold covers any more:
    | `*`, `credential_revoked`      | remove, unless the registration that wrote it read its upstream again after the record (a worker's turn ended without an error), which cancels; a newer row (a pause, a discovery switch) or a later registration of the same name removes it. A rolling source's revocation purge wrote it. The Slack evaluator answers for a Slack source.                                                                                                                                                                                                                                                                                                                                                                                                        |
    | `*`, `source_removed`          | remove: the source was removed, with its documents for good or, for a rolling source, by its removal's revocation purge, whose terms keep no copy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
+   A mirror holds no registry row, so the `credential_revoked` and `excluded_author`
+   records of a mirror are judged by the source's row, controls and sync state in the
+   namespace the mirror serves.
+
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
    rewrote, a deleted head, or one the sync wrote again after the deferral is cancelled. The retirement is a

@@ -204,7 +204,7 @@ class BotThreads:
     """A chat source's rule for threads no person wrote in. With `exclude`, a thread whose
     every message a bot, app, integration or webhook wrote is not copied, unless its
     channel is one of `keep_channels`, its channel's current name starts with one of
-    `keep_channel_prefixes` (lowercase), or one of its messages is by an author of
+    `keep_channel_prefixes` (casefolded), or one of its messages is by an author of
     `keep_authors` (the entry forms of `Controls.exclude_authors`)."""
 
     exclude: bool = False
@@ -215,12 +215,15 @@ class BotThreads:
     def keeps_channel(self, channel_id: str, channel_name: str) -> bool:
         """Whether the rule keeps every thread of the channel `channel_id`: it is off, the
         channel is one it keeps, or `channel_name`, the name the sync last read for the
-        channel, starts with a prefix it keeps, in lowercase. A name the sync does not know
-        ('') matches no prefix."""
+        channel, starts with a prefix it keeps, both casefolded. A name the sync does not
+        know ('') matches no prefix."""
         return (
             not self.exclude
             or channel_id in self.keep_channels
-            or (bool(channel_name) and channel_name.lower().startswith(self.keep_channel_prefixes))
+            or (
+                bool(channel_name)
+                and channel_name.casefold().startswith(self.keep_channel_prefixes)
+            )
         )
 
     def keeps(

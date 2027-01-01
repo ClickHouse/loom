@@ -8,12 +8,12 @@ each group of one source and cause asked of the evaluator registered for the sou
 and the cause (`register`). An evaluator answers each record `remove`, `cancel` or `keep`;
 a cause with no evaluator on this build keeps its records, never deletes by guesswork. A
 mirror holds no registry row: its records of a cause judged by the source's own state
-(`credential_revoked`) are judged by the row of the namespace it serves, and the others
-with none. A record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the
-queue deletes the copy once nothing holds it. The leg reads the namespace a mirror serves
-and the source's row as decision statements at sequential consistency (each a Postgres
-statement under the Postgres authority) and calls each evaluator inside
-`ch.decision_reads()`.
+(`credential_revoked`, `excluded_author`) are judged by the row of the namespace it
+serves, and the others with none. A record the retirement queue owns (`change_id`
+`QUEUE`) is cancelled: the queue deletes the copy once nothing holds it. The leg reads the
+namespace a mirror serves and the source's row as decision statements at sequential
+consistency (each a Postgres statement under the Postgres authority) and calls each
+evaluator inside `ch.decision_reads()`.
 
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
@@ -113,10 +113,10 @@ Verdict = Literal["remove", "cancel", "keep"]
 Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapping[str, Verdict]]]
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
-# Causes whose evaluators judge a record by its source's own state, which its registry row
-# and sync state hold, never by the copy's head: a mirror holds no registry row, so a
-# mirror's records of these are judged by the row of the namespace the mirror serves.
-_BY_REGISTRY_ROW: Final = frozenset({"credential_revoked"})
+# Causes whose evaluators judge a record by its source's own state, which its registry row,
+# controls and sync state hold, never by the copy's head: a mirror holds no registry row, so
+# a mirror's records of these are judged by the row of the namespace the mirror serves.
+_BY_REGISTRY_ROW: Final = frozenset({"credential_revoked", "excluded_author"})
 # The modules whose import registers an evaluator; each PR that adds one appends its own.
 EVALUATOR_MODULES: tuple[str, ...] = (
     "server.knowledge.app.revocation_purge",

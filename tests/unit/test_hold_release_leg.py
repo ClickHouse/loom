@@ -1118,6 +1118,65 @@ def test_a_released_slack_channel_change_is_removed_unless_the_channel_was_read_
         assert leg.privacy == [] and SLACK_URI in leg.heads and result.cancelled == 1
 
 
+@pytest.mark.parametrize(
+    ("rule", "controls_read", "state"),
+    [
+        ("leaves_it_out", True, "removed"),
+        ("keeps_its_channel", True, "cancelled"),
+        ("keeps_its_channel_name", True, "cancelled"),
+        ("leaves_it_out", False, "deferred"),  # the rule unread: kept deferred, never removed
+    ],
+)
+def test_a_mirrors_bot_thread_deferral_is_judged_by_its_registry_row_s_rule(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, rule: str, controls_read: bool, state: str
+) -> None:
+    """Fails when a member-access chat source's deferred bot-thread removal, recorded in
+    the mirror that holds its copies, is judged with no row: no evaluator answers, so the
+    copy stays deferred though the rule still leaves it out, and the rule's keeps are
+    never read either. Judged by the row of the namespace the mirror serves, the copy goes
+    while the rule leaves it out, is cancelled once the rule keeps its channel by id or by
+    name, and stays deferred while the rule cannot be read."""
+    from server.knowledge.domain import slack as slack_domain
+    from server.knowledge.domain.source_controls import BotThreads, Controls, ControlsUnreadable
+
+    rules = {
+        "leaves_it_out": BotThreads(True),
+        "keeps_its_channel": BotThreads(True, keep_channels=("C0123ABCD",)),
+        "keeps_its_channel_name": BotThreads(True, keep_channel_prefixes=("alerts-",)),
+    }
+
+    async def controls_of(src: KnowledgeSource) -> Controls:
+        assert src.namespace == NS
+        if not controls_read:
+            raise ControlsUnreadable("down")
+        return Controls(src.source_id, bot_threads=rules[rule])
+
+    async def fleet(migration: int) -> bool:
+        return True
+
+    async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        assert ns == NS
+        entries = {"C0123ABCD": {"name": "alerts-db-1", "status": "ok"}}
+        return {
+            n: {"state_value": "", "detail": json.dumps({"slack_channels": entries})}
+            for n in sources
+        }
+
+    monkeypatch.setattr(slack_release.source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(slack_release, "fleet_at_cached", fleet)
+    monkeypatch.setattr(slack_release.sources_store, "read_states", states)
+    leg.sources["eng-slack"] = KnowledgeSource(ORG, NS, "eng-slack", "slack", "s-1")
+    leg.owners[MIRROR] = NS
+    uri = f"{SLACK_URI}#{'0' * 8}-0000-4000-8000-{'0' * 12}"
+    mark = slack_domain.BOT_THREAD_MARK
+    leg.add(record(uri, "excluded_author", source="eng-slack", rule_id=mark), ns=MIRROR)
+    leg.head(uri, "eng-slack")
+    run_ns(leg, ns=MIRROR)
+    assert leg.state(uri, ns=MIRROR) == state
+    assert [c["uris"] for c in leg.privacy] == ([[uri]] if state == "removed" else [])
+    assert MIRROR not in leg.source_namespaces
+
+
 @pytest.mark.parametrize("cleared", [False, True], ids=["reaction-set", "reaction-cleared"])
 def test_a_held_opt_out_removal_still_runs_once_its_source_was_removed(
     leg: Leg, monkeypatch: pytest.MonkeyPatch, cleared: bool
