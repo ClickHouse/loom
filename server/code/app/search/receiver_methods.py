@@ -173,20 +173,24 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | N
     return f"{module}::{match[1]}", outline
 
 
-def _overload(stmt: ast.stmt) -> bool:
-    return isinstance(stmt, ast.FunctionDef) and any(
-        (isinstance(d, ast.Name) and d.id == "overload")
-        or (
-            isinstance(d, ast.Attribute)
-            and d.attr == "overload"
-            and isinstance(d.value, ast.Name)
-            and d.value.id == "typing"
+def _overload(stmt: ast.stmt, names: set[str]) -> bool:
+    return (
+        isinstance(stmt, ast.FunctionDef)
+        and stmt.name in names
+        and any(
+            (isinstance(d, ast.Name) and d.id == "overload")
+            or (
+                isinstance(d, ast.Attribute)
+                and d.attr == "overload"
+                and isinstance(d.value, ast.Name)
+                and d.value.id == "typing"
+            )
+            for d in stmt.decorator_list
         )
-        for d in stmt.decorator_list
     )
 
 
-def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit]) -> bool:
+def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: set[str]) -> bool:
     if (
         outline.elided
         or len(outline.body) > _BODY_CHARS
@@ -212,16 +216,17 @@ def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit]) -> bool:
     owner = outline.symbol.rpartition("::")[2]
     if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
         return True
-    statements = [stmt for stmt in cls.body if not _overload(stmt)]
+    names = {u.symbol.rpartition("::")[2] for u in members}
+    statements = [stmt for stmt in cls.body if not _overload(stmt, names)]
     nodes = py_member_reads._binding_nodes(ast.Module(body=statements, type_ignores=[]))
     counts = binding_counts(nodes)
-    names = {u.symbol.rpartition("::")[2] for u in members}
     headers = {stmt.name for stmt in statements if isinstance(stmt, ast.FunctionDef)}
     return bool(
         not names <= headers
         or any(counts[name] != 1 for name in names)
-        or (_HOOKS - names) & counts.keys()
-        or writes_attribute(nodes, names)
+        # A class binding can override an inherited target. A mention cannot.
+        or ((_HOOKS | targets) - names) & counts.keys()
+        or writes_attribute(nodes, names | targets)
     )
 
 
@@ -317,7 +322,8 @@ def _consistent_outlines(
         members = [
             ranked[i] for i in indices if ranked[i].symbol.rpartition("::")[0] == unit.symbol
         ]
-        if _conflicting_outline(unit, members):
+        required = targets if unit.symbol == root.symbol.rpartition("::")[0] else set()
+        if _conflicting_outline(unit, members, required):
             return False
     return True
 
@@ -395,9 +401,7 @@ def select_receiver(
         ):
             return ()
         if unit.symbol != f"{scope}::{fn.name}" and (
-            not outline
-            or unit.end_line >= outline.start_line
-            or re.search(rf"\b{re.escape(fn.name)}\b", outline.body)
+            not outline or unit.end_line >= outline.start_line
         ):
             return ()
         if key and not _reads_setting(fn, key):

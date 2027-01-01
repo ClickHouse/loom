@@ -464,6 +464,23 @@ def test_the_header_is_not_a_replacement_but_an_inherited_write_is(inherited: bo
     assert select_receiver(rows, query) == (() if inherited else (0, index))
 
 
+@pytest.mark.parametrize("override", ["", "should_refresh = another"])
+def test_the_subclass_can_mention_an_inherited_method_without_replacing_it(override: str) -> None:
+    source = f'''class Packet:
+    def should_refresh(self, settings): return settings["REFRESH_LABEL"]
+
+class SignedPacket(Packet):
+    """Use should_refresh to check the label."""
+    {override}
+    async def send_packet(self, settings): return self.should_refresh(settings)
+'''
+    parsed = parse_python("src/message.py", source.encode())
+    rows = [unit_from_chunk(asdict(c)) for c in python_chunks(parsed, max_chars=4096)]
+    rows.sort(key=lambda u: not u.symbol.endswith("::send_packet"))
+    index = next(i for i, u in enumerate(rows) if u.symbol.endswith("::should_refresh"))
+    assert select_receiver(rows, _SETTING) == (() if override else (0, index))
+
+
 @pytest.mark.parametrize(
     "doc, method, first, second",
     [
