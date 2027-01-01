@@ -7,7 +7,10 @@ response cache takes part, and none is written. With no hit, or no hit served wi
 text, it abstains without a model call. The model is given the hits served with their
 text and the instant asked as its now, less those probation holds out: an `external`
 version no attestation of that version covers, while
-`memory_ask_exclude_unverified_external` is on. Every hit stays in `results`.
+`memory_ask_exclude_unverified_external` is on. Every hit stays in `results`. The
+answer reads `recount` and `personalize` of its own request, as an ask with no time
+field does. The model is handed the intent the grammar reads from the retrieval text,
+and a synthesized answer reports its one synthesis call.
 """
 
 from __future__ import annotations
@@ -20,9 +23,35 @@ from server.core.past_time import Instants, bound_time
 from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search.past_time import search_at
+from server.memory.domain.query_intent import parse_query_intent
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+
+def _synthesis_report(llm: Any, answer: str, memories: list[Any]) -> dict[str, Any]:
+    """What a synthesized answer reports of its one synthesis call, in the fields an
+    ask with no time field reports its calls in. One client answers from the hits'
+    excerpts, as with the cascade off (`cascade._route_tier`)."""
+    from server.memory.app.ask.handler import _synth_accounting
+    from server.memory.app.ask.result import answer_grounding, pool_composition
+    from server.memory.app.ask.state import _synth_telemetry
+    from server.memory.domain.ask_budget import window_tokens
+    from server.memory.domain.synth_policy import STRONG
+
+    call = _synth_telemetry(llm)
+    facts, chunks = pool_composition(memories)
+    return {
+        **call,
+        **_synth_accounting(call["synth_model"]),
+        "route_tier": STRONG,
+        "route_reason": "single_tier",
+        "depth": "excerpt",
+        "grounding": answer_grounding(answer, allow_world=False),
+        "pool_facts": facts,
+        "pool_chunks": chunks,
+        "context_tokens_est": sum(window_tokens(memories)),
+    }
 
 
 async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
@@ -31,11 +60,14 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     answers `retrieval_only` with the hits; no hit answers `abstained`."""
     from server.memory.app.ask.handler import _ask_clients, _ask_search_input
     from server.memory.app.ask.result import answer_class
+    from server.memory.app.ask.state import _set_request_overrides
     from server.memory.app.ask.synthesis import _synthesize
     from server.memory.domain.probation import exclude_unverified_external
     from server.memory.domain.query_scaffold import split_answer_scaffold
     from server.settings import settings
 
+    # The synthesizer reads these two switches of the request from the context.
+    _set_request_overrides(input.recount, input.personalize)
     retrieval_query, scaffold = split_answer_scaffold(input.query)
     if not scaffold:
         retrieval_query = input.query
@@ -53,6 +85,7 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         "memory_keys": keys,
         "memory_key_versions": cited_versions(keys, found.results, input.namespace),
         "coverage": found.coverage,
+        "retrieval_query": retrieval_query if scaffold else "",
     }
     if not found.results:
         return MemoryAskOutput(
@@ -91,8 +124,12 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         reason = "budget_capped" if capped else ""
         return MemoryAskOutput(source="retrieval_only", abstain_reason=reason, **served)
     now = instants.world or bound_time(instants.record_ns)
+    # The search of this ask parsed the same text and date for its rows-per-key cap.
+    intent = parse_query_intent(retrieval_query, input.observation_date or None)
     try:
-        answer = await _synthesize(llm, input.query, memories, input.max_answer_chars, as_of=now)
+        answer = await _synthesize(
+            llm, input.query, memories, input.max_answer_chars, as_of=now, intent=intent
+        )
     except Exception as e:  # noqa: BLE001 — a failed model answers with the hits alone
         log.warning("past-time ask: synthesis failed, retrieval only: %s", type(e).__name__)
         degradations.partial("llm", "retrieval_only", e)
@@ -101,6 +138,6 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         answer=answer,
         source_class=answer_class(memories),
         source="synthesized",
-        synth_model=str(llm.model or ""),
+        **_synthesis_report(llm, answer, memories),
         **served,
     )

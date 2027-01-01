@@ -16,6 +16,7 @@ from loom._not_applied import check_applied
 from pydantic import ValidationError as InvalidBody
 from pydantic import field_validator
 
+from server.core import audit_label, request_work
 from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
@@ -177,6 +178,8 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
             "revisions": [1],
             "writer_rule": "bot",
             "writer_kind": "service_account",
+            # No row the request noted at its address carries a label: none is stored.
+            audit_label.FIELD: [],
         },
     )
     assert (alone["event_type"], alone["namespace"], alone["subject"]["source_uri"]) == (
@@ -189,6 +192,42 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
 
 def _entries(*uris: str, **fields: Any) -> list[dict[str, Any]]:
     return [{"source_uri": u, "content": "# Doc\n\nText.\n", **fields} for u in uris]
+
+
+async def test_the_batchs_audit_row_takes_the_labels_noted_at_every_address_it_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the batch's audit row takes the labels the request noted only at the
+    addresses it names: it names the first `labels.AUDITED_ENTRIES` stored documents and
+    counts them all, so a labelled row noted at an address past them would be counted to
+    every reader of the namespace, a reader its label hides included."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(**row: Any) -> None:
+        emitted.append(row["subject"])
+
+    monkeypatch.setattr(writes.audit, "emit", emit)
+    named = write_labels.AUDITED_ENTRIES
+    uris = [f"doc-{i}.md" for i in range(named + 50)]
+    removed = {"input_namespaces": [], "label_set_id": 0, "reach_removed": ["fin#0:default"]}
+    batch = KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries(*uris))
+    out = KnowledgeBulkAddOutput(
+        written=[],
+        outcomes=[
+            _KnowledgeBulkEntryOutcome(source_uri=u, outcome="published", revision=1, written=True)
+            for u in uris
+        ],
+        embedding_model="m",
+        embedding_dim=3,
+    )
+    with request_work.bind(request_work.RequestWork()):
+        for uri in uris[named:]:
+            audit_label.note({"org": "acme", "namespace": "c", "source_uri": uri, **removed})
+        await writes._audit_batch(batch, out, [PLAIN] * len(uris))
+        (subject,) = emitted
+        stored = audit_label.stored_subject("acme", "c", subject)
+    assert (stored["count"], len(stored["source_uris"])) == (named + 50, named)
+    assert stored.get(audit_label.FIELD) == [{"namespace": "c", **removed}]
 
 
 async def test_an_entry_held_as_a_draft_answers_how_it_is_kept(

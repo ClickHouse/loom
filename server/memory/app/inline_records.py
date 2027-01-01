@@ -28,7 +28,7 @@ async def _write_inline_record_projection(
     """Project ad-hoc record_schema extraction into memory_records. False when
     the projection is skipped for a caller bounded below the namespace."""
     # memory_records is keyed without a user: a caller bounded to one user would
-    # fold into or supersede another user's record of the same key.
+    # supersede another user's record of the same key.
     if request_narrowed():
         return False
 

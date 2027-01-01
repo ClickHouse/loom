@@ -73,6 +73,10 @@ from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
 from tests.unit.test_memory_vector_leg_plan import world as world  # the fixture
 
 
+async def _no_ceiling(*_args: Any) -> None:
+    """The scope ceiling's check, serving every search."""
+
+
 def _hit(key: str, score: float) -> SearchHit:
     return SearchHit(
         memory_key=key,
@@ -134,9 +138,9 @@ def user_rows(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     asked: list[list[str]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
-        asked.append(list(namespaces))
+        asked.append([ns for label in labels for ns in label.targets or ()])
         return False
 
     monkeypatch.setattr(audience_count.reach, "narrowed", lambda: True)
@@ -236,16 +240,23 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
     """The rows the audience withheld for their label in the shadow of a namespace it cut
     are read beside that namespace's own read, in a count of their own that asks the pool
     for a slot for each of its statements once the scopes are loaded, as the presence and
-    cut reads ask for theirs at launch. Fails when the shadow of a cut namespace goes
-    uncounted, a memory is counted under both `audience` and `label`, or a check asks for
-    the slots of the other count's reads."""
+    cut reads ask for theirs. Fails when the shadow of a cut namespace goes uncounted, a
+    memory is counted under both `audience` and `label`, a check asks for the slots of the
+    other count's reads, or a count asks before the scopes it awaits are loaded."""
     scope, reads = _withheld_world(monkeypatch, "s")
-    rooms: list[int] = []
+    world_scope = label_scope.scope
+    events: list[tuple[str, Any]] = []
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        found = await world_scope(org, targets)
+        events.append(("loaded", tuple(targets)))
+        return found
 
     def room(slots: int) -> bool:
-        rooms.append(slots)
+        events.append(("room", slots))
         return True
 
+    monkeypatch.setattr(label_scope, "scope", scope_of)
     monkeypatch.setattr(audience_count, "pool_has_room", room)
     ctx = _ctx(top_k=2)
     with coverage_tally.collect() as tally:
@@ -260,32 +271,74 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
         "audience": {("s", "s1"), ("s", "s2")},
         "label": {("s~derived", "w1")},
     }
-    # At launch, the presence read and the cut read; once the scopes are loaded, the label
-    # read alone.
-    assert rooms == [1 + 1, 1]
+    # Both scopes load first; then the presence and cut reads ask together, the label read
+    # apart.
+    assert sorted(events[:2]) == [("loaded", ("k",)), ("loaded", ("s",))], events
+    assert sorted(events[2:]) == [("room", 1), ("room", 1 + 1)], events
     assert not tally.audience_uncounted
 
 
-async def test_the_label_scopes_of_a_count_load_under_its_step_and_stop_with_it(
+def _asking() -> str:
+    """The name of the coroutine of the task that asks."""
+    task = asyncio.current_task()
+    return getattr(task.get_coro() if task else None, "__name__", "")
+
+
+async def test_the_label_scopes_of_a_count_load_once_under_its_step(
     monkeypatch: pytest.MonkeyPatch, legs: dict[str, list[str]]
 ) -> None:
     """Fails when the count loads the label scopes of the namespaces it reads under the
-    request's own step, whose work it would be charged to, or outside the block that
-    stops their statements when the count is cancelled."""
+    request's own step, whose work it would be charged to, outside the block that stops
+    their statements when the count is cancelled, or once for each of the two reads that
+    take them."""
     from server.core import ch
 
-    loads: dict[str, tuple[str, bool]] = {}
+    loads: list[tuple[str, str, bool]] = []
 
     async def scope_of(org: str, targets: Any) -> LabelScope:
         [ns] = targets
-        loads[ns] = (current_query_tag(), ch._stops_when_cut_var.get())
+        loads.append((ns, current_query_tag(), ch._stops_when_cut_var.get()))
         return LabelScope(targets=tuple(targets))
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
     with query_tag("memory.search req-1"):
         await _counted(_ctx(), AudienceCut(("s",)))
     step = ("memory.search req-1 audience_count", True)
-    assert loads == {"k": step, "s": step}
+    assert sorted(loads) == [("k", *step), ("s", *step)]
+
+
+async def test_a_scope_load_past_the_wait_stops_and_leaves_both_counts_uncounted(
+    monkeypatch: pytest.MonkeyPatch, legs: dict[str, list[str]]
+) -> None:
+    """The label scopes both counts of the fan-out await load in a task of their own,
+    which the pool waits for no longer than for the counts: past `COUNT_WAIT_S` each count
+    ends uncounted, the page is served, and the load is stopped. Fails when the count
+    waits for the load without end, or leaves it running once both counts ended."""
+    stopped = asyncio.Event()
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        raise AssertionError("never loaded")
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    degradations.begin()
+    ctx = _ctx()
+    tally = await _counted(ctx, AudienceCut(("s",)))
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"] and "s" not in legs
+    assert tally.audience_uncounted and tally.counts() == {}
+    assert degradations.current() == ["memory.search: audience_uncounted (TimeoutError)"]
+    counts = ctx.audience_count
+    assert counts is not None and counts.loaded is not None
+    await asyncio.wait_for(stopped.wait(), 1)
+    assert counts.cut is not None and counts.cut.cancelled()
+    assert counts.labelled is not None and counts.labelled.cancelled()
+    await asyncio.wait([counts.loaded], timeout=1)
+    assert counts.loaded.cancelled()
 
 
 async def test_a_label_count_not_sent_leaves_its_shadow_uncounted(
@@ -294,9 +347,8 @@ async def test_a_label_count_not_sent_leaves_its_shadow_uncounted(
     """Fails when a label count sent into a full pool, or one that fails, leaves the
     shadow a read left out reading counted."""
     _, reads = _withheld_world(monkeypatch)
-    # Room for the presence read at launch, none once the label scopes are loaded.
-    room = iter([True, False])
-    monkeypatch.setattr(audience_count, "pool_has_room", lambda slots: next(room))
+    # Room for the presence read, none for the label read.
+    monkeypatch.setattr(audience_count, "pool_has_room", lambda slots: _asking() == "_reads")
     degradations.begin()
     ctx = _ctx()
     with coverage_tally.collect() as tally:
@@ -375,7 +427,7 @@ async def test_a_memory_of_one_user_marks_the_tally_and_keeps_the_count(
     the search serves are still asked."""
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         return True
 
@@ -396,7 +448,7 @@ async def test_the_presence_read_asks_for_the_statuses_the_search_serves(
     asked: list[tuple[str, ...]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         asked.append(tuple(statuses))
         return False
@@ -747,7 +799,7 @@ async def _answered(
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     degradations.begin()
     return await handler.handle_memory_search_op(asked)
@@ -855,7 +907,7 @@ def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_
         return False
 
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(audience_label, "audience_labels", labels)
@@ -951,22 +1003,23 @@ class _Recorder:
 
 
 async def test_the_presence_read_asks_once_and_overstates_at_most() -> None:
-    """One statement over the namespaces, without `FINAL`, stopping at the first row and
-    reading live rows in the statuses asked; nothing is sent for no namespace."""
+    """One statement over the namespaces' scopes, without `FINAL`, stopping at the first
+    row and reading live rows in the statuses asked; nothing is sent for no namespace."""
     ch = _Recorder()
     assert await _holds_user_rows("acme", [], SERVED, ch=ch) is False and ch.sent == []
-    assert await _holds_user_rows("acme", ["s", "k", "s"], SERVED, ch=ch) is False
+    plain = [LabelScope(targets=(ns,)) for ns in ("k", "s")]
+    assert await _holds_user_rows("acme", plain, SERVED, ch=ch) is False
     [(sql, params)] = ch.sent
     assert "FINAL" not in sql and sql.endswith("LIMIT 1") and "user_id != '-'" in sql
     assert "tombstoned_at IS NULL AND status IN {statuses:Array(String)}" in sql
-    assert params == {"org": "acme", "nss": ["k", "s"], "statuses": list(SERVED)}
-    assert await _holds_user_rows("acme", ["k"], SERVED, ch=_Recorder({"held": 1})) is True
+    assert params == {"org": "acme", "u0_t0": "k", "u1_t0": "s", "statuses": list(SERVED)}
+    assert await _holds_user_rows("acme", plain[:1], SERVED, ch=_Recorder({"held": 1})) is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_only_a_live_served_row_of_one_user_in_the_namespaces_asked_answers() -> None:
     ch = _Recorder()
-    await _holds_user_rows("o", ["n", "m"], SERVED, ch=ch)
+    await _holds_user_rows("o", [LabelScope(targets=(ns,)) for ns in ("n", "m")], SERVED, ch=ch)
     [(sql, params)] = ch.sent
 
     def setup(*rows: tuple[str, str, str, str, str]) -> list[str]:
@@ -1169,7 +1222,7 @@ async def _replied(
     install_search_fakes(monkeypatch)
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(reach, "_namespaces", group_reads)
     context.set_current_auth(ANSWER_TOKEN)
@@ -1278,6 +1331,29 @@ async def test_a_memory_labelled_with_the_answers_cut_is_counted_into_the_answer
     assert held.labelled == ({("k~derived", "w1")} if "s" in cut else set())
     assert tally.withheld == {} and not tally.audience_uncounted
     assert degradations.current() == []
+
+
+async def test_the_asker_label_scopes_load_under_the_counts_step(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """The label scopes judged for the asker load in the count's step, named once. Fails
+    when the load opens the step again inside it, or runs outside it."""
+    tags: list[str] = []
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        if namespace_labels._asker_cut.get() is not None:
+            tags.append(current_query_tag())
+        return LabelScope(targets=tuple(targets))
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(retrieval, "vector_search", lambda q: _found(HITS[q.namespace]))
+    with query_tag("memory.search req-1"):
+        await _carried(_ctx(), answer_cut)
+    assert tags == ["memory.search req-1 audience_count"]
+
+
+async def _found(hits: list[SearchHit]) -> list[SearchHit]:
+    return list(hits)
 
 
 @pytest.mark.parametrize(

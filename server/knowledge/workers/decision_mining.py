@@ -38,5 +38,6 @@ def outcome(result: MiningPassResult) -> dict[str, int | str]:
         "left_out": result.left_out,
         "mining_held_notice": result.held_notice,
         "mining_held_no_entry": result.held_no_entry,
+        "stored_apart": len(result.stored_apart),
         "stop": result.stop,
     }

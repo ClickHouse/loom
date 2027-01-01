@@ -19,7 +19,7 @@ import pydantic
 import pytest
 from loom import push_session
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
@@ -1069,6 +1069,75 @@ def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     assert batches._statuses(batches._batch(claim, entry)) == ["unchanged"]
     assert lane.copies(src.source_id) == []
     assert box.outcomes == ["stored", "unchanged", "unchanged"]
+
+
+@pytest.mark.parametrize("hidden", [0, 2], ids=["first-part", "last-part"])
+def test_a_part_the_caller_s_labels_hide_is_neither_retired_nor_answered(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    copies: None,
+    exclusion_rows: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: int,
+) -> None:
+    """Fails when excluding a thread by the address of a part the caller reads retires,
+    or names in its answer, a part whose copy carries a removal entry the caller does not
+    hold, reads the other parts from such a first part, or lists that first part's title:
+    the call answers as it does with that part absent. The entry is still at the first
+    part's address, so the list keeps the whole thread out, and the source's next claim
+    retires every part the call left, through the first part's head, live or deleted."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+    lane.docs[uris[hidden]]["reach_removed"] = [exclusions.LAPSED]
+    exclusions.hiding(monkeypatch)
+
+    async def label_hidden(
+        org: str, namespace: str, source_uris: list[str], *, scope: Any = None, **_: Any
+    ) -> set[str]:
+        held = scope or await label_scope.scope(org, [namespace])
+        return {
+            uri
+            for uri in source_uris
+            if uri in lane.docs
+            and not label_scope.admits({**lane.docs[uri], "namespace": namespace}, held)
+        }
+
+    monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
+    # A retired copy leaves its head, deleted, with its metadata, as a tombstone does.
+    delete = lane.bulk_delete
+
+    async def tombstoned(input: Any, **kw: Any) -> None:
+        for uri in input.source_uris:
+            if uri in lane.docs:
+                heads[uri] = dict(lane.docs[uri])
+        await delete(input, **kw)
+
+    monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", tombstoned)
+    named = 2 - hidden  # a part the caller reads
+    title = lane.docs[uris[named]]["title"]
+    answer = exclusions._exclude(add=[uris[named]])
+    (entry,) = exclusions._stored(exclusion_rows)
+    if hidden == 0:
+        # As with no first part: the named part alone, listed under its own title.
+        assert answer.retired == [uris[2]]
+        assert entry == (uris[0], "conv-2", title)
+    else:
+        assert answer.retired == [uris[0], uris[1]]
+        assert entry == (uris[0], "conv-2", title)
+    assert uris[hidden] in lane.docs
+    assert lane.copies(src.source_id) == sorted(uri for uri in uris if uri not in answer.retired)
+    # The next claim retires the parts the call left live.
+    ops._done(claim)
+    world.now += timedelta(days=1)
+    ops._claim()
+    assert lane.copies(src.source_id) == []
 
 
 @pytest.mark.parametrize(

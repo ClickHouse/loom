@@ -21,17 +21,19 @@ person's token, and `as_caller` awaits one as any caller's.
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
-`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
-from a sync helper, for a subject no server has read. `granted_to_everyone` writes
-collections every reader of an org reads. `in_postgres` runs a Postgres call
-from a sync helper. `place_org` has a cell hold a fresh org before an operator's first
-request.
+`seed_namespaces` does so for a sync test seeding an org no server has read.
+`mirror_sender` runs the mirror's sender beside a test under the Postgres authority.
+`grant_row` builds a live grant row, which `grant_rows` writes on the caller's loop and
+`seed_grants` from a sync helper, for a subject no server has read.
+`granted_to_everyone` writes collections every reader of an org reads. `in_postgres` runs
+a Postgres call from a sync helper. `place_org` has a cell hold a fresh org before an
+operator's first request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
 LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
-is 0.
+is 0. `replica_down_since` skips a case on a ClickHouse that does not list `REPLICA_DOWN`, a
+cluster with a replica that never answers, and gives the time to count its statements from.
 """
 
 from __future__ import annotations
@@ -44,8 +46,8 @@ import secrets
 import time
 import typing
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -308,6 +310,25 @@ def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
         raise AssertionError(f"worker-marked source rows survived their removal: {left}")
 
 
+# A cluster of this server and a replica that never answers, which CI's ClickHouse lists.
+REPLICA_DOWN: typing.Final = "loom_replica_down"
+
+
+async def replica_down_since(client: Any) -> datetime:
+    """The server's time now, for a count of the statements a case sends to `REPLICA_DOWN`
+    from then on; skips the case on a ClickHouse that does not list that cluster."""
+    [found] = await client.query_all(
+        "SELECT count() AS n, now64(3) AS at FROM system.clusters WHERE cluster = {c:String}",
+        {"c": REPLICA_DOWN},
+    )
+    if not found["n"]:
+        pytest.skip(
+            f"this ClickHouse has no {REPLICA_DOWN} cluster "
+            "(dev/clickhouse-ci/replica_down_cluster.xml)"
+        )
+    return found["at"]
+
+
 NO_CH_TARGET = (
     "Set LOOM_CH_HOST (with LOOM_CH_PORT, LOOM_CH_USER, LOOM_CH_PASSWORD and "
     "LOOM_CH_DATABASE) to the disposable ClickHouse the server under test writes to; "
@@ -405,6 +426,29 @@ async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_registry.land(owed)
     else:
         await ch.insert("loom.namespaces", rows)
+
+
+@asynccontextmanager
+async def mirror_sender() -> AsyncIterator[None]:
+    """Under the Postgres authority a write waits for its rows to land in the mirror, and a
+    test's own database has no sender process: one runs beside the block, over every
+    mirrored table. Nothing runs under ClickHouse alone."""
+    from server.core import pg, pg_mirrors
+
+    async def send() -> None:
+        while True:
+            for table in pg_mirrors.tables():
+                await pg_mirrors.send_pass(table)
+            await asyncio.sleep(0.1)
+
+    pump = asyncio.create_task(send()) if pg.enabled() else None
+    try:
+        yield
+    finally:
+        if pump is not None:
+            pump.cancel()
+            with suppress(asyncio.CancelledError):
+                await pump
 
 
 def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:

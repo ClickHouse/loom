@@ -48,10 +48,19 @@ def _rows():
 def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
     rows, now = _rows()
     folded = {
-        ("a", "-", "generic"): Folded(1000, now, ""),
-        ("a", "-", "specific"): Folded(30, now, ""),
+        # The rows name no namespace: each fold row is under the empty name.
+        ("", "a", "-", "generic", "memory-generic"): Folded(1000, now),
+        ("", "a", "-", "specific", "memory-specific"): Folded(30, now),
     }
-    changed = apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90, now=now)
+    holds = {
+        hold_key(r): Hold(pinned=False, held=False, memory_id=f"memory-{r['memory_key']}")
+        for r in rows
+    }
+    for r in rows:
+        r["reinforcement_base"] = 1
+    changed = apply_folded_reinforcement(
+        rows, folded, weight=0.15, half_life_days=90, holds=holds, now=now
+    )
     assert changed == 3
     g, s, f = (r["reinforcement_sql"] for r in rows)
     assert g > s > f and g <= 0.15 and abs(g + s + f) < 1e-9
@@ -62,7 +71,7 @@ def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
 
 def test_no_fold_rows_still_scales_the_sql_bases() -> None:
     rows, now = _rows()
-    changed = apply_folded_reinforcement(rows, {}, weight=0.1, half_life_days=90, now=now)
+    changed = apply_folded_reinforcement(rows, {}, weight=0.1, half_life_days=90, holds={}, now=now)
     g, s, f = (r["reinforcement_sql"] for r in rows)
     assert changed == 3 and g > s > f and abs(g + s + f) < 1e-9
 

@@ -10,13 +10,15 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch_params import chunks
 from server.core.ch_writes import committed_insert_settings, partition_blocks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import refusals
 from server.memory.store.inserts import insert_embedding_rows
@@ -1400,24 +1402,29 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
 
 async def holds_user_rows(
     org: str,
-    namespaces: Sequence[str],
+    labels: Sequence[LabelScope],
     statuses: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether any of `namespaces` holds a live memory vector of one user (a `user_id`
-    other than `-`) in one of `statuses`, the ones the search serves. Read without
-    `FINAL`: a version a later one replaced or tombstoned answers until the two merge, so
-    the answer can overstate for that long, never understate. The sort key holds the
-    user after the agent, so a namespace whose every row is `-` is read whole, its user
-    column alone."""
-    if not namespaces:
+    """Whether a live memory vector of one user (a `user_id` other than `-`) in one of
+    `statuses`, the ones the search serves, is a row one of `labels` reads. A row none of
+    them reads answers as no row. Read without `FINAL`, each version judged by its own
+    label columns: a version a later one replaced or tombstoned answers until the two
+    merge, so the answer can overstate for that long, never understate. The sort key holds
+    the user after the agent, so a namespace whose every row is `-` can be read whole."""
+    if not labels:
         return False
+    params: dict[str, Any] = {"org": org, "statuses": list(statuses)}
+    read = " OR ".join(
+        label_scope.namespaces_sql(label, params, prefix=f"u{i}", table=EMBEDDINGS)
+        for i, label in enumerate(labels)
+    )
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS held FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND user_id != '-' "
+        f"WHERE org = {{org:String}} AND ({read}) AND user_id != '-' "
         "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} "
         "LIMIT 1",
-        {"org": org, "nss": sorted(set(namespaces)), "statuses": list(statuses)},
+        params,
     )
     return row is not None

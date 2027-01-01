@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -15,6 +14,7 @@ import pytest
 import yaml
 
 from tests import _shards
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize(("spec", "want"), [("1/1", (1, 1)), ("2/4", (2, 4)), ("4/4", (4, 4))])
@@ -256,7 +256,7 @@ def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list
     env = {k: v for k, v in os.environ.items() if k != "LOOM_TEST_SHARD"}
     if shard:
         env["LOOM_TEST_SHARD"] = shard
-    done = subprocess.run(
+    done = run_inner(
         [
             sys.executable,
             "-m",
@@ -271,9 +271,6 @@ def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list
         ],
         cwd=_shards.ROOT,
         env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
     )
     # 5: the part holds no test of these paths.
     assert done.returncode in (0, 5), done.stdout[-2000:] + done.stderr[-2000:]
@@ -378,16 +375,18 @@ def test_a_job_split_by_its_parts_runs_every_share() -> None:
 #   3 minutes of setup: a part of 36 minutes takes about 51 of the limit's 60, and the 9
 #   left are for part 2, which also runs the governance outbox file against a second server.
 # - integration-postgres: one process takes about 1.3 times a part's recorded seconds: a part
-#   of 50 minutes takes about 65 of the limit's 120, before the setup, the reconcile drills
+#   of 50 minutes takes about 65 of the limit's 150, before the setup, the reconcile drills
 #   and part 1's steps (the cases without the latch and the durability drills).
-_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 120)}
+_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 150)}
 
 
 def _part_limit(job: dict[str, Any]) -> int:
     """The `timeout-minutes` of a numbered part: the number, or the second one of an
     expression that gives the isolation part another."""
     limit = str(job["timeout-minutes"])
-    numbered = re.fullmatch(r"\$\{\{ matrix\.part == 'isolation' && \d+ \|\| (\d+) \}\}", limit)
+    numbered = re.fullmatch(
+        r"\$\{\{ matrix\.(?:part|profile) == 'isolation' && \d+ \|\| (\d+) \}\}", limit
+    )
     return int(numbered.group(1) if numbered else limit)
 
 

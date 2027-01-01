@@ -30,6 +30,7 @@ from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.section_split import blank_markers
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.memory.domain import pr_block
+from tests.unit.code_fixtures import untraced
 
 REPO_A = "0123456789"
 REPO_B = "abcdef0123"
@@ -304,9 +305,10 @@ def test_a_covers_marker_with_no_entry_is_empty() -> None:
 )
 def test_a_marker_with_long_blank_runs_parses_in_one_pass(line: str) -> None:
     """A pattern that backtracks across blank runs takes minutes on these lines."""
-    started = time.perf_counter()
-    parsed = _parse(f"# Guide\n{line}\n")
-    assert time.perf_counter() - started < 2
+    with untraced():
+        started = time.perf_counter()
+        parsed = _parse(f"# Guide\n{line}\n")
+        assert time.perf_counter() - started < 2
     assert [d.declared for d in parsed.explicit][:1] == ["a"]
 
 

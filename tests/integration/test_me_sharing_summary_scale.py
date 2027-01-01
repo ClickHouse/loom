@@ -10,7 +10,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core.grant_sql import LIVE_GRANT
 from server.identity.app.me_routes import (
     _CROSS_NAMESPACE_SCOPES,
     _SHARING_RECALL_OPS,
@@ -22,13 +21,8 @@ from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.slow
 
-# The namespaces the caller holds a live grant on, as the route selects them.
-_GRANTS = f"""
-    SELECT namespace FROM loom.namespace_grants FINAL
-    WHERE org = {{org:String}}
-      AND lower(subject) IN {{subs:Array(String)}}
-      AND {LIVE_GRANT}
-"""
+# The namespaces the caller holds a live grant on, bound, as the route binds them.
+_GRANTS = "SELECT arrayJoin({mine:Array(String)})"
 
 # The statement before it read the pack rows: no `context.pack` predicate and none of
 # the four pack aggregates.
@@ -153,7 +147,7 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
     from server.core.ch import get_client, query_tag
 
     namespaces = [f"ns-{n}" for n in range(4)]
-    org, subject = _owner(control_plane_url, mint_test_token, namespaces)
+    org, _ = _owner(control_plane_url, mint_test_token, namespaces)
     ch_client.command(
         "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id,"
         " operation, request_id, latency_ms, success, kind, args)"
@@ -172,7 +166,7 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
     )
     params = {
         "org": org,
-        "subs": [subject],
+        "mine": namespaces,
         "wops": _SHARING_WRITE_OPS,
         "rops": _SHARING_RECALL_OPS,
         "cross": list(_CROSS_NAMESPACE_SCOPES),

@@ -30,6 +30,7 @@ from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search.named_memories import latest_links_sql
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store import operator_edges
@@ -116,14 +117,25 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
     return scope
 
 
+# The columns of a link `memory.evidence` reads, and the links of the asked key under each
+# name a row of it can be stored in.
+_LINK_COLUMNS = (
+    "namespace, memory_key, evidence_id, memory_id, support_type, char_start, char_end,"
+    " created_at, tombstoned_at IS NOT NULL AS tombstoned"
+)
+_LINKS_OF_KEY = "org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String}"
+
+
 async def _belief_links(
     ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
 ) -> list[dict[str, Any]]:
     """The belief-source links of the row the read resolved, `memory_id` stored in
-    `stored_in`. Versioned, not FINAL: one row per link, latest wins. Keyed on the key,
-    which another user's row can share, so the read keeps the links of `memory_id` alone,
-    under the namespace the row is in (a labelled row's derived shadow) and under its
-    target, where a consolidation links a summary's sources."""
+    `stored_in`, under that namespace (a labelled row's derived shadow) and under its
+    target, where a consolidation links a summary's sources. Not FINAL: the inner query is
+    the merge (`named_memories.latest_links_sql`), the latest row of each name and turn of
+    the key, which another user's row can share. The read then keeps the live links whose
+    latest row names `memory_id`, a turn linked under both names once, with its latest
+    span."""
     params: dict[str, Any] = {
         "o": input.org,
         "ns": sorted({stored_in, input.namespace}),
@@ -133,11 +145,10 @@ async def _belief_links(
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "FROM loom.memory_belief_sources "
-        "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
-        "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "min(created_at) AS first_seen "
+        f"FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_KEY)}) "
+        "WHERE memory_id = {mid:UUID} AND NOT tombstoned "
+        "GROUP BY evidence_id "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )

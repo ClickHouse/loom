@@ -12,7 +12,9 @@ name; sending a stored `document` rule again finishes a removal an earlier confi
 undone (`_unswept`). Every scan, count and hash is read outside the namespace's sources
 lease; under it the op re-reads the rules and the change rows, compares them with what
 the plan read and writes (`preview_stale` when they moved). A held document is no reason
-to refuse a rule: its deletion is deferred on the hold.
+to refuse a rule: its deletion is deferred on the hold. A `document` rule of a source
+whose copies live in its namespace names a copy the caller's label scope keeps: one it
+leaves out is refused as an address that holds no document (`_resolve_documents`).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -33,6 +36,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.app import admin_mail
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSetRulesInput,
@@ -163,21 +167,13 @@ async def _rules_call(
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_governable(src)
     src = await mirrors.homed(src)
+    scope = await _copies_scope(src, input)
     rows = await _rule_rows(src)
     ruleset, bad = source_rules.decoded(src, rows)
     state = await read_state(src)
     if not state.changes_readable:
         raise source_controls._change_unreadable(state)
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
-    if not input.dry_run:
-        await source_rules.require_rules_fleet(parsed)
-        if any(r.reason or r.requester for r in parsed):
-            await source_rules.require_privacy_fleet()
-    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
-    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
-    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
-        raise BadConfigError(_LIMIT, reason="rule_limit")
-    await _require_rule_credentials(src, added)
+    added, removed, duplicates = await _asked(src, input, ruleset, rows, bad, scope)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
     scanned = [a for a in added if a.kind != "document"]
@@ -252,7 +248,7 @@ async def _rules_call(
         matches = await source_rules.stored_matches(src, scanned)
         matches = matches.with_documents(docs, copies, kind=src.kind)
     written, changes, cancelled, matches = await _under_lease(
-        src, input, planned, added, removed, matches, held, withheld=withheld
+        src, input, planned, added, removed, matches, held, scope, withheld=withheld
     )
     matches = matches.with_documents(redo, redo_copies, kind=src.kind)
     docs = [*redo, *written]
@@ -268,6 +264,33 @@ async def _rules_call(
         removed=_removal_sentence(removed),
         changed=True,
     )
+
+
+async def _asked(
+    src: KnowledgeSource,
+    input: KnowledgeSourceSetRulesInput,
+    ruleset: RuleSet,
+    rows: Sequence[Mapping[str, Any]],
+    bad: Sequence[str],
+    scope: LabelScope | None,
+) -> tuple[list[Rule], list[RemovedRule], dict[int, str]]:
+    """The rules the call adds, less those a kept rule already says, the stored rules it
+    removes, and {index: the id that says it} of the repeated ones, each checked: a
+    `document` rule resolved under `scope` (`_resolve_documents`), a write that waits for
+    the fleet, the rule limit, and the credential an added rule reads with."""
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
+    if not input.dry_run:
+        await source_rules.require_rules_fleet(parsed)
+        if any(r.reason or r.requester for r in parsed):
+            await source_rules.require_privacy_fleet()
+    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
+    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
+    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
+        raise BadConfigError(_LIMIT, reason="rule_limit")
+    await _require_rule_credentials(src, added)
+    return added, removed, duplicates
 
 
 async def _require_rule_credentials(src: KnowledgeSource, added: Sequence[Rule]) -> None:
@@ -301,17 +324,37 @@ async def _rule_rows(src: KnowledgeSource) -> list[dict[str, Any]]:
         return await store.read_active(src.org, src.namespace, [src.name])
 
 
-async def _resolve_documents(src: KnowledgeSource, rules: Sequence[Rule]) -> list[Rule]:
+async def _copies_scope(
+    src: KnowledgeSource, input: KnowledgeSourceSetRulesInput
+) -> LabelScope | None:
+    """The caller's label scope of the namespace where the call's `document` rules name
+    copies, its store figures held back first (`request_work.scope_and_withhold`): a copy
+    it leaves out is no document (`_resolve_documents`). None for a call that adds no
+    `document` rule, and for a source whose copies live in the mirror, which carry no
+    label column."""
+    if src.access != domain.NAMESPACE_ACCESS or all(r.kind != "document" for r in input.add):
+        return None
+    return await request_work.scope_and_withhold(src.org, [src.namespace])
+
+
+async def _resolve_documents(
+    src: KnowledgeSource, rules: Sequence[Rule], scope: LabelScope | None
+) -> list[Rule]:
     """Each parsed `document` rule's value, a stored address or a Drive or Slack link,
     resolved to the stored address in one read, so only the address is stored and
-    matched; `unknown_document` when no document of the namespace has it."""
+    matched; `unknown_document` when no document of the namespace has it. A document the
+    caller's label scope `scope` leaves out (`_copies_scope`) is none: its rule is refused
+    as one on an address that holds nothing, before any copy, count or sample is read, so
+    every later read of the call names only addresses the caller reads."""
     asked = [str(r.value["address"]) for r in rules if r.kind == "document"]
     if not asked:
         return list(rules)
     found: Mapping[str, str | None] = {}  # a namespace with no mirror holds no mirrored copy
     if domain.has_home(src):
         namespace, _tag = domain.home(src)
-        found = await source_ops.document_addresses_in(src.org, namespace, asked, src=src)
+        found = await source_ops.document_addresses_in(
+            src.org, namespace, asked, src=src, scope=scope
+        )
     return [_resolved(src, r, found) if r.kind == "document" else r for r in rules]
 
 
@@ -437,9 +480,10 @@ async def _unswept(
 
 
 async def _require_live_copies(src: KnowledgeSource, docs: Sequence[Rule]) -> dict[str, StoredItem]:
-    """Each `document` rule's live copy of this source: one read. A resolved address that
-    is no live copy (a tombstone in its restore window, another writer's document) has
-    nothing to delete."""
+    """Each `document` rule's live copy of this source: one read, at the addresses
+    resolved under the caller's label scope (`_resolve_documents`). A resolved address
+    that is no live copy (a tombstone in its restore window, another writer's document)
+    has nothing to delete."""
     # not served: the copies are read without their content
     if not docs:
         return {}
@@ -469,12 +513,14 @@ async def _under_lease(
     removed: Sequence[RemovedRule],
     matches: StoredMatches,
     held: HeldSet,
+    scope: LabelScope | None,
     *,
     withheld: bool,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """Under the sources lease: re-read the source, its rules and its state, compare them
     with `planned`, then write (`_write_rules`, `_sync_after_rules`). Rules or changes
-    that moved since the plan refuse (`_refusal_on_rules`, read after the lease)."""
+    that moved since the plan refuse (`_refusal_on_rules`, read after the lease, under
+    the caller's label scope `scope`)."""
     async with source_ops.sources_lease(input.org, input.namespace):
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
@@ -493,7 +539,7 @@ async def _under_lease(
             )
             return written, changes, cancelled, keyed
     raise await _refusal_on_rules(
-        replace(again, mirror=src.mirror), fresh, input, held, withheld=withheld
+        replace(again, mirror=src.mirror), fresh, input, held, scope, withheld=withheld
     )
 
 
@@ -635,12 +681,14 @@ async def _refusal_on_rules(
     fresh: SourceState,
     input: KnowledgeSourceSetRulesInput,
     held: HeldSet,
+    scope: LabelScope | None,
     *,
     withheld: bool,
 ) -> Exception:
     """The refusal of a confirm whose rules or changes moved after its plan: an unreadable
-    change, else `preview_stale` with the counts of the rules as they read now, none for
-    a `withheld` caller."""
+    change, else `preview_stale` with the counts of the rules as they read now, a
+    document `scope` leaves out counted as none (`_resolve_documents`); no count for a
+    `withheld` caller."""
     # not served: the refusal answers counts only
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
@@ -648,7 +696,9 @@ async def _refusal_on_rules(
     if withheld:
         return source_controls.withheld_stale({}, now)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
     added, _ = _without_duplicates(parsed, ruleset, input.remove)
     docs = [a for a in added if a.kind == "document"]
     scanned = [a for a in added if a.kind != "document"]

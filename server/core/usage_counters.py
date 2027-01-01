@@ -22,9 +22,9 @@ one id can be live under a target and in its shadow, under labels a reader does 
 every granule of the namespace's totals. A statement that orders one writer's rows by
 how much they helped (`usage_score.helped_sql`: `memory.list` by score, the stack's recent
 section) joins `folded_join` instead, the score the usage fold last wrote into
-`loom.memory_reinforcement`, whose key leads with the writer, and raises the rows it
-serves to the totals by id. Under the Postgres authority the score list serves its
-heads' counter rows instead, in the same order.
+`loom.memory_folds`, whose key leads with the writer, and raises the rows it serves to
+the totals by id. Under the Postgres authority the score list serves its heads' counter
+rows instead, in the same order.
 
 The statement reads `loom.memory` without a table alias and joins `usage_join(...)`; the
 expressions below name the row's own columns through the table (`memory.`), so a select
@@ -38,6 +38,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc
+from server.core.naming import SHADOW_SUFFIX
 
 _EPOCH = "toDateTime(0)"
 
@@ -83,38 +84,46 @@ def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
 
 
 def folded_join(writer: str = "") -> str:
-    """LEFT JOIN each `loom.memory` row of the statement's namespace to the score the fold
-    last wrote for its memory into `loom.memory_reinforcement`, as `usage_helped`
-    (`usage_score.helped`). `writer`, a predicate over `agent` and `user_id` in the
-    statement's own parameters, keeps the read to that writer's rows of the table, a
+    """LEFT JOIN each `loom.memory` row of the statement's namespace `ns` or of its derived
+    shadow to the score the fold last wrote for its memory into `loom.memory_folds`, as
+    `usage_helped` (`usage_score.helped`). `writer`, a predicate over `agent` and `user_id`
+    in the statement's own parameters, keeps the read to that writer's rows of the table, a
     prefix of its key.
 
     The score is that of the memory's last fold, so it lags usage since then. The table
-    holds one row per (agent, user_id, memory_key): of a key the writer holds in two
-    sessions, only the memory the fold wrote last takes its score here. The other is
-    ordered by its own row's count, its write's. A folded row that names no memory joins
-    none."""
-    where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
+    holds one row per memory under the name it is stored in, and a row joins the one of its
+    own name, identity and memory id: a copy of its key in another session, under other
+    labels in the shadow, or under the other name (a person's kept version keeps the shared
+    row's id) never lends it a score or takes its own away. The join reads the writer's
+    folded rows under both names, the rows of copies the statement leaves out among them,
+    and joins none of those."""
+    where = (
+        "org = {org:String} AND namespace IN "
+        f"({{ns:String}}, concat({{ns:String}}, '{SHADOW_SUFFIX}'))"
+        + (f" AND {writer}" if writer else "")
+    )
     return f"""
         LEFT JOIN (
-            SELECT agent AS usage_agent, user_id AS usage_user, memory_key AS usage_key,
-                   argMax(memory_id, version) AS usage_mid,
+            SELECT namespace AS usage_namespace, agent AS usage_agent, user_id AS usage_user,
+                   memory_key AS usage_key, memory_id AS usage_mid,
                    argMax(reinforcement_count, version) AS usage_helped
-            FROM loom.memory_reinforcement
+            FROM loom.memory_folds
             WHERE {where}
-            GROUP BY agent, user_id, memory_key
+            GROUP BY namespace, agent, user_id, memory_key, memory_id
         ) AS usage
-          ON usage.usage_agent = memory.agent AND usage.usage_user = memory.user_id
-         AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
+          ON usage.usage_namespace = memory.namespace AND usage.usage_agent = memory.agent
+         AND usage.usage_user = memory.user_id AND usage.usage_key = memory.memory_key
+         AND usage.usage_mid = memory.memory_id"""
 
 
-# The summed usage of every memory of one namespace.
+# The summed usage of every memory of one namespace. Both totals reads convert the
+# maximum to DateTime before nullIf: SimpleAggregateFunction cannot be nullable.
 SCOPE_TOTALS = """
     SELECT memory_id,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
            -- Events other than recalls carry the epoch here.
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace = {ns:String}
     GROUP BY memory_id
@@ -126,7 +135,7 @@ TOTALS_BY_NAME = """
     SELECT namespace, toString(memory_id) AS mid,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
-           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+           nullIf(toDateTime(max(last_recalled_at)), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
     WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND memory_id IN {ids:Array(UUID)}

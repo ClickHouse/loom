@@ -13,6 +13,7 @@ from server.core import audit_label
 from server.core.ch import own_write_reads
 from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.failure_reason import CUT_EVENTS
 from server.insights.domain.compliance import Window
 
 TABLE: Final = "loom.compliance_exports"
@@ -115,14 +116,21 @@ async def audit_estimate(
     ch: _CHClient | None = None,
 ) -> int:
     """Bytes the audit section is expected to hold: the rows `audit.list` reads over the
-    window in the caller's scope that carry no labels, each `row_bytes` plus their mean
-    subject's length. A row whose subject names labels (`audit_label.FIELD`, the test
-    `audit_label.served` makes) can be one the caller is not served, so the estimate counts
-    none of them and depends on no row a caller can be refused; a section of labelled rows
-    the caller reads is larger, and the stream's size cap stops it."""
+    window in the caller's scope that carry no labels, each `row_bytes` plus the mean
+    length of the subjects among them that every reader is served as stored. A row whose
+    subject names labels (`audit_label.FIELD`, the test `audit_label.served` makes) can be
+    one the caller is not served, so the estimate counts none of them; a row of `CUT_EVENTS`
+    is served, but its subject can be cut for the caller (an erasure's counts, a copy's
+    source), so it counts and its stored length adds nothing. The estimate thus depends on
+    no row and no part of a subject a caller can be refused; a section of labelled rows the
+    caller reads, or of cut subjects longer than the mean, is larger, and the stream's size
+    cap stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
-        "SELECT count() AS n, avg(length(subject)) AS mean_subject FROM loom.audit_log"
+        "SELECT count() AS n,"
+        " countIf(event_type NOT IN {cut:Array(String)}) AS whole,"
+        " sumIf(length(subject), event_type NOT IN {cut:Array(String)}) AS whole_bytes"
+        " FROM loom.audit_log"
         " WHERE org = {org:String}"
         f"{scope_where}"
         " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
@@ -133,10 +141,11 @@ async def audit_estimate(
             "since": window.since,
             "until": window.until,
             "label_field": audit_label.FIELD,
+            "cut": sorted(CUT_EVENTS),
         },
     )
-    n = int((found or {}).get("n") or 0)
-    if not n:
-        return 0
-    mean = float((found or {}).get("mean_subject") or 0.0)
+    found = found or {}
+    n = int(found.get("n") or 0)
+    whole = int(found.get("whole") or 0)
+    mean = int(found.get("whole_bytes") or 0) / whole if whole else 0.0
     return int(n * (row_bytes + mean))

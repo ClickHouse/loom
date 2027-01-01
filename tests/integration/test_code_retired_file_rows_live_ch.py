@@ -1,7 +1,9 @@
 """A file the index retires, or records over `code_ingest_max_file_bytes`, keeps no live
 row of its earlier content on a live ClickHouse: a delete takes its test facet rows with
 its chunks and symbols, and a file grown past the cap keeps only the file row that
-records why it has no chunk. Another file's rows stay as they were."""
+records why it has no chunk. The retirement scan retires the rows a build that did not
+retire them left: the facet rows of a deleted file, and those a file past the cap kept
+behind its error row. Another file's rows stay as they were."""
 
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.ingest_stats import SKIPPED
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.git_blob import blob_sha
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, build_row
 from server.core.ch import get_client
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -113,3 +115,85 @@ async def test_a_file_grown_past_the_size_cap_keeps_only_its_error_row(
         "tombstoned_at": None,
     }
     await _other_unchanged(repo, org, ns)
+
+
+async def test_the_retirement_scan_retires_rows_an_earlier_build_left(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.repos import RepoConfig
+    from server.embedding import embedder
+
+    org, ns = unique_org("orphan-rows"), "code-retired"
+    repo = await _indexed(org, ns)
+    other = await _live(repo, org, ns, OTHER)
+    # A file deleted while a build that kept its facet rows served: they outlive its file row
+    gone = "app/gone.py"
+    stale = {"org": org, "namespace": ns, "path": gone, "line": 3, "indexed_commit": FIRST}
+    await repo.insert_rows(
+        "code_test_facets",
+        [build_row("code_test_facets", facet_kind="env_var", name="ALPHA_MODE", **stale)],
+    )
+    await repo.insert_rows(
+        "code_contract_facets",
+        [build_row("code_contract_facets", facet_kind="http_call", name="GET /v1/a", **stale)],
+    )
+    # PATH grew past the cap under a build that kept its earlier rows behind the error row
+    error = f"{SKIPPED}: {len(GROWN)} bytes > code_ingest_max_file_bytes ({len(SOURCE)})"
+    row = build_row(
+        "code_files",
+        org=org,
+        namespace=ns,
+        path=PATH,
+        lang="python",
+        module=module_of(PATH),
+        content_hash=hashlib.sha256(GROWN).hexdigest(),
+        size_bytes=len(GROWN),
+        loc=GROWN.count(b"\n") + 1,
+        index_error=error,
+        indexed_commit=SECOND,
+        blob_sha=blob_sha(GROWN),
+    )
+    await repo.insert_rows("code_files", [row])
+    (before,) = await repo.live_files_for_path(org, ns, PATH)
+    assert before["index_error"] == error and before["chunk_count"] == 0
+
+    async def in_scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    # Every row is past the grace, which a file being ingested would otherwise keep
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+    monkeypatch.setattr(ingest_pass, "scope_at", in_scope)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    cfg = RepoConfig(
+        org=org,
+        namespace=ns,
+        repo="acme/app",
+        git_dir="",
+        git_remote="",
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+    )
+    result = CodeIngestResult()
+    await ingest_pass._retire_refused(repo, cfg, SECOND, result)
+    assert result.errors == [] and not result.partial
+
+    assert await repo.live_facets_for_path(org, ns, gone) == []
+    assert await repo.live_contracts_for_path(org, ns, gone) == []
+    assert await _live(repo, org, ns, PATH) == {
+        "code_chunks": 0,
+        "code_symbols": 0,
+        "code_test_facets": 0,
+        "code_files": 1,
+    }
+    assert await repo.live_edges_for_path(org, ns, PATH, "treesitter") == []
+    assert await repo.live_files_for_path(org, ns, PATH) == [before]  # every field as it was
+    await _other_unchanged(repo, org, ns)
+    assert await _live(repo, org, ns, OTHER) == other
+    assert await repo.get_state(org, ns, ingest_pass._RETIRE_DONE_KEY)

@@ -3,23 +3,37 @@
 head serves and each version's state, its segments cut from its text or rebuilt from its
 chunks with its hidden passages kept, its vector of record cut from the provider's vector,
 its head's plain columns and sealed metadata, main's content hash, and the verify's
-checksum."""
+checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every namespace
+tried, each refusal logged as it is found and the refused namespaces counted and listed
+within a bound in one error, a copy started again logged by the quoted namespace, and a
+directory row a stopped copy made that names anything but the run's model alone set to the
+run's model alone, or the run ended when another writer changed the row."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 
+from server.core import content_directory, content_placement, pg
+from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
+from server.core.listed_names import LISTED_BYTES, quoted_scope
+from server.knowledge.app import content_cutover
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import segments
 from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
 
@@ -222,3 +236,250 @@ def test_the_checksum_sums_each_rows_digest() -> None:
     assert cc.checksum([row]) == one
     assert cc.checksum([row, row]) == (2 * one) % 2**64
     assert cc.checksum([]) == 0
+
+
+# -- an org's cutover ---------------------------------------------------------------------
+
+
+def _org(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: Mapping[str, Exception],
+    registered: Sequence[str] = ("a", "c"),
+    synced: Sequence[str] = ("a", "b"),
+) -> list[str]:
+    """An org of the namespaces `registered` and `synced` name, each copied but those
+    `fails` names, which raise what it holds; the namespaces `cutover_org` tries, in
+    order."""
+    tried: list[str] = []
+
+    async def registered_namespaces(_org: str) -> list[str]:
+        return list(registered)
+
+    async def synced_namespaces(_consumer: str, _org: str) -> list[str]:
+        return list(synced)
+
+    async def cutover_namespace(_org: str, namespace: str) -> bool:
+        tried.append(namespace)
+        if namespace in fails:
+            raise fails[namespace]
+        return True
+
+    monkeypatch.setattr(content_cutover.store, "namespaces", registered_namespaces)
+    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced_namespaces)
+    monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
+    return tried
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == content_cutover.__name__]
+
+
+async def test_an_orgs_cutover_tries_every_namespace_and_names_each_refusal(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the first namespace that does not verify ends the org's cutover: an org
+    with refusals in N namespaces would take N full-stop boots to find them all. Each
+    refusal is logged whole, and the error after the last names the namespaces."""
+    first = content_cutover.CutoverMismatch("'acme/a' did not verify: (main, shard) {}")
+    last = content_cutover.CutoverMismatch("'acme/c': no sealing key for source x")
+    tried = _org(monkeypatch, {"a": first, "c": last})
+    caplog.set_level(logging.WARNING, logger=content_cutover.__name__)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a", "b", "c"]
+    assert _logged(caplog) == [f"content cutover: {first}", f"content cutover: {last}"]
+    assert str(refused.value) == (
+        "namespaces that did not verify, 2 in all, each refusal logged: 'acme/a', 'acme/c'"
+    )
+
+
+async def test_an_orgs_refused_namespaces_are_listed_within_the_bound_on_listed_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the error after the last namespace lists every refused namespace with no
+    bound, so an org of thousands of namespaces raises an error of megabytes, or ends its
+    list with no sign that more were left out: three namespaces, each of whose quoted
+    names fits the bound alone but no two together."""
+    names = [f"{c}-" + "x" * (LISTED_BYTES // 2) for c in "abc"]
+    fails = {n: content_cutover.CutoverMismatch(f"{quoted_scope('acme', n)}: x") for n in names}
+    _org(monkeypatch, fails, registered=names, synced=())
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org("acme")
+    assert str(refused.value) == (
+        "namespaces that did not verify, 3 in all, each refusal logged: "
+        f"{quoted_scope('acme', names[0])}, ..."
+    )
+
+
+async def test_an_orgs_cutover_stops_at_a_failure_that_is_no_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure that is no refusal, such as a shard that does not answer, ends the org's
+    cutover at once; the rest of its namespaces wait for the next run."""
+    tried = _org(monkeypatch, {"a": OSError("shard 3 does not answer")})
+    with pytest.raises(OSError, match="does not answer"):
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a"]
+
+
+async def test_a_refusal_before_a_failure_that_ends_the_run_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a namespace's refusal is kept only for the error after the last
+    namespace, so a later failure that ends the run, such as a shard that does not answer,
+    loses it and the next run copies that namespace again to find it."""
+    refusal = content_cutover.CutoverMismatch("'acme/a' did not verify: (main, shard) {}")
+    tried = _org(monkeypatch, {"a": refusal, "b": OSError("shard 3 does not answer")})
+    caplog.set_level(logging.WARNING, logger=content_cutover.__name__)
+    with pytest.raises(OSError, match="does not answer"):
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a", "b"]
+    assert _logged(caplog) == [f"content cutover: {refusal}"]
+
+
+# -- a directory row a stopped copy made --------------------------------------------------
+
+RUN_MODEL = "prefix:1024:new"
+
+
+def _row(models: tuple[str, ...], retired: tuple[str, ...] = ()) -> Entry:
+    return Entry(
+        "acme",
+        "it's\nteam",
+        org_id=7,
+        ns_id=11,
+        shards=content_directory.one_entry(3, 1),
+        state="active",
+        generation=1,
+        writer_buckets=1,
+        models=models,
+        retired=retired,
+    )
+
+
+async def test_a_restarted_copy_logs_its_namespace_quoted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a copy started again from the start names the namespace and
+    org bare, where a quote mark or a line break in the name reads as other text."""
+    entry = _row(())
+    namespace = entry.namespace
+
+    class Stop(Exception):
+        pass
+
+    async def not_done(_org: str, _namespace: str) -> bool:
+        return False
+
+    async def made_before(_org: str, _namespace: str) -> tuple[Entry, bool]:
+        return entry, False
+
+    async def writer_client(shard: int) -> object:
+        assert shard == 3
+        return object()
+
+    async def delete_pairs(*_: Any) -> None:
+        raise Stop
+
+    monkeypatch.setattr(content_cutover.store, "done", not_done)
+    monkeypatch.setattr(content_cutover, "_place", made_before)
+    monkeypatch.setattr(content_cutover.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_cutover.content_restores, "delete_pairs", delete_pairs)
+    caplog.set_level(logging.INFO, logger=content_cutover.__name__)
+    with pytest.raises(Stop):
+        await content_cutover.cutover_namespace("acme", namespace)
+    assert _logged(caplog) == [
+        "content cutover: copying 'acme/it\\x27s\\nteam' again from the start"
+    ]
+
+
+def _made_before(
+    monkeypatch: pytest.MonkeyPatch, row: Entry, written: Entry | None
+) -> dict[str, list[Any]]:
+    """A namespace whose directory row `row` a stopped copy made, which `set_models` answers
+    with `written`; the calls `_place` makes to `set_models` and `insert_placement`."""
+    calls: dict[str, list[Any]] = {"set_models": [], "insert_placement": []}
+    w = object()
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield w
+
+    async def place(_conn: object, org: str, names: list[str], *, models: Any) -> list[Entry]:
+        assert (org, names, models) == ("acme", [row.namespace], (RUN_MODEL,))
+        return []
+
+    async def read_for_write(org: str, namespace: str) -> Entry:
+        assert (org, namespace) == ("acme", row.namespace)
+        return row
+
+    async def set_models(
+        at: object, entry: Entry, models: list[str], retired: list[str]
+    ) -> Entry | None:
+        assert at is w
+        calls["set_models"].append((entry, models, retired))
+        return written
+
+    async def insert_placement(entries: list[Entry]) -> None:
+        calls["insert_placement"].append(entries)
+
+    monkeypatch.setattr(type(settings), "content_provider_model", lambda _self: RUN_MODEL)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "place", place)
+    monkeypatch.setattr(content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_models", set_models)
+    monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("models", "retired"),
+    [
+        (("prefix:1024:old",), ()),
+        ((RUN_MODEL,), ("prefix:1024:old",)),
+        ((RUN_MODEL, "prefix:1024:old"), ()),
+    ],
+    ids=("another model", "retires one", "switches to another"),
+)
+async def test_a_stopped_copys_row_is_set_to_the_runs_model_alone(
+    monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...], retired: tuple[str, ...]
+) -> None:
+    """Fails when a namespace refused under one served model keeps that model in its
+    directory row once the served embedder changes, so every later run reads main under
+    the old model and refuses again: a row under another model, one under the run's that
+    retires another, and one switching to another are each set to the run's model alone."""
+    row = _row(models, retired)
+    written = replace(row, models=(RUN_MODEL,), retired=(), generation=2)
+    calls = _made_before(monkeypatch, row, written)
+    assert await content_cutover._place("acme", row.namespace) == (written, False)
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": [[written]]}
+
+
+async def test_a_row_under_the_runs_model_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row that already names the run's model alone is written again, which
+    tells every reader of the org's directory to read it again for nothing."""
+    row = _row((RUN_MODEL,))
+    calls = _made_before(monkeypatch, row, None)
+    assert await content_cutover._place("acme", row.namespace) == (row, False)
+    assert calls == {"set_models": [], "insert_placement": [[row]]}
+
+
+async def test_a_row_another_writer_changed_ends_the_cutover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row another writer changed since the cutover read it is copied under
+    the model it read, or placed: the compare-and-set's refusal ends the run."""
+    row = _row(("prefix:1024:old",))
+    calls = _made_before(monkeypatch, row, None)
+    with pytest.raises(RuntimeError) as changed:
+        await content_cutover._place("acme", row.namespace)
+    assert not isinstance(changed.value, content_cutover.CutoverMismatch)
+    assert str(changed.value) == (
+        "'acme/it\\x27s\\nteam': its directory row changed since the cutover read it"
+    )
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": []}

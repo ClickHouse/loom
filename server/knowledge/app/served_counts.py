@@ -1,14 +1,13 @@
 """Whether an op that counts every document of a namespace may answer and record its
-counts (docs/architecture/labels.md#counts-over-every-document): a legal hold's, a source
-removal's, the previews of a retention change and of an exclusion rule, and the governance
-counts a source read answers. Each counts every document it reaches, those its caller is
-not served included, since that is what it keeps or deletes. So the counts go to a caller
-whose label scope keeps every row of the namespace (`counts_whole`) and to no other caller
-in part, and an audit row, which every reader of the namespace lists, records them only in
-an org where no reader is hidden a row (`held_back`, `recorded`). A pending change is
-listed to every reader too, so only there may what a change finds decide whether it waits
-its hour (`plan_decides`). Each is decided by the label state alone, before any count is
-read."""
+counts (docs/architecture/labels.md#counts-over-every-document): a source removal's, the
+previews of a retention change and of an exclusion rule, and the governance counts a source
+read answers. Each counts every document it reaches, those its caller is not served
+included, since that is what it deletes. So the counts go to a caller whose label scope
+keeps every row of the namespace (`counts_whole`) and to no other caller in part, and an
+audit row, which every reader of the namespace lists, records them only in an org where no
+reader is hidden a row (`held_back`, `recorded`). A pending change is listed to every
+reader too, so only there may what a change finds decide whether it waits its hour
+(`plan_decides`). Each is decided by the label state alone, before any count is read."""
 
 from __future__ import annotations
 

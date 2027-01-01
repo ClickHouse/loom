@@ -1892,8 +1892,7 @@ class ScriptedLoom:
         if erasure is None:
             # As the server answers an id its ledger does not show: no status.
             return 200, {"found": False, "erasure_id": body["erasure_id"], "residue_count": 0}
-        shown = {name: erasure[name] for name in ("status", "residue_count")}
-        return 200, {"found": True, "erasure_id": body["erasure_id"], **shown}
+        return 200, {"found": True, "erasure_id": body["erasure_id"], **_receipt(erasure)}
 
     def on_erasure_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         """The erasures of the namespaces the caller belongs to, newest first."""
@@ -1901,9 +1900,15 @@ class ScriptedLoom:
         for erasure_id, erasure in reversed(self.state["erasures"].items()):
             if self.role(who, erasure["namespace"]):
                 scope = {"scope_type": "namespace", "scope_value": erasure["namespace"]}
-                shown = {name: erasure[name] for name in ("status", "residue_count")}
-                rows.append({"erasure_id": erasure_id, **scope, **shown})
+                rows.append({"erasure_id": erasure_id, **scope, **_receipt(erasure)})
         return 200, {"rows": rows[: body["limit"]]}
+
+
+def _receipt(erasure: dict[str, Any]) -> dict[str, Any]:
+    """An erasure's status and residue count as an answer shows them, with
+    `counts_withheld` when the scripted erasure withholds its counts."""
+    shown = ("status", "residue_count", "counts_withheld")
+    return {name: erasure[name] for name in shown if name in erasure}
 
 
 def patched_example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:

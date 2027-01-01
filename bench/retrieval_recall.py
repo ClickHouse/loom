@@ -61,6 +61,11 @@ from typing import Any, Final
 
 import httpx
 
+if not __package__:  # A direct script invocation starts in bench/.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bench._http import post
+
 # Keep in step with `_COSINE_PLANES` in server/observability/metrics.py.
 COSINE_PLANES = frozenset({"fact", "chunk", "summary", "entity_summary", "observation", "anchor"})
 # The kinds a question may name, in the order the per-kind table prints them.
@@ -122,13 +127,7 @@ def search(
     hex Langfuse uses as its `traceId` — that is what lets a bench run link each
     query to the trace it produced instead of matching on timestamps.
     """
-    r = client.post(
-        f"{base_url.rstrip('/')}/v1/{op}",
-        json=body,
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=120.0,
-    )
-    r.raise_for_status()
+    r = post(client, f"{base_url.rstrip('/')}/v1/{op}", body, token=token, timeout_s=120.0)
     return r.json(), r.headers.get("X-Trace-Id", "")
 
 
@@ -515,14 +514,6 @@ def main(argv: Sequence[str] | None = None, transport: httpx.BaseTransport | Non
                     f"older than the header?"
                 )
             try:
-                # Run as a script, `sys.path[0]` is `bench/`, not the repo root,
-                # so the package import fails with ModuleNotFoundError. Add the
-                # root rather than importing the sibling bare, so the same line
-                # works under `python bench/retrieval_recall.py` and
-                # `python -m bench.retrieval_recall`.
-                _root = str(Path(__file__).resolve().parent.parent)
-                if _root not in sys.path:
-                    sys.path.insert(0, _root)
                 from bench.langfuse_dataset import record_run
 
                 record_run(

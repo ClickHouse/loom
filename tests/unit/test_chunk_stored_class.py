@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.memory.app import chunk_projection, projection_failures
+from server.memory.app import chunk_projection, labels, projection_failures
 from server.memory.app.chunk_links import chunk_link_id
 from server.memory.domain import probation
 from server.memory.store import lookups
@@ -57,17 +57,21 @@ class _CH:
 
 @pytest.fixture
 def writer(monkeypatch: pytest.MonkeyPatch) -> _CH:
-    """The chunk writer over a recording client, with one fixed vector per chunk and a
-    fixed write time."""
+    """The chunk writer over a recording client, with one fixed vector per chunk, a fixed
+    write time and every label set current (`labels.set_erased_since`)."""
 
     async def embedded(text: str, ranges: Any, chunks: list[str], embed: Any) -> list[Any]:
         return [SimpleNamespace(written=True, vector=[1.0, 0.0]) for _ in chunks]
+
+    async def current(org: str, shadow: str, columns: Any) -> bool:
+        return False
 
     ch = _CH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(chunk_projection, "embed_chunks_of", embedded)
     monkeypatch.setattr(chunk_projection, "naive_utc_now", lambda: _NOW)
+    monkeypatch.setattr(labels, "set_erased_since", current)
     return ch
 
 

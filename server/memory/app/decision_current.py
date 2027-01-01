@@ -18,6 +18,7 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.core import audit_label
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import LoomServerError, PreconditionFailedError
@@ -28,7 +29,11 @@ from server.memory.app.records import UNSET, RecordChange, restamp_records
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import people_tags, read_people
 from server.memory.domain.decision_rederive import states_nothing
-from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.decision_schema import (
+    PROPOSED_TAG,
+    SCHEMA_NAME,
+    without_people_tags,
+)
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import stamp_of
 from server.memory.domain.labels import LabelSet
@@ -194,6 +199,7 @@ async def retire_versions(
     move_row: bool = True,
     purging: Collection[str] = (),
     label: LabelSet | None = None,
+    row: object | None,
 ) -> str | None:
     """Tombstone the versions `record_ids` of `key` (no scrub: the history keeps them),
     which no live or kept edge supports any more and no person stood behind, and settle
@@ -205,10 +211,11 @@ async def retire_versions(
     it). `purging` names the versions the caller purges once this returns: they are left
     out of the settle, each with an empty interval and an active one superseded, and the
     ordinal is read while their records stand, so it never falls back to a revision one
-    of them holds. A settle that writes leaves a `decision.version` audit row. Answers
-    the current record id; None, with nothing written, when no version would remain: the
-    caller deletes the row. A row left stating nothing keeps no vector of the text it
-    stated (`_retire_emptied`)."""
+    of them holds. A settle that writes leaves a `decision.version` audit row, with the
+    label of `row`, the decision's row the caller read, when it gives one
+    (`audit_version`). Answers the current record id; None, with nothing written, when no
+    version would remain: the caller deletes the row. A row left stating nothing keeps no
+    vector of the text it stated (`_retire_emptied`)."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])
@@ -247,7 +254,7 @@ async def retire_versions(
         }
         if purging:
             subject["purged_record_ids"] = sorted(set(purging))
-        await audit_version(org, namespace, subject)
+        await audit_version(org, namespace, subject, row=row)
     if states_nothing(record):
         await _retire_emptied(org, namespace, key)
     return chosen
@@ -278,7 +285,13 @@ async def unmark_source_gone(
 
 
 async def stamp_said(
-    org: str, namespace: str, key: str, record_id: str, said_at: datetime
+    org: str,
+    namespace: str,
+    key: str,
+    record_id: str,
+    said_at: datetime,
+    *,
+    row: object | None,
 ) -> datetime | None:
     """Store a said time (`valid_at`) on the active version `record_id` of `key`, which
     stores none: a decision mined before versions were kept, whose author edge says when
@@ -286,7 +299,8 @@ async def stamp_said(
     beside it is said on. The time stored is never before the start of another held
     version, so the active one stays the one said latest, and the held versions'
     intervals are re-tiled in the same restamp, which leaves a `decision.version` audit
-    row. Answers the time stored, or its ingest time, which every reader orders it by,
+    row with the label of `row`, the decision's row the caller read (`audit_version`).
+    Answers the time stored, or its ingest time, which every reader orders it by,
     when another version ingested in the same second orders after it whatever it stores;
     None when the record moved or took a said time since its read."""
     held = await held_versions(org, namespace, key)
@@ -309,20 +323,30 @@ async def stamp_said(
     )
     if await restamp_records(org, namespace, SCHEMA_NAME, key, changes) < len(changes):
         return None
-    await audit_version(
-        org, namespace, {"memory_key": key, "action": "said_time", "record_id": record_id}
-    )
+    subject = {"memory_key": key, "action": "said_time", "record_id": record_id}
+    await audit_version(org, namespace, subject, row=row)
     return said
 
 
-async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+async def audit_version(
+    org: str, namespace: str, subject: dict[str, Any], *, row: object | None = None
+) -> None:
     """The hash-only audit row of a write the extractor made to a decision's versions:
-    `subject` names the key, the action and the records, never their text."""
+    `subject` names the key, the action and the records, never their text. With `row`,
+    the decision's row the caller read, the row carries its label beside those the
+    request noted (`audit_label.with_labels`), so only a reader of the decision is served
+    it, where no note reaches the row too: `loom decisions extract` runs outside any
+    request or worker pass, and notes nothing."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
+    labels = [] if row is None else [audit_label.label_of(row)]
     await audit.emit(
-        VERSION_AUDIT, org=org, namespace=namespace, actor=writer_actor("-"), subject=subject
+        VERSION_AUDIT,
+        org=org,
+        namespace=namespace,
+        actor=writer_actor("-"),
+        subject=audit_label.with_labels(org, namespace, subject, labels),
     )
 
 
@@ -425,7 +449,7 @@ async def _empty_row(row: MemoryRow, payload: Mapping[str, Any]) -> bool:
     if row.value == "":
         return False
     people = people_tags(read_people(dict(payload), writer_agent=EXTRACTOR_AGENT))
-    tags = [*(t for t in row.tags or () if not t.lower().startswith(PEOPLE_FAMILY)), *people]
+    tags = [*without_people_tags(row.tags), *people]
     empty = build_revision_row(
         row,
         {
