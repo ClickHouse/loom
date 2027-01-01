@@ -76,6 +76,30 @@ def store(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_recover_delete_recorded_before_recall_cues(store, monkeypatch, changed):
+    from server.core.hashing import sha256_text
+
+    state = rows.memory_head_state(_head())
+    state.pop("applies_when", None)
+    check = _check()
+    check["checked_state_sha256"] = sha256_text(json.dumps(state, sort_keys=True, default=str))
+    removed = _head().model_copy(update={"applies_when": ["billing"] if changed else []})
+    store.get_by_key_for_write.return_value = removed
+    write = AsyncMock()
+    monkeypatch.setattr(handlers, "_write_tombstone_row", write)
+    monkeypatch.setattr(handlers, "_close_check", AsyncMock())
+    monkeypatch.setattr(handlers, "_above_lift_band", lambda v: v)
+    result = await handlers._recover_missing_tombstone(removed, check, check["tombstone"])
+    if changed:
+        assert result.reason == "version_changed"
+        write.assert_not_awaited()
+    else:
+        assert result == check["tombstone"]
+        write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("same_version", [False, True])
 async def test_a_known_pre_send_race_returns_changed_without_refusing_the_old_value(
     store, monkeypatch, same_version

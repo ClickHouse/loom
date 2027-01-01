@@ -331,6 +331,7 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "verified_via",
             "confirmed_at",
             "capture_demote_days",
+            "applies_when",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
         }
@@ -339,6 +340,9 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     # of the head even when a concurrent clear drew the same version.
     if row.capture_demote_days is not None:
         state["capture_demote_days"] = row.capture_demote_days
+    # Likewise, a delete checked before recall cues hashes no empty list.
+    if row.applies_when:
+        state["applies_when"] = row.applies_when
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
