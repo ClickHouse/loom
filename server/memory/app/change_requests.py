@@ -13,8 +13,8 @@ history only when it is served every ask's label (`_served`); a decision on any 
 answers as one on a change nobody asked for.
 
 The list, its count and the limit a request meets read the open changes the caller is
-served the last asked first, `OPEN_READ_MAX` a statement, each grouping them, and judge
-them a batch at a time by the memories' current heads, until the limit has counted what
+served the last asked first, `OPEN_READ_MAX` a read, each grouping them, and judge them
+a batch at a time by the memories' current heads, until the limit has counted what
 refuses or the list holds more than `LISTED_MAX` cards; a decision reads the one change it
 names. A change the memory itself settled (`is_settled`) is left out and closed after the
 response, so the read that found it pays for it once; a memory the caller may not read,
@@ -389,14 +389,14 @@ async def _batches(
     """The open changes asked of a memory in the caller's read scope, so a caller bound to
     one user or session reads its own (`store.open_changes`), the last asked first, of
     those the caller is served every ask of, `_BATCH` at a time: the changes whose memories
-    one heads read takes. The statement leaves out a change with an ask the caller's label
+    one heads read takes. The read leaves out a change with an ask the caller's label
     scope does not admit, so it takes no place in a read and its memory costs no heads
-    read, and each change read is judged again (`_served_by`), so one the statement let in
-    and the scope does not admit is left out. Settled ones are still in: `_unsettled`
-    judges them. A statement reads `OPEN_READ_MAX`, and while one comes back full the next
-    reads those below its last. What each statement costs still grows with the changes the
-    caller is not shown, which it groups: each caller holds the store figures of its
-    request back. A caller that has what it needs stops reading."""
+    read, and each change read is judged again (`_served_by`), so one the read let in and
+    the scope does not admit is left out. Settled ones are still in: `_unsettled` judges
+    them. A read returns `OPEN_READ_MAX`, and while one comes back full the next reads
+    those below its last. What each read costs, and how many statements it sends, still
+    grows with the changes the caller is not shown, which it groups: each caller holds the
+    store figures of its request back. A caller that has what it needs stops reading."""
     label = await label_scope.scope(org, [target_of(namespace)])
     while True:
         window = await store.open_changes(
