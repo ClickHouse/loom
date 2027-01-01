@@ -3031,7 +3031,11 @@ class BackendUnavailableError(LoomServerError):
     it could not tell whether the caller reads the label of what its run read: that
     label's set, read by its id when this replica's copy of the shadow's sets lacks it,
     its grants or its items could not be read, or its items are past one check's bound.
-    Nothing was filed.
+    Nothing was filed. It answers with `reason: "open_changes_past_ceiling"`, `retryable:
+    false` and no retry hint, as `memory.change_requests` and
+    `memory.change_request_decide` do, when a read of the namespace's open changes needs
+    more memory than one read may hold: nothing was filed or decided. `namespace.worklist`
+    lists its change requests as unavailable then.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is

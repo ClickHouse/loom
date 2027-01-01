@@ -641,10 +641,13 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   shown fewer than 200 changes reads its whole slice on each request. Each statement reads
   the namespace's change rows whoever calls, so the changes the caller is not shown add to
   what each statement reads and to nothing a read answers, and the answer leaves out its
-  store figures. It holds a change at a time of those rows and the changes it answers, so
-  its memory does not grow with the namespace. A change of a memory the caller may not read is left out once its head is
-  read, so one whose memory was labelled after its asks were filed still takes a place in
-  a statement.
+  store figures. It groups a change at a time of those rows, and holds a block of each
+  part of the table they lie in: at 100,000 open changes 23 MiB on a merged table and
+  95 MiB over 300 parts that merges did not join, where it grows with the namespace.
+  Past 256 MiB it is refused whoever calls, 503 `open_changes_past_ceiling` with
+  `retryable` false, until the parts merge. A change of a memory the caller may not read
+  is left out once its head is read, so one whose memory was labelled after its asks were
+  filed still takes a place in a statement.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -656,8 +659,10 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   a grant removed since its run read, is refused, 422 `label_too_wide` with cause
   `unheld`: its own list would not show the request, and its limit would not count it. 503
   `label_state_unavailable` answers, with nothing filed, where the label's set, a grant it
-  names or its items could not be read, or its items are past one check's bound: resend
-  it.
+  names or its items could not be read: resend it after `retry_after_s`. Where its items
+  are past one check's bound, the same answer carries no `retry_after_s` and `retryable`
+  false, since the same request is refused again: ask from a run that read fewer labelled
+  items.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.

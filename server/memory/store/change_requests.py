@@ -16,7 +16,9 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, naming
 from server.core.ch import statement_ceilings
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_writes import committed_insert_settings
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_where
@@ -36,9 +38,13 @@ from server.memory.store.rows import KeyInNamespace, next_version
 # not a setting: the open changes one statement returns, the last asked first. A caller that
 # needs more reads the next ones below the last it was given (`open_changes`'s `below`).
 OPEN_READ_MAX: Final = 5_000
-# not a setting: the memory an open read may hold, past which it is refused, not served.
-# It holds the changes it answers, at most `OPEN_READ_MAX` (`_open_sql`), well under this.
+# not a setting: the memory an open read may hold, past which it is refused, not served
+# (`_open_read`). FINAL holds a block of each part of the table it merges, so what the read
+# holds follows the parts the namespace's change rows lie in: at 100,000 open changes
+# 23 MiB on a merged table, and 95 MiB over 300 parts that merges did not join.
 OPEN_READ_MEMORY: Final = 256 << 20
+# The reason of the 503 an open read past `OPEN_READ_MEMORY` answers.
+OPEN_READ_REFUSED: Final = "open_changes_past_ceiling"
 # not a setting: the rows one change's read answers
 _CHANGE_ROWS: Final = 1_000
 
@@ -87,11 +93,12 @@ def _open_sql(where: str, asked: str, *, served: str = "", below: str = "") -> s
     each counted, dated, shown and judged open by the asks `asked` keeps and every decision
     on it, with the label of every ask of it, of the groups `served` and, past a change
     read before, `below` keep. The inner read groups every change of those rows by the
-    narrow columns that say whether it waits, and only the changes it answers are read
-    whole and judged again. One FINAL stream in the table's key order lets each read group
-    a change as its rows pass (`optimize_aggregation_in_order`), so the statement holds
-    the changes it answers and not every change of the namespace: on several streams
-    ClickHouse merges their groups whole."""
+    narrow columns that say whether it waits, and only the changes it keeps are read
+    whole, over the same rows of each. One FINAL stream in the table's key order lets each
+    read group a change as its rows pass (`optimize_aggregation_in_order`), so neither
+    holds the group of a change it does not answer: on several streams ClickHouse merges
+    their groups whole. FINAL itself holds a block of each part it merges
+    (`OPEN_READ_MEMORY`)."""
     shown = ", ".join(f"last.{i} AS last_{name}" for i, name in enumerate(_SHOWN, start=1))
     return f"""
     WITH argMaxIf(({", ".join(_SHOWN.values())}), (asked_at, version), {asked}) AS last
@@ -109,7 +116,6 @@ def _open_sql(where: str, asked: str, *, served: str = "", below: str = "") -> s
         ORDER BY {_ORDER}
         LIMIT {{limit:UInt32}}))
     GROUP BY memory_id, fingerprint
-    HAVING {OPEN}{served}
     ORDER BY {_ORDER}
     SETTINGS optimize_aggregation_in_order = 1, max_final_threads = 1"""
 
@@ -418,9 +424,23 @@ async def open_change(
 
 
 async def _open_read(sql: str, params: dict[str, Any], ch: _CHClient | None) -> list[Group]:
-    """The changes an open read `sql` answers, read at or under `OPEN_READ_MEMORY`."""
-    with statement_ceilings(max_memory_usage=OPEN_READ_MEMORY):
-        rows = await (ch or _default_client()).query_all(sql, params=params)
+    """The changes an open read `sql` answers, read at or under `OPEN_READ_MEMORY`. Past it
+    nothing is answered: a 503 `OPEN_READ_REFUSED` that is not retryable, since the same
+    read holds as much again until the table's parts merge. The client answers the server
+    or the user running short of memory as an overload, so a 241 that reaches the read is
+    its own ceiling's."""
+    try:
+        with statement_ceilings(max_memory_usage=OPEN_READ_MEMORY):
+            rows = await (ch or _default_client()).query_all(sql, params=params)
+    except Exception as e:  # narrowed to the read's own memory ceiling, re-raised otherwise
+        if error_code(e) != MEMORY_LIMIT_EXCEEDED_CODE:
+            raise
+        raise BackendUnavailableError(
+            "the open changes of the namespace need more memory than one read may hold",
+            retry_after_s=None,
+            reason=OPEN_READ_REFUSED,
+            retryable=False,
+        ) from e
     return [_group(r) for r in rows]
 
 

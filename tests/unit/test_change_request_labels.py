@@ -761,6 +761,40 @@ async def test_a_decision_filed_under_the_callers_copy_is_told_with_no_ask_left(
     assert (asked.recorded, asked.rejected_on) == (False, decided_at.date())
 
 
+async def test_a_decision_filed_under_a_later_askers_copy_is_told_to_an_earlier_asker(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller kept to one user is told of a decision only where it is filed
+    under its own copy of the memory: a person who rejects a change decides it for every
+    asker, and files it under the copy of its last ask, here another user's. The caller
+    asked before that decision, so a request for the change answers the rejection, and a
+    decision answers it as rejected."""
+    memory_id = await _pinned(store, user_id="u1")
+    version = _version(store)
+    ask = {**_asked_by_an_older_build(memory_id, version), "label_recorded": 1}
+    decided_at = datetime(2026, 12, 1, 9, 30)
+    await table.insert(
+        "loom.memory_change_requests",
+        [
+            {**ask, "requester": "r-u1", "user_id": "u1"},
+            {**ask, "requester": "r-u2", "user_id": "u2", "asked_at": datetime(2026, 12, 1, 9, 5)},
+            {**ask, "requester": "", "user_id": "u2", "asked_at": datetime(2026, 12, 1, 9, 5),
+             "state": "rejected", "decided_by": "human:p", "decided_at": decided_at,
+             "version": 2},
+        ],
+    )  # fmt: skip
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(app, "request_scope", lambda: read)
+    said = await app.decide(_decision(memory_id, version, "reject"))
+    assert (said.decided, said.state) == (False, "rejected")
+    _bot_reads(monkeypatch)
+    asked = await _suggest(memory_id)
+    assert (asked.recorded, asked.rejected_on) == (False, decided_at.date())
+
+
 @pytest.mark.parametrize(
     ("read", "shown"),
     [

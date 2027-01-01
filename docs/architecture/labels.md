@@ -4262,12 +4262,14 @@ label columns under the name a row of its label is stored under, so a change wit
 the caller is not served takes no place in it; each change it reads is judged again
 (`label_scope.admits`), and one the statement let in and the scope does not admit is left
 out. What each statement reads still grows with the changes it groups, those the caller
-is not shown among them, and the answer leaves out its store figures. What it holds does
-not: it groups them by the few columns that say whether a change waits, a change at a
-time in the table's key order, and reads whole only the changes it answers
-(`store.change_requests._open_sql`). The list, the limit
-and a decision judge every ask's label, one under another copy of the memory than the
-caller's read scope keeps too, and count, date and show a change by its asks in that
+is not shown among them, and the answer leaves out its store figures. It groups them by
+the few columns that say whether a change waits, a change at a time in the table's key
+order, and reads whole only the changes it answers (`store.change_requests._open_sql`),
+but FINAL holds a block of each part of the table it merges: what the statement holds
+grows with the namespace while its change rows lie in many small parts, and past 256 MiB
+the statement is refused, whoever calls (`open_changes_past_ceiling`). The list, the
+limit and a decision judge every ask's label, one under another copy of the memory than
+the caller's read scope keeps too, and count, date and show a change by its asks in that
 scope, so a change asked only of another copy answers as one nobody asked for. An
 ask whose label the agent's own label scope does not admit, as after a grant removed since
 its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no

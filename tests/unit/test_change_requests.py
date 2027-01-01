@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import reach
 from server.auth.context import set_current_auth
@@ -22,6 +23,7 @@ from server.core import ch as core_ch
 from server.core import label_scope, leases, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
+    BackendUnavailableError,
     ChangeRequestLimitError,
     LabelTooWideError,
     MemoryMovedError,
@@ -1632,3 +1634,40 @@ async def test_a_read_of_open_changes_runs_under_a_memory_ceiling() -> None:
     await store.open_changes("o", "n", label=LabelScope(("n",)), ch=Recording())
     await store.open_change("o", "n", _MID, "f" * 64, ch=Recording())
     assert ceilings == [{"max_memory_usage": store.OPEN_READ_MEMORY}] * 2
+
+
+async def test_a_read_of_open_changes_past_its_memory_ceiling_is_refused_for_good() -> None:
+    """Fails when a read of the open changes that meets its own memory ceiling answers a
+    bare ClickHouse error, or a refusal an SDK resends: the same read holds as much again
+    until the table's parts merge. It answers a 503 that names it, with no retry hint and
+    `retryable` false; any other error of the read is its own."""
+
+    class Refusing:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            raise DatabaseError(self.text)
+
+    over = Refusing(
+        "Code: 241. DB::Exception: Query memory limit exceeded: would use 256.01 MiB,"
+        " maximum: 256.00 MiB. (MEMORY_LIMIT_EXCEEDED)"
+    )
+    for read in (
+        store.open_changes("o", "n", label=LabelScope(("n",)), ch=over),
+        store.open_change("o", "n", _MID, "f" * 64, ch=over),
+    ):
+        with pytest.raises(BackendUnavailableError) as refused:
+            await read
+        assert refused.value.to_detail() == {
+            "code": "BACKEND_UNAVAILABLE",
+            "message": refused.value.message,
+            "operation": "",
+            "outcome_unknown": False,
+            "reason": "open_changes_past_ceiling",
+            "retryable": False,
+        }
+        assert isinstance(refused.value.__cause__, DatabaseError)
+    timed = Refusing("Code: 159. DB::Exception: Timeout exceeded. (TIMEOUT_EXCEEDED)")
+    with pytest.raises(DatabaseError, match="Code: 159"):
+        await store.open_change("o", "n", _MID, "f" * 64, ch=timed)
