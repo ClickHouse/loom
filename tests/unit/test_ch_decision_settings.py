@@ -3628,6 +3628,47 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
     assert reason == "version_changed"
 
 
+async def _stored_apart_link_repair_under_postgres(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the repair's read of whether ClickHouse holds each
+    standing row at its head's version before it links it: the recorder answers none, so
+    the repair raises and links nothing."""
+    mid = "00000000-0000-4000-8000-00000000000a"
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="acme",
+        namespace="team~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
+            "memory_ids": [mid],
+            "versions": {mid: {"version": 7, "label_set_id": 0, "reach_removed": []}},
+        },
+    )
+    head = _HEAD.model_copy(
+        update={"namespace": "team~derived", "memory_id": mid, "version": 7, "label_set_id": 0}
+    )
+
+    async def authority(*_: Any, **__: Any) -> dict[str, Any]:
+        return {mid: head}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: True)
+        patch.setattr("server.memory.store.heads_by_ids_for_write", authority)
+        with pytest.raises(ValueError, match="not in ClickHouse"):
+            await projection_failures._retry_apart_links(
+                failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+            )
+    assert [sql[:60] for sql, _ in client.sent] == [
+        "SELECT org, namespace, agent, user_id, session_id, memory_ke"
+    ]
+
+
 async def _restored_link_retirement(client: _SettingsRecorder) -> None:
     """A restore's read, before its first batch, of every head of its ids in the shadow."""
     row = {
@@ -3965,6 +4006,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Whether the rows a failed capture link stored apart stand at the versions it stored.
     "stored apart link repair": _stored_apart_link_repair,
+    # Under the Postgres authority, whether ClickHouse holds those rows at their heads'
+    # versions, which the links' readers judge them by.
+    "stored apart link repair under postgres": _stored_apart_link_repair_under_postgres,
     # Whether a row stored apart still stands for the version a capture or repair linked.
     "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
         "acme",

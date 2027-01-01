@@ -5512,7 +5512,8 @@ capture stored beside it in a derived shadow are retired (the links
 `apart_turns.retire_links` reads, and the heads that `evidence.unlink_moved`,
 `projection_failures._retry_apart_links`, a restore's `snapshot_rows.ShadowHeads.read`, a
 rollback's `namespace_rollback._reinstated` and a copy rule's `copy_ops.copy_heads` read,
-Postgres statements under the Postgres authority) and the reads of those links that decide
+Postgres statements under the Postgres authority, where the repair also reads ClickHouse's
+head versions before it links) and the reads of those links that decide
 which turns `memory.evidence`, `memory.ask`'s deep pass and search's source passages serve
 (`evidence_reads._belief_links`, `deep_evidence._joined_under`,
 `payload._source_passages`), each ClickHouse statement at sequential consistency

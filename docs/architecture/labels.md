@@ -6727,6 +6727,12 @@ call or an earlier attempt wrote them, under the key the failure recorded for it
 links nothing; with no row left standing the failure is given up (`version_changed`), and
 so is a failure that names no version (`version_unrecorded`). A read that finds the row
 behind its version, or ids not aligned with the failure's keys, leaves the failure open.
+Under the Postgres authority the retry links a standing row only once ClickHouse's head of
+its key is at the authority's version (`reads.clickhouse_head_versions`), and leaves the
+failure open while one is behind, as the retry of a capture's own rows waits for a row
+ClickHouse does not show yet: `memory.evidence`, the deep pass and source passages judge
+the links by ClickHouse's copy, and its older version, under the same id, may admit readers
+the stored version does not.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call
@@ -6818,7 +6824,10 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. The rows and bytes all three read grow with
+capture stored a link's turn changes no count. Neither this count nor `memory.backlinks`'s
+`evidence_count` (`evidence_support.key_support_count`) reads the links with sequential
+consistency or the decision settings: each serves no turn, and on a replica that trails a
+retirement it can count a retired link. The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. Every other read that serves a session's

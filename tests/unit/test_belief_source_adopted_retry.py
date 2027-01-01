@@ -15,7 +15,8 @@ failure is done, one that names its rows by key alone too. A row deleted since t
 link, and a restore that brings it back once the failure is done brings it back without
 one. A failure of rows stored apart (`memory_belief_sources_apart`) links each row by its
 id while its head, read from the authority, stands for the version its capture stored
-(`_retry_apart_links`); one that names no id is given up."""
+and, under the Postgres authority, once ClickHouse holds that head (`_retry_apart_links`);
+one that names no id is given up."""
 
 from __future__ import annotations
 
@@ -356,33 +357,51 @@ _ADOPTED_LINK = {"memory_key": "k2", "memory_id": ADOPTED, "evidence_id": TURN}
 
 @needs_clickhouse
 @pytest.mark.parametrize(
-    ("answer", "head", "outcome"),
+    ("answer", "head", "published", "outcome"),
     [
-        ("live", {}, (True, False, "", "")),
-        ("live", {"version": 2}, (True, False, "", "")),
-        ("live", {"version": 2, "label_set_id": 5}, (False, True, "version_changed", "")),
-        ("gone", {}, (False, True, "version_changed", "")),
-        ("fails", {}, (False, False, "", "ConnectionError")),
+        ("live", {}, False, (False, False, "", "ValueError")),
+        ("live", {}, True, (True, False, "", "")),
+        ("live", {"version": 2}, True, (True, False, "", "")),
+        ("live", {"version": 2, "label_set_id": 5}, False, (False, True, "version_changed", "")),
+        ("gone", {}, False, (False, True, "version_changed", "")),
+        ("fails", {}, False, (False, False, "", "ConnectionError")),
     ],
-    ids=["stored", "revised_under_its_label", "revised_under_another", "deleted", "read_fails"],
+    ids=[
+        "not_in_clickhouse",
+        "stored",
+        "revised_under_its_label",
+        "revised_under_another",
+        "deleted",
+        "read_fails",
+    ],
 )
 async def test_a_row_stored_apart_is_linked_while_the_authoritys_head_stands_for_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     answer: str,
     head: dict[str, Any],
+    published: bool,
     outcome: tuple[Any, ...],
 ) -> None:
     """Under the Postgres memory authority, a failure's row stored apart that ClickHouse
-    shows deleted, as before a restore is published. Fails when the repair does not link
-    the row while the authority's head of its id stands for the version its capture
-    stored (that version, or a later one under the same label set and removals), links it
+    shows deleted, as before a restore is published, or, `published`, whose head ClickHouse
+    then holds. Fails when the repair links the row before ClickHouse holds the
+    authority's head of its id, which the readers of the links judge them by; does not
+    link it once ClickHouse holds that head while it stands for the version its capture
+    stored (that version, or a later one under the same label set and removals); links it
     once the head is revised under another label set or deleted, keeps the failure active
-    then, or is done when the read fails. The link names the row's key and id, so the row
-    takes it once published, and the recheck after it is given the version stored."""
+    then, or is done while the row waits or when the read fails. The recheck after a link
+    is given the version stored."""
     asked = _authority(monkeypatch, answer, head=head)
     rechecked = _rechecks(monkeypatch)
     ch, failure = _gone(tmp_path, "apart")
+    if published:
+        version = head.get("version", 1)
+        await ch.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" memory_id, version) VALUES ('o', '{failure.namespace}', 'a', 'u1',"
+            f" '{_HEADS[ADOPTED][1]}', 'k2', '{ADOPTED}', {version})"
+        )
     retried = await pf._retry(failure, ch=ch)
     assert (retried.resolved, retried.abandoned, retried.reason, retried.error) == outcome
     linked = retried.resolved
@@ -576,16 +595,18 @@ async def test_a_failure_one_of_whose_rows_only_the_authority_holds_live_stays_a
 @needs_clickhouse
 @pytest.mark.parametrize(
     ("answer", "error", "linked"),
-    [("live", "", ["k1", "k2"]), ("gone", "", ["k1"]), ("fails", "ConnectionError", [])],
+    [("live", "ValueError", ["k1"]), ("gone", "", ["k1"]), ("fails", "ConnectionError", [])],
 )
-async def test_rows_stored_apart_are_linked_by_the_authoritys_heads_whatever_clickhouse_shows(
+async def test_rows_stored_apart_are_judged_by_the_authoritys_heads_whatever_clickhouse_shows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, error: str, linked: list[str]
 ) -> None:
     """Two rows a capture stored apart: `k1`, which ClickHouse shows live, and `k2`, which
-    it shows deleted. Fails when the repair links a row the authority holds deleted, leaves
-    unlinked one whose head there stands for the version stored, or links anything, or is
-    done, when the authority read fails. Both rows are read from the authority by id,
-    whatever ClickHouse shows."""
+    it shows deleted, so it holds no head of `k2` the authority holds live. Fails when the
+    repair links a row the authority holds deleted or one whose head ClickHouse does not
+    hold, leaves unlinked one whose head there stands for the version stored and
+    ClickHouse holds, or is done while a row waits; or links anything, or is done, when
+    the authority read fails. Both rows are read from the authority by id, whatever
+    ClickHouse shows."""
     shadow = shadow_of("n")
     ch = _rows(
         tmp_path, ("a", "s1", "k1", MINE, False), ("a", "s1", "k2", ADOPTED, True), ns=shadow

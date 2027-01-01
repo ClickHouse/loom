@@ -2502,6 +2502,42 @@ async def test_a_failed_link_waits_for_the_version_its_capture_stored(
     assert result.error and await _late_links(ch) == []
 
 
+@needs_ch
+async def test_under_postgres_a_failed_link_waits_until_clickhouse_holds_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact stands at version 2 under `hr` alone; a capture that read `legal` revises
+    it at version 3 under the captured label, with the same id, and its link fails.
+    Postgres holds version 3 while ClickHouse still holds version 2. Fails when the retry
+    links the turn then: a reader of `hr`, whose reads judge the links by ClickHouse's
+    copy, is served the turn read under `legal`. Once ClickHouse holds version 3 the retry
+    links it."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+    head = _stored(3, CAPTURED_ENTRIES, CAPTURED)
+
+    async def authority(org: str, namespace: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        return {FACT: head}
+
+    async def heads(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {FACT: [head]}
+
+    async def in_target(keys: list[Any], **kw: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", authority)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", heads)
+    monkeypatch.setattr("server.memory.store.reads.pg_memory.heads_by_keys", in_target)
+    failure = _failed_link(versions={FACT: _at(3)})
+    with pytest.raises(ValueError, match="not in ClickHouse"):
+        await pf._retry_apart_links(failure, [TURN_LATE], ch=ch)
+    assert await _late_links(ch) == []
+    await ch.execute(_memory(SHADOW, 3, CAPTURED))
+    assert await pf._retry_apart_links(failure, [TURN_LATE], ch=ch) == ""
+    assert await _late_links(ch) == [_late_link(LINKED_AT)]
+
+
 def _capture() -> Any:
     return SimpleNamespace(org="o", namespace=NS, agent="a", user_id="alice", session_id="s1")
 
@@ -2714,11 +2750,30 @@ def test_a_capture_that_revises_a_shadow_row_keeps_its_id_under_a_label_admittin
     (`write._set_build_memory_row`), so the revision admits no reader of `hr` who does not
     read `legal`, and nothing retires the links of the version it replaces
     (`labels.reads_links_wider`). Its own links to the turns it stored beside it stand."""
-    head = {"memory_id": FACT, "input_namespaces": ["hr#0"], "reach_removed": []}
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    head = _stored(2, ("hr#0",), HR_ONLY)
     stored = label_rules.stored_label(label_rules.row_label(head), _label("legal#0"))
     assert stored is not None and sorted(stored.entries) == ["hr#0", "legal#0"]
-    revision = {**head, "input_namespaces": list(stored.entries)}
-    assert not label_rules.reads_links_wider(head, revision)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(
+            org="o", namespace=NS, agent="a", user_id="alice", memory_key="fact", value="v2"
+        ),
+        version=3,
+        retyped_from="",
+        existing=head,
+        expires_at=None,
+        serialized_value='"v2"',
+    )
+    w.label = stored
+    write._set_build_memory_row(w)
+    revision = w.memory_row
+    assert (revision["memory_id"], revision["namespace"], revision["version"]) == (FACT, SHADOW, 3)
+    assert sorted(revision["input_namespaces"]) == ["hr#0", "legal#0"]
+    # Neither label set carries a document's items.
+    items: dict[int, tuple[Any, ...]] = {HR_ONLY: (), revision["label_set_id"]: ()}
+    assert not label_rules.reads_links_wider(head, revision, items)
 
 
 @needs_ch

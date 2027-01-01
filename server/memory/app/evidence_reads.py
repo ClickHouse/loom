@@ -32,6 +32,7 @@ from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.app.search.named_memories import (
+    MemoryTerm,
     fill_terms,
     latest_links_sql,
     memories_sql,
@@ -155,12 +156,20 @@ async def _belief_links(
         "mid": memory_id,
         "ns": row.namespace,
     }
-    in_scope = scope_and(scope, params)
     term = rows_term([(row.agent, row.user_id, row.session_id, row.memory_key)], params)
+    labels = await request_work.scope_and_withhold(input.org, [input.namespace])
+    sql = fill_terms(_links_sql(term, scope_and(scope, params)), labels, params)
+    with sequential_reads(), decision_reads():
+        links: list[dict[str, Any]] = await ch.query_all(sql, params)
+    return links
+
+
+def _links_sql(term: MemoryTerm, in_scope: str) -> str:
+    """The statement of `_belief_links`: the live links of the memory id `mid` under the
+    names `linked`, while that id is the newest of `term`'s memory in the namespace `ns`
+    and the label condition `fill_terms` fills admits it inside `in_scope`."""
     served = memories_sql([term], f"{in_scope} AND namespace = {{ns:String}}")
-    labels = await label_scope.scope(input.org, [input.namespace])
-    await request_work.withhold_store_parts_under(input.org, labels)
-    sql = fill_terms(
+    return (
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
         "min(created_at) AS first_seen "
@@ -168,13 +177,8 @@ async def _belief_links(
         "WHERE memory_id = {mid:UUID} AND NOT tombstoned "
         f"AND memory_id IN (SELECT mid FROM ({served})) "
         "GROUP BY evidence_id "
-        "ORDER BY first_seen, evidence_id LIMIT 1000",
-        labels,
-        params,
+        "ORDER BY first_seen, evidence_id LIMIT 1000"
     )
-    with sequential_reads(), decision_reads():
-        links: list[dict[str, Any]] = await ch.query_all(sql, params)
-    return links
 
 
 # Its own function, so handle_memory_evidence stays under the function-length gate.

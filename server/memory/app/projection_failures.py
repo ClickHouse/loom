@@ -1222,7 +1222,10 @@ async def _retry_apart_links(
     attempt or the capture wrote some, under the key the failure recorded for it, and
     links nothing; with no row left standing the failure is given up (`version_changed`).
     A row read behind its version raises, and so do ids not aligned with the failure's
-    keys: the failure stays open."""
+    keys: the failure stays open. Under the Postgres authority a standing row is linked
+    only once ClickHouse holds its head (`_behind_clickhouse`), and the retry raises while
+    one is not, once it linked the rest, as the belief-source retry waits for a row
+    ClickHouse does not show yet (`_unpublished`)."""
     import server.memory.store as memory_repo
     from server.memory.app.evidence import link_belief_sources, unlink_moved
     from server.memory.store import apart_turns
@@ -1253,16 +1256,43 @@ async def _retry_apart_links(
             )
     if not at:
         return "version_changed"
-    await link_belief_sources(
-        org=failure.org,
-        namespace=failure.namespace,
-        memory_links=[(key, mid) for mid, (key, *_) in sorted(at.items())],
-        evidence_ids=evidence_ids,
-        support_type="extracted_from",
-        ch=ch,
-    )
-    await unlink_moved(failure.org, failure.namespace, at, evidence_ids, ch=ch)
+    waiting = await _behind_clickhouse(failure, {mid: heads[mid] for mid in at}, ch=ch)
+    ready = {mid: row for mid, row in at.items() if mid not in waiting}
+    if ready:
+        await link_belief_sources(
+            org=failure.org,
+            namespace=failure.namespace,
+            memory_links=[(key, mid) for mid, (key, *_) in sorted(ready.items())],
+            evidence_ids=evidence_ids,
+            support_type="extracted_from",
+            ch=ch,
+        )
+        await unlink_moved(failure.org, failure.namespace, ready, evidence_ids, ch=ch)
+    if waiting:
+        raise ValueError("a row stored apart is not in ClickHouse at its head's version yet")
     return ""
+
+
+async def _behind_clickhouse(
+    failure: ProjectionFailureRow, heads: Mapping[str, MemoryRow], *, ch: Any
+) -> set[str]:
+    """The ids among `heads`, the authority's heads of rows stored apart in the failure's
+    shadow, whose key's head in ClickHouse is behind the head's version or absent
+    (`clickhouse_head_versions`, with the decision settings). `memory.evidence`, the deep
+    pass and source passages judge a link by ClickHouse's copy (`named_memories`), and its
+    older version, under the same id, may admit readers the stored one does not. None
+    under the ClickHouse authority, where the heads are ClickHouse's own."""
+    if not pg.enabled() or not heads:
+        return set()
+    import server.memory.store as memory_repo
+
+    keys: dict[str, IdentityKey] = {
+        mid: (failure.org, failure.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
+        for mid, h in heads.items()
+    }
+    with decision_reads():
+        published = await memory_repo.clickhouse_head_versions(sorted({*keys.values()}), ch=ch)
+    return {mid for mid, h in heads.items() if published.get(keys[mid], -1) < int(h.version)}
 
 
 async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str | None:
