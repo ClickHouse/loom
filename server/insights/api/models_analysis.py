@@ -63,8 +63,9 @@ class AnalysisColumn(BaseModel):
     name: str
     type: str
     # The column counts rows or distinct values (`count`, `countDistinct` or `uniqExact`
-    # outermost, or a comparison's count), so a cut document set can only lower it; a
-    # sum, an average, a minimum, a maximum or any other value is no count.
+    # outermost, or a comparison's count), so a cut set after FROM or of a comparison can
+    # only lower it; a sum, an average, a minimum, a maximum or any other value is no
+    # count.
     counts: bool = False
 
 
@@ -101,7 +102,8 @@ class DocSetReport(BaseModel):
 
 
 class InsightsQueryOutput(SparseEnvelope, AudienceEcho):
-    # The statement's result columns, each with its ClickHouse type.
+    # The statement's result columns, each with its ClickHouse type and whether it counts
+    # (`counts`).
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail
     # a commit under the Postgres memory authority; dates, UUIDs and decimals as strings.

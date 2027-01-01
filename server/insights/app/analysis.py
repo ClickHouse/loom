@@ -993,11 +993,11 @@ async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput
     rows = rows[:limit]
     # The native driver can return no column metadata for an empty result.
     fields = report.fields if rows or types else ()
-    counted = report.counted
+    counts = report.counted if fields else ()
     return InsightsQueryOutput(
         columns=[
             AnalysisColumn(name=f.label(), type=t, counts=c)
-            for f, t, c in zip(fields, types, counted[: len(fields)], strict=True)
+            for f, t, c in zip(fields, types, counts, strict=True)
         ],
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),

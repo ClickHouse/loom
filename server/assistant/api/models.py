@@ -758,9 +758,10 @@ class AssistantChart(BaseModel):
     points: int = Field(ge=0, description="The rows plotted, nulls included.")
     lower_bound: bool = Field(
         description=(
-            "True when a document set or dataset the result read was cut, or a composite's "
-            "query part answered partial, and y counts rows or values: its counts are at "
-            "least those shown."
+            "True when a document set or dataset the result read was cut, a composite's "
+            "query part's included, and y counts rows or values: its counts are at least "
+            "those shown. A live call, or a composite's live part, that answered partial "
+            "names no count, so no chart of it is drawn."
         )
     )
     spec: Annotated[dict[str, Any], CONTENT] = Field(

@@ -325,7 +325,7 @@
               "title": "Color"
             },
             "lower_bound": {
-              "description": "True when a document set or dataset the result read was cut, or a composite's query part answered partial, and y counts rows or values: its counts are at least those shown.",
+              "description": "True when a document set or dataset the result read was cut, a composite's query part's included, and y counts rows or values: its counts are at least those shown. A live call, or a composite's live part, that answered partial names no count, so no chart of it is drawn.",
               "title": "Lower Bound",
               "type": "boolean"
             },

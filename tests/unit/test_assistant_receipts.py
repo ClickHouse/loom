@@ -15,6 +15,7 @@ import pytest
 from server.assistant.app.charts import Charting, ChartLimits, declare
 from server.assistant.domain.receipts import QueryReceipt, bare, find_receipt, query_receipts
 from server.live.domain.receipts import result_digest
+from tests.unit._assistant_script import composite_call, composite_part, composite_receipt
 
 HEX = hashlib.sha256(b"SELECT day, count() FROM tickets GROUP BY day").hexdigest()
 SQL_DIGEST = f"sha256:{HEX}/48"
@@ -204,6 +205,33 @@ def test_over_an_incomplete_dataset_only_a_count_is_a_lower_bound() -> None:
     assert _chart(found, "team", "open") == _LOWER
     assert _chart(found, "team", "owners") == _LOWER
     assert _refused(_chart(found, "team", "age")) == "partial_values"
+
+
+def test_a_partial_composite_query_part_bounds_only_the_counts_of_its_plan() -> None:
+    # A composite's query part runs a `knowledge.query` plan and takes its counts from it:
+    # over an incomplete dataset its count is a lower bound and its average is no bound.
+    plan = {
+        "aggregates": [
+            {"fn": "count", "column": None, "name": "changes"},
+            {"fn": "avg", "column": {"dataset": "t", "name": "age"}, "name": "age"},
+        ]
+    }
+    result = _knowledge(
+        columns=[
+            {"name": "branch", "type": "string"},
+            {"name": "changes", "type": "number"},
+            {"name": "age", "type": "number"},
+        ],
+        rows=[["main", 14, 3.5], ["release", 2, 1.0]],
+        complete=False,
+        receipt={**_knowledge()["receipt"], "plan": plan},
+    )
+    call = composite_call()
+    call["parts"] = [composite_part("branches", "query", "partial", result)]
+    found = query_receipts("live.query", {}, composite_receipt(call).result)
+    assert [r.counts for r in found] == [(False, True, False)]
+    assert _chart(found, "branch", "changes") == _LOWER
+    assert _refused(_chart(found, "branch", "age")) == "partial_values"
 
 
 def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:

@@ -538,7 +538,7 @@ def test_the_external_form_sends_one_table_a_set(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", 10_000)
     specs = {"a": DocSetSpec(), "b": DocSetSpec()}
     sets = asyncio.run(
-        doc_sets.resolve("acme", "ns", specs, form="external", tested=frozenset("b"))
+        doc_sets.resolve("acme", "ns", specs, form="external", tested=frozenset({"b"}))
     )
     assert [(r.name, r.tested) for r in sets.reports] == [("a", False), ("b", True)]
     assert seen["cap"] == 10_000

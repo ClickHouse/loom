@@ -39123,19 +39123,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the set after `FROM` (`Report.tested`). An answer reads the results of its own
       process's calls. N's answer refuses a chart over a result with a cut tested set as
       `counts_misassigned`, and as `partial_values` a chart whose `y` is no count over a
-      cut document set or an incomplete `knowledge.query`, or any chart of a live call or
-      composite part that answered `partial`, whose columns name no measure. Its
-      instructions say that no count is a bound when a cut set is tested, that any other
-      value over a cut set covers only the documents it kept, and that a live source whose
-      call answered `partial` answered in part, with none of its figures a bound. N-1
-      sends neither field, which a client reads as false; its answer titles each such
-      chart " (lower bound)" and tells the model any count over a cut set is at least the
-      one shown. While both serve, the same question can get such a chart on N-1 and none
-      on N. An N-1 dashboard or chat app shows either new reason as a chart that could not
-      be drawn, the words of a reason it does not know. Nothing is stored in another
-      shape, and a rollback needs no step. `tests/unit/test_assistant_receipts.py` and
-      `tests/unit/test_insights_doc_sets.py` check N's side; the mixed-version gate does
-      not check this rule.
+      cut document set or an incomplete `knowledge.query`, a composite's query part
+      included, or any chart of a live call, or a composite's live part, that answered
+      `partial`, whose columns name no measure. Its instructions say that no count is a
+      bound when a cut set is tested, that any other value over a cut set covers only the
+      documents it kept, and that a live source whose call answered `partial` answered in
+      part, with none of its figures a bound. N-1 sends neither field, which a client
+      reads as false; its answer titles each such chart " (lower bound)" and tells the
+      model any count over a cut set is at least the one shown. While both serve, the same
+      question can get such a chart on N-1 and none on N. An N-1 dashboard or chat app
+      shows either new reason as a chart that could not be drawn, the words of a reason it
+      does not know. Nothing is stored in another shape, and a rollback needs no step.
+      `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
