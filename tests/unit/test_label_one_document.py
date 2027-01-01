@@ -270,8 +270,9 @@ async def test_a_delete_served_no_document_retires_the_orphans_a_missing_one_wou
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json()
     assert (hidden.deleted, hidden.chunks_tombstoned) == (orphans > 0, orphans)
+    # The missing document's steps answer first; the hidden document goes after them.
     retired = [f"orphans of {NS}"] if orphans else []
-    assert (world.acted, world.live) == ([SHADOW, *retired], {})
+    assert (world.acted, world.live) == ([*retired, SHADOW], {})
 
 
 async def test_a_hidden_document_under_the_target_holds_its_chunks(
@@ -351,8 +352,8 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     request is not served as the address's pair serves it (`write_labels.served_by`): one
     of a label set it does not read, a kept version under the per-item mode `none`, a row
     of a set that carries items under that mode, or another person's kept version under
-    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
-    and removes the other name's document. A head the request is served (a per-item row
+    the mode `admitted`. The delete then runs as for no document there: it answers as
+    none and removes the other name's document. A head the request is served (a per-item row
     under `admitted`, its person's own kept version) is deleted with the other name's
     document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))

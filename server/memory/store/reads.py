@@ -535,9 +535,12 @@ async def statuses_by_ids(
     An id held under more than one key, of the namespace, of its derived shadow or of
     both, answers with the row a read by id that serves no deleted row picks among them:
     an undeleted one, then the newer, at one version the namespace's own. An id whose row
-    a write of the same key replaced under another id (two first writes of a key racing
-    each mint one) drops out once the table's parts merge, as a read by id answers
-    found=false."""
+    a write of the same key replaced under another id (a write over a deleted key, a
+    restore over a key, two first writes of a key racing each mint one) answers with its
+    own last version, where a read by id answers found=false, until a merge replaces that
+    version: the statement reads the rows of the ids alone, and a merge replaces a key's
+    older row only inside one partition, a month of `created_at` where the table keeps its
+    partition key (a database created under the Postgres authority has none)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
@@ -577,7 +580,10 @@ async def versions_by_ids(
     them. Each mode reads the store `get_by_id` reads, so a version compares with one read
     by id. An id held under more than one key, of the namespace, of its derived shadow or
     of both, answers with the row that read picks: the newest undeleted one, at one
-    version the namespace's own."""
+    version the namespace's own. An id whose row a write of the same key replaced under
+    another id is absent under the Postgres authority, which reads a key's head alone,
+    and under the ClickHouse authority answers with its own last version until a merge
+    replaces it (`statuses_by_ids`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
