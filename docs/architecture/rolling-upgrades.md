@@ -36980,7 +36980,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_queued_write_label_scope.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1390. **A moved row copies code links only into the derived shadow, and only from the
+1391. **A moved row copies code links only into the derived shadow, and only from the
       version its move left** (no migration, no setting, no stored form, no wire field;
       `code_links._copied_across`, `code_links._moved`). N's linking pass copies the links
       of a row's id in the target to a row of its derived shadow only when every row of
