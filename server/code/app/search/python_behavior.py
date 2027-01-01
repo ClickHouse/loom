@@ -223,19 +223,24 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     )
     if not assignment:
         return ""
-    # Other questions can refer to the factory indirectly. Only a request
-    # about passing a constructor argument can precede the example.
-    *earlier, before = re.split(r"(?<=[.?!]) ", query[: assignment.start()])
-    if any("?" in s and not _ARGUMENT.fullmatch(s) for s in earlier):
+    # Check the entire request, including imperatives ending in a period.
+    # Only a request about passing an argument can precede the example.
+    before = " ".join(
+        s
+        for s in re.split(r"(?<=[.?!]) ", query[: assignment.start()])
+        if not _ARGUMENT.fullmatch(s)
+    )
+    if "?" in before:
         return ""
     after = query[assignment.end() :]
     if "?" in after.rstrip("?") or re.search(
-        r"\b(?:it|its|this|that|calls?|factory|function|initializer|method|returns?)\b",
+        rf"\b(?:{re.escape(public)}|it|its|this|that|calls?|factory|function|initializer|"
+        r"method|returns?|implementation)\b",
         before + " " + after,
         re.I,
     ):
         return ""
-    # Keep every other mention of the factory, even in the same question.
+    # Only the example's default can be left out of the subject check.
     query = query[: assignment.start("default")] + query[assignment.end("default") :]
     # A class declaration in the setup and a caller supplying an argument
     # describe the example. Leave explicit requests for definitions and callers intact.

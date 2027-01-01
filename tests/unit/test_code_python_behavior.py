@@ -186,6 +186,10 @@ def _verified_repo(
         ("I use record.field(). What does it return? " + _ASSIGNMENT, False),
         ("What is the return type of the factory? " + _ASSIGNMENT, False),
         ("What does it do? " + _ASSIGNMENT, False),
+        ("Show me the implementation of record.field(). " + _ASSIGNMENT, False),
+        ("Explain what record.field() returns. " + _ASSIGNMENT, False),
+        ("Describe the factory implementation. " + _ASSIGNMENT, False),
+        ("My record.define class declares two fields. " + _ASSIGNMENT, True),
         (
             "What happens if I write size: record.NO_VALUE = record.field()? What does that call return?",
             False,
