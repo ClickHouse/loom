@@ -10,7 +10,6 @@ read."""
 
 from __future__ import annotations
 
-import asyncio
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +28,6 @@ from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import code_links, code_plane_reads, pg_memory
 from tests.unit import clickhouse_local
-from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
@@ -528,33 +526,6 @@ async def test_under_postgres_a_path_hint_reads_its_candidate_s_head_and_no_copy
     assert pg_memory._EXACT_KEYS in sql and args[2] == ["a"] and ch.sql == []
 
 
-async def test_under_postgres_a_path_hint_heads_read_ends_at_the_hints_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the heads read of a path hint under the Postgres authority, called under
-    no bound but its deadline, waits for the authority past it: the pool's statement
-    timeout is the deployment's, not the hint's, and a pooled connection takes none for
-    one statement, so the store cuts the read itself, as ClickHouse cuts its read at the
-    hint's `max_execution_time`. The authority answers after an hour and the deadline is
-    30 s away, on a clock that moves only while every task waits."""
-    authority = _Authority(monkeypatch, [])
-    ch = _Sent()
-    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
-
-    async def answered_late(sql: str, *args: Any) -> list[dict[str, Any]]:
-        authority.sent.append((sql, args))
-        await asyncio.sleep(3600)
-        return []
-
-    monkeypatch.setattr(pg, "fetch", answered_late)
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(code_links.time, "monotonic", clock.monotonic)
-    with idle_time(asyncio.get_running_loop(), clock), pytest.raises(TimeoutError):
-        await code_links.path_hint_heads("o", [_named("k", ID["a"])], until=clock.monotonic() + 30)
-    assert len(authority.sent) == 1 and ch.sql == []
-    assert clock.monotonic() == 1030.0
-
-
 async def test_under_postgres_a_stored_hint_head_reads_as_the_clickhouse_row_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -649,31 +620,54 @@ async def test_under_postgres_a_stale_link_is_listed_while_the_authority_serves_
 ) -> None:
     """ClickHouse answers the stale links of three memories. Fails when the report lists a
     link whose memory the authority does not serve at the version ClickHouse read (a
-    memory rewritten, deleted or retired since its row was published), when the check is
-    more than one statement for the rows or leaves the report's scope, or when the
-    statement ClickHouse is sent differs by the authority."""
+    memory rewritten, deleted or retired since its row was published), when `total`
+    still counts one of the two that left, when the check is more than one statement for
+    the rows or leaves the report's scope, or when the statement ClickHouse is sent
+    differs by the authority."""
     read = [_stale(r, total=3) for r in _REPORT_READ]
     alone = _Sent(read)
     assert await code_links.stale_of_served("o", "n", ["changed"], ch=alone, **_STALE) == read  # type: ignore[arg-type]
     authority = _Authority(monkeypatch, _REPORT_SERVED)
     ch = _Sent(read)
     listed = await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE)  # type: ignore[arg-type]
-    assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 3)]
+    assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 1)]
     assert ch.sql == alone.sql
     _checked_once(authority)
 
 
-async def test_under_postgres_a_stale_read_whose_rows_all_left_answers_no_link_and_no_total(
+@pytest.mark.parametrize("counted", [False, True])
+async def test_under_postgres_a_stale_read_whose_counted_memories_all_left_answers_no_link(
+    monkeypatch: pytest.MonkeyPatch, counted: bool
+) -> None:
+    """ClickHouse answers the stale link of the one memory it counts, and the authority
+    serves that memory at a newer version. Fails when the read lists the link, or refuses
+    a caller that reports `total`: no stale memory is left to count."""
+    _Authority(monkeypatch, [_REPORT_SERVED[1]])
+    ch = _Sent([_stale(_REPORT_READ[1], total=1)])
+    asked = _STALE | {"counted": counted}
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **asked) == []  # type: ignore[arg-type]
+
+
+async def test_under_postgres_a_stale_read_reports_no_zero_while_clickhouse_counts_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ClickHouse answers the newest checked stale link of the three memories it counts,
     and the authority serves that memory at a newer version. Fails when the read lists the
-    link, or answers a row the authority does not serve as read to carry ClickHouse's
-    `total`: the count rides the rows, so a read whose rows all left answers none, as one
-    that found no stale link does."""
+    link, or answers a row the authority does not serve as read to carry the count; or
+    when a caller that reports `total` (`counted`) is answered no link, which reads as no
+    stale memory while two are counted that the read did not list."""
     _Authority(monkeypatch, [_REPORT_SERVED[1]])
-    ch = _Sent([_stale(_REPORT_READ[1], total=3)])
-    assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE) == []  # type: ignore[arg-type]
+    read = [_stale(_REPORT_READ[1], total=3)]
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=_Sent(read), **_STALE) == []  # type: ignore[arg-type]
+    with pytest.raises(code_links.StaleLinksLeft):
+        await code_links.stale_of_served(
+            "o",
+            "n",
+            ["changed"],
+            ch=_Sent(read),
+            **_STALE,
+            counted=True,  # type: ignore[arg-type]
+        )
 
 
 async def test_under_postgres_a_redacted_head_is_read_as_its_redaction_leaves_it(

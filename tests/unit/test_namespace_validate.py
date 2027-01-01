@@ -533,10 +533,17 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
     asked: list[Any] = []
 
     async def stale_links(
-        org: str, namespace: str, keys: Any = None, *, limit: int, states: Any = ()
+        org: str,
+        namespace: str,
+        keys: Any = None,
+        *,
+        limit: int,
+        states: Any = (),
+        counted: bool = False,
     ) -> Any:
         if "moved" in states:
             return []  # the rename check's read
+        assert counted  # the check reports `total`
         asked.append((keys, limit))
         return [link("new")]
 
@@ -547,6 +554,30 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
     assert stale.count == 2 and [s["memory_key"] for s in stale.samples] == ["new"]
     await nv.handle_namespace_validate(_inp())
     assert asked == [(["old", "new"], 1), (None, 5)]
+
+
+@pytest.mark.asyncio
+async def test_stale_links_that_all_left_are_named_skipped_not_counted_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority every stale link the check listed can have left the
+    authority's heads while ClickHouse counts more memories than it listed
+    (`code_links.StaleLinksLeft`). Fails when the report then counts no stale memory: the
+    check is named in `skipped`, and under `strict` the verdict does not rest on it."""
+    from server.memory.store.code_links import StaleLinksLeft
+
+    async def stale_links(org: str, namespace: str, keys: Any = None, **kw: Any) -> Any:
+        if "moved" in kw.get("states", ()):
+            return []  # the rename check's read
+        raise StaleLinksLeft("1 listed, none served as read, 2 more counted")
+
+    monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp())
+    assert "code_links_stale: StaleLinksLeft" in out.skipped
+    assert not [f for f in out.findings if f.check == "code_links_stale"]
+    assert out.warnings == 0 and out.healthy is True
+    assert (await nv.handle_namespace_validate(_inp(strict=True))).healthy is False
 
 
 def test_every_check_declares_its_kind_version_and_uncertainty() -> None:

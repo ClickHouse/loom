@@ -501,16 +501,12 @@ async def _path_hint_heads_pg(
     statement names every candidate: Postgres binds its arrays whole, under no field cap,
     and answers one head at most for each, so the read takes no row bound beside the one
     the links were read under (`path_hint_links`). As `_path_hint_rows`: nothing once the
-    deadline `until` has passed, and a read cut at it."""
+    deadline `until` has passed. The statement takes no timer of its own: the request
+    cuts the hint at that deadline (`enrich.bounded`)."""
     label = await _held_heads_scope(org, [c.namespace for c in candidates])
-    remaining = until - time.monotonic()
-    if remaining <= 0:
+    if until <= time.monotonic():
         return []
-    # for a caller that does not bound the read itself: `until` cuts it here, as
-    # `max_execution_time` cuts the ClickHouse one, since the pool's statement timeout is
-    # the deployment's, not the hint's
-    async with asyncio.timeout(remaining):
-        heads = await pg_memory.listed_heads_holding_at(org, candidates, label=label)
+    heads = await pg_memory.listed_heads_holding_at(org, candidates, label=label)
     return [{c: h[c] for c in _PATH_HINT_FIELDS} for h in map(_pg_head, heads)]
 
 
@@ -1313,6 +1309,11 @@ async def _served_as_read(
     return kept
 
 
+class StaleLinksLeft(RuntimeError):
+    """Every stale link a read listed has left the authority's heads while ClickHouse
+    counts more memories than it listed: no row is left to carry their number."""
+
+
 async def stale_of_served(
     org: str,
     namespace: str,
@@ -1323,6 +1324,7 @@ async def stale_of_served(
     tag_namespaces: Sequence[tuple[str, str]],
     readable: Sequence[str],
     limit: int,
+    counted: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` (at least one) of the namespace's live links in `states` made from
@@ -1333,9 +1335,11 @@ async def stale_of_served(
     `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
     read (`own`), and no version an open publication request lets in
     (`label_scope.without_requested`). Under Postgres a link is listed only while the
-    authority serves its memory at the version read (`_served_as_read`). `total` rides the
-    rows: it still counts a memory that left while another row is listed, and a read whose
-    rows all left answers no link and no `total`."""
+    authority serves its memory at the version read (`_served_as_read`), and `total`, which
+    rides the rows, is ClickHouse's count less the listed memories that left. A read whose
+    rows all left answers no link. With `counted`, for a caller that reports `total`, it
+    raises `StaleLinksLeft` instead where ClickHouse counts more memories than those that
+    left: an answer of no link would read as no stale memory."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1396,7 +1400,14 @@ async def stale_of_served(
         """,
         params=params,
     )
-    return await _served_as_read(org, namespace, rows, stored="stored_namespace")
+    kept = await _served_as_read(org, namespace, rows, stored="stored_namespace")
+    left = len(rows) - len(kept)  # one row a memory (`LIMIT 1 BY`)
+    if not left:
+        return kept
+    total = int(rows[0]["total"]) - left
+    if counted and total and not kept:
+        raise StaleLinksLeft(f"{left} listed, none served as read, {total} more counted")
+    return [row | {"total": total} for row in kept]
 
 
 async def linkable_of_namespace(

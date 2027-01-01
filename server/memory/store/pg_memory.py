@@ -4203,6 +4203,11 @@ async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str
     return {identity_key(r): str(r["mid"]) for r in rows}
 
 
+# Which heads a read at identities keeps: the served ones (not deleted, of a served status),
+# those of them a file listing shows, or any head.
+type _Kept = Literal["served", "listed", "any"]
+
+
 async def _heads_at(
     select: str,
     org: str,
@@ -4210,17 +4215,16 @@ async def _heads_at(
     label: LabelScope,
     scope: ReadFilters,
     *,
-    served: bool = True,
+    keep: _Kept = "served",
     holding: Sequence[str] | None = None,
-    listed: bool = False,
 ) -> list[Any]:
     """`select` of the heads at these (namespace, agent, user_id, session_id, memory_key) of
     `org` (`_EXACT_KEYS`), each namespace the name its head is stored under, inside `label`
     (`label_scope.pg_namespaces`) and inside the read scope `scope`: the heads `label`
-    serves, not deleted and of a served status (`SERVED_STATUSES`), expired ones included,
-    or without `served` a deleted head and one of any status too. With `holding`, memory
-    ids, only the heads that hold one of them. With `listed`, only those a file listing
-    shows (`_FILE_LISTING_VISIBLE`). Each identity holds one head at most (the primary
+    serves, not deleted and of a served status (`SERVED_STATUSES`), expired ones included;
+    with `keep` "listed" only those of them a file listing shows (`_FILE_LISTING_VISIBLE`),
+    and with "any" a deleted head and one of any status too. With `holding`, memory ids,
+    only the heads that hold one of them. Each identity holds one head at most (the primary
     key), so the read answers no more rows than `idents`. No statement is sent where no
     head can answer: a name Postgres cannot store holds no head, and a scope that names no
     target admits none here."""
@@ -4230,7 +4234,7 @@ async def _heads_at(
         return []
     args: list[Any] = _key_arrays(keys)
     kept = ""
-    if served:
+    if keep != "any":
         args.append(list(SERVED_STATUSES))
         kept = (
             " AND row->>'tombstoned_at' IS NULL "
@@ -4243,7 +4247,7 @@ async def _heads_at(
     if holding is not None:
         args.append([UUID(mid) for mid in holding])
         kept += f" AND c.memory_id = ANY(${len(args)}::uuid[])"
-    if listed:
+    if keep == "listed":
         kept += _FILE_LISTING_VISIBLE
     return list(await pg.fetch(f"SELECT {select} {_EXACT_KEYS} WHERE {names}{kept}", *args))
 
@@ -4308,12 +4312,11 @@ async def _heads_holding_at(
     label: LabelScope,
     scope: ReadFilters,
     *,
-    listed: bool = False,
+    keep: _Kept,
 ) -> list[Any]:
     """`select`, a head's typed columns among it, of the heads of `org` at `memories` that
-    hold the id named with their identity, inside `label` and `scope` (`_heads_at`): a
-    deleted head and one of any status too, or with `listed` the served heads a file
-    listing shows. The statement keeps the heads at the identities that hold any of the
+    hold the id named with their identity, inside `label` and `scope`, those `keep` names
+    (`_heads_at`). The statement keeps the heads at the identities that hold any of the
     ids; a head that holds an id named with another identity is dropped here."""
     asked = {(*m[:5], str(UUID(m[5]))) for m in memories}
     rows = await _heads_at(
@@ -4322,9 +4325,8 @@ async def _heads_holding_at(
         sorted({m[:5] for m in asked}),
         label,
         scope,
-        served=listed,
+        keep=keep,
         holding=sorted({m[5] for m in asked}),
-        listed=listed,
     )
     return [r for r in rows if (*identity_key(r)[1:], str(r["memory_id"])) in asked]
 
@@ -4336,7 +4338,7 @@ async def heads_holding_at(
     memory_id) that hold the id named with their identity, opened and decoded
     (`decode_head`): a deleted head and one of any status too, inside `label` and the read
     scope `scope` (`_heads_holding_at`)."""
-    rows = await _heads_holding_at(HEAD_COLUMNS, org, memories, label, scope)
+    rows = await _heads_holding_at(HEAD_COLUMNS, org, memories, label, scope, keep="any")
     return [decode_head(r) for r in rows]
 
 
@@ -4349,7 +4351,7 @@ async def listed_heads_holding_at(
     each of `memories`. Each is decoded as `served_heads_at` decodes a head: without its
     ciphertext and with no content key, so no sealed content is opened."""
     select = f"{_HEAD_TYPED}, c.row - '{SEALED}' AS row"
-    rows = await _heads_holding_at(select, org, memories, label, WHOLE_NAMESPACE, listed=True)
+    rows = await _heads_holding_at(select, org, memories, label, WHOLE_NAMESPACE, keep="listed")
     return [decode_row(typed_over(r["row"], r)) for r in rows]
 
 
