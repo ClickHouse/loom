@@ -133,6 +133,7 @@ def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "_label": None,
             "_refusal": None,
             "_set_chunks": SetChunks(),  # each value here is short
+            "_row": {},  # the stored row, which `MemorySetOutput._row` defaults to empty
         }
         if refusal is not None:
             rejected = {"conflict_verdict": "rejected", "next": "verdict=rejected"}
@@ -1094,6 +1095,35 @@ async def test_an_entry_written_alone_answers_its_notes_and_counts_its_types(
     )
     assert out.written[0].ontology_notes == [note]
     assert out.types_resolved == 1
+
+
+async def test_an_entry_written_alone_carries_its_rows_label_columns_off_the_wire(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry written alone, or a capture's state read back from it, drops the
+    `label_set_id` and `reach_removed` of the row its write stored, by which a failed
+    evidence link's repair tells whether a later version still stands for it; neither is
+    answered on the wire."""
+    from server.memory.app import pipeline
+    from server.memory.app.pipeline_state import WorkflowState
+
+    async def stored(body: Any, **_: Any) -> MemorySetOutput:
+        out = MemorySetOutput(version=2, memory_id="m1")
+        out._row = {"label_set_id": 41, "reach_removed": ["e2#0:everyone", "e1#0:everyone"]}
+        return out
+
+    monkeypatch.setattr(write, "handle_memory_set", stored)
+    out, _, _ = await bulk_labels.write_labelled(
+        _input({"memory_key": "labelled", "value": "one", "labels": ["r1"]}),
+        op="memory.bulk_set",
+    )
+    (entry,) = out.written
+    label = (41, ("e1#0:everyone", "e2#0:everyone"))
+    assert entry._stored_label == label
+    assert "label_set_id" not in entry.model_dump() and "_stored_label" not in entry.model_dump()
+    state = WorkflowState()
+    pipeline._record_bulk_out(state, out)
+    assert state.stored_labels == {"m1": label}
 
 
 async def test_the_lists_name_the_batchs_and_the_alone_entries_in_request_order(

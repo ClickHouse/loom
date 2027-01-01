@@ -563,13 +563,15 @@ def test_list_and_inspect_give_a_revocation_purge_s_counts_to_a_caller_with_no_p
     counts or deferring holds are shown to a caller with a principal, a namespace admin
     included, whatever the source's access: they count the source's copies at every home,
     its namespace's mirror among them, as its receipt in the audit log does, which such a
-    caller reads without them. With auth off they are shown."""
+    caller reads without them. With auth off the counts are shown, and the holds to a
+    namespace admin alone, as every hold is."""
     src = _purged_source(fake)
     if access != "shared":
         src = fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=access)
     for admin in (True, False):
         monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
-        assert _revocation_blocks(src, None) == [_PURGE_TIMES | _PURGE_COUNTED] * 2
+        counted = _PURGE_TIMES | _PURGE_COUNTED | ({} if admin else _PURGE_WITHHELD)
+        assert _revocation_blocks(src, None) == [counted] * 2, admin
         for role in (Role.ADMIN, Role.VIEWER):
             got = _revocation_blocks(src, _auth(role))
             assert got == [_PURGE_TIMES | _PURGE_WITHHELD] * 2, (admin, role)
@@ -615,10 +617,11 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
     fake: _Store, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
 ) -> None:
     """Fails when knowledge.source.list shows a field only a namespace admin is shown to a
-    caller whose admin grant is refused or could not be verified, when it does not count
-    an unverified grant as the server's failure, as `live.source.list` does, or counts a
-    refused one so, or when whether it does depends on what the namespace holds. A
-    request narrowed to an audience asks no grant and is not marked."""
+    caller whose admin grant is refused or could not be verified, the holds a revocation
+    purge names among them, when it does not count an unverified grant as the server's
+    failure, as `live.source.list` does, or counts a refused one so, or when whether it
+    does depends on what the namespace holds. A request narrowed to an audience asks no
+    grant and is not marked."""
     src = _purged_source(fake)
     done = fake.revocations[src.source_id]
     # A source the list does not hold, whose pending purge only an admin is shown.
@@ -646,8 +649,10 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
         return out, fail_closed.answered_unverified()
 
     out, marked = asyncio.run(listed())
-    # The holds go to a request that reads every copy, here auth off, whatever its grant.
-    assert out.sources[0].sync.revocation.hold_ids == ["H-3"]
+    # The counts go to a request that reads every copy, here auth off, whatever its grant;
+    # the holds it names also need the admin grant, verified.
+    revocation = out.sources[0].sync.revocation
+    assert (revocation.deferred, revocation.hold_ids) == (2, ["H-3"] if verdict else None)
     assert [r.name for r in out.revoked_sources] == (["old-drive"] if verdict else [])
     assert (out.sources[0].access, out.sources[0].sync.held_now) == (
         "namespace",
@@ -692,7 +697,11 @@ def test_inspect_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_
         return out, fail_closed.answered_unverified()
 
     out, marked = asyncio.run(inspected())
-    assert out.sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    # The counts go to a request that reads every copy, here auth off, whatever its grant.
+    assert (out.sync.revocation.deferred, out.sync.revocation.hold_ids) == (
+        2,
+        ["H-3"] if verdict else None,
+    )
     # A verdict the grants could not decide is the server's failure, not the caller's.
     assert marked is (verdict is None)
     with _narrowed():
@@ -792,7 +801,8 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
     """Fails when the pending revocation purge of a source no longer listed, such as a
     connected source whose account was disconnected, is answered by no list, when a listed
     source's entry is answered there too, or when a stopped source's entry is shown to a
-    reader who is not an admin of the namespace, but for an assigned source's."""
+    reader who is not an admin of the namespace, but for an assigned source's, whose
+    holds go to the admin alone."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     src = fake.rows[(ORG, NS, "design-decks")]
     learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
@@ -828,7 +838,7 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
         assert (shown.state, shown.due_by, shown.hold_ids) == (
             "pending",
             "2026-04-01T10:00:00+00:00",
-            [],
+            [] if admin else None,
         )
         assert out.sources[0].sync.revocation is not None
 

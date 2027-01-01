@@ -29900,6 +29900,7 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+	CountsWithheld  *bool                       `json:"counts_withheld,omitempty"`
 }
 
 // RunStateView is a model used by Loom operations.
