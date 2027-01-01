@@ -2079,7 +2079,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows
   of every namespace, so no search of that org is overlaid. The wait over the revisions the
   caller reads records its `loom.pg.search_wait_ms` sample once it ends, as a wait at the
-  barrier does. A caller whose read scope is narrowed to its user or its session
+  barrier does. The legs also serve the rows of each derived shadow of the searched
+  namespaces that the caller's scope reads a label set of, where a labelled write
+  is stored. No gap read covers a shadow, whose deliveries can be other writers'
+  revisions the caller does not read: the search waits there for the caller's own
+  revisions alone, found by the writer each delivery and marker names, as the other
+  reads made for a caller wait for such a shadow (below), on the same deadline, and
+  reads sequentially when it found one. So a search right after the caller's labelled
+  write reads it, and a parked live head of the caller's there is named. That wait
+  costs what the wait for the revisions the caller reads costs: a slow publication
+  lane can answer 503 `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` right
+  after the caller's labelled write. It records no `loom.pg.search_wait_ms` sample.
+  A caller whose read scope is narrowed to its user or its session
   (`own_user`, `own_session`;
   [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace))
   has its overlay narrowed the same way: the gap, its cap, the markers overlaid and the
@@ -2202,7 +2213,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   scope leaves out, whatever that head holds and whether or not it is published, answers
   as one of a key with no head, as `memory.get` answers that key
   (`pg_validation.Verdict.HIDDEN`): it is dropped, so the older document ClickHouse still
-  holds does not stand in for it, and it is counted nowhere. A hit showing a chunk's
+  holds does not stand in for it, and it is counted nowhere. A key is one row
+  across a target and its derived shadow, and a labelled write stored under one name
+  deletes the key's version under the other (`labels.supersede_other_name`, traced
+  `labels.SUPERSEDED_TRACE`); until that deletion is published ClickHouse still serves
+  the version's document to the legs the overlay does not reach. So a hit whose head
+  under its own name is such a move's deletion answers the same way when the key's
+  head under the other name is one the scope leaves out that is live, or newer than
+  that deletion, whatever it holds. A deletion no move made decides as any deletion
+  the caller reads, whatever the other name holds, and so does a deletion newer than a
+  deleted head under the other name. A hit showing a chunk's
   passage (a chunk made into its row's hit, judged by that row under any type, or a row
   lifting a chunk's excerpt) is served only when a live head of the chunk's writer and the
   parent key, under any session, still cuts its value into that chunk, as this build cuts it
@@ -2210,10 +2230,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   its key is written again). One whose row the hit names is judged by that row's head too,
   so a head the scope leaves out under another session changes nothing. One whose row the
   leg did not name is judged by its passage alone: when no head the scope admits cuts it and
-  the writer holds a head under some session the scope leaves out, whatever that head holds,
-  it answers as one of a key with no head. Both checks read the heads one asked key at a
-  time by index (`pg_memory.live_versions`, `pg_memory.chunk_heads`), so their cost follows
-  the page, not the org's number of heads.
+  the writer holds a head under some session the scope leaves out, whatever that
+  head holds, or a move's deletion there whose key's head of that session under the
+  other name is one the scope leaves out that is live or newer, it answers as one
+  of a key with no head. Both checks read the heads one asked key at a time by index
+  (`pg_memory.live_versions`, `pg_memory.chunk_heads`), each with one more probe, of
+  the key's head under its other name, only under a move's deletion the scope admits, so
+  their cost follows the page, not the org's number of heads.
   The recent-first and anchor-first tier rows are checked the same way and are not
   refilled; a tier does not count again a version the page's check dropped, and counts the
   rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits
@@ -3805,10 +3828,10 @@ is refused at the commit of its tombstone, and a metadata edit of one at the com
 its row, and each answers the same 409 with the reason, or that of a moved head, by the
 same reads, whether or not its caller is served the head: the tombstone or the row could
 land only by replacing that head, which no read serves. The one case: a
-`knowledge.delete` at an address that holds a served document under each name
-([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
-served, and answers that 409 when the commit refuses the tombstone of the other, which
-stays live, and a read of the address serves it next. Another writer of the source (an
+`knowledge.delete` or `knowledge.bulk_delete` at an address that holds a served document
+under each name ([labels](labels.md#one-current-version-per-key)) deletes and records the
+one it is served, and answers that 409 when the commit refuses the tombstone of the other,
+which stays live, and a read of the address serves it next. Another writer of the source (an
 ingest's publish, a source worker's batch, a move, a restore) is refused at its commit
 with the 409 of a moved head: there a 409 that repeats after a fresh read of the source is
 a head not yet published, and the caller does not retry it.

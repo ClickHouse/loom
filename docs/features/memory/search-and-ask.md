@@ -1321,7 +1321,12 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
   those not parked. A search whose read scope is `own_user` or `own_session` counts and
   waits for its user's or session's writes alone, while its namespace holds fewer than 1,000
-  pending writes of a kind ([search](../../architecture/storage-authority.md#search)). Once
+  pending writes of a kind ([search](../../architecture/storage-authority.md#search)). A
+  labelled write is stored in its namespace's derived shadow, which the search does not
+  score from Postgres: it waits for the publication of the caller's own labelled writes
+  there, not another writer's, and answers 503 `PROJECTION_BEHIND` when they are not
+  published within `LOOM_PG_PROJECTION_WAIT_MS`
+  ([waiting for publication](../../architecture/labels.md#waiting-for-publication)). Once
   the lanes publish the row of an ordinary new memory that answered at its commit, a search
   neither scores nor waits for it until the step after its answer stores its search document
   ([after the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On

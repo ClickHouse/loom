@@ -51,6 +51,21 @@ _DOCUMENT_EPISODES = (
 _OPEN_READ_MAX = 10_000  # not a setting: the open marks of one page of hits
 NAMESPACES_PAGE = 1_000  # not a setting: namespaces one candidate read pages
 _REPO_OPEN_PAGE = 10_000  # not a setting: documents one page of a repository's open marks names
+# What the flag precision counts a repository's closed parts by.
+_PRECISION_KINDS: Final = (
+    "channel",
+    "state",
+    "change_kind",
+    "def_kind",
+    "how",
+    "closer",
+    "format_only",
+)
+# ' AND …' over the events: the code mark events of the repository `repo` from `first` to
+# `last` (UTC days), a key range of the events' sort key.
+_REPO_CODE_DAYS: Final = (
+    " AND repo_id = {repo:String} AND day >= {first:Date} AND day <= {last:Date} AND cause = 'code'"
+)
 
 
 class DocIdentity(NamedTuple):
@@ -678,36 +693,96 @@ def served_open_term(
     )
 
 
-def _served_open_set(scope: label_scope.LabelScope, params: dict[str, Any], marked: str) -> str:
+def _served_open_set(
+    scope: label_scope.LabelScope,
+    params: dict[str, Any],
+    marked: str,
+    *,
+    names: Sequence[str] | None = None,
+) -> str:
     """'FROM <open table> FINAL WHERE …': the open rows, narrowed by `marked` (' AND …'
     terms over the open table), that `scope` serves, as a stale list's page keeps them
     (`stale_page`): under every name it reads documents under, a readable shadow included
-    (`label_scope.key_sql`), a shadow's only where its episode is served
-    (`served_open_rows`), and only those of a document the condition admits
-    (`_admitted_documents`)."""
-    shadows = label_scope.reads_shadows(scope, scope.targets or ())
-    marked += served_open_rows(scope, shadows, params, prefix="so")
-    names = label_scope.key_sql(scope, params)
-    open_set = (
-        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {names}"
-        f" AND tombstoned_at IS NULL{marked}"
+    (`label_scope.key_sql`), or under `names` alone (its targets' own names and readable
+    shadows), a shadow's only where its episode is served (`served_open_rows`), and only
+    those of a document the condition admits (`_admitted_documents`, over the addresses of
+    the open rows before the episode test, which the outer test narrows)."""
+    if names is None:
+        shadows = label_scope.reads_shadows(scope, scope.targets or ())
+        keys = label_scope.key_sql(scope, params)
+        open_set = (
+            f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND {keys}"
+            f" AND tombstoned_at IS NULL{marked}"
+        )
+    else:
+        params["names"] = list(names)
+        shadows = [ns for ns in names if naming.is_shadow(ns)]
+        open_set = (
+            f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace IN"
+            f" {{names:Array(String)}} AND tombstoned_at IS NULL{marked}"
+        )
+    served = served_open_rows(scope, shadows, params, prefix="so")
+    return open_set + served + _admitted_documents(scope, params, open_set)
+
+
+def _served_event_set(
+    scope: label_scope.LabelScope,
+    params: dict[str, Any],
+    window: str,
+    *,
+    names: Sequence[str] | None = None,
+) -> str:
+    """'FROM <events table> WHERE …': the mark events of `window` (' AND …' terms over the
+    events' columns) that `scope` serves, as `_served_open_set` keeps an open row, under
+    every name the scope reads documents under or under `names` alone. An event carries
+    no label: one under a shadow's name is kept only where its episode is served
+    (`served_open_rows`, over the episodes of the window's events in the readable
+    shadows), since the episode carries the label of the document version it describes,
+    and every event only where the condition admits its document (`_admitted_documents`,
+    read over the documents the window's events name)."""
+    if names is None:
+        shadows = label_scope.reads_shadows(scope, scope.targets or ())
+        keys = label_scope.key_sql(scope, params)
+        events = f"FROM {EVENTS} WHERE org = {{org:String}}{window} AND {keys}"
+    else:
+        params["names"] = list(names)
+        shadows = [ns for ns in names if naming.is_shadow(ns)]
+        events = (
+            f"FROM {EVENTS} WHERE org = {{org:String}}{window}"
+            " AND namespace IN {names:Array(String)}"
+        )
+    within = (
+        "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
+        f" mark_id FROM {EVENTS} WHERE org = {{org:String}}{window}"
+        " AND namespace IN {so_sh:Array(String)})"
     )
-    return open_set + _admitted_documents(scope, params, open_set)
+    served = served_open_rows(scope, shadows, params, prefix="so", within=within)
+    return events + served + _admitted_documents(scope, params, events)
 
 
 def _admitted_documents(scope: label_scope.LabelScope, params: dict[str, Any], rows: str) -> str:
-    """' AND (namespace, source_uri) IN (…)', keeping the rows of a document `scope`'s
-    condition admits, read over the documents `rows` ('FROM … WHERE …' over a mark table)
-    name; '' under the plain filter, which admits every document of its names. A mark row
-    and an event carry no label column, so the document decides."""
-    if scope.plain:
+    """' AND …', keeping the rows of a document `scope`'s condition admits. A mark row and
+    an event carry no label column, so the document decides where the condition can leave
+    one out: under a readable shadow's name and a target whose own rows it leaves out
+    (`LabelScope.leaves_out`), read over the documents `rows` ('FROM … WHERE …' over a mark
+    table) names under those names alone. A target it keeps whole passes by its name, the
+    plain filter of those targets (`label_scope.every_row`). '' where no name is judged, as
+    under the plain filter, which admits every document of its names."""
+    targets = scope.targets or ()
+    whole = [t for t in targets if not scope.leaves_out(t)]
+    if len(whole) == len(targets) and not label_scope.reads_shadows(scope, targets):
         return ""
     admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-    return (
-        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+    passed = judged = ""
+    if whole:
+        passed = label_scope.key_sql(label_scope.every_row(*whole), params, prefix="sw")
+        judged = f" AND NOT ({passed})"
+    check = (
+        "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
         f" FINAL WHERE org = {{org:String}} AND {admitted}"
-        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {rows}))"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {rows}{judged}))"
     )
+    return f" AND ({passed} OR {check})" if passed else f" AND {check}"
 
 
 async def open_reads(
@@ -791,20 +866,39 @@ async def served_mark_namespaces(
     decision mark of one of its documents, that the request's label scope serves, as a
     stale list's page keeps one (`stale_page`): a mark of a document the condition
     admits, and under a shadow's name only one whose episode it admits
-    (`served_open_rows`). A `repo` list judges its readable candidates by it before they
-    count toward its cap: the names its pages read (`repo_namespaces_page`, without a
-    label condition), each a namespace's own name or its derived shadow's, which stands
-    for its target, under the scope of their targets. Each name is judged by the marks
-    stored under it alone. A target's own name is kept unless the scope leaves out rows
+    (`served_open_rows`). A `repo` list, and inspect's repository totals and flag
+    precision, judge their readable candidates by it before they count toward the cap
+    (`_served_names`): the names their pages read (`repo_namespaces_page`, without a label
+    condition), each a namespace's own name or its derived shadow's, which stands for its
+    target. Its caller holds the request's store figures back before its first page of
+    candidates and runs this judgement apart from the request, as private work
+    (`marks_read._served_marks`)."""
+
+    def marks(scope: label_scope.LabelScope, params: dict[str, Any], names: list[str]) -> str:
+        return _served_open_set(scope, params, _repo_term(params, repo_id), names=names)
+
+    return await _served_names(org, namespaces, marks, ch)
+
+
+async def _served_names(
+    org: str,
+    namespaces: Sequence[str],
+    served: Callable[[label_scope.LabelScope, dict[str, Any], list[str]], str],
+    ch: _CHClient | None,
+) -> list[str]:
+    """Those of `namespaces` (each a namespace's own name or its derived shadow's), in
+    order, under which `served(scope, params, names)` ('FROM … WHERE …' over a mark table
+    under the names `names` alone, its values bound in `params`) holds a row, under the
+    scope of their targets. Each name is judged by the rows stored under it alone, so a
+    row under a namespace's own name that the caller is not served decides nothing of the
+    rows of its shadow. A target's own name is kept unless the scope leaves out rows
     stored there (`LabelScope.leaves_out`: a row carrying a removal the caller does not
     hold, or any removal where the removals could not be read, and every row under a
     read of shadows alone), and then judged. A shadow's name is judged where the scope
     reads a set of it (`label_scope.reads_shadows`), and dropped unread where it reads
-    none or its target's own name is kept unread here. Where nothing is judged no
-    judgement statement is sent, though the scopes' builds read the label state as any
-    build does. Its caller holds the request's store figures back before its first page
-    of candidates and runs this judgement apart from the request, as private work
-    (`marks_read._served_marks`)."""
+    none or its target's own name is kept unread here. The judged names are read in one
+    statement under their targets' scope; where nothing is judged no statement is sent,
+    though the scopes' builds read the label state as any build does."""
     if not namespaces:
         return []
     targets = list(dict.fromkeys(naming.target_of(ns) for ns in namespaces))
@@ -820,22 +914,9 @@ async def served_mark_namespaces(
         return [ns for ns in namespaces if ns in kept]
     if (judged_targets := list(dict.fromkeys(map(naming.target_of, judged)))) != targets:
         scope = await label_scope.scope(org, judged_targets)
-    params: dict[str, Any] = {"org": org, "names": judged, "n": len(judged)}
-    marked = _repo_term(params, repo_id)
-    shadows = [ns for ns in judged if naming.is_shadow(ns)]
-    marked += served_open_rows(scope, shadows, params, prefix="so")
-    admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-    open_set = (
-        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}"
-        f" AND tombstoned_at IS NULL{marked}"
-    )
+    params: dict[str, Any] = {"org": org, "n": len(judged)}
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT namespace {open_set}"
-        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-        f" FINAL WHERE org = {{org:String}} AND {admitted}"
-        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {open_set}))"
-        " LIMIT {n:UInt32}",
-        params,
+        f"SELECT DISTINCT namespace {served(scope, params, judged)} LIMIT {{n:UInt32}}", params
     )
     found = {str(r["namespace"]) for r in rows}
     return [ns for ns in namespaces if ns in kept or ns in found]
@@ -856,8 +937,8 @@ async def event_namespaces_page(
     events' sort key."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {EVENTS} WHERE org = {{org:String}}"
-        " AND repo_id = {repo:String} AND day >= {first:Date} AND day <= {last:Date}"
-        " AND cause = 'code' AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
+        f"{_REPO_CODE_DAYS} AND namespace > {{after:String}} ORDER BY namespace"
+        " LIMIT {n:UInt32}",
         {
             "org": org,
             "repo": repo_id,
@@ -868,6 +949,32 @@ async def event_namespaces_page(
         },
     )
     return [str(r["namespace"]) for r in rows]
+
+
+async def served_event_namespaces(
+    org: str,
+    namespaces: Sequence[str],
+    repo_id: str,
+    *,
+    first: date,
+    last: date,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """Those of `namespaces`, in order, under which a code mark opened or closed in
+    `repo_id` from `first` to `last` (UTC days) in an event the request's label scope
+    serves (`_served_event_set`), as `served_mark_namespaces` judges a `repo` list's
+    candidates: inspect's trend judges its readable candidates by it before they count
+    toward its cap (`_served_names`), the names its pages read (`event_namespaces_page`,
+    without a label condition), each a namespace's own name or its derived shadow's. Its
+    caller holds the request's store figures back before its first page of candidates and
+    runs this judgement apart from the request, as private work
+    (`marks_read._served_events`)."""
+
+    def events(scope: label_scope.LabelScope, params: dict[str, Any], names: list[str]) -> str:
+        params.update({"repo": repo_id, "first": first, "last": last})
+        return _served_event_set(scope, params, _REPO_CODE_DAYS, names=names)
+
+    return await _served_names(org, namespaces, events, ch)
 
 
 async def namespace_open_counts(
@@ -1279,15 +1386,17 @@ async def open_oldest(
 async def namespace_states(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """ "<cause>.<worst state>" -> the open marks of the namespace. The count scans the
-    namespace by name, so it holds the request's store figures back where the org may hold
-    a labelled row (`request_work.withhold_store_parts_in`)."""
-    await request_work.withhold_store_parts_in(org)
+    """ "<cause>.<worst state>" -> the open marks of the namespace the request's label
+    scope serves (`_served_open_set`), under its name and the shadow sets the scope reads.
+    The statement reads the open rows and documents of those names, a hidden one's too,
+    so the request's store figures are decided by the scope and the org before it
+    (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
+    params: dict[str, Any] = {"org": org}
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(cause) AS cause, toString(worst_state) AS state, count() AS marks"
-        f" FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-        " AND tombstoned_at IS NULL GROUP BY cause, state LIMIT 100",
-        {"org": org, "ns": namespace},
+        f" {_served_open_set(scope, params, '')} GROUP BY cause, state LIMIT 100",
+        params,
     )
     return {f"{r['cause']}.{r['state']}": int(r["marks"]) for r in rows}
 
@@ -1295,19 +1404,22 @@ async def namespace_states(
 async def repo_open_count(
     org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """How many code marks of `namespaces` are open in `repo_id`. No namespace, no read.
-    The count scans the namespaces by name, so it holds the request's store figures back
-    where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
-    if not namespaces:
-        return 0
-    await request_work.withhold_store_parts_in(org)
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT count() AS open FROM {OPEN} FINAL WHERE org = {{org:String}}"
-        " AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL AND cause = 'code'"
-        " AND has(repo_ids, {repo:String})",
-        {"org": org, "ns": list(namespaces), "repo": repo_id},
-    )
-    return int(rows[0]["open"]) if rows else 0
+    """How many code marks of `namespaces` open in `repo_id` the request's label scope
+    serves (`_served_open_set`), under their names and the shadow sets it reads: one
+    statement per piece of the names that a form field carries (`label_scope.pieces`),
+    under that piece's scope, its store figures decided by that scope first
+    (`request_work.decided_scope`). No namespace, no read."""
+    client = ch or _default_client()
+    count = 0
+    for piece in label_scope.pieces(namespaces):
+        scope = await request_work.decided_scope(org, piece)
+        params: dict[str, Any] = {"org": org, "repo": repo_id}
+        served = _served_open_set(
+            scope, params, " AND cause = 'code' AND has(repo_ids, {repo:String})"
+        )
+        rows = await client.query_all(f"SELECT count() AS open {served}", params)
+        count += int(rows[0]["open"]) if rows else 0
+    return count
 
 
 async def daily_events(
@@ -1320,25 +1432,35 @@ async def daily_events(
     ch: _CHClient | None = None,
 ) -> dict[date, tuple[int, int]]:
     """day -> (code marks opened, closed) in `repo_id` and `namespaces`, from `first` to
-    `last` (UTC days): one key range of the events' sort key. A day with neither is
-    absent. No namespace, no read."""
-    if not namespaces:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        "SELECT day, countIf(event = 'opened') AS raised, countIf(event = 'closed') AS cleared"
-        f" FROM {EVENTS} WHERE org = {{org:String}} AND repo_id = {{repo:String}}"
-        " AND day >= {first:Date} AND day <= {last:Date} AND cause = 'code'"
-        " AND namespace IN {ns:Array(String)} GROUP BY day ORDER BY day LIMIT {n:UInt32}",
-        {
+    `last` (UTC days), in the events the request's label scope serves
+    (`_served_event_set`), under their names and the shadow sets it reads: a key range of
+    the events' sort key, one statement per piece of the names that a form field carries
+    (`label_scope.pieces`), under that piece's scope, its store figures decided by that
+    scope first (`request_work.decided_scope`). A day with neither is absent. No
+    namespace, no read."""
+    client = ch or _default_client()
+    out: dict[date, tuple[int, int]] = {}
+    for piece in label_scope.pieces(namespaces):
+        scope = await request_work.decided_scope(org, piece)
+        params: dict[str, Any] = {
             "org": org,
             "repo": repo_id,
             "first": first,
             "last": last,
-            "ns": list(namespaces),
             "n": (last - first).days + 1,
-        },
-    )
-    return {date.fromisoformat(str(r["day"])): (int(r["raised"]), int(r["cleared"])) for r in rows}
+        }
+        events = _served_event_set(scope, params, _REPO_CODE_DAYS)
+        rows = await client.query_all(
+            "SELECT day, countIf(event = 'opened') AS raised,"
+            f" countIf(event = 'closed') AS cleared {events}"
+            " GROUP BY day ORDER BY day LIMIT {n:UInt32}",
+            params,
+        )
+        for r in rows:
+            day = date.fromisoformat(str(r["day"]))
+            raised, cleared = out.get(day, (0, 0))
+            out[day] = (raised + int(r["raised"]), cleared + int(r["cleared"]))
+    return out
 
 
 async def repository_counts(
@@ -1372,36 +1494,48 @@ async def precision_counts(
     state at close, change kind, definition kind, close, closer and format_only: 30 days of
     one repository's events, one key range. And the open code marks of `namespaces` in the
     repository whose oldest alarm was raised before `since`, or, when every part is
-    returned (no alarm), that were opened before `since`. No namespace, no read. The count
-    of open marks scans the namespaces by name, so the read holds the request's store
-    figures back where the org may hold a labelled row
-    (`request_work.withhold_store_parts_in`)."""
-    if not namespaces:
-        return [], 0
-    await request_work.withhold_store_parts_in(org)
+    returned (no alarm), that were opened before `since`. Each counts only what the
+    request's label scope serves (`_served_event_set`, `_served_open_set`), under the names
+    and the shadow sets it reads: two statements per piece of the names that a form field
+    carries (`label_scope.pieces`), under that piece's scope, its store figures decided by
+    that scope first (`request_work.decided_scope`), and the pieces' counts added. No
+    namespace, no read."""
     client = ch or _default_client()
-    params = {"org": org, "repo": repo_id, "ns": sorted(set(namespaces)), "since": _naive(since)}
-    rows, old = await gather_or_cancel(
-        client.query_all(
-            "SELECT channel, state, change_kind, def_kind, how, closer, format_only,"
-            f" count() AS closed FROM {EVENTS} WHERE org = {{org:String}}"
-            " AND repo_id = {repo:String}"
-            " AND day >= toDate({since:DateTime64(3)}) AND at >= {since:DateTime64(3)}"
-            " AND event = 'part_closed' AND cause = 'code' AND namespace IN {ns:Array(String)}"
-            " GROUP BY channel, state, change_kind, def_kind, how, closer, format_only"
-            " ORDER BY channel, state, change_kind, def_kind, how, closer, format_only"
-            " LIMIT 10000",
-            params,
-        ),
-        client.query_all(
-            f"SELECT count() AS open_old FROM {OPEN} FINAL WHERE org = {{org:String}}"
-            " AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL AND cause = 'code'"
-            " AND has(repo_ids, {repo:String})"
+    by_kind: dict[tuple[Any, ...], int] = defaultdict(int)
+    open_old = 0
+    for piece in label_scope.pieces(namespaces):
+        scope = await request_work.decided_scope(org, piece)
+        window = {"org": org, "repo": repo_id, "since": _naive(since)}
+        closes, olds = dict(window), dict(window)
+        parts = _served_event_set(
+            scope,
+            closes,
+            " AND repo_id = {repo:String} AND day >= toDate({since:DateTime64(3)})"
+            " AND at >= {since:DateTime64(3)} AND event = 'part_closed' AND cause = 'code'",
+        )
+        old = _served_open_set(
+            scope,
+            olds,
+            " AND cause = 'code' AND has(repo_ids, {repo:String})"
             " AND ifNull(oldest_alarm_at, opened_at) < {since:DateTime64(3)}",
-            params,
-        ),
-    )
-    return rows, int(old[0]["open_old"]) if old else 0
+        )
+        rows, found = await gather_or_cancel(
+            client.query_all(
+                f"SELECT {', '.join(_PRECISION_KINDS)}, count() AS closed {parts}"
+                f" GROUP BY {', '.join(_PRECISION_KINDS)}"
+                f" ORDER BY {', '.join(_PRECISION_KINDS)} LIMIT 10000",
+                closes,
+            ),
+            client.query_all(f"SELECT count() AS open_old {old}", olds),
+        )
+        for r in rows:
+            by_kind[tuple(r[k] for k in _PRECISION_KINDS)] += int(r["closed"])
+        open_old += int(found[0]["open_old"]) if found else 0
+    counted = [
+        {**dict(zip(_PRECISION_KINDS, kind, strict=True)), "closed": closed}
+        for kind, closed in sorted(by_kind.items())
+    ]
+    return counted, open_old
 
 
 async def insert(

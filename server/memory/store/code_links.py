@@ -1125,8 +1125,7 @@ def other_name(at: StoredAt) -> StoredAt:
     """The same id under the other name of its namespace: a target's derived shadow, or a
     shadow's target."""
     namespace, mid = at
-    [other] = (n for n in naming.key_names(namespace) if n != namespace)
-    return other, mid
+    return naming.other_key_name(namespace), mid
 
 
 async def heads_by_identity(

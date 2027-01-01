@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -10,8 +12,10 @@ from server.code.app.search.related_methods import place_related
 from server.code.app.search.script_evidence import fit_factory, select_script
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain import deadline as code_deadline
 from server.code.domain.deadline import Budget
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 def _unit(path: str, symbol: str, body: str) -> CodeUnit:
@@ -379,6 +383,29 @@ async def test_an_expired_request_keeps_the_page_without_parsing(
     parser.assert_not_called()
     assert st.result.budget.partial
     assert (st.result.units, st.result.tokens_returned) == budget_units(order, 350)
+
+
+def test_a_timed_out_script_excerpt_names_the_cut_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.search import script_evidence
+
+    async def slow_fit(*args: object) -> None:
+        await asyncio.sleep(60)
+        raise AssertionError("the excerpt outlived the request")
+
+    clock = ManualClock(t=10)
+    monkeypatch.setattr(code_deadline, "time", clock)
+    worker = SimpleNamespace(to_thread=slow_fit, timeout=asyncio.timeout)
+    monkeypatch.setattr(script_evidence, "asyncio", worker)
+    result = CodeSearchResult(budget=Budget(1000, started=clock.t))
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+        page = runner.run(
+            script_evidence.factory_page([_TOGGLE, _ACTION, _GUARD], (0, 1, 2), 350, result.budget)
+        )
+    assert clock.t == 11
+    assert page is None
+    assert result.partial and "script excerpt" in result.partial_reason
 
 
 def test_the_first_parse_can_use_up_the_time_for_the_second(

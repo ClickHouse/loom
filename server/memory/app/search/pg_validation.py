@@ -96,7 +96,7 @@ async def admit(
     the wait, its 503, the read's consistency nor its `writes_parked` depends on a revision
     the caller does not read. The read also serves the rows of each named target's derived
     shadow that the scope reads a label set of, where a labelled write is stored: such a
-    shadow it does not list waits for its caller's own revisions alone (`_admit_own`), so a
+    shadow it does not list waits for its caller's own revisions alone (`admit_own`), so a
     read right after the caller's labelled write reads it, and neither that wait nor what it
     costs turns on another writer's revision. Without a scope every revision is waited for:
     what a read for no caller, or a write that decides over every row, takes. Every
@@ -115,7 +115,7 @@ async def admit(
     readable = await admit_readable(
         org, split.apart, owed=owed, scope=scope, deadline=deadline, parked=parked
     )
-    own = await _admit_own(org, split.own, owed=owed, deadline=deadline, parked=parked)
+    own = await admit_own(org, split.own, owed=owed, deadline=deadline, parked=parked)
     return readable or own or sequential
 
 
@@ -165,7 +165,7 @@ def split_by_scope(namespaces: Sequence[str] | None, scope: LabelScope | None) -
     each named target that the scope reads a label set of on loom.memory
     (`label_scope.reads_shadows`) and the read does not list, whose rows the read serves and
     where its caller's labelled write is stored, waited for by the caller's own revisions
-    alone (`_admit_own`). Without a scope, and for every namespace of the org under one,
+    alone (`admit_own`). Without a scope, and for every namespace of the org under one,
     every name waits at its barrier. The split depends on the caller's scope alone."""
     if scope is None or namespaces is None:
         return _Split(namespaces, [], [])
@@ -248,7 +248,7 @@ async def admit_readable(
     return found
 
 
-async def _admit_own(
+async def admit_own(
     org: str,
     namespaces: Sequence[str],
     *,
@@ -310,7 +310,7 @@ def _readable_find(
 def _own_find(
     org: str, namespaces: Sequence[str], owed: int, *, parked: pg_memory.Parked | None
 ) -> _Find | None:
-    """The find of `_admit_own` and `unsettled`: the revisions of `namespaces` the caller's
+    """The find of `admit_own` and `unsettled`: the revisions of `namespaces` the caller's
     writer (`provenance.writer_actor`) committed (`pg_memory.own_unpublished`). None with no
     name, or no writer, whose writes carry none."""
     actor = provenance.writer_actor() if namespaces else ""
@@ -336,7 +336,7 @@ async def _admit_found(
     marked: bool,
     waited: _Waited,
 ) -> bool:
-    """The wait of `admit_readable` and `_admit_own` over the revisions `find` finds, as
+    """The wait of `admit_readable` and `admit_own` over the revisions `find` finds, as
     private work, and whether the rest of the read goes sequentially. `waited` begins
     where it waits."""
     with private_work(logs_after=True), op_named():
@@ -495,7 +495,7 @@ async def admit_review_rows(
     ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
     queue. `scope`, as `admit` takes it: a name whose rows it may leave out waits for, and
     refuses over, the revisions it admits alone (`admit_readable`), and a derived shadow
-    the read serves but does not list, the caller's own alone (`_admit_own`), on the
+    the read serves but does not list, the caller's own alone (`admit_own`), on the
     deadline of the others. `check_markers` reads the markers without a replicated
     ClickHouse too."""
     split = split_by_scope(namespaces, scope)
@@ -535,7 +535,7 @@ async def admit_review_rows(
         published_history=True,
         marked=check_markers,
     )
-    own = await _admit_own(
+    own = await admit_own(
         org,
         split.own,
         owed=pg_memory.MEMORY_ROW,
@@ -561,7 +561,7 @@ async def unsettled(
     revisions it admits alone, read as private work (`pg_memory.unpublished`, sent once its
     probe found something; a name holding more than it reads counts as unsettled), and in
     a derived shadow the read serves but does not list, of the caller's own alone
-    (`pg_memory.own_unpublished`, `_admit_own`). For a read that withholds what a write it
+    (`pg_memory.own_unpublished`, `admit_own`). For a read that withholds what a write it
     waited past may change."""
     split = split_by_scope(namespaces, scope)
     if split.whole:

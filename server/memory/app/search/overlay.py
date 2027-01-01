@@ -4,7 +4,8 @@ every replica yet, from Postgres before any leg (`pg_memory.gap`), and the fact 
 their search documents beside its own rows (`server.memory.app.retrieval.gap_leg`) instead
 of waiting for the publication lanes or the confirm. A namespace whose rows the caller's
 label scope may leave out is not overlaid: the search waits there for the revisions the
-caller reads (`admit`). docs/architecture/storage-authority.md, "Search".
+caller reads, and in each derived shadow whose label sets it reads, for the caller's own
+(`admit`). docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
@@ -52,17 +53,27 @@ async def admit(
     alone (`pg_validation.admit_readable`, as private work), on one deadline with the
     namespaces it overlays, and names a parked live head the caller reads.
 
-    The request's read scope (`request_scope`) narrows all of that too: under `own_user`
-    or `own_session` the gap, its cap, its markers and the parked heads it names are the
-    caller's user's or session's revisions alone (`pg_memory.gap`'s `read`), and each wait
-    follows those alone (`admit_readable`'s `read`), so another user's or session's write
-    neither pushes a namespace past the cap nor names `writes_parked`."""
+    The legs also serve the rows of each derived shadow of its namespaces that the scope
+    reads a label set of (`split_by_scope`'s `own`), where a labelled write is stored, and
+    which has no gap read either: the search waits there for the caller's own revisions
+    alone, found by their writer (`pg_validation.admit_own`, as private work), on the same
+    deadline, so a search right after the caller's labelled write reads it, and names a
+    parked live head of the caller's there. Another writer's revision there holds nothing,
+    whoever may read it, as in every other read made for a caller. Past the deadline the
+    wait answers 503 PROJECTION_BEHIND, as the others do.
+
+    The request's read scope (`request_scope`) narrows the gap and the wait over the
+    revisions the caller reads too: under `own_user` or `own_session` the gap, its cap, its
+    markers and the parked heads it names are the caller's user's or session's revisions
+    alone (`pg_memory.gap`'s `read`), and that wait follows those alone (`admit_readable`'s
+    `read`), so another user's or session's write neither pushes a namespace past the cap
+    nor names `writes_parked`."""
     scope = await pg_validation.caller_scope(org, namespaces)
     if scope is None:  # no Postgres authority
         return {}, False
     read = request_scope()
     split = pg_validation.split_by_scope(namespaces, scope)
-    if not split.apart:
+    if not split.apart and not split.own:
         return await _overlaid(org, namespaces, cap_s, scope=scope, read=read)
     deadline = pg_validation.wait_deadline(None, cap_s)
     whole = split.whole
@@ -80,7 +91,10 @@ async def admit(
         parked="heads",
         read=read,
     )
-    return overlays, readable or sequential
+    own = await pg_validation.admit_own(
+        org, split.own, owed=pg_memory.SEARCHED, deadline=deadline, parked="heads"
+    )
+    return overlays, readable or own or sequential
 
 
 async def _overlaid(
