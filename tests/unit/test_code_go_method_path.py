@@ -75,7 +75,12 @@ async def test_the_verified_receiver_survives_the_body_budget(query: str) -> Non
     assert order[:2] == rows[:2]
     assert order[2].unit_id == source.unit_id
     cards, _ = budget_units(order[:3], 0, bodies="none")
-    cap = sum(map(estimate_unit_tokens, [_GET, cards[1], source]))
+    cap = max(
+        sum(map(estimate_unit_tokens, [order[0], cards[1], order[2]])),
+        sum(map(estimate_unit_tokens, [order[0], order[1], cards[2]])),
+    )
+    regular, _ = budget_units(order[:3], cap)
+    assert regular[1].body == rival.body and regular[2].elided
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
