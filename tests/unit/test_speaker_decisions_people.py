@@ -684,3 +684,31 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
         assert await sd.scrub_versions("acme", k, judged[k].scrub, redacted_by="erasure") == 0
     assert stamped == [(E_KEY, ["e0"], "e1"), (P_KEY, ["p0"], "p1")]
     assert redacted == [(f"m-{EXTRACTOR_AGENT}", 10), ("m-planner", 12)]
+
+
+@pytest.mark.parametrize("apart", [True, False], ids=["erasure", "preview"])
+async def test_an_erasures_judgement_reads_the_versions_under_both_names(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """An erasure's judgement (`apart`) reads each page's versions under both names of the
+    namespace, where a labelled write stores a version in the derived shadow, so its scrub
+    redacts that version too and its census counts it; a preview's reads what its caller
+    is served. Fails when the page read drops `every_name`: the shadow's versions keep the
+    person's text while the census passes."""
+    asked: list[Any] = []
+
+    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool, **kw: Any) -> Any:
+        asked.append(kw.get("every_name"))
+        return {E_KEY: [sw.version("e0", "ship", current=True, memory_versions=(10,))]}
+
+    async def holding_of(org: str, ns: str, person_keys: Any, keys: Any) -> set[MemoryKey]:
+        return set()
+
+    monkeypatch.setattr(sd.decision_versions_read, "versions", versions)
+    monkeypatch.setattr(sd.purge_store, "holding_of", holding_of)
+    quoted = sd.quoted_in({E_KEY: {"e0"}})
+    judged = await sd.judge_keys(
+        "acme", [E_KEY], quoted, person_keys=PKEYS, needles=frozenset(), apart=apart
+    )
+    assert judged[E_KEY].judgement == "quoting"
+    assert asked == [apart]

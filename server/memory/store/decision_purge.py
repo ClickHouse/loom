@@ -446,13 +446,15 @@ _OWN: Final = (
     _NS + " AND agent = {agent:String} AND user_id = {user:String}"
     " AND session_id = {session:String} AND memory_key IN {own_keys:Array(String)}"
 )
-# The tables only a derived row fills, by its identity and key: a transcript chunk's links
-# and a procedure's runs, which name no user (a run names the agent and session that
-# reported it), by agent and session, and the corrections. A write records them under
-# the namespace's name whichever name holds the row, so a kept row under either name may
+# The tables only a derived row fills, by its identity and key. A transcript chunk's links
+# name no user, so they go by agent and session, under the name that holds the row: a
+# labelled capture stores its chunks and their links in the derived shadow.
+_DERIVED_DELETES: Final = (("loom.memory_chunk_sources", _BY_SESSION),)
+# A procedure's runs, which name no user (a run names the agent and session that reported
+# it), by agent and session, and the corrections: a write records them under the
+# namespace's name whichever name holds the row, so a kept row under either name may
 # share them.
-_DERIVED_DELETES: Final = (
-    ("loom.memory_chunk_sources", _BY_SESSION),
+_TARGET_DELETES: Final = (
     ("loom.procedure_runs", _BY_SESSION),
     ("loom.memory_user_corrections", _OWN),
 )
@@ -994,19 +996,32 @@ async def delete_derived(
     *,
     identity: Identity,
     kept: Collection[KeyInNamespace] = (),
+    side_kept: Collection[KeyInNamespace] | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """The tables only a derived row fills, by its identity and the keys: for the shared
-    identity the promoted rows of the keys and their history, for any other its transcript
-    chunk links, procedure runs and corrections, which a write records under the
-    namespace's name (the caller's `namespace`) whichever name holds the row, each leaving
-    a key where a row of `kept`, under either name, shares what it binds. Answers the
+    """The tables only a derived row fills, by its identity and the keys of `namespace`,
+    the name that holds the rows: for the shared identity the promoted rows of the keys
+    and their history; for any other its transcript chunk links there, each leaving a key
+    where a row of `kept` (under `namespace`) shares what it binds, then its procedure
+    runs and corrections under the namespace's name (`naming.target_of`), where a write
+    records them whichever name holds the row, each leaving a key where a row of
+    `side_kept` (under either name; `kept` when None) shares what it binds. Answers the
     statements sent."""
     client = ch or _default_client()
-    params = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
-    deletes = [(t, _NS + _KEYS) for t in _SHARED_TABLES] if identity == SHARED else _DERIVED_DELETES
+    if identity == SHARED:
+        scope = _scope(org, namespace, keys, identity)
+        deletes = [(t, _NS + _KEYS, scope) for t in _SHARED_TABLES]
+    else:
+        here = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
+        beside = kept if side_kept is None else side_kept
+        target = {
+            **_scope(org, target_of(namespace), keys, identity),
+            **_partial_keys(keys, identity, beside),
+        }
+        deletes = [(t, w, here) for t, w in _DERIVED_DELETES]
+        deletes += [(t, w, target) for t, w in _TARGET_DELETES]
     sent = 0
-    for table, where in deletes:
+    for table, where, params in deletes:
         if _reaches_none(where, params):
             continue
         await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)

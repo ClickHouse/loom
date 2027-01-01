@@ -1099,10 +1099,13 @@ async def purge_derived_of(
     sources = await _promotion_sources(batch, promoted)
     ready, with_head = await _leave_reads(batch, taken, promoted, cause)
     gone: set[IdentityKey] = set()
-    # One purge a name: a labelled write stores a derived row in the derived shadow. Each
-    # keeps what a row staying under either name shares (`decision_purge.purge_derived`),
-    # and audits the heads it deleted, so a later call that fails loses none of them.
+    # One purge a name: a labelled write stores a derived row in the derived shadow. What a
+    # write records under the namespace's name beside a row of either name goes first, once;
+    # each purge keeps what a row staying under either name shares, and audits the heads it
+    # deleted, so a later call that fails loses none of them.
     kept = set(found) - set(ready)
+    if ready:
+        await decision_purge.purge_key_derived(batch.org, batch.namespace, ready, kept=kept)
     for name in key_names(batch.namespace):
         if rows := [i for i in ready if i[1] == name]:
             purged = await decision_purge.purge_derived(

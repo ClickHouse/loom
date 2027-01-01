@@ -883,8 +883,9 @@ class _Terms:
         self.left: set[Any] = set()
         self.held_back = False
         self.shared_id = ""
-        # (name, rows, kept) of each purge call.
+        # (name, rows, kept) of each purge call, and of each call of the key step.
         self.purged_under: list[tuple[str, list[Any], Any]] = []
+        self.key_steps: list[tuple[str, list[Any], Any]] = []
         self.heads = {
             ident: SimpleNamespace(memory_id=f"m-{ident[5]}", version=4, tombstoned_at=None)
             for ident in (AGENT_ROW, PERSON_ROW, DECISION_ROW, SOURCE_ROW)
@@ -929,6 +930,10 @@ class _Terms:
         async def demote(input: Any) -> None:
             calls.append(("demote", (input.memory_key, input.rationale, pipeline_actor_var.get())))
 
+        async def purge_key_derived(org: str, ns: str, idents: Any, **kw: Any) -> None:
+            calls.append(("purge_key_derived", list(idents)))
+            self.key_steps.append((ns, sorted(idents), kw["kept"]))
+
         async def purge_derived(org: str, ns: str, idents: Any, **kw: Any) -> DerivedPurge:
             calls.append(("purge_derived", (list(idents), kw)))
             self.purged_under.append((ns, sorted(idents), kw["kept"]))
@@ -945,6 +950,7 @@ class _Terms:
         monkeypatch.setattr(acts.decision_purge.store, "identities_at", identities_at)
         monkeypatch.setattr(acts.decision_purge.pg, "enabled", lambda: False)
         monkeypatch.setattr(acts.decision_purge, "purge_derived", purge_derived)
+        monkeypatch.setattr(acts.decision_purge, "purge_key_derived", purge_key_derived)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_by_identity)
         monkeypatch.setattr(acts.shared_repo, "promotion_heads", promotion_heads)
         monkeypatch.setattr(acts.promote, "handle_memory_demote", demote)
@@ -1023,9 +1029,10 @@ async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_n
     name, and the same writer's older row at that key under the namespace's name predates
     the decision. The shadow's row leaves reads by its tombstone and is purged by a call
     of its own under the shadow's name, gets its own audit subject and counts as its own
-    group; the older row is kept, and each call hears it, since what a row records beside
-    itself goes under the namespace's name whichever name holds the row. The decision
-    waits for it as for any derived row. Fails when the derived purge reads or purges the
+    group; the older row is kept, and each call hears it, as does the one step before them
+    over the rows of both names, since some of what a row records beside itself goes
+    under the namespace's name whichever name holds the row. The decision waits for it as
+    for any derived row. Fails when the derived purge reads or purges the
     namespace's name alone: the shadow's row keeps text a provider's terms removed once
     the decision is purged."""
     shadow = shadow_of(NS)
@@ -1039,6 +1046,8 @@ async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_n
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     assert terms.purged_under == [(NS, sorted(DERIVED), {older}), (shadow, [apart], {older})]
+    assert terms.key_steps == [(NS, sorted([*DERIVED, apart]), {older})]
+    assert terms.order().index("purge_key_derived") < terms.order().index("purge_derived")
     assert apart not in terms.rows and older in terms.rows
     assert terms.order().count("tombstone") == 3
     derived = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]

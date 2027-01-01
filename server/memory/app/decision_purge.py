@@ -565,6 +565,35 @@ async def _untag(idents: Sequence[IdentityKey], tags: Collection[str]) -> int:
     raise AdmissionContendedError("a kept decision's heads kept changing")
 
 
+async def purge_key_derived(
+    org: str,
+    namespace: str,
+    identities: Sequence[IdentityKey],
+    *,
+    kept: Collection[IdentityKey],
+) -> None:
+    """Once a terms pass, before the rows' purges (`purge_derived`, one call a name): what a
+    write records beside these rows, of either name of `namespace` (`naming.key_names`),
+    under the namespace's name whichever name holds the row, and names no writer or only
+    its identity. `kept`: the other rows at their keys under either name, which stay. The
+    learning candidates and procedure runs at the keys no row of `kept` holds, which are
+    taken whole, and the suggestions of the rows at the other keys whose identity no row of
+    `kept` has (`store.delete_key_derived`). Nothing starts once the pass is asked to
+    stop."""
+    if not identities or pass_context.stop_requested():
+        return
+    whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
+    side = {store.writer_key_of(i) for i in kept}
+    # A suggestion names its row's identity and key, not the name that holds the row.
+    partial = {
+        row
+        for i in identities
+        if store.key_of(i) not in whole and (row := store.writer_key_of(i)) not in side
+    }
+    with governance_journal.not_journalled("decision.purge"):
+        await store.delete_key_derived(org, target_of(namespace), sorted(whole), sorted(partial))
+
+
 async def purge_derived(
     org: str,
     namespace: str,
@@ -577,36 +606,25 @@ async def purge_derived(
 ) -> DerivedPurge:
     """Remove these rows of `namespace`, any writer's, with every version, under every
     `memory_id` each ever held, and every copy. `kept`: the other rows at their keys under
-    either name of `namespace` (`naming.key_names`), which stay. The learning candidates,
-    procedure runs, suggestions, transcript chunk links and corrections of a row are
-    recorded under the namespace's name whichever name holds it (a labelled write stores
-    the row in the derived shadow), so they are taken there, and a row of `kept` under
-    either name keeps what it shares. First, once, the tables that name no writer at the
-    keys no row of `kept` holds, which are taken whole, and the suggestions of the rows
-    (`store.delete_key_derived`). Then by the steps of `purge_decisions`' groups, one
-    identity's keys a group: the ids and records read first; inside the forget fence, the
-    Postgres authority's rows, the wait for the namespace's content sends, then every
-    lightweight delete of `DERIVED_PURGE_TABLES`, a statement that binds part of a
-    writer's identity leaving a key where a kept row shares it; then the residue check.
-    Then, once for every group's rows left, the mutations (`_send_mutations`). Vectors
-    join the memory index's purge window, closed no later than `due_by`. A group that
-    fails is logged and noted and left for the next pass; once the pass is asked to stop,
-    neither the first statements nor a further group start. Answers the rows whose deletes
-    ran and those with nothing left (`DerivedPurge`). No content refusal is recorded, and
-    no edge is written."""
+    either name of `namespace` (`naming.key_names`), which stay. The key tables and
+    suggestions go before, once for both names (`purge_key_derived`). Then by the steps of
+    `purge_decisions`' groups, one identity's keys a group: the ids and records read first;
+    inside the forget fence, the Postgres authority's rows, the wait for the namespace's
+    content sends, then every lightweight delete of `DERIVED_PURGE_TABLES`, a statement
+    that binds part of a writer's identity leaving a key where a kept row shares it: a row
+    of `kept` under `namespace` for the row's copies, the transcript chunk links included
+    (a labelled capture stores them in the derived shadow), and one under either name for
+    the procedure runs and corrections, which a write records under the namespace's name
+    whichever name holds the row; then the residue check. Then, once for every group's
+    rows left, the mutations (`_send_mutations`). Vectors join the memory index's purge
+    window, closed no later than `due_by`. A group that fails is logged and noted and left
+    for the next pass; once the pass is asked to stop, no further group starts. Answers
+    the rows whose deletes ran and those with nothing left (`DerivedPurge`). No content
+    refusal is recorded, and no edge is written."""
     if not identities or pass_context.stop_requested():
         return DerivedPurge(set(), set())
-    whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
     others = [store.writer_key_of(i) for i in kept if i[1] == namespace]
-    side = {store.writer_key_of(i) for i in kept}
-    # A suggestion names its row's identity and key, not the name that holds the row.
-    partial = [
-        row
-        for i in identities
-        if store.key_of(i) not in whole and (row := store.writer_key_of(i)) not in side
-    ]
-    with governance_journal.not_journalled("decision.purge"):
-        await store.delete_key_derived(org, target_of(namespace), sorted(whole), partial)
+    side = sorted({store.writer_key_of(i) for i in kept})
     confirmed: set[IdentityKey] = set()
     mutations: dict[KeyInNamespace, set[str]] = {}
     for identity, group in groups_of(identities):
@@ -706,7 +724,7 @@ async def _purge_group(
     the tables only a derived row fills. `labels`: the label of each head read inside the
     fence is recorded on its key's edges (`_record_labels`). `kept`: the rows at the keys that
     stay. `side_kept`: with `derived`, those under either name, which keep what they share
-    of the tables only a derived row fills, taken under the namespace's name (`kept` when
+    of the procedure runs and corrections, taken under the namespace's name (`kept` when
     None). `mutations`: the call's rows, each with every id it held, which the group's join
     once its deletes ran, for the call to send their mutations once (`_send_mutations`);
     without it the group sends its own inside its fence, each carrying `tag`. `saga`: the
@@ -1136,10 +1154,9 @@ async def _delete(
     side_kept: Collection[KeyInNamespace],
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every copy a lightweight
-    delete takes, the heads last, with `derived` the tables only a derived row fills under
-    the namespace's name, where a write records them whichever name holds the row, each
-    leaving a key a row of `side_kept` shares. The mutations follow
-    (`store.send_mutations`)."""
+    delete takes, the heads last, with `derived` the tables only a derived row fills
+    (`store.delete_derived`: the procedure runs and corrections leave a key a row of
+    `side_kept` shares). The mutations follow (`store.send_mutations`)."""
     for part in parts:
         part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
@@ -1168,7 +1185,7 @@ async def _delete(
         await store.delete_after_graph(org, namespace, part, part_ids, identity=identity, kept=kept)
         if derived:
             await store.delete_derived(
-                org, target_of(namespace), part, identity=identity, kept=side_kept
+                org, namespace, part, identity=identity, kept=kept, side_kept=side_kept
             )
         # A purged decision's review records go with it (they hold who confirmed it and
         # their reason and note), under every id the key ever held.

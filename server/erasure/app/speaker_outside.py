@@ -549,7 +549,7 @@ async def preview(
         rows += [_listed(r) for r in page if await _label_readable(r, labels)]
         if len(page) < LISTED_MAX:
             break
-        after = (page[-1].namespace, page[-1].row_key)
+        after = (page[-1].namespace, page[-1].cursor)
     rows = rows[:LISTED_MAX]
     return PreviewRows(rows=rows, more=max(0, sum(counts.values()) - len(rows)))
 
