@@ -43,7 +43,7 @@ from server.core import (
 )
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch import as_analyst, current_query_tag, set_query_tag, statement_timeout
-from server.core.ch_errors import DDL_FAIL_WITHOUT_ROWS, error_line
+from server.core.ch_errors import error_line
 from server.core.ch_writes import QuorumUnseen, quorum_insert_settings
 from server.core.errors import (
     BackendTimeoutError,
@@ -2666,7 +2666,7 @@ async def _set_hosts(ch: Any, cluster: str, user: str, hosts: Hosts) -> None:
     """Give `user` the host lists `hosts` on every server, which must each take it."""
     sql = hosts_statement(user, hosts, cluster)
     with _answered(f"`{sql}`"):
-        await ch.execute(sql, settings=DDL_FAIL_WITHOUT_ROWS if cluster else None)
+        await ch.execute(sql)
 
 
 # The whole row: a copy that a pass of an earlier build bound has no fence columns yet, and

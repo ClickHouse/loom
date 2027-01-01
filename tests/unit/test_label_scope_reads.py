@@ -1437,6 +1437,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
     ),
+    "server.memory.store.decision_purge:versions_stating": (
+        "the decision cascade's read of the memory versions of an extractor's decision key "
+        "under the namespace's derived shadow that state a text a privacy removal takes, "
+        "whatever their labels: a worker's read with no caller, whose versions the cascade "
+        "redacts and whose content hashes it compares with the row there; it returns version "
+        "numbers and hashes, never text, and a version it left out would keep a removed text "
+        "in that history"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",

@@ -4782,7 +4782,10 @@ person. Who reads such a decision is the current list of the item it governs fro
   row over one that records a decision purged for good, so that deletion counts in the
   namespace that purged it alone. A scope that leaves no row of the namespace out
   (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
-  either name and a label not known included. In an org that may hold a labelled row its
+  either name and a label not known included; an edge with no row whose purge recorded a
+  label that names another namespace counts for no caller, as its `deleted` edge will, so a
+  decision whose rows a purge took from the shadow is not counted while its edges wait for
+  the confirm. In an org that may hold a labelled row its
   statement also reads the decision rows of the namespace and of the shadow sets the scope
   reads, under the condition, after the merge, and the key and id's rows under both names
   without it, as `labels.key_pair` does. It leaves out a decision with a row it is not
