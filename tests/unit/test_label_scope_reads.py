@@ -831,7 +831,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:_judged_sql": (
-        "the term of the deleted list, and of the reads that answer from a deleted document "
+        "the term of the deleted list, of the lists that keep deleted documents "
+        "(`include_superseded`), and of the reads that answer from a deleted document "
         "(`moved_and`), that judges an address across its target and shadow whatever label "
         "each row carries, as `label_split` does, less another person's kept version the "
         "request does not read (`unkept_and`); the second flags the shadow's rows the "

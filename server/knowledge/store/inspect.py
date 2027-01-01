@@ -391,9 +391,10 @@ async def one_document(
     (a labelled write over an unlabelled document leaves the target's tombstone beside
     the shadow's live row): of the rows it admits, the newest live one answers, else the
     newest deleted one. A tombstone of the target answers no request whose condition hides
-    the address's newest row under the shadow, live or deleted at its version or past it
-    (`documents.moved_and`): the address holds nothing, as `source_claims.served_document`
-    judges it by both names' rows before the condition."""
+    the address's newest row under the shadow, live or deleted at its version or past it,
+    other than another person's kept version the request does not read, which decides
+    nothing there (`documents.moved_and`): the address holds nothing, as
+    `source_claims.served_document` judges it by both names' rows before the condition."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     docs += await documents_store.moved_and(
