@@ -190,6 +190,11 @@ def go_source(path: str) -> bool:
     )
 
 
+def package_selector(unit: CodeUnit) -> tuple[str, str]:
+    package, _, member = unnumbered(unit.symbol).partition("::")
+    return bare_name(package), member
+
+
 def select_go(
     ranked: list[CodeUnit], query: str, hidden: Sequence[CodeUnit] = ()
 ) -> tuple[int, ...]:
@@ -200,6 +205,10 @@ def select_go(
     if not go_source(first.path) or not (subject := _subject(" ".join(query.split()))):
         return ()
     instance, name = subject
+    # File saturation can hide a package function behind the method
+    # of a type whose name also fits the receiver.
+    if any(package_selector(u) == subject and go_source(u.path) for u in hidden):
+        return ()
     by_name: dict[str, list[int]] = defaultdict(list)
     for i, unit in enumerate(ranked):
         if unit.path.endswith(".go") and unit.symbol:

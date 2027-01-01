@@ -169,6 +169,28 @@ async def test_an_existing_direct_call_keeps_all_its_helpers_and_its_short_page(
         assert st.supporting_ids == ((_INNER.unit_id,) if cross_file else ())
 
 
+@pytest.mark.parametrize("saturation", [0.0, 0.5])
+async def test_a_package_function_can_have_the_same_spelling_as_an_instance_call(
+    monkeypatch: pytest.MonkeyPatch, saturation: float
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", saturation)
+    package = _unit(
+        "Visit", "func Visit(fn Visitor) error { return visit(fn) }", 15, "bundle/use.go"
+    )
+    package.symbol = "bundle.bundle::Visit"
+    helper = _unit("visit", "func visit(fn Visitor) error { return fn(nil) }", 21, "bundle/use.go")
+    helper.symbol = "bundle.bundle::visit"
+    query = "In the bundle package, what does bundle.Visit(fn) return?"
+    rows = [_TYPE, package, _WRAP, helper, *_fill(), _INNER]
+    st = _state()
+    _pin(st, package)
+    order = await _order(st, rows, query, k=4)
+    assert helper.unit_id in [u.unit_id for u in order[:4]]
+    assert _INNER.unit_id not in st.body_group
+    hidden = [_TYPE, _fill()[0], _WRAP, helper, _INNER]
+    assert await place_related(_state(), hidden, query, [package]) is hidden
+
+
 @pytest.mark.parametrize("start", ["what order", "which order"])
 async def test_a_request_for_traversal_order_needs_no_return_verb(start: str) -> None:
     rows = [_TYPE, _WRAP, *_fill(), _INNER]

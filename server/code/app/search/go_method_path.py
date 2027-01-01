@@ -8,7 +8,14 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
-from server.code.app.search.go_evidence import _QUOTED, _clean, _declaration, _lines, go_source
+from server.code.app.search.go_evidence import (
+    _QUOTED,
+    _clean,
+    _declaration,
+    _lines,
+    go_source,
+    package_selector,
+)
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
@@ -196,13 +203,14 @@ def select_go_path(
     # The written receiver carries no package path. Check the whole
     # candidate pool before restricting the call to the leading package.
     methods = {symbol.partition("::")[2] for symbol in candidates}
-    if any(
-        unnumbered(u.symbol).partition("::")[2] in methods
-        and u.symbol not in candidates
-        and go_source(u.path)
-        for u in (*ranked, *duplicates)
-    ):
-        return None
+    for u in (*ranked, *duplicates):
+        package, member = package_selector(u)
+        # The same spelling can name a package function or an instance
+        # method. A definition pin is evidence even if it lost a body hit.
+        if (
+            (member in methods and u.symbol not in candidates) or (package, member) in selectors
+        ) and go_source(u.path):
+            return None
     units = _members(first, ranked, duplicates)
     if any(s not in units for s in candidates):
         return None
