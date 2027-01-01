@@ -2210,10 +2210,11 @@ nearest their bound's end, and counts the others (`left`): the status row keeps 
 characters, and a longer cursor would be cut to text no look reads. A shard it has no room
 for runs at the next pass over every shard, whole, and may wait up to one interval more. The
 `content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
-past its bound, with the hours past it, and of the shards the cursor had no room for. A
-waiting shard whose rewrite then fails moves to the failed shards, which the line does not
-check. The pass's worker status lists the waiting shards too (`deferred`), but the status
-row cuts that field at 200 characters, so it names only the first few.
+past its bound, with the hours past it and the command that records its warehouse's writer
+replicas, and of the shards the cursor had no room for. A waiting shard whose rewrite then
+fails moves to the failed shards, which the line does not check. The pass's worker status
+lists the waiting shards too (`deferred`), but the status row cuts that field at 200
+characters, so it names only the first few.
 
 ### The space pass
 
@@ -2888,16 +2889,18 @@ A whole shard restores into a new shard:
    On ClickHouse Cloud the operator restores the service backup into a new service,
    which `--warehouse` names (`--writer`, `--search` and `--cloud-service` register it): a
    warehouse other than the lost one's, holding no registered shard, whose restore has
-   brought the database. The service keeps every database's old name, so a `--database`
-   other than the lost shard's is refused. `--backup` names the service backup, whose start
-   the Cloud API gives, and the run drops the databases of the lost warehouse's other shards
-   the service brought along, but any a shard of the new warehouse is registered in. The
-   content migrations bring the database to this build's schema. Of this cell's namespaces
-   the backup holds, those the directory no longer places on the shard (an erased
-   namespace's old id, a deleted org's, one moved away) have their rows deleted, and their
-   `placement` rows stay `dropped` with their names cleared; an id no directory row names
-   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases.
-   Each namespace that comes back is checked against its `placement` row
+   brought the database. It is registered with one writer replica: record the least replicas
+   the new service keeps with `loom content warehouse set` ([with a writer replica
+   down](#with-a-writer-replica-down)). The service keeps every database's old name, so a
+   `--database` other than the lost shard's is refused. `--backup` names the service backup,
+   whose start the Cloud API gives, and the run drops the databases of the lost warehouse's
+   other shards the service brought along, but any a shard of the new warehouse is
+   registered in. The content migrations bring the database to this build's schema. Of this
+   cell's namespaces the backup holds, those the directory no longer places on the shard (an
+   erased namespace's old id, a deleted org's, one moved away) have their rows deleted, and
+   their `placement` rows stay `dropped` with their names cleared; an id no directory row
+   names also loses its batch logs, term statistics, [org lists](#org-lists)' records and
+   leases. Each namespace that comes back is checked against its `placement` row
    (`content_placement.check_target`) and fenced `restoring` one generation up, as on the
    lost shard, so the passes that read the `active` row the backup brought leave it alone
    until it serves. Another cell's namespaces, which that cell's directory still places on

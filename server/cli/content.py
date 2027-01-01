@@ -481,11 +481,11 @@ def _cmd_warehouse_set(args: argparse.Namespace) -> int:
         from server.core import content_directory
 
         found = (await content_directory.registry()).warehouses.get(args.warehouse)
+        if found is None:
+            why = f"warehouse {args.warehouse} is not registered"
+            print(_WAREHOUSE_PREFIX + why, file=sys.stderr)
+            return 1
         try:
-            if found is None:
-                raise content_directory.ShardRefused(
-                    f"warehouse {args.warehouse} is not registered"
-                )
             if not args.dry_run:
                 async with content_directory.writing() as w:
                     await content_directory.set_writer_replicas(

@@ -1470,10 +1470,12 @@ async def test_a_full_cursor_keeps_each_look_off_a_pass_over_every_shard(
 def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a shard waiting within its bound is reported, one past it is not, the
-    shards the cursor had no room for go unreported, the line shows under ClickHouse-only,
-    or an unread cursor passes."""
+    """Fails when a shard waiting within its bound is reported, one past it is not or
+    without the command that records its warehouse's writer replicas, the shards the cursor
+    had no room for go unreported, the line shows under ClickHouse-only, or an unread
+    cursor passes."""
     from server.cli import doctor
+    from server.core import content_directory
     from server.workers import status_store
 
     now = datetime.now(UTC).timestamp()
@@ -1489,13 +1491,20 @@ def test_the_doctor_warns_of_each_shard_whose_rewrite_waits_past_its_bound(
     async def client_read(_purpose: str, read: Any) -> Any:
         return await read("cell")
 
+    async def get_shard(shard_id: int) -> Shard:
+        return Shard(shard_id, "pooled", "", f"pool-{shard_id}", "db", "", 0)
+
     monkeypatch.setattr(status_store, "read_resume_cursor", read_resume_cursor)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
     monkeypatch.setattr(doctor, "_doctor_client_read", client_read)
     assert doctor._content_compaction_checks() == [] and reads == []
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     [(name, grade, detail)] = doctor._content_compaction_checks()
     assert (name, grade) == ("content_compaction", "WARN")
     assert detail.startswith("content shard 5's rewrite has waited for a writer replica 2.0 h")
+    assert "bring warehouse pool-5's writer replicas back" in detail
+    command = "`loom content warehouse set --warehouse pool-5 --writer-replicas <n> --apply`"
+    assert detail.endswith(command + ")")
     assert reads == [("content_compaction", "cell")]
     cursor = {"deferred": {"6": int(now + 3600)}, "left": 0}
     assert doctor._content_compaction_checks() == [
