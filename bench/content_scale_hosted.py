@@ -175,15 +175,6 @@ CLOUD_KEY = ("LOOM_LADDER_CLOUD_KEY_ID", "LOOM_LADDER_CLOUD_KEY_SECRET")
 STOP_WAIT_S = 1800.0
 DELETE_WAIT_S = 1800.0
 STATE_POLL_S = 15.0
-# Each statement's round, by the first table of these it reads.
-ROUNDS = (
-    ("vectors", "vectors"),
-    ("heads", "heads"),
-    ("chunk_terms", "completion"),
-    ("segments", "segments"),
-    ("postings", "candidates"),
-    ("vector_codes", "candidates"),
-)
 
 
 def refusal(args: argparse.Namespace) -> str | None:
@@ -924,30 +915,6 @@ async def filtered(run: Run, rng: np.random.Generator) -> None:
 
 
 # --- latency ------------------------------------------------------------------------------
-@dataclass(frozen=True)
-class Statement:
-    """One statement a search sent: the replica that ran it, its round, its wall time, its
-    object-store GETs, when it started, in microseconds, and its CPU-seconds; and whether it
-    ended in an exception, so its time is not its work's."""
-
-    host: str
-    round: str | None
-    ms: float
-    gets: int
-    start_us: int
-    cpu_s: float = 0.0
-    failed: bool = False
-
-    @property
-    def end_us(self) -> int:
-        return self.start_us + int(self.ms * 1000)
-
-
-def round_of(tables: Sequence[str]) -> str | None:
-    names = {t.rsplit(".", 1)[-1] for t in tables}
-    return next((kind for table, kind in ROUNDS if table in names), None)
-
-
 def _cluster(table: str) -> str:
     return f"clusterAllReplicas('{settings.ch_cluster}', {table})"
 
@@ -974,24 +941,17 @@ def tag_of(pass_id: str, search: int) -> str:
     return f"content-ladder:{pass_id}:{search}"
 
 
-async def statements(client: ch.ContentShardClient, pass_id: str) -> dict[int, list[Statement]]:
+async def statements(
+    client: ch.ContentShardClient, pass_id: str
+) -> dict[int, list[load.Statement]]:
     """Each search's statements in pass `pass_id`, by search, from every replica's query
     log, read once the pass is done."""
     await client.execute(f"SYSTEM FLUSH LOGS ON CLUSTER '{settings.ch_cluster}'")
     prefix = tag_of(pass_id, 0)[:-1]
     params = {"prefix": prefix, "pattern": f"{prefix}([0-9]+)"}
-    out: dict[int, list[Statement]] = defaultdict(list)
+    out: dict[int, list[load.Statement]] = defaultdict(list)
     for r in await client.query_all(_STATEMENTS.format(log=_cluster("system.query_log")), params):
-        found = Statement(
-            str(r["host"]),
-            round_of(r["tables"]),
-            float(r["ms"]),
-            int(r["gets"]),
-            int(r["start_us"]),
-            float(r["cpu_s"]),
-            bool(r["failed"]),
-        )
-        out[int(r["search"])].append(found)
+        out[int(r["search"])].append(load.statement_of(r))
     return out
 
 
@@ -1120,7 +1080,7 @@ class Timed:
     """A search of a timed pass: its answer and the statements it sent."""
 
     answer: Answered
-    statements: list[Statement]
+    statements: list[load.Statement]
 
 
 async def timed(run: Run, cls: str, texts: Sequence[str], cache: load.Cache) -> list[Timed]:
@@ -1139,27 +1099,18 @@ def _q(values: Sequence[float], q: float) -> float | None:
     return float(np.quantile(values, q)) if values else None
 
 
-def of_round(found: Sequence[Timed], name: str) -> list[Statement]:
+def of_round(found: Sequence[Timed], name: str) -> list[load.Statement]:
     """The statements of round `name` that ran to their end: a failed one's time is not
     its work's."""
     return [s for t in found for s in t.statements if s.round == name and not s.failed]
 
 
-def summary(name: str, cold: Sequence[Statement], warm: Sequence[Statement]) -> dict[str, Any]:
-    """A round's statements, cold and warm: their mean GETs cold and p50 and p99 times."""
-    out: dict[str, Any] = {"round": name, "gets": float(np.mean([s.gets for s in cold] or [0]))}
-    for label, found in (("cold", cold), ("warm", warm)):
-        out[f"{label}_p50_ms"] = _q([s.ms for s in found], 0.5)
-        out[f"{label}_p99_ms"] = _q([s.ms for s in found], 0.99)
-    return out
-
-
-def hedges(found: Sequence[Sequence[Statement]]) -> dict[str, int]:
+def hedges(found: Sequence[Sequence[load.Statement]]) -> dict[str, int]:
     """Of each search's statements, those of a round that started while another of the
     same round still ran, the hedges, and how many ran on that statement's replica."""
     sent = same = 0
     for search in found:
-        by: dict[str | None, list[Statement]] = defaultdict(list)
+        by: dict[str | None, list[load.Statement]] = defaultdict(list)
         for s in search:
             by[s.round].append(s)
         for runs in by.values():
@@ -1172,7 +1123,7 @@ def hedges(found: Sequence[Sequence[Statement]]) -> dict[str, int]:
     return {"sent": sent, "same_replica": same}
 
 
-def busiest_rate(found: Mapping[int, Sequence[Statement]], seconds: float) -> float | None:
+def busiest_rate(found: Mapping[int, Sequence[load.Statement]], seconds: float) -> float | None:
     """The GETs a second of the replica that ran the most over `seconds`."""
     by_host: Counter[str] = Counter()
     for s in (s for f in found.values() for s in f):
@@ -1226,7 +1177,7 @@ async def statement_times(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any
         out["threads"][str(threads)] = _q([s.ms for s in of_round(found, "candidates")], 0.5)
     cold = await timed_pass("one", texts, load.Cache.COLD_DATA)
     warm = await timed_pass("one", texts, load.Cache.WARM)
-    rounds = [summary(n, of_round(cold, n), of_round(warm, n)) for n in ("vectors", "heads")]
+    rounds = [load.summary(n, of_round(cold, n), of_round(warm, n)) for n in ("vectors", "heads")]
     for terms, label in ((1, "postings, 1 term"), (3, "postings, 3 terms")):
         # A text no query holds loses its vector leg, so the candidate statement reads the
         # postings ranges alone.
@@ -1234,7 +1185,7 @@ async def statement_times(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any
         cold_l = await timed_pass("one", lexical, load.Cache.COLD_DATA)
         warm_l = await timed_pass("one", lexical, load.Cache.WARM)
         rounds.append(
-            summary(label, of_round(cold_l, "candidates"), of_round(warm_l, "candidates"))
+            load.summary(label, of_round(cold_l, "candidates"), of_round(warm_l, "candidates"))
         )
     out["rounds"] = rounds
     out["head_check_ms"] = _q([s.ms for s in of_round(warm, "heads")], 0.5)
@@ -1272,7 +1223,9 @@ async def replicas(client: ch.ContentShardClient) -> int:
     return int(row["n"])
 
 
-async def burst(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any], list[list[Statement]]]:
+async def burst(
+    run: Run, texts: Sequence[str]
+) -> tuple[dict[str, Any], list[list[load.Statement]]]:
     """`--burst-concurrency` searches at once for `--burst-seconds`, every class in turn,
     after the shards' caches are dropped, with the search service's replicas counted: each
     class's p99, searches and answers that lost a part, how long added replicas took to

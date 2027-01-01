@@ -27,6 +27,19 @@ statements' bytes read, the bytes the filesystem cache read from its object stor
 itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every server it
 reached. Its query's vector is the generator's, answered in this process
 (`generator_embeds`): the embedder's own cost is the embedder gate's.
+
+A search's keyed reads are counted around the functions that send its keyed statements, and
+its rounds around those that run them (`counting`); each statement it sent is read back
+with its round, the first table of `ROUNDS` it reads (`statements_under`). A version is
+ended by a deletion through its bucket's writer, so a search's head check refuses it
+(`end_versions`).
+
+A masking delete is planned just before the pass sends it, while its run's keys are staged
+(`planning`): whether its condition selects granules by the primary key, from its `EXPLAIN
+indexes = 1`, and the rows its reads are priced at, a keyed read of each table it reads
+(`planned`). The rows it read are its query log's and, for a delete a mutation applies, the
+reads of the parts the mutation rewrote, which the query log does not count and
+`system.part_log` does (`masking_deletes`).
 """
 
 from __future__ import annotations
@@ -34,6 +47,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import itertools
+import re
 import time
 import uuid
 from collections.abc import (
@@ -47,6 +62,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from unittest import mock
@@ -61,7 +77,14 @@ from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.schema import content_migrate
 from server.core.vectors.prefix import parse_prefix_label
 from server.embedding import content as content_embedding
-from server.knowledge.app import access_scope, content_bm25, content_search, content_term_stats
+from server.erasure.store import content_passes
+from server.knowledge.app import (
+    access_scope,
+    content_bm25,
+    content_search,
+    content_term_stats,
+    vector_leg,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_search as search_domain
@@ -71,6 +94,7 @@ from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import shard_writes
 from server.knowledge.store import vector_codes as code_store
 from server.settings import settings
@@ -432,6 +456,36 @@ _LANDED = (
 )
 
 
+async def end_versions(entry: content_directory.Entry, uris: Collection[str]) -> int:
+    """The live version at each of `uris` in `entry`'s namespace deleted by its bucket's
+    writer on this process (`writing`): a search's head check refuses its chunks, whose
+    codes are still scanned. How many were deleted."""
+    by_bucket: dict[int, list[bytes]] = {}
+    for uri in uris:
+        key = doc_address(uri)
+        by_bucket.setdefault(content_directory.doc_bucket(key, entry.writer_buckets), []).append(
+            key
+        )
+    uri_of = {doc_address(u): u for u in uris}
+    ended = 0
+    for bucket, keys in sorted(by_bucket.items()):
+        shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, keys)
+        deletes = [
+            Entry(
+                source_uri=uri_of[bytes(h.doc_key)],
+                op=Op.DELETE,
+                over=Read(h.content_version, h.head_version),
+                content_version=h.content_version,
+            )
+            for h in heads
+            if h.state == "live"
+        ]
+        if deletes:
+            ended += (await _write(entry, bucket, deletes)).count(None)
+    return ended
+
+
 async def written_before(
     entry: content_directory.Entry, indices: Sequence[int]
 ) -> dict[int, tuple[int, set[int]]]:
@@ -724,17 +778,26 @@ class Reads:
         )
 
 
-async def _logged(server: Any, tag: str) -> Reads:
-    """What `server` logged under `tag`, tried again while the server is busy."""
-    for attempt in range(READ_TRIES):
+async def _log_rows(server: Any, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`sql`'s rows of `server`'s system logs, flushed first, tried again while the server
+    is busy."""
+
+    async def read() -> list[dict[str, Any]]:
+        await server.execute("SYSTEM FLUSH LOGS")
+        rows: list[dict[str, Any]] = await server.query_all(sql, dict(params))
+        return rows
+
+    for attempt in range(READ_TRIES - 1):
         try:
-            await server.execute("SYSTEM FLUSH LOGS")
-            [row] = await server.query_all(_STATEMENTS, {"tag": tag})
-            break
+            return await read()
         except (OverloadedError, BackendUnavailableError):
-            if attempt == READ_TRIES - 1:
-                raise
             await asyncio.sleep(2.0**attempt)
+    return await read()
+
+
+async def _logged(server: Any, tag: str) -> Reads:
+    """What `server` logged under `tag`."""
+    [row] = await _log_rows(server, _STATEMENTS, {"tag": tag})
     return Reads(
         int(row["statements"]),
         int(row["read_bytes"]),
@@ -806,7 +869,13 @@ def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
 
 
 def search_of(
-    namespaces: Sequence[str], text: str, groups: Iterable[int], *, whole_org: bool, early: bool
+    namespaces: Sequence[str],
+    text: str,
+    groups: Iterable[int],
+    *,
+    whole_org: bool,
+    early: bool,
+    limit: int = rig.TOP,
 ) -> Search:
     caller = reader(groups)
 
@@ -816,10 +885,336 @@ def search_of(
             list(namespaces),
             text,
             caller,
-            limit=10,
+            limit=limit,
             lexical_weight=rig.LEXICAL_WEIGHT,
             whole_org=whole_org,
             early=early,
         )
 
     return run
+
+
+# --- keyed reads and rounds ---------------------------------------------------------------
+# Each statement's round, by the first table of these it reads.
+ROUNDS = (
+    ("vectors", "vectors"),
+    ("heads", "heads"),
+    ("chunk_terms", "completion"),
+    ("segments", "segments"),
+    ("postings", "candidates"),
+    ("vector_codes", "candidates"),
+)
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One statement a search sent: the replica that ran it, its round, its wall time, its
+    object-store GETs, when it started, in microseconds, and its CPU-seconds; and whether it
+    ended in an exception, so its time is not its work's."""
+
+    host: str
+    round: str | None
+    ms: float
+    gets: int
+    start_us: int
+    cpu_s: float = 0.0
+    failed: bool = False
+
+    @property
+    def end_us(self) -> int:
+        return self.start_us + int(self.ms * 1000)
+
+
+def round_of(tables: Sequence[str]) -> str | None:
+    names = {t.rsplit(".", 1)[-1] for t in tables}
+    return next((kind for table, kind in ROUNDS if table in names), None)
+
+
+def statement_of(row: Mapping[str, Any]) -> Statement:
+    """A statement from its query log row, with the columns `_ROUND_STATEMENTS` names."""
+    return Statement(
+        str(row["host"]),
+        round_of(row["tables"]),
+        float(row["ms"]),
+        int(row["gets"]),
+        int(row["start_us"]),
+        float(row["cpu_s"]),
+        bool(row["failed"]),
+    )
+
+
+# Each initial statement under a tag, with its round's tables.
+_ROUND_STATEMENTS = """
+SELECT hostName() AS host, tables, query_duration_ms AS ms,
+       ProfileEvents['DiskS3GetObject'] AS gets,
+       toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
+       (ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
+           / 1e6 AS cpu_s,
+       type = 'ExceptionWhileProcessing' AS failed
+FROM system.query_log
+WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+  AND is_initial_query AND position(log_comment, {tag:String}) > 0
+"""
+
+
+async def statements_under(servers: Sequence[Any], tag: str) -> list[Statement]:
+    """Each initial statement under `tag` on every one of `servers`."""
+    found = [await _log_rows(s, _ROUND_STATEMENTS, {"tag": tag}) for s in servers]
+    return [statement_of(r) for rows in found for r in rows]
+
+
+def _q(values: Sequence[float], q: float) -> float | None:
+    return float(np.quantile(values, q)) if values else None
+
+
+def summary(name: str, cold: Sequence[Statement], warm: Sequence[Statement]) -> dict[str, Any]:
+    """A round's statements, cold and warm: their mean GETs cold and p50 and p99 times."""
+    out: dict[str, Any] = {"round": name, "gets": float(np.mean([s.gets for s in cold] or [0]))}
+    for label, found in (("cold", cold), ("warm", warm)):
+        out[f"{label}_p50_ms"] = _q([s.ms for s in found], 0.5)
+        out[f"{label}_p99_ms"] = _q([s.ms for s in found], 0.99)
+    return out
+
+
+@dataclass
+class Keyed:
+    """What a search read by key, and its rounds: the vectors it rescored, the heads its
+    page checked and the documents whose segments the page read, a head and a document
+    being a document version; its rescoring rounds and its page's refill rounds."""
+
+    vectors: int = 0
+    heads: int = 0
+    documents: int = 0
+    rescore_rounds: int = 0
+    refill_rounds: int = 0
+
+    @property
+    def reads(self) -> int:
+        return self.vectors + self.heads + self.documents
+
+    @property
+    def extra_rounds(self) -> int:
+        """The rescoring rounds past the first, each of `content_rescore_round` vectors."""
+        return max(self.rescore_rounds - 1, 0)
+
+
+def _versions(keys: Iterable[search_store.PageKey]) -> int:
+    return len({k.key[:3] for k in keys})
+
+
+@contextlib.contextmanager
+def counting(found: Keyed) -> Iterator[None]:
+    """The searches of this block, run one at a time, counting into `found` around the
+    functions that send their keyed statements, once a statement, not once a hedge of it:
+    each rescoring round's candidates (`vector_leg.rescore_round`), each head check's
+    document versions, and the versions of those of its candidates whose segments it reads
+    (`page_sql`), and of the candidates a segments statement reads (`segments_sql`); the
+    page's refill rounds are those its walk ran (`content_search._page`)."""
+    rescore_round, page = vector_leg.rescore_round, content_search._page
+    page_sql, segments_sql = search_store.page_sql, search_store.segments_sql
+
+    async def rescored(batch: Sequence[Any], send: Any) -> Any:
+        found.vectors += len(batch)
+        found.rescore_rounds += 1
+        return await rescore_round(batch, send)
+
+    async def paged(*args: Any, **kwargs: Any) -> Any:
+        walked = await page(*args, **kwargs)
+        found.refill_rounds = max(found.refill_rounds, walked.rounds)
+        return walked
+
+    def checked(
+        org_id: int, keys: Sequence[search_store.PageKey], *args: Any, **kwargs: Any
+    ) -> Any:
+        found.heads += _versions(keys)
+        found.documents += _versions(k for k in keys if k.wanted)
+        return page_sql(org_id, keys, *args, **kwargs)
+
+    def segments(org_id: int, keys: Sequence[search_store.PageKey]) -> Any:
+        found.documents += _versions(k for k in keys if k.wanted)
+        return segments_sql(org_id, keys)
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(vector_leg, "rescore_round", rescored))
+        stack.enter_context(mock.patch.object(content_search, "_page", paged))
+        stack.enter_context(mock.patch.object(search_store, "page_sql", checked))
+        stack.enter_context(mock.patch.object(search_store, "segments_sql", segments))
+        yield
+
+
+async def keyed(
+    search: Search, servers: Sequence[Any], cache: Cache
+) -> tuple[Keyed, list[Statement]]:
+    """`search` run in `cache`'s state under a tag of its own: what it read by key
+    (`counting`), and each statement it sent, from every server it reached."""
+    await drop_caches(servers, cache)
+    tag = f"content-ladder:{uuid.uuid4().hex}"
+    found = Keyed()
+    with counting(found), ch.query_tag(tag):
+        await search()
+    return found, await statements_under(servers, tag)
+
+
+# --- the masking pass's deletes -----------------------------------------------------------
+# The tag the masking pass sends its statements under (`content_masking.mask_shard`).
+MASKING_TAG = "content_masking"
+# The key a restore check reads `heads` by (`content_passes.named_sql`).
+_VERSION = "org_id, ns_id, doc_key, content_version"
+
+
+@dataclass(frozen=True)
+class Planned:
+    """A masking delete's plan, read while its run's keys are staged: whether its key
+    condition selects granules by the primary key, and the rows it is priced at."""
+
+    by_primary_key: bool
+    rows_priced: int
+
+
+def primary_key_used(plan: Sequence[str]) -> bool:
+    """Whether an `EXPLAIN indexes = 1` plan's primary key index names key columns, as it
+    does when the condition selects granules by them (`Condition: true` otherwise)."""
+    lines = [line.strip() for line in plan]
+    return any(a == "PrimaryKey" and b == "Keys:" for a, b in itertools.pairwise(lines))
+
+
+_GRANULE = (
+    "/* content:ladder_granule */ SELECT toUInt64OrZero(extract(create_table_query, "
+    "'index_granularity = ([0-9]+)')) AS granule FROM system.tables "
+    "WHERE database = currentDatabase() AND name = {table:String}"
+)
+# A keyed read of the run's staged keys of `kinds` on a table: each key's bracketing parts,
+# those whose key range holds it, and its own rows in each.
+_PRICED = """/* content:ladder_priced */
+SELECT count() AS pairs, sum(intDiv(n + {{granule:UInt64}} - 1, {{granule:UInt64}})) AS filled
+FROM (
+    SELECT staged.k AS k, ranges.part AS part
+    FROM (SELECT DISTINCT ({read}) AS k FROM pass_sets WHERE {staged}) AS staged
+    CROSS JOIN (
+        SELECT _part AS part, min({key}) AS lo, max({key}) AS hi FROM {table} GROUP BY part
+    ) AS ranges
+    WHERE staged.k >= ranges.lo AND staged.k <= ranges.hi
+) AS bracketing
+LEFT JOIN (
+    SELECT _part AS part, {key} AS k, count() AS n FROM {table}
+    WHERE {key} IN (SELECT {read} FROM pass_sets WHERE {staged}) GROUP BY part, k
+) AS held USING (part, k)
+"""
+_STAGED_KINDS = "run = {run:UInt64} AND kind IN {kinds:Array(String)}"
+_STAGED = (
+    "/* content:ladder_staged */ SELECT count() AS rows FROM pass_sets WHERE run = {run:UInt64}"
+)
+
+
+async def _priced(c: Any, table: str, key: str, read: str, run: int, kinds: Collection[str]) -> int:
+    """The rows a keyed read of run `run`'s staged keys of `kinds` on `table` is priced at,
+    as a keyed read is (docs/architecture/content-shards.md): a granule for each key in
+    each part whose key range brackets it, and the granules its own rows fill there."""
+    [row] = await c.query_all(_GRANULE, {"table": table})
+    granule = int(row["granule"]) or 8192  # the MergeTree default
+    sql = _PRICED.format(table=table, key=key, read=read, staged=_STAGED_KINDS)
+    params = {"run": run, "kinds": sorted(kinds), "granule": granule}
+    [row] = await c.query_all(sql, params)
+    return (int(row["pairs"]) + int(row["filled"])) * granule
+
+
+async def planned(
+    c: Any, table: str, run: int, states: Collection[str], params: Mapping[str, Any]
+) -> Planned:
+    """Run `run`'s masking delete on `table` of the staged versions of `states`
+    (`content_passes.mask_sql`), before it is sent: its condition's plan, and the rows its
+    reads are priced at. It reads `table` by the staged keys and, of a deleted version,
+    `heads` by the version (the restore check), both priced as keyed reads, and the run's
+    staged rows once for each of its reads of `pass_sets`."""
+    named = content_passes.named_sql(table, states, False)
+    plan = await c.query_all(
+        f"EXPLAIN indexes = 1 SELECT count() FROM {table} WHERE {named}", params
+    )
+    key, read = content_passes._key(table)
+    rows = await _priced(c, table, key, read, run, states)
+    if content_passes.DELETED in states:
+        rows += await _priced(c, "heads", f"({_VERSION})", _VERSION, run, [content_passes.DELETED])
+    [staged] = await c.query_all(_STAGED, {"run": run})
+    rows += named.count("FROM pass_sets") * int(staged["rows"])
+    return Planned(primary_key_used([str(r["explain"]) for r in plan]), rows)
+
+
+@contextlib.contextmanager
+def planning(found: dict[str, Planned]) -> Iterator[None]:
+    """The masking passes of this block, each delete planned (`planned`) into `found` by
+    table just before it is sent, while its run's keys are staged."""
+    mask = content_passes.mask
+
+    async def planned_mask(
+        c: Any,
+        table: str,
+        run: int,
+        states: Collection[str],
+        dropping: bool,
+        *,
+        cutoff: datetime,
+    ) -> None:
+        params = {"run": run, "states": sorted(states), "marker_cutoff": content_passes.utc(cutoff)}
+        found[table] = await planned(c, table, run, states, params)
+        await mask(c, table, run, states, dropping, cutoff=cutoff)
+
+    with mock.patch.object(content_passes, "mask", planned_mask):
+        yield
+
+
+# Each delete logged under the masking pass's tag since a time, and the reads of the
+# parts a delete's mutation rewrote while it ran: a delete that no patch part applies is a
+# mutation, whose reads the query log does not count. The delete waits for its mutation
+# (`lightweight_deletes_sync`, 2 by default, which the shard's client does not change).
+_DELETES = """
+SELECT query, tables, read_rows,
+       toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
+       toUnixTimestamp64Micro(event_time_microseconds) AS end_us
+FROM system.query_log
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
+  AND query_kind = 'Delete' AND position(log_comment, {tag:String}) > 0
+  AND toUnixTimestamp64Micro(query_start_time_microseconds) >= {since:Int64}
+ORDER BY start_us
+"""
+_MUTATED = """
+SELECT sum(read_rows) AS rows FROM system.part_log
+WHERE event_date >= yesterday() AND event_type = 'MutatePart'
+  AND database = {database:String} AND table = {table:String}
+  AND toUnixTimestamp64Micro(event_time_microseconds) BETWEEN {start:Int64} AND {end:Int64}
+"""
+_DELETED_FROM = re.compile(r"\bDELETE FROM (\w+)")
+
+
+@dataclass(frozen=True)
+class Deleted:
+    """A masking delete's table, and the rows it read: its own and its mutation's."""
+
+    table: str
+    rows_read: int
+
+
+async def server_now_us(server: Any) -> int:
+    [row] = await server.query_all("SELECT toUnixTimestamp64Micro(now64(6)) AS now")
+    return int(row["now"])
+
+
+async def masking_deletes(server: Any, since_us: int) -> list[Deleted]:
+    """Each masking delete `server` logged since `since_us`, with its mutation's reads."""
+    out = []
+    params = {"tag": MASKING_TAG, "since": since_us}
+    for row in await _log_rows(server, _DELETES, params):
+        named = _DELETED_FROM.search(str(row["query"]))
+        if named is None:
+            raise ValueError(f"a masking delete that names no table: {row['query']}")
+        table = named.group(1)
+        # The log holds a statement with parameters as the server formatted it, without its
+        # comment: the pass's masking deletes are those of the tables it masks.
+        if table not in content_passes.DROPPED:
+            continue
+        [database] = [t.rsplit(".", 1)[0] for t in row["tables"] if t.endswith(f".{table}")]
+        span = {"start": int(row["start_us"]), "end": int(row["end_us"])}
+        [mutated] = await _log_rows(
+            server, _MUTATED, {"database": database, "table": table, **span}
+        )
+        out.append(Deleted(table, int(row["read_rows"]) + int(mutated["rows"] or 0)))
+    return out

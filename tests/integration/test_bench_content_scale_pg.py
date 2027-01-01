@@ -25,19 +25,23 @@ its batches, and the writer's six steps within it in the order the write chain g
 them, its upserts landing as new versions over the live ones, and its readers' warm gets by
 address of the documents they read, both sections read by `judge` as measured. Rung L's run
 from a rig output whose generator check failed: its load_generator section recorded as load,
-its corpus loaded, and its write_chain and get sections judged as measured. Rung H2's legs
-(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
-neighbour org's spread over both, the neighbour holding the first documents the load writes
-and no others; the org leg's whole-org searches reaching both shards complete, each with its
-candidate statements' CPU from every replica's query log; and the latency leg's searches at
-a rate, each answer complete, with the search service's replicas counted and its busiest
-replica's CPU a second read from every replica's metric log, then the victim's beside the
-neighbour's load in a process of its own. And a directory layout's documents, each in its
-directory's group, which a reader granted it reads with the namespace-wide documents alone."""
+its corpus loaded, its write_chain and get sections judged as measured, and, once its
+writer stopped, its keyed_reads and erasure_lookup sections judged as measured, its
+statements section counting every op's statements and its vector_layout the slices' parts.
+Rung H2's legs (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's
+namespaces and a neighbour org's spread over both, the neighbour holding the first documents
+the load writes and no others; the org leg's whole-org searches reaching both shards
+complete, each with its candidate statements' CPU from every replica's query log; and the
+latency leg's searches at a rate, each answer complete, with the search service's replicas
+counted and its busiest replica's CPU a second read from every replica's metric log, then
+the victim's beside the neighbour's load in a process of its own. And a directory layout's
+documents, each in its directory's group, which a reader granted it reads with the
+namespace-wide documents alone."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import queue
 import threading
@@ -59,6 +63,7 @@ from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
+from server.erasure.store import content_passes
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.content_seal import doc_address
@@ -494,14 +499,18 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Rung L's run on the stack from a rig output whose generator check failed: the corpus
-    loaded, the load_generator section recorded as load, and the write_chain and get
-    sections written, judged as measured. The test's ClickHouse keeps its parts on a local
+    loaded, the load_generator section recorded as load, and the write_chain, get,
+    keyed_reads and erasure_lookup sections written, judged as measured, beside the
+    statements and vector_layout sections. The test's ClickHouse keeps its parts on a local
     disk, so the stack's storage is taken as remote; the readers' grants are drawn by hand,
     since a corpus this small reaches no narrow share; the searches, which rung L records as
-    load, stand by until the writer timed an add and an upsert; and the writer runs on this
-    process's loop and pool (`run.writes`), as its process would on its own."""
+    load, stand by until the writer timed an add and an upsert; the writer runs on this
+    process's loop and pool (`run.writes`), as its process would on its own, and the run's
+    last sections take their leases once it gave its own up, as once its process exited;
+    and the masking pass stages heads half a second old, not the recount's five minutes."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rung-l"))
     monkeypatch.setattr(run, "TIMED_EVERY_S", 0.2)
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.5)
     shard, first = shards.pooled[0], load.NAMESPACES[0]
     width = load.width((await load.place(shard, (first,)))[first])
     failed = [{"name": fits.GENERATOR_FIGURES[0], "verdict": "fail", "detail": "outside"}]
@@ -550,6 +559,16 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
             await asyncio.sleep(0.1)
         return {"class": cls, "share": share, "cache": str(cache)}
 
+    writing = load.writing
+
+    @contextlib.asynccontextmanager
+    async def writing_once_the_writer_stopped() -> AsyncIterator[None]:
+        # The writer's own block waits for nothing; the run's waits for the writer's task.
+        await asyncio.gather(*(t for t in tasks if t is not asyncio.current_task()))
+        async with writing():
+            yield
+
+    monkeypatch.setattr(load, "writing", writing_once_the_writer_stopped)
     monkeypatch.setattr(load, "shard_storage", remote)
     monkeypatch.setattr(load, "term_statistics", settled)
     monkeypatch.setattr(run, "draw_grants", grants)
@@ -593,6 +612,17 @@ async def test_rung_l_runs_as_load_on_a_generator_whose_check_failed(
         f"get p99 at f = {s:g}" for s in gates.GET_SHARES
     }
     assert all(row["count"] > 0 for row in results["get"])
+    # The sections written once the writer stopped.
+    for gate in ("keyed_reads", "erasure_lookup"):
+        assert "not measured" not in {c.detail for c in found[gate].checks}, found[gate]
+    assert {s["case"] for s in results["keyed_reads"]["searches"]} == set(gates.KEYED_CASES)
+    assert results["keyed_reads"]["rounds"]
+    assert set(results["statements"]) == set(run.STATEMENT_OPS)
+    assert all(n > 0 for n in results["statements"].values()), results["statements"]
+    assert results["vector_layout"]["parts_per_partition"] >= 1
+    deletes = results["erasure_lookup"]["deletes"]
+    assert {d["table"] for d in deletes} <= set(content_passes.DROPPED)
+    assert {c.verdict for c in found["erasure_lookup"].checks} == {"pass"}, found
 
 
 async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(

@@ -685,9 +685,11 @@ def vector_growth(results: Results, model: Model) -> GateResult:
     """The rows the IVF path scans for recall 0.95 grow no faster than the planning line
     on partitions of `PARTS` parts; recall across a namespace's shards equals a lone
     slice's within noise; recall after 30 simulated days of inserts stays within
-    `DRIFT_MAX` of fresh centres. Every rung prices the model again from its rows."""
+    `DRIFT_MAX` of fresh centres. Every rung prices the model again from its rows. The
+    rig writes the section; the parts a partition are the stack's, in the run's
+    `vector_layout` section."""
     section = results.get("vector_growth") or {}
-    parts = section.get("parts_per_partition")
+    parts = (results.get("vector_layout") or {}).get("parts_per_partition")
     layout = (
         _missing("parts a partition")
         if parts is None

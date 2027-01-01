@@ -50,6 +50,22 @@ keeps the rows it finished.
 After the cells, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
 1,000 documents they read by address (`shard_reads.get`), warm: every get once untimed, then
 each one timed. The get section holds each reader's p50, p99 and count.
+
+Once the writer has stopped, this process counts three more sections. keyed_reads: each
+search's keyed reads, the vectors it rescored, the heads its page checked and the
+documents whose segments it read, with its refill and extra rescoring rounds, counted
+around the functions that send them (`load.counting`), in three cases (`keyed_section`):
+normal, the one-namespace class's searches fully cold and warm, whose statements give each
+keyed round's GETs and times; refill, searches whose page's margin runs out because the
+documents a first search showed had their versions ended; and worst, the same with a
+deeper first page and a rescoring that runs every round. statements: each op the run calls
+(`STATEMENT_OPS`), under a tag that names the op first as a request's does, and the most
+initial statements a call sent (`statement_counts`). erasure_lookup: the masking pass run
+on the shard once more versions ended, and each of its deletes with whether its plan
+selects granules by the primary key, the rows it read and the rows it is priced at
+(`erasure_section`). Right after the load, vector_layout holds the most parts a
+`vector_codes` partition of the run's namespaces holds, which the vector-growth gate reads
+beside the rig's section.
 """
 
 from __future__ import annotations
@@ -57,6 +73,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import itertools
 import json
 import multiprocessing
@@ -80,7 +97,9 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
+from bench import content_scale_slices as slices
 from server.core import ch, content_directory, pg
+from server.erasure.app import content_masking
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
 from server.settings import settings
@@ -116,6 +135,22 @@ STEP_CALLS = {
     "lease re-check": "_recheck",
 }
 GETS = 1000  # documents each reader of the get gate gets at most
+# The keyed reads' refill and worst cases each search the first `KEYED_SEARCHES` queries in
+# `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
+# ended. No get reads that namespace, and every cell that reads it has run by then, so the
+# versions they end change no other figure of the run, a resumed one's included.
+KEYED_NAMESPACE = SCOPES["five"][1]
+KEYED_SEARCHES = 20
+# The rescoring margin of a worst-case search, in deviations: no stopping rule holds under
+# it, so the search rescores up to `content_rescore_limit`.
+WORST_MARGIN = 1e9
+# The keyed rounds whose statements the keyed_reads section times.
+KEYED_ROUNDS = ("vectors", "heads", "completion", "segments")
+# The ops the statements section counts, each called `STATEMENT_CALLS` times.
+STATEMENT_OPS = ("content.search", "content.get", "content.write")
+STATEMENT_CALLS = 20
+# The documents of `KEYED_NAMESPACE` whose versions the run ends before its masking pass.
+MASKED_DOCUMENTS = 100
 
 Results = dict[str, Any]
 
@@ -725,6 +760,9 @@ async def _on_stack(
         raise SystemExit(f"the rig's generator is {spec.dims} wide, the namespaces' model {width}")
     layout = corpus.Layout(total)
     loaded, paths = await _loaded(args, spec, shard, readable, layout)
+    search_client = await content_directory.search_client(shard)
+    parts = [await slices.parts(search_client, e.ns_id) for e in readable.values()]
+    results["vector_layout"] = {"parts_per_partition": max(parts)}
     grants = draw_grants(layout, loaded.counts, args.seed)
     queries = corpus.queries(spec, args.queries)
     terms = [t for q in queries for t in rig.query_terms(q.text)]
@@ -780,6 +818,24 @@ async def _on_stack(
     finally:
         if writer is not None:
             writer.close()
+    everyone = range(layout.groups)
+    # The last sections write through this process, once the writer let the INGEST namespace
+    # go.
+    async with load.writing():
+        with load.generator_embeds(queries):
+            results["keyed_reads"] = await keyed_section(
+                readable[KEYED_NAMESPACE], everyone, queries, servers
+            )
+            save(results)
+            written = total + secrets.randbelow(1 << 40)
+            results["statements"] = await statement_counts(
+                entries[INGEST], spec, layout, written, queries, servers, args.seed
+            )
+            save(results)
+            results["erasure_lookup"] = await erasure_section(
+                shard, readable[KEYED_NAMESPACE], layout, servers, args.seed
+            )
+    save(results)
     return results
 
 
@@ -787,6 +843,153 @@ def _writers(results: Results, writer: Writer | None) -> None:
     """The writer's sections as of its last poll; without a writer, none."""
     results["ingest"] = None if writer is None else writer.summary()
     results["write_chain"] = None if writer is None else writer.write_chain()
+
+
+def _keyed_row(case: str, found: load.Keyed) -> Results:
+    return {
+        "case": case,
+        "reads": found.reads,
+        "refill_rounds": found.refill_rounds,
+        "extra_rounds": found.extra_rounds,
+    }
+
+
+def _of_round(found: Sequence[load.Statement], name: str) -> list[load.Statement]:
+    """The statements of round `name` that ran to their end."""
+    return [s for s in found if s.round == name and not s.failed]
+
+
+async def keyed_section(
+    entry: content_directory.Entry,
+    groups: Sequence[int],
+    queries: Sequence[corpus.Query],
+    servers: Sequence[Any],
+) -> Results:
+    """The keyed_reads section: each search's keyed reads, refill rounds and extra rescoring
+    rounds (`load.Keyed`) by case, and each keyed round's statements' GETs and p50 and p99
+    fully cold and warm (`load.summary`), a round with no statement in either left out. A
+    reader granted `groups` searches. Normal: every query in the one-namespace class, fully
+    cold and then warm, as the run's cells search, whose statements the rounds are. Refill:
+    the first `KEYED_SEARCHES` queries in `KEYED_NAMESPACE` (`entry`), each after the
+    documents a first search showed in its page and margin had their versions ended, so the
+    head check refuses them and the margin runs out. Worst: the same after a first page
+    deeper by as many heads as the refill rounds check, rescored under `WORST_MARGIN`, so
+    its page refills up to `content_refill_rounds` and its rescoring runs every round."""
+    rows: list[Results] = []
+    taken: dict[load.Cache, list[load.Statement]] = {load.Cache.COLD: [], load.Cache.WARM: []}
+    for cache, statements in taken.items():
+        for q in queries:
+            search = load.search_of(SCOPES["one"], q.text, groups, whole_org=False, early=False)
+            found, sent = await load.keyed(search, servers, cache)
+            rows.append(_keyed_row("normal", found))
+            statements.extend(sent)
+    past = rig.TOP + settings.content_page_margin
+    worst = past + settings.content_refill_rounds * settings.content_refill_heads
+    cases = (("refill", past, settings.content_rescore_margin), ("worst", worst, WORST_MARGIN))
+
+    def keyed_search(text: str, limit: int) -> load.Search:
+        return load.search_of(
+            [KEYED_NAMESPACE], text, groups, whole_org=False, early=False, limit=limit
+        )
+
+    for case, first, margin in cases:
+        for q in queries[:KEYED_SEARCHES]:
+            shown = await keyed_search(q.text, first)()
+            await load.end_versions(entry, {h.source_uri for h in shown.hits})
+            with mock.patch.object(settings, "content_rescore_margin", margin):
+                search = keyed_search(q.text, rig.TOP)
+                found, _ = await load.keyed(search, servers, load.Cache.WARM)
+            rows.append(_keyed_row(case, found))
+    cold, warm = taken[load.Cache.COLD], taken[load.Cache.WARM]
+    rounds = [
+        load.summary(name, _of_round(cold, name), _of_round(warm, name))
+        for name in KEYED_ROUNDS
+        if _of_round(cold, name) and _of_round(warm, name)
+    ]
+    return {"searches": rows, "rounds": rounds}
+
+
+async def statement_counts(
+    ingest: content_directory.Entry,
+    spec: corpus.Spec,
+    layout: corpus.Layout,
+    start: int,
+    queries: Sequence[corpus.Query],
+    servers: Sequence[Any],
+    seed: int,
+) -> dict[str, int]:
+    """The statements section: each op of `STATEMENT_OPS` called `STATEMENT_CALLS` times,
+    each call under a tag that names the op first, as a request's `log_comment` does
+    (`bench/ch_cost_by_op.py`), and the most initial statements a call of the op sent,
+    summed over every server it reached. content.search: a complete search of each class by
+    the reader of every group; content.get: a get by address of a document of the
+    one-namespace class's namespace; content.write: a new document, from `start` on, written
+    into the INGEST namespace in a group no reader is granted, with its vectors' batch."""
+    most = dict.fromkeys(STATEMENT_OPS, 0)
+
+    async def call(op: str, run: Callable[[], Awaitable[Any]]) -> None:
+        tag = f"{op} content-ladder:{secrets.token_hex(8)}"
+        with ch.query_tag(tag):
+            await run()
+        most[op] = max(most[op], (await load.reads(servers, tag)).statements)
+
+    everyone = range(layout.groups)
+    for cls, namespaces in SCOPES.items():
+        for q in queries[:STATEMENT_CALLS]:
+            search = load.search_of(
+                namespaces, q.text, everyone, whole_org=cls == "org", early=False
+            )
+            await call("content.search", search)
+    caller = load.reader(everyone)
+    for d in get_documents(layout, everyone, STATEMENT_CALLS, seed):
+        await call("content.get", functools.partial(_get, SCOPES["one"][0], d, caller))
+    for doc in corpus.documents(spec, start, STATEMENT_CALLS):
+        written = functools.partial(
+            load.write_batch, ingest, [doc], layout, group_index=layout.groups
+        )
+        await call("content.write", written)
+    return most
+
+
+async def erasure_section(
+    shard: int,
+    entry: content_directory.Entry,
+    layout: corpus.Layout,
+    servers: Sequence[Any],
+    seed: int,
+) -> Results:
+    """The erasure_lookup section: `MASKED_DOCUMENTS` documents of `KEYED_NAMESPACE` (`entry`)
+    drawn at random and their versions ended through the content writer
+    (`load.end_versions`), then, once their heads are past the recount's settle time, which
+    the pass stages up to, the masking pass run on the shard (`content_masking.run`), each
+    of its deletes planned as it is sent (`load.planning`). A row for each delete the
+    servers logged under the pass's tag, with the rows it and its mutation read
+    (`load.masking_deletes`)."""
+    docs = [d for d in range(layout.documents) if load.namespace_of(d) == KEYED_NAMESPACE]
+    picked = np.random.default_rng(seed).choice(len(docs), min(MASKED_DOCUMENTS, len(docs)), False)
+    await load.end_versions(entry, {corpus.uri_of(docs[int(i)]) for i in picked})
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    since = [await load.server_now_us(s) for s in servers]
+    plans: dict[str, load.Planned] = {}
+    with load.planning(plans):
+        # A task of its own: the pass sets its query tag on the context it runs in.
+        done = await asyncio.create_task(content_masking.run([shard]))
+    if done.shards != 1:
+        raise SystemExit("the masking pass failed on the shard: its warning says why")
+    rows = []
+    for server, at in zip(servers, since, strict=True):
+        for d in await load.masking_deletes(server, at):
+            plan = plans[d.table]
+            rows.append(
+                {
+                    "table": d.table,
+                    "by_primary_key": plan.by_primary_key,
+                    "rows_read": d.rows_read,
+                    "rows_priced": plan.rows_priced,
+                }
+            )
+    return {"deletes": rows}
 
 
 def get_documents(

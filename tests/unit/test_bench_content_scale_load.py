@@ -6,13 +6,17 @@ writing only what did not land, the loader's leases and pool wait, the wait for 
 training and the path it leaves, the refusal of a shared directory and of a stack whose
 tables are not on an object store behind a cache, a chunk's key, the cache drops of each
 state, a search's reads summed from the query log under its own tag and tried again on a
-busy server, the generator's query vectors served in place of an embed, and a directory's
-documents in one group under the directory layout. No server: the writers' batch, the
-shards and Postgres are fakes."""
+busy server, the generator's query vectors served in place of an embed, a directory's
+documents in one group under the directory layout, a version ended through its bucket's
+writer, a search's keyed reads and rounds counted around the functions that send them and
+its statements read back with their rounds, and a masking delete planned just before it is
+sent, priced by each table it reads, and read back with its mutation's reads. No server:
+the writers' batch, the shards and Postgres are fakes."""
 
 from __future__ import annotations
 
 import threading
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -756,3 +760,221 @@ def test_a_reader_holds_its_groups_principals() -> None:
     assert load.reader([1, 2]) == load.reader([2, 1])
     assert load.reader([1]) != load.reader([2])
     assert load.reader([1]) <= load.reader([1, 2])
+
+
+async def test_ending_a_version_deletes_its_live_head_through_its_buckets_writer(writers) -> None:
+    entry = _entry(writer_buckets=2)
+    uris = {corpus.uri_of(d) for d in range(6)}
+    writers.refuse = {corpus.uri_of(0)}
+
+    assert await load.end_versions(entry, uris) == 5
+
+    written = [e for _, entries in writers.writes for e in entries]
+    assert {e.source_uri for e in written} == uris
+    for bucket, entries in writers.writes:
+        for e in entries:
+            key = doc_address(e.source_uri)
+            assert content_directory.doc_bucket(key, 2) == bucket
+            assert (e.op, e.over, e.content_version) == (load.Op.DELETE, Read(4, 9), 4)
+
+
+def _keys(*versions: tuple[int, int, bool]) -> list[Any]:
+    """Page keys of (document, chunk, wanted), each document at version 4."""
+    return [
+        load.search_store.PageKey((11, bytes([d]) * 16, 4, c), False, False, wanted)
+        for d, c, wanted in versions
+    ]
+
+
+async def test_a_searchs_keyed_reads_are_counted_around_the_functions_that_send_them(
+    monkeypatch,
+) -> None:
+    sent: list[str] = []
+
+    async def rescore_round(batch: Any, send: Any) -> list[Any]:
+        sent.append("rescore")
+        return []
+
+    async def page(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(rounds=kwargs["rounds"])
+
+    monkeypatch.setattr(load.vector_leg, "rescore_round", rescore_round)
+    monkeypatch.setattr(load.content_search, "_page", page)
+    monkeypatch.setattr(load.search_store, "page_sql", lambda *a, **k: sent.append("page"))
+    monkeypatch.setattr(load.search_store, "segments_sql", lambda *a: sent.append("segments"))
+    found = load.Keyed()
+
+    with load.counting(found):
+        await load.vector_leg.rescore_round([1, 2, 3], None)
+        await load.vector_leg.rescore_round([4, 5], None)
+        await load.content_search._page(rounds=2)
+        await load.content_search._page(rounds=1)
+        # Two chunks of document 1 are one version; the head check reads documents 1 and 2,
+        # and the segments of the wanted one.
+        load.search_store.page_sql(7, _keys((1, 0, True), (1, 1, True), (2, 0, False)), None)
+        load.search_store.segments_sql(7, _keys((3, 0, True), (3, 1, False)))
+
+    assert sent == ["rescore", "rescore", "page", "segments"]
+    assert found == load.Keyed(vectors=5, heads=2, documents=2, rescore_rounds=2, refill_rounds=2)
+    assert (found.reads, found.extra_rounds) == (9, 1)
+    # Outside the block nothing is counted.
+    await load.vector_leg.rescore_round([6], None)
+    assert found.vectors == 5
+
+
+def _statement_row(tables: list[str], ms: float, failed: bool = False) -> dict[str, Any]:
+    row = {"host": "r1", "tables": tables, "ms": ms, "gets": 3, "start_us": 10, "cpu_s": 0.5}
+    return {**row, "failed": failed}
+
+
+async def test_a_keyed_search_reads_its_statements_back_with_their_rounds(monkeypatch) -> None:
+    async def rescore_round(batch: Any, send: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(load.vector_leg, "rescore_round", rescore_round)
+    seen: list[str] = []
+
+    async def search() -> None:
+        seen.append(ch.current_query_tag())
+        await load.vector_leg.rescore_round([1, 2], None)
+
+    server = Server(_statement_row(["db.pass_sets", "db.heads"], 12.0))
+
+    found, statements = await load.keyed(search, [server], load.Cache.WARM)
+
+    [tag] = seen
+    assert server.queries == [{"tag": tag}] and server.executed == ["SYSTEM FLUSH LOGS"]
+    assert found.vectors == 2 and found.rescore_rounds == 1
+    assert statements == [load.Statement("r1", "heads", 12.0, 3, 10, 0.5, False)]
+
+
+@pytest.mark.parametrize(
+    ("plan", "used"),
+    [
+        (["Indexes:", "  PrimaryKey", "    Keys:", "      org_id", "    Condition: x"], True),
+        (["Indexes:", "  PrimaryKey", "    Condition: true", "    Parts: 2/2"], False),
+        (["Indexes:", "  MinMax", "    Keys:", "      content_version"], False),
+    ],
+)
+def test_a_delete_selects_by_the_primary_key_when_its_plan_names_key_columns(plan, used):
+    assert load.primary_key_used(plan) is used
+
+
+class Stage:
+    """A shard whose statements a delete's plan sends are answered by their marker."""
+
+    def __init__(self, granules: dict[str, int]) -> None:
+        self.granules = granules
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.sent.append((sql, params or {}))
+        if sql.startswith("EXPLAIN"):
+            return [{"explain": line} for line in ("PrimaryKey", "Keys:", "org_id")]
+        if "ladder_granule" in sql:
+            return [{"granule": self.granules[params["table"]]}]
+        if "ladder_priced" in sql:
+            return [{"pairs": 3, "filled": 5}]
+        return [{"rows": 10}]
+
+
+async def test_a_delete_of_deleted_versions_is_priced_by_each_table_it_reads() -> None:
+    shard = Stage({"chunk_terms": 8, "heads": 0})
+    params = {"run": 5, "states": ["deleted"], "marker_cutoff": None}
+
+    found = await load.planned(shard, "chunk_terms", 5, {"deleted"}, params)
+
+    named = load.content_passes.named_sql("chunk_terms", {"deleted"}, False)
+    # chunk_terms at its granularity, heads (the restore check) at the default, and the
+    # run's 10 staged rows for each read of pass_sets.
+    reads = named.count("FROM pass_sets")
+    assert found == load.Planned(True, 8 * 8 + 8 * 8192 + reads * 10)
+    [explained] = [(sql, p) for sql, p in shard.sent if sql.startswith("EXPLAIN")]
+    assert explained == (
+        f"EXPLAIN indexes = 1 SELECT count() FROM chunk_terms WHERE {named}",
+        params,
+    )
+    priced = [(sql, p) for sql, p in shard.sent if "ladder_priced" in sql]
+    assert [p["kinds"] for _, p in priced] == [["deleted"], ["deleted"]]
+    assert "FROM chunk_terms" in priced[0][0] and "FROM heads" in priced[1][0]
+    # A superseded version has no restore check.
+    shard.sent.clear()
+    await load.planned(shard, "chunk_terms", 5, {"superseded"}, params)
+    assert all("FROM heads" not in sql for sql, _ in shard.sent if "ladder_priced" in sql)
+
+
+async def test_each_masking_delete_is_planned_just_before_it_is_sent(monkeypatch) -> None:
+    done: list[str] = []
+
+    async def mask(c: Any, table: str, run: int, states: Any, dropping: bool, *, cutoff) -> None:
+        done.append(f"mask {table}")
+
+    async def planned(c: Any, table: str, run: int, states: Any, params: Any) -> Any:
+        done.append(f"plan {table} {run} {params['states']}")
+        return load.Planned(True, 7)
+
+    monkeypatch.setattr(load.content_passes, "mask", mask)
+    monkeypatch.setattr(load, "planned", planned)
+    found: dict[str, load.Planned] = {}
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+
+    with load.planning(found):
+        await load.content_passes.mask(None, "vectors", 3, {"superseded"}, False, cutoff=cutoff)
+
+    assert done == ["plan vectors 3 ['superseded']", "mask vectors"]
+    assert found == {"vectors": load.Planned(True, 7)}
+    assert load.content_passes.mask is mask
+
+
+class Logged:
+    """A server whose query log holds two masking deletes and a namespace drop's delete
+    under the pass's tag, each as the server formats a statement with parameters, without
+    its comment, and whose part log holds the reads of the parts one's mutation rewrote."""
+
+    def __init__(self) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.executed: list[str] = []
+
+    async def execute(self, statement: str) -> None:
+        self.executed.append(statement)
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.asked.append(params)
+        if "system.part_log" in sql:
+            return [{"rows": 9000 if params["table"] == "vector_codes" else None}]
+        return [
+            {
+                "query": "DELETE FROM chunk_terms WHERE x",
+                "tables": ["db.pass_sets", "db.heads", "db.chunk_terms"],
+                "read_rows": 100,
+                "start_us": 5,
+                "end_us": 9,
+            },
+            {
+                "query": "DELETE FROM vector_codes WHERE x",
+                "tables": ["db.pass_sets", "db.vector_codes"],
+                "read_rows": 50,
+                "start_us": 10,
+                "end_us": 20,
+            },
+            {
+                "query": "DELETE FROM placement WHERE org_id = 1",
+                "tables": ["db.placement"],
+                "read_rows": 3,
+                "start_us": 21,
+                "end_us": 22,
+            },
+        ]
+
+
+async def test_a_masking_delete_reads_its_rows_and_its_mutations_and_a_drops_is_left() -> None:
+    server = Logged()
+
+    found = await load.masking_deletes(server, 4)
+
+    assert found == [load.Deleted("chunk_terms", 100), load.Deleted("vector_codes", 9050)]
+    assert server.asked == [
+        {"tag": load.MASKING_TAG, "since": 4},
+        {"database": "db", "table": "chunk_terms", "start": 5, "end": 9},
+        {"database": "db", "table": "vector_codes", "start": 10, "end": 20},
+    ]
