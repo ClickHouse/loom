@@ -1,13 +1,13 @@
 """A content namespace's document heads, read from its shards under the Postgres authority
 (docs/architecture/content-shards.md#heads-by-address): `heads`, `head_lists`,
-`head_revisions`, `head_hashes`, `head_page` and `serving`, with the signatures and answers
-of their `pg_documents` twins, and `head_counts`, for the content tier's cutover to point
-their readers at.
+`head_revisions`, `head_hashes` and `serving`, with the signatures and answers of their
+`pg_documents` twins, and `mirror_copies`, the mirrored copies a source listing pages, for
+the content tier's cutover to point their readers at.
 
 A read by address sends one statement to each shard holding one of its sources, which reads
 the sources' head rows by key beside the namespace's `placement` row
-(`shard_reads.read_shards`); a read of a whole namespace sends one to each shard it spans,
-which keeps the documents the shard owns. A head is the document's newest landed row,
+(`shard_reads.read_shards`); a read of mirror namespaces sends one to each shard holding
+one, which keeps the documents the shard owns. A head is the document's newest landed row,
 deleted ones included. An erased document has none, as an erasure deletes its twin's head,
 nor has a taken-back one. A shard keeps no owed delivery, so no head is owed.
 ClickHouse-only and Loom Lite never call this module.
@@ -16,13 +16,11 @@ ClickHouse-only and Loom Lite never call this module.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
-from typing import Any, Final, NamedTuple
+from collections.abc import Mapping, Sequence
+from typing import Any, Final
 
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
-from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import access_groups as groups_domain
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.serving import Serving
@@ -197,112 +195,15 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     return out
 
 
-async def _scan(
-    org: str, namespace: str, data: Callable[[str], str], params: Mapping[str, Any]
-) -> list[dict[str, Any]]:
-    """The rows of `data(owned)` on every shard the namespace spans: `owned` is the term
-    that keeps the documents the shard owns (`vector_codes.owned_term`), bound in the
-    statement's parameters beside `params`. A namespace being restored or dropped refuses."""
-
-    async def statement(shard: int, entries: Sequence[Entry]) -> ShardRows:
-        [entry] = entries
-        sent = {**params, "org_id": entry.org_id, "ns": [entry.ns_id]}
-        owned = content_directory.owned_keys(entries, shard)
-        sql = data(vector_codes.owned_term(sent, owned, DOC_KEY8.format("doc_key")))
-        client = await content_directory.search_client(shard)
-        with ch.namespaces_tag([entry.ns_id]):
-            return await shard_reads.run(
-                client, f"{HEADS} {shard_reads.placed(sql)}", sent, shard_reads.keyed(in_order=True)
-            )
-
-    resolution = await content_directory.resolve(org, [namespace])
-    read = await shard_reads.read_shards(org, resolution, statement)
-    read.refuse_left_out()
-    return read.all_rows()
-
-
 def _docs(columns: str, terms: str, tail: str = "") -> str:
-    """Each document's newest landed row of the namespace, past the key term `terms`, that
-    has a head, as `columns`, which alias its newest `state` as `state`."""
+    """Each document's newest landed row of the namespaces `ns`, past the key term `terms`,
+    that has a head, as `columns`, which alias its newest `state` as `state`."""
     return (
         f"SELECT ns_id, doc_key, {columns} FROM heads "
         f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{terms} "
         "WHERE heads.state != 'withdrawn' GROUP BY ns_id, doc_key "
         f"HAVING state NOT IN ('erased', 'taken_back'){tail}"
     )
-
-
-_PAGE_COLUMNS: Final = ", ".join(
-    f"argMax({c}, {shard_reads.NEWEST}) AS {c}"
-    for c in ("source_uri", "content_version", "ins_time", "state")
-)
-
-
-async def _page(
-    org: str, namespace: str, after: bytes | None, limit: int, since: datetime | None
-) -> list[dict[str, Any]]:
-    """Up to `limit` heads of one namespace past the document key `after`, in key order,
-    each one's key and version; with `since`, of those whose newest row was written after
-    it."""
-    params: dict[str, Any] = {"limit": limit}
-    past = tail = ""
-    if after is not None:
-        params["p_key"] = after
-        past = " AND doc_key > {p_key:FixedString(16)}"
-    if since is not None:
-        params["since"] = as_aware_utc(since)
-        tail = " AND ins_time > {since:DateTime64(3)}"
-
-    def data(owned: str) -> str:
-        docs = _docs(
-            _PAGE_COLUMNS, past + owned, f"{tail} ORDER BY ns_id, doc_key LIMIT {{limit:UInt32}}"
-        )
-        return (
-            "SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, source_uri, "
-            f"content_version FROM ({docs})"
-        )
-
-    rows = sorted(await _scan(org, namespace, data, params), key=lambda r: str(r["doc_key_hex"]))
-    return [
-        {
-            "org": org,
-            "namespace": namespace,
-            "source_uri": str(r["source_uri"]),
-            "version": int(r["content_version"]),
-        }
-        for r in rows[:limit]
-    ]
-
-
-# The directory rows `head_page` reads at once.
-_NAMESPACES: Final = 64
-
-
-async def head_page(
-    after: tuple[str, str, str] | None, limit: int, *, committed_after: datetime | None = None
-) -> list[dict[str, Any]]:
-    """Up to `limit` heads of every content namespace, deleted ones included, in key order
-    after `after` (org, namespace, source_uri), as `pg_documents.head_page` answers them:
-    each one's key and version. The key order is the directory's (org, namespace), then
-    the namespace's document keys, a hash of the address, so `after` is the last head of
-    the page before. With `committed_after`, only the heads whose newest row was written
-    after it. A namespace is read one statement a shard it spans, the namespaces one after
-    another; one being restored or dropped refuses."""
-    out: list[dict[str, Any]] = []
-    at: tuple[str, str] | None = None
-    if after is not None:
-        at = (after[0], after[1])
-        out += await _page(*at, doc_address(after[2]), limit, committed_after)
-    while len(out) < limit:
-        names = await content_directory.names_after(at, _NAMESPACES)
-        for org, namespace in names:
-            out += await _page(org, namespace, None, limit - len(out), committed_after)
-            if len(out) == limit:
-                return out
-        if len(names) < _NAMESPACES:
-            break
-        at = names[-1]
-    return out
 
 
 # A mirrored copy's address ends in `#<source id>` (`sources.mirror_uri`): 37 characters.
@@ -378,36 +279,11 @@ async def mirror_copies(
     ]
 
 
-class HeadCounts(NamedTuple):
-    """A namespace's heads: the live ones and the deleted ones."""
-
-    live: int
-    deleted: int
-
-
-async def head_counts(org: str, namespace: str) -> HeadCounts:
-    """How many documents of the namespace have a live head and how many a deleted one:
-    one statement a shard it spans, each counting the documents it owns."""
-
-    def data(owned: str) -> str:
-        docs = _docs(f"argMax(state, {shard_reads.NEWEST}) AS state", owned)
-        return (
-            "SELECT 1 AS found, ns_id, countIf(state = 'live') AS live, "
-            f"countIf(state = 'deleted') AS deleted FROM ({docs}) GROUP BY ns_id"
-        )
-
-    rows = await _scan(org, namespace, data, {})
-    return HeadCounts(sum(int(r["live"]) for r in rows), sum(int(r["deleted"]) for r in rows))
-
-
 __all__ = [
     "COLUMNS",
     "HEADS",
-    "HeadCounts",
-    "head_counts",
     "head_hashes",
     "head_lists",
-    "head_page",
     "head_revisions",
     "heads",
     "mirror_copies",

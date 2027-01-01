@@ -219,6 +219,7 @@ async def sources(org: str, namespace: str) -> Sources:
 def _chunk(row: Mapping[str, Any]) -> OldChunk:
     meta = json.loads(str(row["chunk_metadata"] or "{}"))
     start = meta.get("char_start")
+    depth, section = meta.get("section_depth"), meta.get("section_idx")
     mark = ChunkMark(str(row["hidden_reason"]), str(row["hidden_passage"]), int(row["hidden"]))
     return OldChunk(
         int(row["chunk_idx"]),
@@ -228,6 +229,9 @@ def _chunk(row: Mapping[str, Any]) -> OldChunk:
         tuple(str(p) for p in meta.get("section_path") or ()),
         tuple(str(s) for s in meta.get("speakers") or ()),
         mark,
+        depth=depth if isinstance(depth, int) else 0,
+        section_idx=section if isinstance(section, int) else 0,
+        noise=meta.get("noise") is True,
     )
 
 

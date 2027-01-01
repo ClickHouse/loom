@@ -30,6 +30,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_postings, content_seal, grep_match, segments
 from server.knowledge.domain import shard_reads as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
+from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey, doc_address
 from server.knowledge.domain.grep_match import DocText, Found, Mode
 from server.knowledge.domain.hidden_text import ServedPassage
@@ -392,25 +393,16 @@ async def get(
 
 
 @dataclass(frozen=True)
-class OutlineChunk:
-    """One chunk as an outline reads it: its window's text, heading path and start in the
-    document's text, and why the original hid it ('' for none)."""
-
-    idx: int
-    text: str
-    section_path: tuple[str, ...]
-    char_start: int
-    hidden_reason: str
-
-
-@dataclass(frozen=True)
 class ContentOutline:
-    """A document's chunks as `knowledge.outline` reads them: its title and class, the
-    chunks it shows in order, and how many the original hid were left out."""
+    """A document's chunks as `knowledge.outline` reads them, in main's shape
+    (`document_reads._outline_output` takes them): its title and class, the chunks it shows
+    in order, each with its window's text, heading path, level and index and start, why the
+    original hid each hidden one it shows, by chunk, and how many it left out."""
 
     title: str
     source_class: str
-    chunks: list[OutlineChunk]
+    chunks: list[Chunk]
+    labels: dict[int, str]
     hidden_omitted: int
 
 
@@ -435,10 +427,12 @@ async def outline(
 ) -> ContentOutlineRead:
     """The chunks of the current version of the document at `source_uri`, as a caller of
     `principals` reads it, read as a get reads the version (`_served`), its head check
-    included: each chunk's window rebuilt from its segments (`segments.window_text`). A
-    chunk the original hid is shown when the newest head shows its passage, as a search's
-    head check serves it, or with `include_hidden`, which is refused before any read unless
-    a person asks over HTTP; it is counted otherwise."""
+    included: each chunk's window rebuilt from its segments (`segments.window_text`), with
+    the heading path, level and index its segment holds, so main's outline groups them into
+    the same sections (`chunking.outline`). A chunk the original hid is shown when the
+    newest head shows its passage, as a search's head check serves it, or with
+    `include_hidden`, which is refused before any read unless a person asks over HTTP; it
+    is counted otherwise."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     served = await _served(
@@ -458,17 +452,28 @@ async def outline(
     if head is None or opened is None:
         return ContentOutlineRead(None, served.coverage)
     visible = set(head["visible"])
-    chunks = [
-        OutlineChunk(
-            s.chunk, segments.window_text(opened, i), s.path, s.window_start, s.hidden_reason
-        )
+    shown = [
+        (i, s)
         for i, s in enumerate(opened)
         if include_hidden or not s.hidden or s.hidden_passage in visible
     ]
+    chunks = [
+        Chunk(
+            idx=s.chunk,
+            text=segments.window_text(opened, i),
+            section_path=s.path,
+            section_depth=s.depth,
+            section_idx=s.section_idx,
+            char_start=s.window_start,
+        )
+        for i, s in shown
+    ]
+    reasons = {s.chunk: s.hidden_reason for _, s in shown if s.hidden_reason}
     found = ContentOutline(
         str(head["title"]),
         fenced_class(str(head["source_class"])),
         chunks,
+        reasons,
         len(opened) - len(chunks),
     )
     return ContentOutlineRead(found, served.coverage)
@@ -1024,9 +1029,13 @@ __all__ = [
     "ContentGet",
     "ContentGrep",
     "ContentListing",
+    "ContentOutline",
+    "ContentOutlineRead",
     "GrepPlace",
     "ListedDocument",
     "get",
     "grep",
     "list_page",
+    "live",
+    "outline",
 ]

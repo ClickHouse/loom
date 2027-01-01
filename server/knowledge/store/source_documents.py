@@ -1,15 +1,7 @@
-"""Content reads at exact admitted document identities, with no authority fallback.
-
-The `shard_` reads answer the listing, the title projection, the key listings and the text
-read of a content namespace as their Postgres twins answer them, over its shards' heads
-(`shard_heads`) and text (`document_text.shard_text_at`), for the content tier's cutover to
-point their readers at; ClickHouse-only and Loom Lite never call them.
-"""
+"""Content reads at exact admitted document identities, with no authority fallback."""
 
 from __future__ import annotations
 
-import asyncio
-import re
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
@@ -22,7 +14,7 @@ from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
-from server.knowledge.store import document_text, shard_heads
+from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
@@ -524,154 +516,3 @@ async def contents(
             },
         )
     return _hydrate(row) if row is not None and row.get("superseded_at") is None else None
-
-
-# -- a content namespace's reads (docs/architecture/content-shards.md#heads-by-address) ----
-
-
-async def _shard_row(
-    org: str,
-    namespace: str,
-    source_uri: str,
-    version: int,
-    revision: int,
-    texts: tuple[str, ...],
-) -> dict[str, Any] | None:
-    """The live head of `source_uri` at exactly `version` and `revision` as main's row holds
-    it: the head's plain columns, its sealed metadata and its `texts` columns. None when its
-    head is another version or revision, or deleted, or its text reads as missing."""
-    found = (await shard_heads.heads(org, namespace, [source_uri])).get(source_uri)
-    if found is None:
-        return None
-    head = found.row
-    if head["deleted"] or head["version"] != version or head["revision"] != revision:
-        return None
-    got = await document_text.shard_text_at(
-        org, namespace, {source_uri: (version, False)}, columns=texts, metadata=True
-    )
-    text = got.get(source_uri)
-    if text is None:
-        return None
-    plain = {k: v for k, v in head.items() if k != "deleted"}
-    return {**text, **plain, "org": org, "namespace": namespace}
-
-
-# A URI's scheme, and the path a file extension is read from, as `SCHEME_SQL` and
-# `format_sql` read them.
-_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
-_HOST = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]*")
-_TAIL = re.compile(r"[?#].*$")
-_EXTENSION = re.compile(r"[.]([A-Za-z0-9]{1,10})$")
-
-
-def _scheme(source_uri: str) -> str:
-    found = _SCHEME.match(source_uri)
-    return found.group(1).lower() if found else "(none)"
-
-
-def _doc_format(row: dict[str, Any], meta: dict[str, Any]) -> str:
-    """The format a row records, else the one a sync converted it from, else its content
-    type, else its file extension, as `format_sql` reads them."""
-    synced = meta.get("ingested_format")
-    path = str(row.get("original_filename") or "") or _TAIL.sub(
-        "", _HOST.sub("", row["source_uri"])
-    )
-    ext = _EXTENSION.search(path)
-    return (
-        str(row.get("format") or "")
-        or (synced if isinstance(synced, str) else "")
-        or str(row.get("blob_content_type") or "")
-        or (f".{ext.group(1).lower()}" if ext else "(none)")
-    )
-
-
-async def shard_title_projection(
-    org: str, namespace: str, source_uri: str, version: int, revision: int
-) -> dict[str, Any] | None:
-    """`title_projection` of a content namespace's document: its inspection scalars at one
-    admitted live identity, from its head and its sealed metadata."""
-    row = await _shard_row(org, namespace, source_uri, version, revision, ())
-    if row is None:
-        return None
-    meta = json_object(str(row.get("metadata") or ""))
-    revised = meta.get("source_revision")
-    return {
-        **{c: row.get(c) for c in _TITLE_COLUMNS},
-        "doc_format": _doc_format(row, meta),
-        "source_scheme": _scheme(source_uri),
-        "source_revision": revised if isinstance(revised, str) else "",
-    }
-
-
-async def shard_list_projection(
-    org: str, namespace: str, source_uri: str, version: int, revision: int
-) -> dict[str, Any] | None:
-    """`list_projection` of a content namespace's document: its list fields at the admitted
-    live version, the text ones from its segments and its head (`shard_text_at`)."""
-    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
-    row = await _shard_row(org, namespace, source_uri, version, revision, texts)
-    if row is None:
-        return None
-    out = {c: row.get(c) for c in (*_LIST_COLUMNS, "content_preview")}
-    out["tags"] = list(out["tags"] or ())
-    out.update(_metadata_fields(row.get("metadata")))
-    return out
-
-
-async def shard_contents(
-    org: str, namespace: str, source_uri: str, version: int, revision: int
-) -> DocumentRow | None:
-    """`contents` of a content namespace's document: its row at the admitted live version,
-    its text from its segments and its permission list from its group's stored list."""
-    row, lists = await asyncio.gather(
-        _shard_row(org, namespace, source_uri, version, revision, TEXT_FIELDS),
-        shard_heads.head_lists(org, namespace, [source_uri]),
-    )
-    if row is None or row.get("superseded_at") is not None:
-        return None
-    return _hydrate({**row, "access_json": lists.get(source_uri, "")})
-
-
-async def shard_ordinary_families(
-    org: str, pairs: list[tuple[str, str]], *, include_superseded: bool = False
-) -> set[tuple[str, str]]:
-    """`ordinary_families` over content namespaces: which of `pairs` have a live head, or
-    any head with `include_superseded`."""
-    if len(pairs) > 64:
-        raise ValueError("ordinary shadow batch exceeds bound")
-    served = await shard_heads.serving(org, pairs)
-    return {key for key, head in served.items() if include_superseded or not head.deleted}
-
-
-@asynccontextmanager
-async def shard_list_candidates(
-    org: str, sources: dict[tuple[str, str], str]
-) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
-    """`list_candidates`' Postgres listing over content namespaces: the live mirrored copies
-    of the selected sources, each `sources` key a (mirror namespace, source id) and its
-    value the public namespace, grouped by public family, a page of 64 a read
-    (`shard_heads.mirror_copies`)."""
-    if not sources:
-        raise ValueError("list discovery requires selected sources")
-    bindings = sorted(sources)
-    originals = [sources[key] for key in bindings]
-
-    async def rows() -> AsyncGenerator[dict[str, Any], None]:
-        position = ("", "", "", "")
-        set_query_tag("knowledge.mirror.list_candidates")
-        while True:
-            page = await shard_heads.mirror_copies(org, bindings, originals, position, 64)
-            for row in page:
-                yield row
-            if len(page) < 64:
-                return
-            last = page[-1]
-            position = (
-                last["public_namespace"],
-                last["public_uri"],
-                last["namespace"],
-                last["source_uri"],
-            )
-
-    async with aclosing(rows()) as stream:
-        yield stream

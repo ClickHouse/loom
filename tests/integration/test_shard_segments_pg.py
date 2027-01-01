@@ -29,7 +29,7 @@ from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import Chunk, TextShape
 from server.knowledge.domain.sealed_documents import PREVIEW_BYTES
-from server.knowledge.store import document_text, shard_segments, source_keys
+from server.knowledge.store import shard_segments, source_keys
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import unique_org
@@ -210,7 +210,7 @@ async def _read_back(org: str, namespace: str, docs: Planned) -> None:
         assert sg.join(read[uri].segments) == text, uri
         windows = [sg.window_text(read[uri].segments, i) for i in range(len(chunks))]
         assert windows == [c.text for c in chunks], uri
-    texts = await document_text.shard_text_at(org, namespace, at, columns=("content",))
+    texts = await shard_segments.text_at(org, namespace, at, columns=("content",))
     assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in docs.items()}
 
 
@@ -222,10 +222,10 @@ async def _statements(
 ) -> tuple[int, int]:
     """The ClickHouse and Postgres statements a read of `columns` of `at` sends once the
     process holds the directory's rows."""
-    await document_text.shard_text_at(org, namespace, at, columns=columns)
+    await shard_segments.text_at(org, namespace, at, columns=columns)
     bag = request_work.RequestWork()
     with request_work.bind(bag):
-        read = await document_text.shard_text_at(org, namespace, at, columns=columns)
+        read = await shard_segments.text_at(org, namespace, at, columns=columns)
         assert read.keys() == at.keys()
     return bag.ch_statements, bag.pg_statements
 
@@ -250,9 +250,7 @@ async def test_a_page_takes_one_statement_on_each_shard_and_one_key_statement(
     assert await _statements(org, "spread", _at(docs)) == (2, 1)
     # A preview alone reads the same page in as many statements.
     assert await _statements(org, "spread", _at(docs), ("content_preview",)) == (2, 1)
-    preview = await document_text.shard_text_at(
-        org, "spread", _at(docs), columns=("content_preview",)
-    )
+    preview = await shard_segments.text_at(org, "spread", _at(docs), columns=("content_preview",))
     assert preview == {
         u: {"content_preview": t.encode()[:PREVIEW_BYTES].decode()} for u, (t, _) in docs.items()
     }
@@ -270,7 +268,7 @@ async def test_a_version_without_its_key_answers_as_missing(shards: Shards) -> N
     await _write(entry, cs.DIRECT, direct)
     await _write(entry, source, synced)
     at = _at({**direct, **synced})
-    assert (await document_text.shard_text_at(org, "papers", at)).keys() == at.keys()
+    assert (await shard_segments.text_at(org, "papers", at)).keys() == at.keys()
 
     erased = next(iter(direct))
     client = await content_directory.writer_client(shards.pooled[0])
@@ -278,12 +276,12 @@ async def test_a_version_without_its_key_answers_as_missing(shards: Shards) -> N
     await client.insert("heads", [head])
     async with pg.transaction() as conn:
         assert await source_keys.delete_source_keys(conn, org, [source]) == 1
-    left = await document_text.shard_text_at(org, "papers", at)
+    left = await shard_segments.text_at(org, "papers", at)
     assert left.keys() == direct.keys() - {erased}
 
     async with pg.transaction() as conn:
         await source_keys.delete_namespace_keys(conn, org, ["papers"])
-    assert await document_text.shard_text_at(org, "papers", at) == {}
+    assert await shard_segments.text_at(org, "papers", at) == {}
 
 
 async def test_a_version_missing_its_last_segment_answers_as_missing_to_a_preview_too(
@@ -299,7 +297,7 @@ async def test_a_version_missing_its_last_segment_answers_as_missing_to_a_previe
     assert docs[short][1][-1].char_start >= PREVIEW_BYTES
     await _write(entry, cs.DIRECT, docs, short={short})
     for columns in (("content",), ("content_preview",)):
-        read = await document_text.shard_text_at(org, "papers", _at(docs), columns=columns)
+        read = await shard_segments.text_at(org, "papers", _at(docs), columns=columns)
         assert read.keys() == docs.keys() - {short}, columns
 
 

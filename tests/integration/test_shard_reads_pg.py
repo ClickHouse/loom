@@ -4,8 +4,9 @@ a get serves the written text opened under its source key, and a history read de
 access by the newest head; a list pages the namespace's heads in key order, leaving out
 what the caller cannot read; a grep narrows by its terms, or pages every document without
 one, returns each matching line and resumes where its last page stopped, a page holding
-the documents whose text fits it; the head functions answer the written heads, counted live
-and deleted; an outline rebuilds each chunk's window and counts the hidden ones; a bot's
+the documents whose text fits it; the head functions answer the written heads, and the
+live ones leave out a deleted head; an outline rebuilds each chunk's window and counts the
+hidden ones; a bot's
 rule is promoted while a live head serves its document; and another org's documents of the
 same names are never read."""
 
@@ -268,17 +269,15 @@ async def test_the_head_functions_answer_the_written_heads(shards: Shards) -> No
     assert lists == {_uri(0): ""}  # a namespace-wide group
 
 
-async def test_the_head_counts_and_the_live_heads_answer_the_written_heads(shards: Shards) -> None:
-    """A namespace's heads counted live and deleted, as export and inspect ask before they
-    read it, and which of some addresses have a live head, as the learnings ask."""
-    entry = await _namespace(shards, "sr-counts")
+async def test_the_live_heads_are_the_written_heads_not_deleted(shards: Shards) -> None:
+    """Which of some addresses have a live head, as the learnings ask: not a deleted one,
+    nor an address never written."""
+    entry = await _namespace(shards, "sr-live")
     await _docs(entry, 3)
-    assert await shard_heads.head_counts(entry.org, entry.namespace) == (3, 0)
     [head] = await _heads(entry, _uri(1))
     over = Read(head.content_version, head.head_version)
     delete = Entry(_uri(1), Op.DELETE, over=over, content_version=head.content_version)
     assert await cw.write(entry.org, entry.namespace, 0, [delete]) == [None]
-    assert await shard_heads.head_counts(entry.org, entry.namespace) == (2, 1)
     uris = [_uri(0), _uri(1), "doc://none"]
     assert await shard_reads.live(entry.org, entry.namespace, uris) == {_uri(0)}
 
@@ -319,11 +318,13 @@ async def test_an_outline_rebuilds_each_window_and_counts_the_hidden_chunks(
         (0, parts[0], ("Intro",), 0),
         (2, parts[2], (), starts[2]),
     ]
-    assert read.outline.hidden_omitted == 1
-    # Its passage shown by the head, the chunk is served as a search serves it.
+    assert read.outline.hidden_omitted == 1 and read.outline.labels == {}
+    # Its passage shown by the head, the chunk is served as a search serves it, under its
+    # label.
     read = await shard_reads.outline(entry.org, entry.namespace, _uri(1), caller)
     assert read.outline is not None and read.outline.hidden_omitted == 0
     assert [c.text for c in read.outline.chunks] == parts
+    assert read.outline.labels == {1: "secret"}
     with pytest.raises(AuthInsufficientError):
         await shard_reads.outline(entry.org, entry.namespace, _uri(0), caller, include_hidden=True)
     # Narrowed to ana, the document is missing to everyone else.

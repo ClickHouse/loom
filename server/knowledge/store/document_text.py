@@ -9,10 +9,6 @@ for a head its caller read as owed, ClickHouse for any other or for one whose de
 published since, and reads a miss again with sequential consistency. It reads no published
 copy (`loom.knowledge_published`, a restore's alone) and writes nothing: a caller says what
 a key it leaves out means.
-
-`shard_text_at` answers the same columns for a content namespace, whose text its shard's
-segments hold (docs/architecture/content-shards.md#segments), for the content tier's cutover
-to point `text_at`'s readers at.
 """
 
 from __future__ import annotations
@@ -24,17 +20,14 @@ from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.seal import SEALED
-from server.knowledge.domain import hidden_text, segments
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.sealed_documents import (
     LISTED,
-    PREVIEW_BYTES,
     key_sql,
     open_document,
     open_listed,
     preview,
 )
-from server.knowledge.store import shard_segments
 from server.knowledge.store.pg_documents import decode_row
 
 # The text a reader asks for: the text columns, and the list's preview of the text.
@@ -139,76 +132,3 @@ async def _published(
         params={"org": org, "ns": namespace, "uris": [u for u, _ in pairs], "at": pairs},
     )
     return {str(r["source_uri"]): {c: r[c] for c in columns} for r in rows}
-
-
-# The columns only a version's whole set of segments answers: its text, and the hidden
-# passages, each kept by the segment it starts in.
-_WHOLE = frozenset({"content", "hidden_json", "hidden_visible", "hidden_reviewed"})
-# The columns its head's sealed metadata holds.
-_SEALED = frozenset({"description", "change_note"})
-
-
-async def shard_text_at(
-    org: str,
-    namespace: str,
-    at: Mapping[str, tuple[int, bool]],
-    *,
-    columns: tuple[str, ...] = TEXT_COLUMNS,
-    metadata: bool = False,
-) -> dict[str, dict[str, Any]]:
-    """`text_at` for a content namespace: the `columns` (of `TEXT_COLUMNS`) of each source
-    of `at` at exactly the version `at` gives it, the owed flag meaning nothing on a shard,
-    read from its segments and its newest head row (`shard_segments.versions_at`). With
-    `metadata`, beside them the fields of main's row that the head's sealed metadata holds
-    (`content_cutover.sealed_fields`), as `pg_documents.decode_row` reads them.
-
-    - `content` is its segments joined, `content_preview` the first `PREVIEW_BYTES` bytes of
-      that; a read of the preview alone opens only the segments those bytes are in.
-    - `description` and `change_note` are in the head's sealed metadata, '' when it holds
-      none.
-    - `hidden_json` lists the hidden passages its segments carry, as a write stores them
-      (`hidden_text.spans_json`), and `hidden_visible` and `hidden_reviewed` name the head's
-      passages by hash, as main's rows do: a passage the text does not hold is left out.
-    - A source left out is missing.
-    """
-    unknown = set(columns) - set(TEXT_COLUMNS)
-    if unknown:
-        raise ValueError(f"not a text column: {sorted(unknown)}")
-    asked = set(columns)
-    chars = None if asked & _WHOLE else PREVIEW_BYTES if "content_preview" in asked else 0
-    found = await shard_segments.versions_at(
-        org, namespace, at, chars=chars, sealed=metadata or bool(asked & _SEALED)
-    )
-    out = {}
-    for uri, version in found.items():
-        row = _shard_row(version, columns)
-        if metadata:
-            sealed = {k: v for k, v in version.sealed.items() if k not in TEXT_COLUMNS}
-            row = {**decode_row(sealed), **row}
-        out[uri] = row
-    return out
-
-
-def _shard_row(version: shard_segments.Version, columns: tuple[str, ...]) -> dict[str, Any]:
-    text = segments.join(version.segments)
-    spans = [span for s in version.segments for span in s.spans]
-    by_id = {segments.passage_id(s.passage_sha256): s.passage_sha256 for s in spans}
-    row: dict[str, Any] = {}
-    for c in columns:
-        if c == "content":
-            row[c] = text
-        elif c == "content_preview":
-            # As `sealed_documents.preview` cuts text kept in base64: a lone surrogate the
-            # text may hold is encoded, not refused, and a character cut at the end reads
-            # as U+FFFD.
-            row[c] = text.encode("utf-8", "surrogatepass")[:PREVIEW_BYTES].decode(
-                "utf-8", "replace"
-            )
-        elif c in _SEALED:
-            row[c] = str(version.sealed.get(c) or "")
-        elif c == "hidden_json":
-            row[c] = hidden_text.spans_json(spans, checked=version.hidden_checked)
-        else:
-            ids = version.visible if c == "hidden_visible" else version.reviewed
-            row[c] = [by_id[p] for p in ids if p in by_id]
-    return row

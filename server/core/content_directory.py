@@ -1741,20 +1741,6 @@ async def org_entries(org: str, namespaces: Sequence[str] | None = None) -> list
     return [_entry(org, int(r["org_id"]), r) for r in rows]
 
 
-async def names_after(after: tuple[str, str] | None, limit: int) -> list[tuple[str, str]]:
-    """Up to `limit` (org, namespace) pairs of the directory past `after`, in that order,
-    read from Postgres and not the cache: a page of every org's content namespaces."""
-    org, namespace = after or ("", "")
-    rows = await pg.fetch(
-        "SELECT org, namespace FROM loom.content_namespaces WHERE (org, namespace) > ($1, $2) "
-        "ORDER BY org, namespace LIMIT $3",
-        org,
-        namespace,
-        limit,
-    )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
-
-
 async def placed_orgs(orgs: Collection[str]) -> set[str]:
     """Those of `orgs` with a content namespace."""
     rows = await pg.fetch(

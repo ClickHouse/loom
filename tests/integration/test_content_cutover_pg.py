@@ -19,26 +19,41 @@ rows than main holds or a shard that holds other rows does not verify."""
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 import pytest
 
+from server.auth.context import current_auth, set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core import ch, content_directory, pg, pg_cursors, shard_replaced_tables
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_name
 from server.core.naming import is_mirror_name, new_mirror_name
-from server.core.vectors.prefix import parse_prefix_label
-from server.knowledge.app import content_cutover, content_search, shard_reads
+from server.core.vectors.prefix import parse_prefix_label, project
+from server.embedding import content as content_embedding
+from server.knowledge.api.models_knowledge import KnowledgeOutlineInput, KnowledgeOutlineOutput
+from server.knowledge.app import (
+    content_cutover,
+    content_search,
+    document_reads,
+    pg_serving,
+    search,
+    shard_reads,
+)
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import list_group, principals
 from server.knowledge.domain.access_list import AccessList, from_json, to_json
+from server.knowledge.domain.chunking import Chunk, chunk_document
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
@@ -53,14 +68,21 @@ from server.knowledge.store import content_cutover as store
 from server.knowledge.store import (
     document_text,
     pg_documents,
+    shard_documents,
     shard_heads,
+    shard_segments,
     shard_sync,
     source_documents,
     source_keys,
 )
+from server.memory.app import assistant_learnings, stack_knowledge
+from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
+from server.memory.store import learnings
+from server.operations.base import Role
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
+from tests.unit.embedder_tokens import window_spec
 
 pytestmark = pytest.mark.asyncio
 
@@ -124,14 +146,15 @@ async def _main_version(
     ns: str = NS,
     **who: str,
 ) -> None:
-    """One version of `uri` as main keeps it: its `loom.documents` row and its chunks
-    (`_main_chunks`)."""
+    """One version of `uri` as main keeps it: its `loom.documents` row, with the title its
+    head holds by default (`_main_head`), and its chunks (`_main_chunks`)."""
     spans = []
     if hidden and hidden in text:
         start = text.index(hidden)
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
     hidden_json = spans_json(spans, checked=False)
-    await _document(org, ns, uri, version, text, hidden_json=hidden_json, revision=revision)
+    row = {"hidden_json": hidden_json, "revision": revision, "title": f"title of {uri}"}
+    await _document(org, ns, uri, version, text, **row)
     await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, who=who)
 
 
@@ -148,16 +171,19 @@ async def _main_chunks(
     embedded: bool = True,
     unembedded: Collection[int] = (),
     who: Mapping[str, str] | None = None,
+    cut: Sequence[Chunk] = (),
 ) -> None:
-    """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
-    served model for ''), written by importer/ana unless `who` names other columns: each
-    chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
+    """The chunks main keeps of `text` at `version` of `uri`, one a line or those the
+    chunker `cut` with its metadata, under `model` (the served model for ''), written by
+    importer/ana unless `who` names other columns: each chunk's vector in its
+    `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
     (`vector_copy.drops_vector`), or no vector at all if not `embedded`, nor for a chunk
     `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
+    lines = [(line, {"char_start": start}) for start, line in _chunks(text)]
     rows = []
-    for i, (start, chunk) in enumerate(_chunks(text)):
+    for i, (chunk, meta) in enumerate([(c.text, c.meta) for c in cut] or lines):
         marked = hidden and hidden in chunk
         rows.append(
             {
@@ -166,7 +192,7 @@ async def _main_chunks(
                 "source_uri": uri,
                 "chunk_idx": i,
                 "content": chunk,
-                "chunk_metadata": json.dumps({"char_start": start, "revision": revision}),
+                "chunk_metadata": json.dumps({**meta, "revision": revision}),
                 "embedding_model": model or parsed[1],
                 "embedding_dim": settings.embedding_dim,
                 "embedding": _vector(version % 1000 + i),
@@ -740,9 +766,8 @@ async def test_a_shard_holding_other_rows_does_not_verify(shards: Shards) -> Non
 async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) -> None:
     """The twin-shape table: one fixture written to main's tables and copied to the shard,
     each `shard_heads` function's answer against its `pg_documents` twin's, the mirrored
-    copy's permission list and every head's page among them."""
+    copy's permission list among them."""
     org = unique_org("cutover-twins")
-    before = datetime.now(UTC)
     f = await _populate(org)
     assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
     uris = ["doc://crawled", "doc://edited", "doc://gone", "doc://hidden", "doc://renamed"]
@@ -775,19 +800,18 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
             lambda m: m.serving(org, pairs),
             lambda found: {k: s._replace(chunks_version=_version(f, k)) for k, s in found.items()},
         ),
-        # Every head of the org, in each store's key order.
-        ("head_page", lambda m: _every_head(m, org, None), sorted),
-        ("head_page since", lambda m: _every_head(m, org, before), sorted),
-        ("head_page after", lambda m: _every_head(m, org, datetime.now(UTC)), None),
     ]
     for name, call, shaped in cases:
         twin = await call(pg_documents)
         if shaped is not None:
             twin = shaped(twin)
-        found = await call(shard_heads)
-        assert (sorted(found) if name.startswith("head_page") else found) == twin, name
-    assert len(await _every_head(shard_heads, org, None)) == 6  # five and the mirrored copy
+        assert await call(shard_heads) == twin, name
     assert (await shard_heads.head_lists(org, f.mirror, [f.copy]))[f.copy] != ""
+    # The learnings' check of which documents have a live head, as main's heads mark them.
+    found = await pg_documents.head_revisions(org, NS, held)
+    live = {u for u, head in found.items() if not head.deleted}
+    assert await shard_reads.live(org, NS, uris) == live
+    assert live == {"doc://crawled", "doc://edited", "doc://hidden", "doc://renamed"}
 
 
 def _version(f: Fixture, key: tuple[str, str]) -> int:
@@ -796,26 +820,11 @@ def _version(f: Fixture, key: tuple[str, str]) -> int:
     return f.v + versions.get(key[1], 50 if key[0] == NS else 60)
 
 
-async def _every_head(
-    store: Any, org: str, since: datetime | None
-) -> list[tuple[str, str, str, int]]:
-    """Every head of `org` `store.head_page` answers, in pages of two from the org's first
-    key, each page past the last head of the one before."""
-    out: list[tuple[str, str, str, int]] = []
-    after = (org, "", "")
-    while page := await store.head_page(after, 2, committed_after=since):
-        heads = [(h["org"], h["namespace"], h["source_uri"], int(h["version"])) for h in page]
-        out += [h for h in heads if h[0] == org]
-        if heads[-1][0] != org:
-            break
-        after = heads[-1][:3]
-    return out
-
-
 async def test_the_shard_text_answers_as_its_postgres_twin(shards: Shards) -> None:
-    """`document_text.shard_text_at` reads every text column of each head's version from its
-    segments and its head as `text_at` reads it from main: the text and its preview, the
-    description and change note, and the hidden passages, checked, shown and reviewed."""
+    """`shard_segments.text_at` reads every text column of each head's version from its
+    segments and its head as `document_text.text_at` reads it from main: the text and its
+    preview, the description and change note, and the hidden passages, checked, shown and
+    reviewed."""
     org = unique_org("cutover-text")
     f = await _populate(org)
     shown = f"shown intro\n{HIDDEN}\n"
@@ -846,19 +855,19 @@ async def test_the_shard_text_answers_as_its_postgres_twin(shards: Shards) -> No
         "doc://never": (f.v, False),
     }
     main = await document_text.text_at(org, NS, at)
-    found = await document_text.shard_text_at(org, NS, at)
+    found = await shard_segments.text_at(org, NS, at)
     assert found == main and found.keys() == at.keys() - {"doc://never"}
     assert found["doc://renamed"]["change_note"] == "renamed"
     assert found["doc://shown"]["hidden_visible"] == [HIDDEN_SHA]
     assert found["doc://shown"]["hidden_reviewed"] == [HIDDEN_SHA]
     for columns in (("content_preview",), ("description", "change_note"), ("hidden_json",)):
-        assert await document_text.shard_text_at(org, NS, at, columns=columns) == {
+        assert await shard_segments.text_at(org, NS, at, columns=columns) == {
             u: {c: row[c] for c in columns} for u, row in main.items()
         }, columns
 
 
 async def test_the_source_document_reads_answer_as_their_postgres_twins(shards: Shards) -> None:
-    """The `shard_` reads of `source_documents` answer as their Postgres twins for the same
+    """`shard_documents` answers as the Postgres reads of `source_documents` for the same
     documents: the title projection, the list projection, the text read, the ordinary
     families and the mirrored copies' listing."""
     org = unique_org("cutover-sources")
@@ -873,24 +882,205 @@ async def test_the_source_document_reads_answer_as_their_postgres_twins(shards: 
     ):
         for name in ("title_projection", "list_projection", "contents"):
             main = await getattr(source_documents, name)(org, NS, uri, version, revision)
-            found = await getattr(source_documents, f"shard_{name}")(
-                org, NS, uri, version, revision
-            )
+            found = await getattr(shard_documents, name)(org, NS, uri, version, revision)
             assert found == main, (name, uri, version)
     pairs = [(NS, "doc://edited"), (NS, "doc://gone"), (NS, "doc://never")]
     for superseded in (False, True):
         main_families = await source_documents.ordinary_families(
             org, pairs, include_superseded=superseded
         )
-        assert main_families == await source_documents.shard_ordinary_families(
+        assert main_families == await shard_documents.ordinary_families(
             org, pairs, include_superseded=superseded
         )
     sources = {(f.mirror, str(DRIVE)): NS}
     async with source_documents.list_candidates(org, sources, None) as rows:
         main_rows = [row async for row in rows]
-    async with source_documents.shard_list_candidates(org, sources) as rows:
+    async with shard_documents.list_candidates(org, sources) as rows:
         assert [row async for row in rows] == main_rows
     assert main_rows and main_rows[0]["public_uri"] == "gdrive://file/1"
+
+
+# A Markdown document whose top headings are `##`, with two sibling sections of one title.
+OUTLINED = (
+    "## Setup\n\nInstall the package and set the token first.\n\n"
+    "## Usage\n\nCall the client with the token and read the answer.\n\n"
+    "## Setup\n\nA second setup section under the same title.\n"
+)
+OUTLINED_HIDDEN = "Call the client with the token and read the answer."
+
+
+async def _outlined(org: str, uri: str, version: int) -> None:
+    """`OUTLINED` at `version` of `uri` as main's write keeps it: its row, its chunks as the
+    chunker cut them, each with its heading path, level and index, the one holding
+    `OUTLINED_HIDDEN` hidden, and its head."""
+    chunks = chunk_document(OUTLINED, spec=window_spec(200, 0.82))
+    start = OUTLINED.index(OUTLINED_HIDDEN)
+    span = HiddenSpan(
+        passage_sha256(OUTLINED_HIDDEN), "secret", "", start, start + len(OUTLINED_HIDDEN)
+    )
+    hidden_json = spans_json([span], checked=False)
+    row = {"hidden_json": hidden_json, "revision": 1, "title": f"title of {uri}"}
+    await _document(org, NS, uri, version, OUTLINED, **row)
+    await _main_chunks(org, uri, version, OUTLINED, revision=1, hidden=OUTLINED_HIDDEN, cut=chunks)
+    await _main_head(org, uri, version, OUTLINED, revision=1, chunks=version)
+
+
+@contextlib.contextmanager
+def _person(org: str) -> Iterator[None]:
+    """In-process calls in this block act as a person's writer token on `NS`."""
+    before = current_auth()
+    set_current_auth(
+        AuthInfo(
+            subject="it@example.com",
+            org=org,
+            namespaces=(NS,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        yield
+    finally:
+        set_current_auth(before)
+
+
+def _outline_answer(out: KnowledgeOutlineOutput) -> dict[str, Any]:
+    """What an outline answers of the document's chunks."""
+    return out.model_dump(
+        include={
+            "found",
+            "title",
+            "source_class",
+            "structured",
+            "chunk_count",
+            "sections",
+            "section_content",
+            "section_chunk_idxs",
+            "hidden_omitted",
+        }
+    )
+
+
+async def test_the_outline_answers_as_mains_outline(shards: Shards) -> None:
+    """The shard's outline, built into main's answer as `knowledge.outline` builds it
+    (`document_reads._outline_output`), answers as main's `knowledge.outline` for the same
+    documents: each section at its heading's level, sibling headings of one title apart,
+    a hidden chunk left out and counted, a section's text, and a document with no
+    headings, a deleted one or one never written."""
+    org = unique_org("cutover-outline")
+    f = await _populate(org)
+    await _outlined(org, "doc://outlined", f.v + 80)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    caller = principals()
+    uris = ("doc://outlined", "doc://hidden", "doc://edited", "doc://gone", "doc://never")
+    with _person(org):
+        for uri, section in itertools.product(uris, ([], ["Setup"])):
+            asked = KnowledgeOutlineInput(
+                org=org, namespace=NS, source_uri=uri, section_path=section
+            )
+            main = _outline_answer(await document_reads.handle_knowledge_outline(asked))
+            read = await shard_reads.outline(org, NS, uri, caller)
+            if read.outline is None:
+                assert not main["found"], uri
+                continue
+            o = read.outline
+            built = document_reads._outline_output(
+                asked, o.title, o.source_class, o.chunks, o.labels
+            )
+            built.hidden_omitted = o.hidden_omitted
+            assert _outline_answer(built) == main, (uri, section)
+    found = await shard_reads.outline(org, NS, "doc://outlined", caller)
+    assert found.outline is not None and found.outline.hidden_omitted == 1
+    built = document_reads._outline_output(
+        KnowledgeOutlineInput(org=org, namespace=NS, source_uri="doc://outlined"),
+        found.outline.title,
+        found.outline.source_class,
+        found.outline.chunks,
+        found.outline.labels,
+    )
+    assert [(e.path, e.depth) for e in built.sections] == [(["Setup"], 2), (["Setup"], 2)]
+
+
+async def test_the_learnings_check_answers_as_mains(shards: Shards) -> None:
+    """Whether a bot's rule is served answers on the shards as main answers it for the same
+    documents: a rule whose `learning://` document is live, one whose document was deleted,
+    and a bot with no rule under the key."""
+    org = unique_org("cutover-rules")
+    f = await _populate(org)
+    live, deleted = uuid.uuid4(), uuid.uuid4()
+    for cid, key in ((live, "rule/escalate"), (deleted, "rule/refund")):
+        await pg.execute(
+            "INSERT INTO loom.learning_candidates (org, namespace, candidate_id, agent, "
+            "memory_key, memory_type, proposed_value, status, proposed_at, version, "
+            "source_kind) VALUES ($1, $2, $3, 'support-bot', $4, 'semantic', '\"a rule\"', "
+            "'promoted', now(), 2, $5)",
+            org,
+            NS,
+            cid,
+            key,
+            ASSISTANT_RULE_KIND,
+        )
+    rule = "a rule\n"
+    await _main_version(org, f"learning://{live}", f.v + 90, rule, revision=1)
+    await _main_head(org, f"learning://{live}", f.v + 90, rule, revision=1, chunks=f.v + 90)
+    gone = f"learning://{deleted}"
+    await _main_version(org, gone, f.v + 91, rule, revision=1)
+    await _document(org, NS, gone, f.v + 92, rule, revision=1, superseded_at=_now())
+    await _main_head(org, gone, f.v + 92, rule, revision=1, chunks=f.v + 91, deleted=True)
+    asked = [
+        ("support-bot", "rule/escalate"),
+        ("support-bot", "rule/refund"),
+        ("other-bot", "rule/escalate"),
+    ]
+    main = [await learnings.rule_promoted(org, NS, agent, key) for agent, key in asked]
+    assert main == [True, False, False]
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    found = [
+        await assistant_learnings.shard_rule_promoted(org, NS, agent, key) for agent, key in asked
+    ]
+    assert found == main
+
+
+async def test_the_stacks_knowledge_read_ranks_as_mains_semantic_leg(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory stack's knowledge read of the copied namespace serves the passages main's
+    semantic leg serves (`stack_knowledge.collect`'s ordinary read), in the same order, with
+    the same text, revision and class; the query's vector leans on three chunks by
+    falling weights, so the order does not rest on the copy's int8 rounding."""
+    org = unique_org("cutover-stack")
+    f = await _populate(org)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    # Chunk 0 of the edited, renamed and crawled documents' served versions.
+    leaning = [(f.v + 10, 0, 1.0), (f.v + 40, 0, 0.7), (f.v + 50, 0, 0.45)]
+    query = np.sum([w * np.array(_vector(v % 1000 + i)) for v, i, w in leaning], axis=0)
+    vector = [float(x) for x in query / np.linalg.norm(query)]
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        parsed = parse_prefix_label(model)
+        assert parsed is not None
+        return project(vector, parsed[0])
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    parsed = parse_prefix_label(settings.content_provider_model())
+    assert parsed is not None
+
+    async def ranked(size: int) -> list[ChunkHit]:
+        return await search.hybrid_search(HybridSearchQuery(org, (NS,), parsed[1], vector, size))
+
+    with _person(org):
+        main, _ = await pg_serving.served_search(org, ranked, 3)
+    found, coverage = await stack_knowledge.content_ranked(org, NS, "plan", 3, principals())
+    assert coverage == []
+    served = [(h.source_uri, h.chunk_idx, h.content, h.revision, h.source_class) for h in main]
+    assert [(h.source_uri, h.chunk_idx) for h in main] == [
+        ("doc://edited", 0),
+        ("doc://renamed", 0),
+        ("doc://crawled", 0),
+    ]
+    assert [
+        (h.source_uri, h.chunk_idx, h.content, h.revision, h.source_class) for h in found
+    ] == served
 
 
 async def test_a_slice_above_the_exhaustive_threshold_is_trained_before_it_is_coded(

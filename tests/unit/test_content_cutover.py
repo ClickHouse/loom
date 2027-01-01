@@ -115,6 +115,19 @@ def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
     assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
 
 
+def test_a_segment_keeps_its_chunks_heading_level_index_and_noise_label() -> None:
+    """Fails when the copy drops what main's outline and the stack's noise filter read
+    from a chunk's metadata: its heading's level and index, and its noise label."""
+    text = "## Setup\nfirst\n## Setup\nsecond\n"
+    chunks = [
+        cc.OldChunk(0, "first\n", start=9, path=("Setup",), depth=2),
+        cc.OldChunk(1, "second\n", start=24, path=("Setup",), depth=2, section_idx=1, noise=True),
+    ]
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        kept = [(s.path, s.depth, s.section_idx, s.noise) for s in found]
+        assert kept == [(("Setup",), 2, 0, False), (("Setup",), 2, 1, True)]
+
+
 def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
     text = "one\ntwo\nthree\n"
     assert segments.join(cc.version_segments(_chunks(text))) == text

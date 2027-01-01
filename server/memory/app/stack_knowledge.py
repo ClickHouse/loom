@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from server import embedding
 from server.core.field_classes import Cut
 from server.core.label_scope import LabelScope
+from server.core.read_envelope import LegCoverage
 from server.embedding.bound import fit_search_query
 from server.embedding.embedder import Embedder
 from server.knowledge.app import (
@@ -30,6 +31,7 @@ from server.llm import embedding_route
 from server.llm.embedding_route import Reads
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.domain.assistant_rules import hits_to_ask
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 
@@ -114,8 +116,10 @@ async def _seed_vector(
 
 def content_chunk_hits(answer: content_search.ContentAnswer) -> list[ChunkHit]:
     """A content search's page as the stack's knowledge hits, in its order: each passage a
-    chunk hit of its document's version, scored by the fused score. A content search keeps
-    no vector distance, so each distance is 1, as a hit no leg measured reads."""
+    chunk hit of its document's version at its head's revision, scored by the fused score,
+    with the class its text is read by (`fenced_class`, as `search._provenance` names it)
+    and its section's noise label. A content search keeps no vector distance, so each
+    distance is 1, as a hit no leg measured reads."""
     return [
         ChunkHit(
             namespace=h.namespace,
@@ -126,6 +130,9 @@ def content_chunk_hits(answer: content_search.ContentAnswer) -> list[ChunkHit]:
             distance=1.0,
             doc_version=h.content_version,
             score=h.score,
+            source_class=fenced_class(h.source_class),
+            revision=h.revision,
+            noise=h.noise,
         )
         for h in answer.hits
     ]
@@ -139,17 +146,26 @@ async def content_ranked(
     principals: frozenset[bytes],
     *,
     labels: LabelScope | None = None,
-) -> list[ChunkHit]:
+) -> tuple[list[ChunkHit], list[LegCoverage]]:
     """The stack's ordinary knowledge read of a content namespace: a page of `width`
-    passages of `content_search.search` for `seed`, as a caller of `principals` reads them.
-    The stack's read is semantic alone, so the lexical leg takes no weight. The search
+    passages of `content_search.search` for `seed`, as a caller of `principals` reads them,
+    with the search's coverage, which names a shard it lost or a namespace it left out.
+    The stack's read is semantic alone, so the search ranks by its vector leg alone: no
+    lexical or glossary leg runs, and a passage with no vector is not served. The search
     checks each passage's head, so what it answers is served (`pg_serving.served_search`
     reads the heads of main's chunks). No path calls it until the content tier's cutover
     routes the stack's read here."""
     answer = await content_search.search(
-        org, [namespace], seed, principals, limit=width, lexical_weight=0.0, labels=labels
+        org,
+        [namespace],
+        seed,
+        principals,
+        limit=width,
+        lexical_weight=0.0,
+        labels=labels,
+        vector_only=True,
     )
-    return content_chunk_hits(answer)
+    return content_chunk_hits(answer), answer.coverage
 
 
 async def collect(

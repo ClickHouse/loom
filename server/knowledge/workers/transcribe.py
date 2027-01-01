@@ -48,9 +48,6 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
-# The leases this module takes (the fault gate's census reads it): none. Each job runs
-# under a media slot `media.take_slots` takes.
-LEASE_KINDS: tuple[str, ...] = ()
 # Due jobs one fill reads.
 _CANDIDATES = 8  # not a setting: the only other job skipped is another process's
 AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
