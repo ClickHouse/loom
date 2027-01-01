@@ -6,6 +6,7 @@ import {
   NOT_COUNTED_YET,
   PRIVATE_ONLY,
   UNREAD_FAILED,
+  UNREAD_REASON_WORDS,
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
 import { COVERED_LABEL, coveredWords, HIDDEN_REGISTRATION } from "../../lib/sourceCovering";
@@ -391,6 +392,17 @@ describe("Coverage, Not read", () => {
     cleanup();
     show({ ...DETAIL, unread: null, degraded: ["knowledge.source.inspect: unread_failed (RuntimeError)"] }, ADMIN);
     expect(heading()!.closest("section")).toHaveTextContent(UNREAD_FAILED);
+  });
+
+  // Fails when a listing whose counts the server withheld, which names every reason
+  // uncounted, reads as every item read.
+  it("shows a listing whose counts are withheld as unknown, never all read", () => {
+    const uncounted = Object.keys(UNREAD_REASON_WORDS);
+    show({ ...DETAIL, unread: { listing_id: "p1", at: UNREAD.at, counts: {}, uncounted } }, ADMIN);
+    const section = heading()!.closest("section")!;
+    expect(section).not.toHaveTextContent(ALL_READ);
+    expect(section).toHaveTextContent("too largeunknown too_large");
+    expect(section).toHaveTextContent("stale accessunknown acl_stale");
   });
 
   it("says every item was read when nothing is counted", () => {

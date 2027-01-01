@@ -2040,7 +2040,7 @@ describe("RetireSourceDialog", () => {
     // An answer without the word keeps the count too.
     { pending: 40, word: "", said: "Retired design-docs; 40 copies are still being removed" },
     // A source that held no copy: the word says so.
-    { pending: 0, word: "none", said: "Retired design-docs. Nothing is stored for this source." },
+    { pending: 0, word: "none", said: "Retired design-docs. No copy you can read is stored for this source." },
   ])("retires an assigned source with its copies, $pending left after $word", async ({ pending, word, said }) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",
@@ -2071,6 +2071,69 @@ describe("RetireSourceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", null);
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
+  });
+
+  // Fails when a removal that withholds its count, as to a caller whose labels may hide one
+  // of the copies, is said to have removed them: a sync turn or the request's bound may
+  // leave every copy, or the rest, still served.
+  it("retires an assigned source whose count is withheld as still removing its copies", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: null,
+      copies: "retiring",
+      documents_withheld: true,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        worker="assigned"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its copies are being removed");
+  });
+
+  // Fails when a mirrored assignment's removal, whose copies are only queued for the
+  // mirror, is said to have removed them because its answer counts none left.
+  it.each([
+    { word: "retiring", said: "Retired design-docs. Its stored copies will be removed." },
+    // An answer without the word keeps the sentence its access gives.
+    {
+      word: "",
+      said: "Retired design-docs; its mirrored copies are queued for retirement over the next sync passes",
+    },
+  ])("retires a mirrored assignment as queuing its copies after $word", async ({ word, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      ...(word ? { copies: word } : {}),
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        worker="assigned"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
   });
 

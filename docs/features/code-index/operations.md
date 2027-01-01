@@ -1005,9 +1005,10 @@ memory was written against. Where the branch's files cannot be read, the lesson
 carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
 with the code state unknown, so it never reads `follow_if_applicable`.
 
-`code.search` has no response token cap by default. Set
-`LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
-`0` means unlimited. A request's `token_budget` overrides that default, including
+HTTP `code.search` and explicit MCP source requests have no response token
+cap by default. Set `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token
+count to set a deployment default. The value `0` means unlimited.
+A request's `token_budget` overrides that default, including
 `token_budget: 0` for an unlimited response. This applies to HTTP and to an MCP reply
 with source, cursor pages and searches across repositories. `top_k` still limits the
 number of results per page, and `bodies: "none"` still returns pointers without code bodies.
@@ -1117,10 +1118,24 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes
-`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-Use places to locate code. When an answer depends on the order of checks,
-a return value or an exception, use `bodies: "auto"` to request source.
+Over MCP, `code.search` lists places for location, test and documentation
+lookups. On a `coding` connection, a clear behavior question such as
+`What does read(0) return?` can bring back source on the first page.
+The question can describe a test input. If it also asks for the test,
+callers or a definition, Loom lists places.
+
+For a behavior question that omits both `bodies` and `token_budget`, Loom
+uses `bodies: "auto"` with a budget of 2,400 estimated tokens or the
+deployment's smaller positive `LOOM_CODE_SEARCH_TOKEN_BUDGET`. The budget
+includes linked lessons.
+
+This default applies to a single index. A cursor, namespace list or repository
+group keeps the usual places reply. So does a deployment that sets
+`LOOM_CODE_SEARCH_BODIES_DEFAULT=none` or changes the default value of
+`LOOM_CODE_SEARCH_PLACES_TOKEN_BUDGET` or `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES`.
+To keep places for a behavior question, pass only a `token_budget` with your
+query. To request source on any page, pass `bodies: "auto"`.
+
 Keep the full behavior question in `query`. Leaving out an input or a
 second call can hide the code that determines the answer. The `graph`
 profile's `loom_op` example sets a budget for the source and locations.
@@ -1221,9 +1236,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
-  `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone. The op reads every body without a budget,
-  and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  `has_more` is true. A call's `token_budget` replaces the 600. The value
+  `0` means no limit. This budget applies to the places alone. The op reads
+  every body without a budget, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does
+  not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.

@@ -1614,7 +1614,7 @@ A purge that took a decision's rows under the namespace's name alone deleted the
 wrote the key's edges `deleted` and left the rows a labelled write stored in the
 namespace's derived shadow: the decision's text, its history and its copies, served to
 the shadow's readers. A build N-1 replica's purge does that, and so did every purge before
-the purge took both names ([rolling upgrades](rolling-upgrades.md), rule 1441). No
+the purge took both names ([rolling upgrades](rolling-upgrades.md), rule 1447). No
 candidate arm selects a key whose edges all read `deleted`, so the cascade never judges it
 again, and a speaker erasure, which finds a decision through the edges that serve it,
 never finds it either.
@@ -1700,7 +1700,7 @@ than writing them `deleted`, and leaves nothing under either name. One that keep
 in the shadow a person or a process stands behind writes them `deleted`, with the label
 and the restore a purge under any other cause writes, so the pass judges that row. A copy
 that a purge under an erasure cause on an earlier build left there has no edge under the
-namespace ([rolling upgrades](rolling-upgrades.md), rule 1441), and the worker cannot tell
+namespace ([rolling upgrades](rolling-upgrades.md), rule 1447), and the worker cannot tell
 it from the row of a decision whose edges the cascade dropped when its documents left with
 no privacy cause, which stays served. A speaker erasure counts the rows of the keys it
 purged under both names in its census, and its purge takes both.
@@ -4163,4 +4163,4 @@ statement as `external` (rule 1017). Per-item decisions, their keys and their re
 N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
 records none, and N counts it only for a caller whose scope leaves no row of the
 namespace out (rule 1358). The purge of what a purge of the namespace's name alone left in
-the derived shadow is N's (rule 1441).
+the derived shadow is N's (rule 1447).

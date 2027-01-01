@@ -607,10 +607,15 @@ class _Steps:
 
 
 def _at_once(
-    monkeypatch: pytest.MonkeyPatch, count: int, concurrency: int, pool: int = 64
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    concurrency: int,
+    pool: int = 64,
+    pg_pool: int = 20,
 ) -> tuple[_Steps, list[Entry], restore._Leases]:
     """`count` namespaces on shard 5, `n0` the smallest, each holding its writer leases,
-    brought back `concurrency` statements at once within a pool of `pool`."""
+    brought back `concurrency` statements at once within a ClickHouse pool of `pool` and a
+    Postgres pool of `pg_pool`."""
     entries = [
         Entry("acme", f"n{i}", 7, 100 + i, (ShardRange(0, 1, 5),), "restoring", 3, 2)
         for i in range(count)
@@ -622,6 +627,7 @@ def _at_once(
     monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
     monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 100)
     monkeypatch.setattr(settings, "ch_pool_maxsize", pool)
+    monkeypatch.setattr(settings, "pg_pool_max_size", pg_pool)
     for name in ("plan", "recount", "insert_term_counts"):
         monkeypatch.setattr(postings_store, name, getattr(_Steps, name))
 
@@ -731,6 +737,44 @@ async def test_a_namespaces_steps_hold_slots_another_namespaces_ranges_wait_for(
     await run
     assert steps.most == at_once and steps.seen("read").count("n0") == ranges
     assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+@pytest.mark.parametrize(("pg_pool", "under_way"), [(3, 3), (20, 8)])
+async def test_a_restore_has_no_more_namespaces_under_way_than_the_postgres_pool(
+    monkeypatch: pytest.MonkeyPatch, pg_pool: int, under_way: int
+) -> None:
+    """At 8 statements at once, 10 namespaces' held replays run as many at a time as the
+    Postgres pool holds, up to the 8, since each namespace's steps hold a pooled connection
+    one at a time."""
+    steps, entries, leases = _at_once(monkeypatch, 10, 8, pg_pool=pg_pool)
+    release = asyncio.Event()
+    steps.holds = {("replay", e.namespace): release for e in entries}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == under_way
+    assert sorted(steps.seen("replay")) == [e.namespace for e in entries[:under_way]]
+    release.set()
+    await run
+    assert steps.most == under_way
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+async def test_the_postgres_pool_leaves_a_namespaces_ranges_every_statement_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 8 statements at once and a Postgres pool of 3, one namespace's 8 held range reads
+    still run at once: the pool bounds the namespaces, not the statements."""
+    steps, entries, leases = _at_once(monkeypatch, 1, 8, pg_pool=3)
+    steps.ranges["n0"] = 8
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == 8
+    release.set()
+    await run
+    assert steps.most == 8 and steps.seen("read").count("n0") == 8
+    assert steps.seen("serves") == ["n0"]
 
 
 async def test_a_namespace_serves_once_its_own_steps_end_while_others_go_on(

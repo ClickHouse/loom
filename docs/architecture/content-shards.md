@@ -415,6 +415,12 @@ open. The head stores the document key wrapped by AES key wrap under its source 
 subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
 authority](storage-authority.md#content-shard-keys)).
 
+A per-document row a write or a carry brings (`content_batch.PER_DOCUMENT`) names each
+sealed column plain, under its `_enc` name, and its writer seals it under the version's
+document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
+sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
+comes from the caller as it is stored.
+
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
 rows, holding the keys for that request alone. A version whose source key the statement does
@@ -2349,18 +2355,18 @@ bound.
 
 ### With a writer replica down
 
-The content directory records how many replicas each warehouse's writer service runs
+The content directory records the least replicas each warehouse's writer service keeps
 (`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
 content warehouse set` changes it), so each warehouse, a single-service one too, is judged
-by its own count. While one of a warehouse's writer replicas is down, the one left carries
-the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
-down, the run starts no further statement on the shard, and a statement already sent
-finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
-on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
-other step and no bound read, and the rewrite starts within one look of every replica
-answering. The daily step and steps 1 to 5 and 8 ran at the pass; the space pass (step 7)
-waits for the replica too, with no deadline: a replica down keeps the shard's `space` mark,
-and the next pass runs it.
+by its own count. While fewer of a warehouse's writer replicas answer than it records (with
+two, one down), the ones left carry the hourly masking pass and the inserts, and step 6
+waits: once a replica read finds fewer answering, the run starts no further statement on the
+shard, and a statement already sent finishes. The shard keeps its `rewrite` mark and counts
+as waiting, and the worker keeps it on its cursor with its bound's end, so each 10-minute
+look runs step 6 alone on it, with no other step and no bound read, and the rewrite starts
+within one look of the recorded count answering. The daily step and steps 1 to 5 and 8 ran
+at the pass; the space pass (step 7) waits for the replicas too, with no deadline: too few
+answering keeps the shard's `space` mark, and the next pass runs it.
 
 The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
 plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
@@ -2375,11 +2381,15 @@ characters, and a longer cursor would be cut to text no look reads. A shard it h
 for runs at the next pass over every shard, whole, and may wait up to one interval more. The
 `content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
 past its bound, with the hours past it and the command that records its warehouse's writer
-replicas, and of the shards the cursor had no room for. It skips a shard the registry no
-longer serves, which has nothing left to rewrite. A waiting shard whose rewrite then fails
-moves to the failed shards, which the line does not check. The pass's worker status lists
-the waiting shards too (`deferred`), but the status row cuts that field at 200 characters,
-so it names only the first few.
+replicas, and of the shards the cursor had no room for. It reads the registry only for a
+shard past its bound, and skips one the registry no longer serves, which has nothing left to
+rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves the cursor,
+so the line reads nothing and warns that no shard runs the pass: masked rows stay in their
+parts until merges, and erased heads, finished hold waits, unreferenced access groups and
+the centres of slices with an erased version are kept. A waiting shard whose rewrite then
+fails moves to the failed shards, which the line does not check. The pass's worker status
+lists the waiting shards too (`deferred`), but the status row cuts that field at 200
+characters, so it names only the first few.
 
 ### The space pass
 
@@ -2471,22 +2481,29 @@ and Loom Lite have no content shard:
    at most the shorter of the time left in the org's share and three seconds less than the
    client's own cut for a DDL statement (`ch_timeout_ddl_s`, or with none the driver's read
    timeout), so the error names the replicas that did not finish. It then reads the cache
-   back from each replica (`clusterAllReplicas`). A service that does not answer the
-   connect, a replica that does not answer or finish the drop in that time, or a cluster
-   name the service does not know, fails the read, and the step waits rather than read one
-   replica alone; any other failure to reach a service fails the step. A ClickHouse Cloud
-   warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its
-   replicas. Then each dedicated shard's namespaces get `dropped` rows, ids only and naming
-   the cell, on the cell's first pooled shard, read back, so a Postgres restore's reconcile
-   still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where
-   Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once no
-   backup of it runs. The caches are dropped again and must read back empty. The deletion
-   records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
-   backup that held the org's rows has expired: the longest of two
-   `content_backup_window_days` where Loom backs shards up and each of those Cloud services'
-   backup period and retention together. Then `content_directory.forget_org` deletes the
-   org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
-   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
+   back from each replica (`clusterAllReplicas`). A replica that does not finish the drop in
+   that time fails the read, and the step waits rather than read one replica alone. A
+   ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint
+   balances over its replicas. Then each dedicated shard's namespaces get `dropped` rows,
+   ids only and naming the cell, on the cell's first pooled shard, read back, so a Postgres
+   restore's reconcile still finds the ids; then its database is dropped
+   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
+   service, its backups deleted once no backup of it runs and no backup look holds the
+   shard's lease. The caches are dropped again and must read back empty. At any call of this
+   step, a shard, a service or the lease store that cannot answer now is a wait: it does not
+   answer, or answers with a state of its own that clears by itself (`ch_errors.store_wide`:
+   Keeper lost, too many queries, a busy pool). The next pass repeats the step: ids kept
+   already are not written again, and the drop is `IF EXISTS`. Any other failure, at the
+   connect or after it, fails the step and counts a round: a login or a grant a service
+   refuses, a cluster name it does not define, a database drop past the client's cut for a
+   DDL statement, or any failure of the bucket the backups are in, which the step never
+   waits for, a timeout or a connection it cannot open among them. The deletion records the
+   dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that
+   held the org's rows has expired: the longest of two `content_backup_window_days` where
+   Loom backs shards up and each of those Cloud services' backup period and retention
+   together. Then `content_directory.forget_org` deletes the org's lease rows,
+   `content_moves` rows, `content_namespaces` rows, dedicated `content_shards` rows, the
+   warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
@@ -2494,9 +2511,9 @@ resumes. The key step goes on after the namespace its record keeps; `loom org er
 runs a deletion again, clears that and starts the step from the first namespace. The shard
 step repeats from the start. A failure, step 1's leading abort cut at the pass's time left
 among them, runs the deletion's next round; a wait (a step out of time in the pass, the
-masking pass, a pooled shard that does not answer, a backup, a cache, a Cloud configuration
-not read) counts none, leaves the org for the next pass, is logged, and counts in the
-`loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
+masking pass, a shard or service that cannot answer now, a backup, a cache, a Cloud
+configuration not read) counts none, leaves the org for the next pass, is logged, and counts
+in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
 whose services still answer, probing the warehouses side by side: they hold no database, and
 are the operator's to delete. A pooled shard's backups keep the org's plaintext rows until
@@ -2866,11 +2883,14 @@ A content namespace's writer checks its org's quotas in each batch, before any i
 documents limit of [org quotas](org-quotas.md) (the org's own, else
 `org_default_max_documents`), `content_org_max_bytes` stored and
 `content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
-org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
-`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
-document and no bytes (a deletion, a metadata change, a new version past the documents limit
-alone) is admitted whatever the org holds. An erasure step (an erasure or a scrub) is never
-refused and makes no room for the entries after it in its batch.
+org past one of them is refused and nothing of it is written: 409 `QUOTA_EXCEEDED` with the
+unit it passes (`documents` or `stored_bytes`), or, as the hourly bytes free themselves when
+the hour turns, 429 `RATE_LIMITED` with `reason` `written_bytes_per_hour` and a wait until
+then. Either names the org's usage only where the answering process has read it, since the
+refusing writer may be another process's. One that adds no document and no bytes (a
+deletion, a metadata change, a new version past the documents limit alone) is admitted
+whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
+no room for the entries after it in its batch.
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the
@@ -3213,11 +3233,14 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound. A freed slot goes to the statement that has waited longest, so a
-namespace's next step can wait behind every range another has queued; the run never has
-more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
-is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
-serves once its own steps end, while the others go on.
+way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
+Postgres connection at a time, and past the pool a step could wait out
+`pg_statement_timeout_ms` for one and fail, leaving its namespace `restoring`. A freed
+statement slot goes to the statement that has waited longest, so a namespace's next step can
+wait behind every range another has queued; the run never has more statements under way than
+the bound. The bound is at most `ch_pool_maxsize` when that is above 0: past the ClickHouse
+pool a statement would wait for a pool slot and be refused. Each namespace serves once its
+own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3249,17 +3272,20 @@ shard restores into a service whose writer replicas are scaled so, and scaled ba
 run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
 before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
 best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
-on the same cores only queue. The writer replicas the recount runs on also take writes, and
-those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
-write, a split's target serves its other namespaces, and in a whole shard's restore the
-namespaces already back write while the others come back. At 1 the statements run one after
-another. The commands read the setting from their own environment or settings file, not from
-the deployment's runtime overrides.
+on the same cores only queue. The writer replicas the recount runs on take the shard's other
+writes meanwhile, and those writes slow, whichever run recounts: an org's restore runs in
+place while the shard's other orgs write, a split's target serves its other namespaces, a
+whole shard's restore serves the namespaces already back while the others come back, and a
+cutover, which runs while its own cell serves nothing, slows the namespaces another cell
+serves from the shard. At 1 the statements run one after another. The commands read the
+setting from their own environment or settings file, not from the deployment's runtime
+overrides.
 
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
 `knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
-the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+the default 8, by a process whose `pg_pool_max_size` is at least 8 so that 8 namespaces are
+under way. They fail a run set up otherwise (`bench/content_scale_gates.py`).
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then
