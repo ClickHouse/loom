@@ -15600,13 +15600,13 @@ export interface KnowledgeSourceRevocation {
   due_by: string;
   /** When the purge finished, ISO UTC; '' before. */
   done_at?: string;
-  /** Copies removed: purged and deferred, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
-  removed?: number;
-  /** Copies purged for good, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
-  purged?: number;
-  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone… */
-  deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
+  /** Copies removed (purged and deferred) once the purge is done; 0 before, and absent to a caller with a principal or a read narrowed to an audience, since the… */
+  removed?: number | null;
+  /** Copies purged for good once the purge is done; 0 before; absent where `removed` is. */
+  purged?: number | null;
+  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before; absent where `removed` is. */
+  deferred?: number | null;
+  /** The legal holds that defer copies ("H-7"); null where `removed` is absent, since a hold named says a copy was deferred. */
   hold_ids?: string[] | null;
 }
 

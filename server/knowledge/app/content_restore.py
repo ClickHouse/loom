@@ -923,8 +923,9 @@ async def _set_back(move: content_moves.Move) -> bool:
         c = await content_directory.writer_client(source)
         placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
     except Exception as e:
-        # Only a source that does not answer is refused: one that answered with an error
-        # is not lost, and the error fails the run as it is.
+        # Only a source that does not answer is refused: any other failure, an error it
+        # answered or a registry endpoint that is not host:port, does not show it lost, and
+        # fails the run as it is.
         cause = ch_errors.shard_cause(e)
         if not ch_errors.no_answer(cause):
             raise

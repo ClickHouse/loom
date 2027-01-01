@@ -9,7 +9,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import authz
-from server.auth.context import current_auth
+from server.auth.context import reads_every_copy
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
 from server.core import audit_label, request_work
@@ -396,8 +396,8 @@ async def _answered(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
     counted = await counted_sources(org, events, readable, op="audit.list")
-    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
-    reads_counts = current_auth() is None
+    # An erasure's or a source purge's counts go only to a request that reads every copy.
+    reads_counts = reads_every_copy()
     # A hold op's counts, by the caller's label scope of the namespace the row is filed
     # under.
     holds = await legal_holds.audit_counts_shown(

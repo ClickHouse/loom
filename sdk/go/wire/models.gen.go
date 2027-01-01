@@ -16028,9 +16028,9 @@ type KnowledgeSourceRevocation struct {
 	LearnedAt string             `json:"learned_at"`
 	DueBy     string             `json:"due_by"`
 	DoneAt    *string            `json:"done_at,omitempty"`
-	Removed   *int64             `json:"removed,omitempty"`
-	Purged    *int64             `json:"purged,omitempty"`
-	Deferred  *int64             `json:"deferred,omitempty"`
+	Removed   Optional[int64]    `json:"removed,omitempty"`
+	Purged    Optional[int64]    `json:"purged,omitempty"`
+	Deferred  Optional[int64]    `json:"deferred,omitempty"`
 	HoldIds   Optional[[]string] `json:"hold_ids,omitempty"`
 }
 
