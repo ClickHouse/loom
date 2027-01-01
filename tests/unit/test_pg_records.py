@@ -652,8 +652,9 @@ WRITER = ("agent-1", "u1", "-")
 
 class _WriteConn:
     """A write transaction's connection: the key's head and its field rows as Postgres
-    gives them back, whether the writer still has a live row and the label of its row at
-    the key (`own`, none for no row), and each statement."""
+    gives them back, whether the memory head of the head's writer at the key is `high`,
+    whether the writer still has a live row and the label of its row at the key (`own`,
+    none for no row), and each statement."""
 
     def __init__(
         self,
@@ -664,9 +665,10 @@ class _WriteConn:
         live: bool = True,
         gone: list[dict[str, Any]] | None = None,
         own: dict[str, Any] | None = None,
+        high: bool = False,
     ) -> None:
         self.log, self.head, self.fields, self.live = log, head, fields or [], live
-        self.gone, self.own = gone or [], own
+        self.gone, self.own, self.high = gone or [], own, high
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.log.append(("execute", sql, args))
@@ -685,7 +687,7 @@ class _WriteConn:
             return {"id": UUID(int=1), "created_at": HELD_AT}
         if sql == pg_records._WRITER_ROW:
             return {"live": self.live} | (self.own or dict.fromkeys(label_scope.HEAD_COLUMNS))
-        return self.head
+        return None if self.head is None else {"writer_high": self.high} | self.head
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.log.append(("fetchval", sql, args))
@@ -734,7 +736,9 @@ def _stored_field(rid: str = PRIOR) -> dict[str, Any]:
 
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """`pg.transaction` on the connection the test sets, versions drawn as 10, 11, ..."""
+    """`pg.transaction` on the connection the test sets, versions drawn as 10, 11, ...,
+    and what a write reads before its transaction: WRITER as the writer of the key's head,
+    no version of whose memory row ClickHouse holds as `high`."""
     log: list[Any] = []
     versions = iter(range(10, 100))
 
@@ -742,6 +746,14 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         log.append("version")
         return next(versions)
 
+    async def head_writers(org: str, namespace: str, schema_name: str, keys: Any) -> list[Any]:
+        return [(key, *WRITER) for key in keys]
+
+    async def no_high_version(org: str, namespace: str, keys: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(pg_records, "head_writers", head_writers)
+    monkeypatch.setattr(pg_records, "high_identity_keys", no_high_version)
     monkeypatch.setattr(pg_records, "next_version", version)
     monkeypatch.setattr(records_copy, "next_version", version)
     return log
@@ -1555,6 +1567,11 @@ async def _no_hidden_heads(org: str, namespace: str, ids: Any) -> set[str]:
     return set()
 
 
+async def _no_high_heads(org: str, namespace: str, ids: Any) -> set[str]:
+    """No head's writer's memory head is `high` (`pg_records.high_heads`)."""
+    return set()
+
+
 async def _history(record_ids: list[str]) -> list[Any]:
     """The versions memory.record.history reads of `record_ids` in namespace `team`, as
     it serves them, before its erasure fence (`records._record_rows`)."""
@@ -1582,8 +1599,9 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
         ddl("memory_record_fields"),
-        # The writers' rows the history judges an active record by: none here.
+        # The writers' rows and their versions the history judges a record by: none here.
         ddl("memory"),
+        ddl("memory_versions"),
     )
     await kept.insert("loom.memory_records", [_record(PRIOR)])
     reader = [LabelScope(targets=("team",))]
@@ -1632,6 +1650,7 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
 
     assert (await repairs())[2] == []
     monkeypatch.setattr(h, "get_client", lambda: kept)
+    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     # The client the check of the writers' rows takes by default.
     monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
     (version,) = await _history([PRIOR])
@@ -1690,6 +1709,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
+    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(h, "get_client", _CH)
     rows = await _history([PRIOR, NEW])
     assert [(r.record_id, r.version) for r in rows] == [(NEW, "5")]
@@ -1891,6 +1911,159 @@ async def test_a_record_any_op_writes_is_published_with_its_writers_row_label(
     assert conflicts == [] and out.conflicts == 0
 
 
+# How the memory row of a head's writer at the key is `high`: not at all, in the
+# authority's head, or in a version ClickHouse holds.
+_HIGH = ["", "authority head", "clickhouse version"]
+
+
+def _high_head(monkeypatch: pytest.MonkeyPatch, written: list[Any], high: str) -> list[Any]:
+    """A write transaction over a rated head of WRITER, with the rating's field row,
+    whose memory row at the key is `high` as `high` says (`_HIGH`). Returns the identity
+    keys the write asked ClickHouse for the versions of."""
+    asked: list[Any] = []
+
+    async def high_versions(org: str, namespace: str, keys: Any) -> set[Any]:
+        asked.extend(keys)
+        return set(keys) if high == "clickhouse version" else set()
+
+    monkeypatch.setattr(pg_records, "high_identity_keys", high_versions)
+    head = _replaced_head(record_json=json.dumps({"name": "Acme", "rating": "4"}))
+    conn = _WriteConn(written, head=head, fields=[_stored_field()], high=high == "authority head")
+    _transaction(monkeypatch, conn)
+    return asked
+
+
+@pytest.mark.parametrize("high", _HIGH)
+async def test_a_write_over_a_record_of_a_high_memory_answers_an_empty_fold_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any], high: str
+) -> None:
+    """A memory.record.write under Postgres over a head with another rating, whose writer's
+    memory row at the key is `high` in the authority's head, as the write's own head
+    statement reads it (`_WRITER_HIGH`), in a version ClickHouse holds, which the write
+    asks before its transaction, or in neither. Over a head of neither, the fold names
+    the changed field with both values and stores a conflict row. Over the other two it
+    answers the empty fold of a first write and stores no conflict row. Fails when the
+    answer of a write over such a head, or what it stores beside the record, follows the
+    rating it sends."""
+    from server.memory.app import records as h
+
+    async def send_held(job: jobs.Job, **made: Any) -> None:
+        return None
+
+    monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
+    monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_publish, "send_held", send_held)
+    asked = _high_head(monkeypatch, written, high)
+    out = await h.handle_memory_record_write(_write_input(fields={"name": "Acme", "rating": "5"}))
+    # The one statement that reads that row's sensitivity is the write's own head read.
+    (read,) = [s[1] for s in _statements(written) if pg_records._WRITER_HIGH in s[1]]
+    assert "FROM loom.records r" in read
+    assert asked == [("acme", "team", *WRITER, out.memory_key)]
+    if high:
+        assert (out.fold, out.conflicts) == ({}, 0)
+    else:
+        assert out.fold["changed"] == [{"field": "rating", "prior": "4", "incoming": "5"}]
+        assert out.conflicts == 1
+
+
+@pytest.mark.parametrize("high", _HIGH[1:])
+@pytest.mark.parametrize("own", [False, True], ids=["another writer", "own record"])
+async def test_a_write_by_another_writer_keeps_no_value_of_a_high_memorys_head_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any], own: bool, high: str
+) -> None:
+    """A memory.record.write under Postgres that sends no rating, over a rated head of a
+    `high` memory (`_HIGH`), by the head's writer or by another. The record another
+    writer publishes holds no rating: reads judge it by its own writer's row. The record
+    of the head's own writer keeps the rating. Either write answers the empty fold and
+    counts the one field it states. Fails when another writer's record holds the rating,
+    or when the answer names the field or counts it."""
+    from server.memory.app import records as h
+
+    sent: list[jobs.Job] = []
+
+    async def send_held(job: jobs.Job, **made: Any) -> None:
+        sent.append(job)
+
+    monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
+    monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_publish, "send_held", send_held)
+    _high_head(monkeypatch, written, high)
+    # The head's writer is agent-1 for the user u1.
+    writer = {"user_id": "u1"} if own else {}
+    out = await h.handle_memory_record_write(_write_input(fields={"name": "Acme"}, **writer))
+    records_sent, _fields, conflicts = pg_records.decode_payload(_jsonb(sent[0].payload))
+    (record,) = [r for r in records_sent if r["record_id"] == out.record_id]
+    kept = {"name": "Acme", "rating": "4"} if own else {"name": "Acme"}
+    assert json.loads(record["record_json"]) == kept and conflicts == []
+    assert (out.fold, out.conflicts, out.field_count) == ({}, 0, 1)
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["that head", "another writer's head"])
+async def test_a_write_asks_of_a_head_stored_since_it_asked_before_it_folds_onto_it(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any], again: bool
+) -> None:
+    """A memory.record.write under Postgres at a key whose head another writer stored
+    after the write asked ClickHouse of the key's head writer: under the key's lock it
+    reads a head of WRITER, of whose memory row it asked nothing. It ends that
+    transaction with nothing written, asks of WRITER and runs the transaction once more.
+    Over the same head, no version of whose writer's row is `high`, the fold names the
+    changed field with both values and stores its conflict row. Over a head of yet
+    another writer the write asks no more: it answers the empty fold and stores no
+    conflict row. Fails when a write that waited on the key's lock behind another
+    writer's first record loses its fold and its conflict row, or folds onto a head of a
+    writer it asked nothing of."""
+    from server.memory.app import records as h
+
+    sent: list[jobs.Job] = []
+    asked: list[Any] = []
+
+    async def send_held(job: jobs.Job, **made: Any) -> None:
+        sent.append(job)
+
+    async def no_high_version(org: str, namespace: str, keys: Any) -> set[Any]:
+        asked.extend(keys)
+        return set()
+
+    async def earlier_writer(org: str, namespace: str, schema_name: str, keys: Any) -> list[Any]:
+        return [(key, "agent-9", "-", "-") for key in keys]
+
+    rated = json.dumps({"name": "Acme", "rating": "4"})
+    heads = [_replaced_head(record_json=rated)]
+    heads.append(_replaced_head(record_json=rated, identity_agent="agent-7") if again else heads[0])
+    conn = _WriteConn(written)
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[_WriteConn]:
+        # The key's head as each transaction finds it.
+        conn.head = heads.pop(0)
+        yield conn
+        conn.log.append("commit")
+
+    monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
+    monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(record_publish, "send_held", send_held)
+    monkeypatch.setattr(pg_records, "head_writers", earlier_writer)
+    monkeypatch.setattr(pg_records, "high_identity_keys", no_high_version)
+    out = await h.handle_memory_record_write(_write_input(fields={"name": "Acme", "rating": "5"}))
+    at = ("acme", "team")
+    assert asked == [(*at, "agent-9", "-", "-", out.memory_key), (*at, *WRITER, out.memory_key)]
+    # Two transactions, and the first wrote nothing.
+    first = written[: written.index("commit")]
+    assert written.count("commit") == 2 and heads == []
+    assert [s[0] for s in _statements(first) if "loom.records r" not in s[1]] == ["execute"] * 2
+    assert len([s for s in _statements(written) if s[1] == pg_records._DELETE_HEAD]) == 1
+    _records, _fields, conflicts = pg_records.decode_payload(_jsonb(sent[0].payload))
+    if again:
+        assert (out.fold, out.conflicts, conflicts) == ({}, 0, [])
+    else:
+        assert out.fold["changed"] == [{"field": "rating", "prior": "4", "incoming": "5"}]
+        assert out.conflicts == 1 and [c["field_name"] for c in conflicts] == ["rating"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[Any]
@@ -1908,6 +2081,8 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
         ddl("memory_record_fields"),
+        # The versions of the writers' rows the history judges a record by: none here.
+        ddl("memory_versions"),
     )
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
@@ -1937,6 +2112,7 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
+    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     ids = [first.record_id, second.record_id]
 
     holder = await _history(ids)
@@ -1967,6 +2143,8 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
         ddl("memory_record_fields"),
+        # The versions of the writers' rows the history judges a record by: none here.
+        ddl("memory_versions"),
     )
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
@@ -1996,6 +2174,7 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
+    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     ids = [first.record_id, second.record_id]
 
     holder = await _history(ids)
@@ -2025,7 +2204,13 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     from server.memory.app import records as h
     from server.memory.app.search import pg_validation
 
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_records"), ddl("memory_record_fields"))
+    kept = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("memory_records"),
+        ddl("memory_record_fields"),
+    )
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
 

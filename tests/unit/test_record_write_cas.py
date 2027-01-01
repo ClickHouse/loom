@@ -99,9 +99,9 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     judged by the entries the request holds, so one the request reads would be judged
     unread and a write against it would answer as over none. The store answers the
     columns the statement names alone, and the record's set, which the capped loader did
-    not reach, is read by id (`labels.with_capped_kept`). The read names the user the
-    record is filed under too: without it a write would keep no value of its own user's
-    record."""
+    not reach, is read by id (`labels.with_capped_kept`). The read names the record's
+    writer too, whose user the record is filed under: without it a write would keep no
+    value of its own user's record."""
     from server.auth import namespace_labels
     from server.core import label_scope
     from server.memory.app import labels
@@ -117,7 +117,9 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
         "input_namespaces": [held],
         "label_set_id": label_scope.label_identity([held], 0),
         "reach_removed": [],
+        "identity_agent": "agent-a",
         "user_id": "ana",
+        "session_id": "-",
     }
 
     class _CH:
@@ -137,7 +139,7 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is not None and pair.served.input_namespaces == (held,)
-    assert pair.served.user_id == "ana"
+    assert (pair.served.writer, pair.served.user_id) == (("agent-a", "ana", "-"), "ana")
     stored["input_namespaces"] = [held, "other#1"]
     stored["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
@@ -181,7 +183,7 @@ class _Records:
                 version=r["version"],
                 source_class=r["source_class"],
                 valid_to=r["valid_to"],
-                user_id=r["user_id"],
+                writer=(r["identity_agent"], r["user_id"], r["session_id"]),
             )
             for r in newest.values()
         ]
@@ -347,7 +349,9 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "record_json": "{}",
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
+            "identity_agent": "agent-a",
             "user_id": "-",
+            "session_id": "-",
             "valid_to": None,
         }
         written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
@@ -738,7 +742,7 @@ def test_a_fold_over_a_record_that_names_no_class_reads_it_as_copied(
         None,
         json.dumps(prior),
         None,  # type: ignore[arg-type]
-        user_id="-",
+        writer=("agent-a", "-", "-"),
     )
     fold = records._fold_onto_active_record(
         _input(fields={"name": {"value": "Grace"}}),

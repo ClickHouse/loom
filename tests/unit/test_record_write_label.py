@@ -211,7 +211,7 @@ class _Store:
                 version=r["version"],
                 reach_removed=tuple(r.get("reach_removed") or ()),
                 source_class=r["source_class"],
-                user_id=r["user_id"],
+                writer=(r["identity_agent"], r["user_id"], r["session_id"]),
             )
             for r in rows
         ]
@@ -240,7 +240,10 @@ class _Store:
                 "version": 5,
                 "reach_removed": list(removed),
                 "source_class": "asserted",
+                # The write's own writer: a fold keeps no other user's values.
+                "identity_agent": "helper",
                 "user_id": "-",
+                "session_id": "-",
             }
         )
 

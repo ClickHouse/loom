@@ -73,6 +73,7 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[KeptCH, list[
     store = KeptCH(
         tmp_path,
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
@@ -291,6 +292,7 @@ def _setup(
     values = ", ".join(rows)
     return [
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         ddl("memory_record_fields"),

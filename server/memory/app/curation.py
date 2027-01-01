@@ -13,7 +13,7 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -1579,7 +1579,8 @@ async def _purge_kind_records(
     how many of them the caller's label scope admits by the removal entries each carries
     (`label_scope.kept_rows`) and, under ClickHouse, by its writer's newest memory row at
     the key (`record_query.hidden_records`), as a record read judges it and as
-    memory.delete counts: every record goes, served or not.
+    memory.delete counts, and none where that row is `high` in any version
+    (`_key_is_high`): every record goes, served or not.
     The records are read and purged under the target of the version's namespace, where
     every record is stored with the row it was written with: a record carries no label
     that names a namespace (`memory.record.write` refuses one), and a write of a kind's
@@ -1632,16 +1633,31 @@ async def _purge_kind_records(
             memory_keys=[target.memory_key],
         )
     )
+    # Every record is its writer's at the key: a record read serves none of them where a
+    # version of that row is `high`.
+    high = await _key_is_high((org, home, *writer), heads.values())
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, home, "record")
-    gone = set(record_ids) - hidden
+    gone = set() if high else set(record_ids) - hidden
     purged = [
         {"namespace": home, "reach_removed": r.reach_removed}
         for r in records
         if r.record_id in gone
     ]
     return len(await label_scope.kept_rows(org, home, purged))
+
+
+async def _key_is_high(key: IdentityKey, heads: Iterable[MemoryRow]) -> bool:
+    """Whether the memory row at `key` (org, namespace, agent, user, session and memory
+    key) is `high` in any version: one of its live `heads`, which under the Postgres
+    authority ClickHouse may not hold yet, or a version ClickHouse holds
+    (`high_identity_keys`, one keyed read)."""
+    import server.memory.store as memory_repo
+
+    if any(head.sensitivity == "high" for head in heads):
+        return True
+    return key in await memory_repo.high_identity_keys(key[0], key[1], [key])
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

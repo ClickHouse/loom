@@ -2305,6 +2305,15 @@ They answer predicate questions without parsing text.
   the erased user or one the decision extractor wrote, and none under an unfinished
   erasure of the namespace: the record answers as one never written, with no version
   counted for an audience. The read checks the erasure ledger after its statement.
+- No record read serves the record of a memory whose row is `high` in any version, the
+  record at the row's key under its writer's agent, user and session, such as a
+  decision's: `memory.record.query`, `memory.record.history`, `memory.record.conflicts`
+  and the search records leg leave it out of what they match, whatever the caller's label
+  condition, so it takes no place in a page and `truncated` does not count it. A write
+  over such a record answers the empty `fold` of a first write, `conflicts: 0` and in
+  `field_count` the fields it states, and stores no conflict row, and a write by another
+  writer keeps none of its values
+  ([sensitivity](../../architecture/security.md#sensitivity)).
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with

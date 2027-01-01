@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import json
 import time
-from contextlib import nullcontext
 from typing import Any
 
 from server.core import label_scope
@@ -77,7 +76,6 @@ from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
-    judges_writers,
     record_field_states,
     record_heads,
     record_history_start,
@@ -179,7 +177,7 @@ async def _history_start(
     `label` admits, of the records the request reads now, the records of the fenced users
     left out. A fence over the whole namespace answers as a history that holds nothing.
     The read waited at the delivery barrier before its first statement where it judges
-    the writers' rows (`admit_record_read`)."""
+    the writers' rows by their label (`admit_record_read`)."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
@@ -202,7 +200,6 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     # again without their records.
     first = _build_record_query_at(input, instants.record_ns, instants.world, label)
     await admit_record_read(org, namespace, label)
-    judged = judges_writers(label, namespace)
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
         sql, params = (
@@ -212,9 +209,9 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
             if users or extractor
             else first
         )
-        deciding = decision_reads() if judged else nullcontext()
-        # the caller's filters shape the statement: the caller-shaped ceilings apply
-        with sequential_reads(), caller_shaped(), deciding:
+        # The statement judges the records by their writers' memory rows: a decision
+        # statement. The caller's filters shape it: the caller-shaped ceilings apply.
+        with sequential_reads(), caller_shaped(), decision_reads():
             return [dict(r) for r in await get_client().query_all(sql, params=params)]
 
     # A fence over the whole namespace drops every record, counted nowhere.

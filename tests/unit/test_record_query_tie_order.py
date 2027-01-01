@@ -64,7 +64,13 @@ def _insert(keys: dict[str, str]) -> str:
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """The record tables on clickhouse-local holding the four records, read under a plain
     label scope of the namespace."""
-    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_records"), ddl("memory_record_fields"))
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("memory_records"),
+        ddl("memory_record_fields"),
+    )
     ch.create(_insert(_KEYS))
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:

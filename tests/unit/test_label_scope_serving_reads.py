@@ -167,6 +167,7 @@ async def test_a_record_query_at_a_world_time_judges_the_record_that_applied() -
     ]
     ch = LocalCH(
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         f"INSERT INTO loom.memory_record_versions ({columns}) VALUES " + ", ".join(versions),

@@ -34,9 +34,11 @@ from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
+from server.core.naming import SHADOW_SUFFIX
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, current_record_sql
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.store.reads import high_identity_keys
 from server.memory.store.rows import as_uuid, next_version
 from server.settings import settings
 
@@ -565,6 +567,16 @@ _WRITER_HIDDEN = (
     "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
     "AND m.session_id = r.session_id AND m.memory_key = r.memory_key AND NOT {admits})"
 )
+# Whether the memory head of head `r`'s writer at its key, deleted or not, is `high`,
+# under the head's namespace or its derived shadow, the names a key is held under: no
+# record read serves such a head.
+_WRITER_HIGH = (
+    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
+    f"AND m.namespace IN (r.namespace, r.namespace || '{SHADOW_SUFFIX}') "
+    "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id AND m.memory_key = r.memory_key "
+    "AND m.row->>'sensitivity' = 'high')"
+)
 
 
 async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
@@ -609,12 +621,16 @@ class Prior(NamedTuple):
     `memory_records` holds an active record, its field rows, the label columns of its
     writer's memory head at the key (`label_scope.HEAD_COLUMNS`), which the head is read
     by (`_WRITER_LABEL`), and those its closed version carries (`published`,
-    `_close_label`); None where the read takes none."""
+    `_close_label`); None where the read takes none. `high`: no record read serves the
+    head, since that memory head is `high` (`_WRITER_HIGH`) or a version of it ClickHouse
+    holds is (`_high_versions`): a write by another writer keeps no value of it and the
+    write answers the fold of a first write."""
 
     record: dict[str, Any]
     fields: list[dict[str, Any]]
     label: dict[str, Any] | None = None
     published: dict[str, Any] | None = None
+    high: bool = False
 
 
 class Written(NamedTuple):
@@ -999,6 +1015,13 @@ async def copy_heads(
 # ---------------------------------------------------------------- the record write
 
 
+class _Unasked(NamedTuple):
+    """The writer of a head a write read under the key's lock and had not asked ClickHouse
+    of (`_high_versions`): the transaction ended with nothing written."""
+
+    writer: tuple[str, str, str]
+
+
 async def write(
     build: Callable[[Prior | None, int, dict[str, Any]], Written],
     *,
@@ -1011,10 +1034,11 @@ async def write(
     now: datetime,
     retire_unless_live: bool = False,
 ) -> tuple[jobs.Job, Written, bool]:
-    """Commit a keyed record write in one transaction under the key's record lock: draw
-    the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
-    with its field rows, its writer's label and the label it was published with, and the
-    label of `writer`'s own memory row at the key (`_WRITER_ROW`), call
+    """Commit a keyed record write in one transaction under the key's record lock
+    (`_write_under_lock`): draw the version, read the head it replaces (`writer`'s own
+    for a schema of `PER_WRITER`) with its field rows, its writer's label, whether its
+    writer's row is `high` and the label it was published with, and the label of
+    `writer`'s own memory row at the key (`_WRITER_ROW`), call
     `build(prior, version, label)`, and replace the head, which stores the label `build`
     gave the record. The rows owed to ClickHouse go in a `record.publish` job the writer
     holds and sends: the head's superseded version with the label it was published with
@@ -1022,7 +1046,51 @@ async def write(
     them. With `retire_unless_live`, a writer with no live row of the kind at the key gets
     no head and the job carries the record retired too. Returns the job, what `build` made
     and whether the record was retired; a lock wait past `pg_commit_lock_timeout_ms`
-    answers a retryable 503."""
+    answers a retryable 503. Whether a version ClickHouse holds of the head's writer's
+    row is `high` is asked before the transaction (`_high_versions`), so no ClickHouse
+    statement runs under the key's lock. A head whose writer was not asked of, stored
+    between that read and the lock, ends the transaction with nothing written: the write
+    asks of that writer (`_versions_of`) and runs the transaction once more, where a head
+    of yet another writer is taken as `high`."""
+    versions = await _high_versions(org, namespace, schema_name, memory_key, writer)
+    for again in (False, True):
+        done = await _write_under_lock(
+            build,
+            versions,
+            again=again,
+            org=org,
+            namespace=namespace,
+            schema_name=schema_name,
+            memory_key=memory_key,
+            writer=writer,
+            close_at=close_at,
+            now=now,
+            retire_unless_live=retire_unless_live,
+        )
+        if not isinstance(done, _Unasked):
+            return done
+        versions |= await _versions_of(org, namespace, memory_key, [done.writer])
+    raise AssertionError("the second transaction takes the head of any writer")
+
+
+async def _write_under_lock(
+    build: Callable[[Prior | None, int, dict[str, Any]], Written],
+    versions: Mapping[tuple[str, str, str], bool],
+    *,
+    again: bool,
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    writer: tuple[str, str, str],
+    close_at: datetime,
+    now: datetime,
+    retire_unless_live: bool,
+) -> tuple[jobs.Job, Written, bool] | _Unasked:
+    """The transaction of `write`. `versions` says, by writer, whether a version
+    ClickHouse holds of that writer's memory row at the key is `high`. A head of a writer
+    it does not name ends the transaction with nothing written and answers that writer;
+    `again`, the transaction after that one, takes such a head as `high`."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -1030,8 +1098,8 @@ async def write(
             await lock_keys(conn, org, namespace, [(schema_name, memory_key)])
             version = next_version()
             head = await conn.fetchrow(
-                f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, w.* FROM loom.records r "
-                f"{_WRITER_LABEL} WHERE {_KEY_HEADS}{mine}",
+                f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, {_WRITER_HIGH} AS writer_high, w.* "
+                f"FROM loom.records r {_WRITER_LABEL} WHERE {_KEY_HEADS}{mine}",
                 org,
                 namespace,
                 schema_name,
@@ -1040,12 +1108,17 @@ async def write(
             )
             prior = None
             if head is not None:
+                held = _record(head)
+                theirs = (held["identity_agent"], held["user_id"], held["session_id"])
+                if theirs not in versions and not again:
+                    return _Unasked(theirs)
                 fields = await conn.fetch(_FIELDS_OF, org, namespace, head["record_id"])
                 prior = Prior(
-                    _record(head),
+                    held,
                     [_field(f) for f in fields],
                     _writer_label(head),
                     _close_label(head),
+                    bool(head["writer_high"]) or versions.get(theirs, True),
                 )
             own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
             written = build(prior, version, _writer_label(own))
@@ -1176,6 +1249,32 @@ async def writer_records(
     return [_times(r) for r in rows]
 
 
+async def _high_versions(
+    org: str, namespace: str, schema_name: str, memory_key: str, writer: tuple[str, str, str]
+) -> dict[tuple[str, str, str], bool]:
+    """Whether a version ClickHouse holds of the memory row at `memory_key` is `high`, by
+    writer, for each writer whose head a write by `writer` may replace there: `writer`
+    alone for a schema of `PER_WRITER`, else the writer of the key's head
+    (`head_writers`). The authority holds a memory row's newest version alone, and a
+    record holds the fields of the row it is written for, so a head is judged by every
+    version ClickHouse holds too (`_versions_of`)."""
+    if schema_name in PER_WRITER:
+        return await _versions_of(org, namespace, memory_key, [writer])
+    heads = await head_writers(org, namespace, schema_name, [memory_key])
+    writers = [(agent, user, session) for _, agent, user, session in heads]
+    return await _versions_of(org, namespace, memory_key, writers)
+
+
+async def _versions_of(
+    org: str, namespace: str, memory_key: str, writers: Sequence[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], bool]:
+    """Whether a version ClickHouse holds of the memory row of each of `writers` at
+    `memory_key` is `high` (`reads.high_identity_keys`), by writer."""
+    keys = [(org, namespace, w[0], w[1], w[2], memory_key) for w in writers]
+    high = await high_identity_keys(org, namespace, keys)
+    return {w: k in high for w, k in zip(writers, keys, strict=True)}
+
+
 async def head_writers(
     org: str, namespace: str, schema_name: str, keys: Sequence[str]
 ) -> list[tuple[str, str, str, str]]:
@@ -1284,10 +1383,12 @@ async def heads_by_ids(
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """The heads of `record_ids` the request may read (`_served`), in no order, as
     memory.record.query hydrates them, and their field states by record id. An id no head
-    holds, one whose writer's row the request's label scope leaves out, or one past its end
-    (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
-    label its published version carries, which a version published before its writer's row
-    took a removal lacks, and tested its end before this read, on ClickHouse's clock."""
+    holds, one whose writer's row the request's label scope leaves out or is `high`
+    (`_WRITER_HIGH`), or one past its end (`record_kinds.current_record_sql`), is not
+    answered: the scan judged the record by the label its published version carries, which
+    a version published before its writer's row took a removal lacks, by the versions of
+    that row ClickHouse holds, and tested its end before this read, on ClickHouse's
+    clock."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
@@ -1298,7 +1399,7 @@ async def heads_by_ids(
         "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, "
         "r.version::text AS version, r.source_class FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
-        f"AND {current_record_sql('r')}{served}",
+        f"AND {current_record_sql('r')}{served} AND NOT {_WRITER_HIGH}",
         *args,
     )
     states: dict[str, dict[str, str]] = {}
@@ -1335,6 +1436,25 @@ async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> s
     )
     found = {UUID(str(r["rid"])) for r in rows}
     return {v for v in record_ids if as_uuid(v) in found}
+
+
+async def high_heads(org: str, namespace: str, record_ids: Sequence[str]) -> set[str]:
+    """The ids of `record_ids`, as Postgres spells a UUID, whose head's writer's memory
+    head at the key is `high` (`_WRITER_HIGH`), which memory.record.history serves no
+    version of: the authority's row may be ahead of the versions ClickHouse holds, which
+    the history's own statement tests (`record_query.not_high_versions`). One statement,
+    whatever the request's label scope reads and whatever it finds."""
+    ids = _uuids(record_ids)
+    if not ids or not _storable(org, namespace):
+        return set()
+    rows = await pg.fetch(
+        "SELECT r.record_id::text AS rid FROM loom.records r WHERE r.org = $1 "
+        f"AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) AND {_WRITER_HIGH}",
+        org,
+        namespace,
+        ids,
+    )
+    return {str(r["rid"]) for r in rows}
 
 
 async def heads_of_pairs(

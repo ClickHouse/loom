@@ -5428,7 +5428,27 @@ no search leg returns it. The other reads that could serve its value follow thre
   `facts.path`, as by `memory.backlinks` (which names a `high` key's shared entities and
   neighbours from them), `namespace.summary`'s top entities, `memory.outline`,
   `namespace.taxonomy`'s communities, the graph export and search's graph mode and
-  expansion.
+  expansion. The [typed record](../features/memory/writing.md#typed-records) written for a
+  row that is `high` in any version, the record at the row's key under its writer's agent,
+  user and session, is left out too, whatever its status and whatever the request's label
+  scope reads. `memory.record.query`, with a time field or none, leaves it out of what it
+  matches, `memory.record.history` serves no version of it, `memory.record.conflicts` lists
+  no conflict that quotes it, and the search records leg returns no hit for it. Each read
+  leaves the record out in its statement, before its `LIMIT`, so the record takes no place
+  in a page, `truncated` does not count it and a read for an audience counts it nowhere. A
+  read sends the same statements whether or not such a record passes its filters, so the
+  store figures it reports are decided before its first statement. A `memory.record.write`
+  over such a record answers the empty `fold` of a first write, `conflicts: 0` and in
+  `field_count` the fields it states, and stores no conflict row; a write by another writer
+  keeps none of its values in the record it stores, and a write by the record's own writer
+  keeps them in a record these reads leave out. Every version of the row counts at each
+  read: live or deleted, earlier or later, under any memory id of the writer at the key, and
+  under the namespace or its derived shadow. Under the Postgres authority they are the
+  versions delivered to ClickHouse and, for `memory.record.query` with no time field,
+  `memory.record.history` and `memory.record.write`, the row's head there too; no read waits
+  for a delivery. So a row the sweep labels `high` keeps its record out of the next read,
+  and a later version below `high` changes nothing. A record with no key, and one whose
+  writer has no row at the key, is judged by its own label alone.
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is

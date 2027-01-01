@@ -299,8 +299,12 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     extractor's records left out, as a person erasure's fence leaves them out, under each
     scope, alone and beside a user's; and memory.record.query's page, which leaves out those
     records before its LIMIT: with no time field, with no predicate and with one, and at a
-    past record time and about a world time."""
+    past record time and about a world time. Each of those statements also leaves out the
+    record of a memory whose row is `high` in any version, as do the reads driven last:
+    the versions a record history reads, what a read of them for an audience left out,
+    and a record write's read of the versions of the writer of the record it folds onto."""
     from server.core.past_time import Instants
+    from server.memory import store as M
     from server.memory.api.models_records import (
         MemoryRecordConflictsInput,
         MemoryRecordQueryInput,
@@ -336,6 +340,9 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("record", record_ns))
     world = datetime(2026, 1, 1, tzinfo=UTC)
     await past_time_records.query_at(query, Instants("world", record_ns, world=world))
+    await records._record_rows(ORG, NS, [_RECORD_ID], history=True)
+    await record_query.history_audience_cost(ORG, NS, _RECORD_ID, label, ch=ch)
+    await M.high_identity_keys(ORG, NS, [(ORG, NS, "bot", "-", "-", "k1")], ch=ch)
 
 
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:

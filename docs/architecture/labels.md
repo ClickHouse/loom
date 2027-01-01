@@ -425,6 +425,26 @@ under Postgres, and the other counts of the records judge a record by its own la
 either authority, by their own label and by their writers' rows, in its one statement
 (`record_query.record_conflicts`, [reading labelled rows](#reading-labelled-rows)).
 
+Beside the label, `memory.record.query` (at present, at a past time and for an audience),
+where a query at a past time says the record history starts, `memory.record.history`,
+`memory.record.conflicts` and the records leg of `memory.search` leave out a record of a
+memory whose row is `high` in any version, whatever the request's label scope reads
+([sensitivity](security.md#sensitivity)). Each tests the writer and key of its records in
+its statement, before its `LIMIT`, against the versions labelled `high` in
+`loom.memory_versions` under the namespace's name and its derived shadow's
+(`record_writers.writer_high`), so the statement a read sends is the same whether or not
+such a record passes its filters. A statement that names a key, or the record a history
+asks, reads the versions of the writers of the records there by the table's sort key; any
+other reads the versions under those two names with the `sensitivity` test first. The
+statement runs as a decision statement at sequential consistency
+(`record_query._WRITER_SETTINGS`) under every scope. Under the Postgres authority the
+versions judged are the row's head there, which a query's hydration and a record history
+test (`pg_records.heads_by_ids`, `high_heads`), and the versions delivered to ClickHouse; no
+read waits at the delivery barrier for them. A `memory.record.write` over such a record asks
+the same of the record's writer before it folds (`records._unserved`,
+`pg_records.Prior.high`): it answers the fold of a first write, stores no conflict row and,
+sent by another writer, keeps none of the record's values.
+
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
 removals ([Snapshots, restores and transfers](#snapshots-restores-and-transfers)). The

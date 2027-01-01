@@ -36559,6 +36559,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_preview.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1379. **A record read leaves out the typed record of a memory whose row is `high` in any
+      version** (no migration, no setting, no wire field; `record_writers.writer_high`,
+      `reads.high_identity_keys`, `pg_records.high_heads`). N's `memory.record.query`
+      (with a time field or none), `memory.record.history`, `memory.record.conflicts`
+      and search records leg test each record that has a key, in their statement,
+      against every version of its writer's memory row at the key, and leave the record
+      out where one is `high`. N's `memory.record.write` over such a record answers an
+      empty `fold`, counts in `field_count` the fields it states, stores no conflict row
+      and, sent by another writer, keeps none of its values. N's `memory.redact` counts
+      no such record in `records_deleted`. No stored value, payload or wire field
+      changes. A request is answered by the build that receives it. A rollback needs no
+      step and no operator step is needed.
+      `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

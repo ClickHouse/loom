@@ -5,12 +5,12 @@ may not read, what a read for an audience left out of memory.record.query and
 memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
 between the field values of records the request reads (`record_conflicts`). A read that
 an erasure's fence holds users or the decision extractor for leaves their records out
-(`_unfenced`)."""
+(`_unfenced`), and every read of records leaves out, in its statement, the record of a
+memory whose row is `high` in any version (`record_writers.writer_high`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
@@ -24,6 +24,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
 from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
+from server.memory.domain.record_writers import writer_high
 from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
@@ -80,23 +81,23 @@ def _build_record_query(
     (`user_id` '-'), what a read for an audience serves. While `label` leaves out a
     removal of the namespace, an active record whose writer's memory row at the key the
     request may not read is left out too (`_hidden_by_writer`), before the LIMIT, so the
-    page is that of a namespace that never held it; the statement then runs with
-    `_WRITER_SETTINGS`, and a caller sends it as a decision statement (`judges_writers`).
+    page is that of a namespace that never held it. Under any scope the record of a memory
+    whose row is `high` in any version is left out the same way (`_not_high`). The
+    statement judges the writers' rows either way: it runs with `_WRITER_SETTINGS`, and a
+    caller sends it as a decision statement.
     Pure (no I/O) so the predicate logic is unit-testable. Every value is parameterized;
     field names are validated against FIELD_RE; ops and states come from fixed
     allowlists, so no caller input is interpolated into SQL."""
     params = _record_params(input)
     names = label_scope.namespaces_sql(label, params, alias="r")
-    judged = judges_writers(label, input.namespace)
-    if judged:
+    if judges_writers(label, input.namespace):
         names += _hidden_by_writer(
             label, input.namespace, params, schema_name=input.schema_name, of="r."
         )
+    names += _not_high(input.namespace, params, alias="r")
     if shared:
         names += " AND r.user_id = '-'"
     sql, params = _matching_records(input, names, params, placed=shared)
-    if not judged:
-        return sql, params
     sql = label_scope.fill(sql + _WRITER_SETTINGS, label, params, table="loom.memory_records")
     return sql, params
 
@@ -107,13 +108,17 @@ def build_audience_cost(input: Any, label: label_scope.LabelScope) -> tuple[str,
     of the label sets the request's caller reads and its audience does not
     (`label_scope.withheld_scope`), and those written for one user under the request's own
     scope. A row's `user_id` tells them apart: one written for no one user is of a withheld
-    set. Pure, as `_build_record_query` is."""
+    set. The record of a memory whose row is `high` in any version is in neither, as the
+    page leaves it out (`_not_high`), and the statement runs with `_WRITER_SETTINGS`.
+    Pure, as `_build_record_query` is."""
     params = _record_params(input)
     served = label_scope.namespaces_sql(label, params, alias="r")
     withheld = label_scope.withheld_scope(label)
     held = label_scope.namespaces_sql(withheld, params, alias="r", prefix="lw")
     names = f"({held} OR ({served} AND r.user_id != '-'))"
-    return _matching_records(input, names, params, placed=True)
+    names += _not_high(input.namespace, params, alias="r")
+    sql, params = _matching_records(input, names, params, placed=True)
+    return sql + _WRITER_SETTINGS, params
 
 
 def _record_params(input: Any) -> dict[str, Any]:
@@ -427,9 +432,10 @@ def _build_record_query_at(
     removal, or reads label sets of a derived shadow), a record is served only when it is
     one the request reads now (`_read_now`), as the query with no time field and the head
     check after it judge a record, before the LIMIT, so the page is that of a namespace
-    that never held a record the request may not read; while it judges records by their
-    writers' rows the statement runs with `_WRITER_SETTINGS`, and a caller sends it as a
-    decision statement (`judges_writers`). The records of `fenced_users`, the users an
+    that never held a record the request may not read. Under any scope the record of a
+    memory whose row is `high` in any version is left out too, by the row chosen
+    (`_not_high`), so the statement runs with `_WRITER_SETTINGS` and a caller sends it as
+    a decision statement. The records of `fenced_users`, the users an
     erasure's fence holds, lowercased, and with `fenced_extractor` the decision
     extractor's are left out before the `LIMIT` (`_unfenced`), by the row chosen, so a page
     holds the records the fence keeps; as the label condition, a record left out about a
@@ -462,6 +468,7 @@ def _build_record_query_at(
         fields = f" AND if(cityHash64(r.record_json) = r.latest_hash, {rows}, {held})"
     if label.reads_labels:
         fields += _read_now(label, input.namespace, params, of="r.", schema_name=input.schema_name)
+    fields += _not_high(input.namespace, params, alias="r")
     sql = (
         "SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, "
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "
@@ -476,9 +483,7 @@ def _build_record_query_at(
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
     )
-    if judges_writers(label, input.namespace):
-        sql += _WRITER_SETTINGS
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(sql + _WRITER_SETTINGS, label, params), params
 
 
 # The term that leaves out of a read of records each active record the request may not read
@@ -513,14 +518,15 @@ _HIDDEN_BY_WRITER = f"""
 
 
 # The settings of a statement that judges the writers' rows, a record query's, a history
-# start's or the record conflicts': a decision statement's consistency, as
-# `label_heads_by_identity_keys` reads those rows, and each set the statement hands the
-# primary index kept from it past `sql.FINAL_INDEX_MAX_KEYS`, since each writer key's rows
-# are read under FINAL. The setting caps each set of the statement alike: the writer keys
-# of the judged records, one a record (50 agents with 20 keys each make 1,000), the
-# writers' rows among them that carry a removal, the ids of the records those rows wrote
-# and, in the record conflicts, a record query at a past time and where its record history
-# starts, the ids of the records the request reads.
+# start's, a record history's or the record conflicts': a decision statement's
+# consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
+# statement hands the primary index kept from it past `sql.FINAL_INDEX_MAX_KEYS`, since
+# each writer key's rows are read under FINAL. The setting caps each set of the statement
+# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
+# make 1,000), the writers' rows among them that carry a removal, the ids of the records
+# those rows wrote, in the record conflicts, a record query at a past time and where its
+# record history starts, the ids of the records the request reads, and the writers a
+# statement asks the `high` versions of (`_not_high`).
 _WRITER_SETTINGS = (
     f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {FINAL_INDEX_MAX_KEYS}"
 )
@@ -540,6 +546,61 @@ def _record_keys(
         params["key"] = memory_key
         terms += f" AND {alias}memory_key = {{key:String}}"
     return terms
+
+
+def _not_high(namespace: str, params: dict[str, Any], *, alias: str = "", writers: str = "") -> str:
+    """The `AND …` term that leaves out of a read's rows (records or their versions, under
+    the table alias `alias`, '' for none) each one of a memory whose row is `high` in any
+    version (`record_writers.writer_high`), its names bound in `params`: every record read
+    takes it, under any label scope, before its LIMIT. `writers` is a subquery of the
+    writers and keys the statement asks of, where it names a key or the records; with
+    none, the namespace's `high` versions are read."""
+    return f"\n  AND NOT {writer_high(namespace, params, alias=alias, writers=writers)}"
+
+
+# The writer and key of each record at the schema and key a statement names
+# (`/*keys*/`, `_record_keys`), or of each version of the records it names: what
+# `_not_high` asks the `high` versions of, so they are read by the sort key. A record's
+# writer and key are the same in every version, so neither read takes FINAL.
+_WRITERS_AT_KEY = (
+    "SELECT identity_agent, user_id, session_id, memory_key FROM loom.memory_records "
+    "WHERE org = {org:String} AND namespace IN {high_names:Array(String)}/*keys*/"
+)
+_WRITERS_OF_IDS = (
+    "SELECT identity_agent, user_id, session_id, memory_key FROM loom.memory_record_versions "
+    "WHERE org = {org:String} AND namespace IN {high_names:Array(String)} "
+    "AND record_id IN {ids:Array(UUID)}"
+)
+
+
+def not_high_versions(namespace: str, params: dict[str, Any]) -> tuple[str, str]:
+    """`_not_high` over the versions of the records `{ids}` names, which a record history
+    reads, and the settings its statement then ends with (`_WRITER_SETTINGS`): the `high`
+    versions are asked of those records' writers alone."""
+    return _not_high(namespace, params, writers=_WRITERS_OF_IDS), _WRITER_SETTINGS
+
+
+# The ids of a namespace's records of a memory whose row is `high` in any version, of the
+# schema and key a statement names (`/*keys*/`): no conflict row that quotes one is served
+# (`record_conflicts`). A record's id, writer and key are the same in every version, so no
+# FINAL.
+_HIGH_RECORDS = (
+    "SELECT record_id FROM loom.memory_records "
+    "WHERE org = {org:String} AND namespace IN {high_names:Array(String)}/*keys*/ AND /*high*/"
+)
+
+
+def _high_records(
+    namespace: str, params: dict[str, Any], *, schema_name: str = "", memory_key: str = ""
+) -> str:
+    """`_HIGH_RECORDS` of `namespace`, of `schema_name` and `memory_key` where they are
+    given, its values bound in `params`. With a key the `high` versions are asked of the
+    writers of the records at it (`_WRITERS_AT_KEY`), a read by the versions' sort key;
+    with none, of the namespace."""
+    keys = _record_keys(params, schema_name, memory_key)
+    writers = _WRITERS_AT_KEY.replace("/*keys*/", keys) if memory_key else ""
+    high = writer_high(namespace, params, writers=writers)
+    return _HIGH_RECORDS.replace("/*keys*/", keys).replace("/*high*/", high)
 
 
 def _hidden_by_writer(
@@ -648,9 +709,10 @@ def _read_now(
 
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
     """Whether memory.record.query's statement, `record_history_start` and
-    `record_conflicts` under `label` judge records by their writers' rows in `loom.memory`
-    (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s. Each statement
-    and the barrier a caller waits at before it ask it."""
+    `record_conflicts` under `label` judge records by the label of their writers' rows in
+    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s.
+    Each statement and the barrier a caller waits at before it ask it. Each judges the
+    writers' rows for a `high` version under any scope (`_not_high`), which adds no wait."""
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
@@ -689,10 +751,11 @@ async def record_history_start(
     whose current row the scope leaves out and, while the scope leaves out a removal, an
     active record whose writer's memory row carries one (`_HIDDEN_BY_WRITER`). The plain
     filter names the namespace alone, which every copy of a version shares, and merges
-    nothing. Where it judges the writers' rows, the statement judges them as
-    `hidden_records` does, as a decision statement at sequential consistency, by the copy
-    of them ClickHouse holds. Under the Postgres authority that copy trails the rows'
-    commits, so a caller first waits until ClickHouse holds every memory row the namespace
+    nothing. Under any scope no version of the record of a memory whose row is `high` in
+    any version counts (`_not_high`). The statement judges the writers' rows as a decision
+    statement at sequential consistency, by the copy of them ClickHouse holds. Under the
+    Postgres authority that copy trails the rows' commits, so a caller whose scope leaves
+    out a removal first waits until ClickHouse holds every memory row the namespace
     committed (`judges_writers` says when). Then no version the request may not read says
     where the history it is served starts. It reads the namespace's whole range of the
     history, so a caller reads it only when its answer is needed. `fenced_users` are the
@@ -701,19 +764,17 @@ async def record_history_start(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = _unfenced(fenced_users, params)
-    judged = judges_writers(label, namespace)
     if label.reads_labels:
         terms += _read_now(label, namespace, params)
+    terms += _not_high(namespace, params)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
-        f"WHERE org = {{org:String}} AND /*label*/{terms}"
+        f"WHERE org = {{org:String}} AND /*label*/{terms}{_WRITER_SETTINGS}"
     )
-    if judged:
-        sql += _WRITER_SETTINGS
     # The places left are the record tables', which name no writer column.
     sql = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
-    with decision_reads() if judged else nullcontext():
+    with decision_reads():
         row = await ch.query_one(sql, params)
     return int(row["oldest"]) if row else 0
 
@@ -774,7 +835,8 @@ async def hidden_records(
     (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
     there, by its own label alone. A caller that knows the records' schema, and their
     keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
-    out no row of the namespace."""
+    out no row of the namespace. Whether a version of that row is `high` is not asked
+    here: each record read tests it in its own statement (`_not_high`)."""
     if pg.enabled():
         return await pg_records.hidden_heads(org, namespace, record_ids)
     if not record_ids:
@@ -834,16 +896,21 @@ async def record_conflicts(
     the users an erasure's fence holds, lowercased, name any, or with `fenced_extractor`,
     which a person erasure's fence sets for the decision extractor's records, a row is
     taken only when both are records the request reads (`_read_records`), every read of
-    records limited by the request's schema and key filters. The judgement runs before
+    records limited by the request's schema and key filters. Under any scope no row is
+    taken that quotes the record of a memory whose row is `high` in any version
+    (`_high_records`), as its prior or as its incoming record. The judgement runs before
     the LIMIT, so the page and whether more follow are those of a namespace that never
-    held a record the request may not read. Where it reads the writers' rows it runs as
+    held a record the request may not read. It reads the writers' rows as
     `record_history_start` does: a decision statement at sequential consistency, by the
-    copy of those rows ClickHouse holds, which under the Postgres authority a caller first
-    waits for (`judges_writers`)."""
+    copy of those rows ClickHouse holds, which under the Postgres authority a caller whose
+    scope leaves out a removal first waits for (`judges_writers`)."""
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
     keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
-    judged = judges_writers(label, input.namespace)
+    high = _high_records(
+        input.namespace, params, schema_name=input.schema_name, memory_key=input.memory_key
+    )
+    terms += f" AND incoming_record_id NOT IN ({high}) AND prior_record_id NOT IN ({high})"
     if label.narrows or fenced_users or fenced_extractor:
         quoted = _read_records(
             label,
@@ -855,11 +922,9 @@ async def record_conflicts(
             fenced_extractor=fenced_extractor,
         )
         terms += f" AND incoming_record_id IN ({quoted}) AND prior_record_id IN ({quoted})"
-    sql = _CONFLICTS.replace("/*filters*/", terms)
-    if judged:
-        sql += _WRITER_SETTINGS
+    sql = _CONFLICTS.replace("/*filters*/", terms) + _WRITER_SETTINGS
     sql = label_scope.fill(sql, label, params, table="loom.memory_records")
-    with decision_reads() if judged else nullcontext():
+    with decision_reads():
         return await (ch or _default_client()).query_all(sql, params)
 
 
@@ -870,29 +935,37 @@ async def audience_cost(
     (`build_audience_cost`), under the request's label scope of the namespace, `label`."""
     sql, params = build_audience_cost(input, label)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with caller_shaped():
+    with caller_shaped(), decision_reads():
         return await (ch or _default_client()).query_all(sql, params)
 
 
 async def history_audience_cost(
-    org: str, record_id: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    record_id: str,
+    label: label_scope.LabelScope,
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The versions of `record_id` a read of its history for an audience left out, each
     its version and writer (`identity_agent`, `user_id`, `session_id`), among those
     memory.record.history serves (`SERVED_VERSIONS`): those of the label sets the
     request's caller reads and its audience does not (`label_scope.withheld_scope`), and
     those written for one user under `label`, the request's label scope of the record's
-    namespace."""
+    `namespace`. None of the record of a memory whose row is `high` in any version, as the
+    history serves none (`not_high_versions`)."""
     params: dict[str, Any] = {"org": org, "ids": [record_id]}
     served = label_scope.namespaces_sql(label, params)
     held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
-    return await (ch or _default_client()).query_all(
-        "SELECT toString(version) AS version, identity_agent, user_id, session_id "
-        "FROM loom.memory_record_versions FINAL "
-        f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
-        f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}",
-        params,
-    )
+    not_high, settings = not_high_versions(namespace, params)
+    with decision_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT toString(version) AS version, identity_agent, user_id, session_id "
+            "FROM loom.memory_record_versions FINAL "
+            f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
+            f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}{not_high}{settings}",
+            params,
+        )
 
 
 async def active_record_tally(

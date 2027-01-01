@@ -168,6 +168,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         store = _Sent(
             path,
             ddl("memory"),
+            ddl("memory_versions"),
             ddl("memory_records"),
             ddl("memory_record_versions"),
             view("memory_record_versions_mv"),

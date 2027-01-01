@@ -151,6 +151,7 @@ def _setup(without: tuple[tuple[str, str, str], ...] = ()) -> tuple[str, ...]:
     return (
         ddl("memory_records"),
         ddl("memory"),
+        ddl("memory_versions"),
         f"INSERT INTO loom.memory_records ({RECORD_COLUMNS}) VALUES {', '.join(kept)}",
         f"INSERT INTO loom.memory ({ROW_COLUMNS}) VALUES {', '.join(rows)}",
     )
@@ -388,6 +389,7 @@ def _decision_setup(
         ddl("memory_records"),
         ddl("memory_record_versions"),
         ddl("memory"),
+        ddl("memory_versions"),
         f"INSERT INTO loom.memory_records ({RECORD_COLUMNS}) VALUES {', '.join(versions)}",
         f"INSERT INTO loom.memory_record_versions ({RECORD_COLUMNS}) VALUES {', '.join(versions)}",
         f"INSERT INTO loom.memory ({ROW_COLUMNS}) VALUES {', '.join(map(_row, rows))}",

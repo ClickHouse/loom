@@ -18,7 +18,7 @@ from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import current_record_sql
-from server.memory.domain.record_writers import writer_hidden
+from server.memory.domain.record_writers import writer_hidden, writer_high
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import (
     _build_where,
@@ -274,7 +274,9 @@ async def _search_memory_records(
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
     # is not served, nor one past its `valid_to`, as memory.record.query serves it, nor
-    # one whose writer's memory row at the key it leaves out (`writer_hidden`).
+    # one whose writer's memory row at the key it leaves out (`writer_hidden`) or is
+    # `high` in any version (`writer_high`), under any scope. Both are tested in the
+    # statement, before its LIMIT, so such a record takes no served one's place.
     where = [
         "r.org = {org:String}",
         names_sql(q, params, alias="r", table=""),
@@ -287,6 +289,7 @@ async def _search_memory_records(
         label_of(q), params, alias="r", keyed=False, row_terms=writer_bounds
     ):
         where.append(hidden)
+    where.append(f"NOT {writer_high(q.namespace, params, alias='r', row_terms=writer_bounds)}")
     where += _record_identity_where(q, params)
     recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)

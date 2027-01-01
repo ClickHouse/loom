@@ -1562,6 +1562,55 @@ async def label_heads_by_identity_keys(
     return {identity_key(r): r for r in rows}
 
 
+# The writers among `{ids}` (agent, user, session and memory key each) whose memory row at
+# the key is `high` in a version stored under `{names}`, the namespace and its derived
+# shadow: with those names the identities complete the table's sort key up to the version,
+# so the read is a keyed one, and the `sensitivity` test reads the granules it leaves.
+_HIGH_VERSIONS_SQL = f"""
+        SELECT DISTINCT agent, user_id, session_id, memory_key
+        FROM loom.memory_versions
+        WHERE org = {{org:String}}
+          AND namespace IN {{names:Array(String)}}
+          AND (agent, user_id, session_id, memory_key)
+              IN {{ids:Array(Tuple(String, String, String, String))}}
+          AND sensitivity = 'high'
+        {_SEQUENTIAL}
+"""
+
+
+async def high_identity_keys(
+    org: str, namespace: str, keys: Sequence[IdentityKey], *, ch: _Reads | None = None
+) -> set[IdentityKey]:
+    """Of `keys`, identity keys of `org` in `namespace`: those whose writer (agent, user
+    and session) holds at the key, under the namespace or its derived shadow
+    (`key_names`), a version labelled 'high': live or deleted, earlier or later, under any
+    memory id (a key deleted and written again gets a new one). A typed record holds the
+    fields of the row it is written for, so a record write judges the record it folds
+    onto by every version of that row, as a record read's statement does
+    (`record_writers.writer_high`), and a redaction counts the records it deletes so. A
+    guard: every version under those names counts, whatever the request's label scope
+    reads, so in an org that may hold a row its caller is not served the request holds
+    its store figures back (`request_work.withhold_store_parts_in`). Its answer decides
+    what a write keeps and answers, so each statement is a decision statement at
+    sequential consistency, as `label_heads_by_identity_keys` reads the same rows' heads.
+    Under Postgres ClickHouse holds the versions the authority delivered, and the caller
+    judges the authority's head beside them. The identities are bound a slice at a time,
+    so a long page fits its field."""
+    if not keys:
+        return set()
+    await request_work.withhold_store_parts_in(org)
+    params: dict[str, Any] = {
+        "org": org,
+        "names": key_names(namespace),
+        "ids": sorted({k[2:] for k in keys}),
+    }
+    with query_step_tag("high_versions"), decision_reads():
+        rows = await query_all_sliced(ch or _default_client(), _HIGH_VERSIONS_SQL, params, "ids")
+    written = ("agent", "user_id", "session_id", "memory_key")
+    high = {tuple(str(r[c]) for c in written) for r in rows}
+    return {k for k in keys if k[2:] in high}
+
+
 async def live_ids_by_identity_keys(
     keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
 ) -> dict[IdentityKey, str]:

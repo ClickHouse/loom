@@ -74,6 +74,7 @@ def _tables(
     values = ", ".join(rows)
     return [
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         ddl("memory_record_fields"),

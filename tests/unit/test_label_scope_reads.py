@@ -1207,20 +1207,41 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "at the key (`_WRITER_LABEL`): it serves no row, and the redaction judges each head "
         "by those entries before it changes it (`redaction._postgres_records`)"
     ),
-    "server.memory.store.pg_records:write": (
+    "server.memory.store.pg_records:_write_under_lock": (
         "a Postgres record write's reads, under the key's record lock, of the head it replaces "
-        "with its writer's label fields and of its own writer's row at the key: it folds onto "
-        "the head only when `admits` passes (`records._served_head`), restates over another "
-        "writer's labelled head (`records._foreign_label`), quotes it in no conflict row when "
-        "either row carries a label, and publishes the head's closed version with the head's "
-        "label and the record with its own writer's"
+        "with its writer's label fields and whether that writer's memory head is `high` "
+        "(`_WRITER_HIGH`), and of its own writer's row at the key: it folds onto the head only "
+        "when `admits` passes (`records._served_head`), restates over another writer's "
+        "labelled head (`records._foreign_label`), quotes it in no conflict row when either "
+        "row carries a label or the head's writer's row is `high`, and publishes the head's "
+        "closed version with the head's label and the record with its own writer's"
+    ),
+    "server.memory.store.pg_records:heads_by_ids": (
+        f"{_WRITER_TESTED}; its own read of the writer's memory head (`_WRITER_HIGH`) leaves "
+        "out the record of a `high` row, whatever the request's scope reads, and serves no "
+        "memory row"
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.record_query:_high_records",
+            "server.memory.store.record_query:not_high_versions",
+        ),
+        (
+            "the writer and key of the records a statement names, read under the namespace's "
+            "name and its derived shadow's whatever the request's scope reads, to ask which "
+            "of those writers' rows hold a `high` version (`record_writers.writer_high`): a "
+            "guard's own read, which serves no row and leaves records out"
+        ),
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.domain.record_writers:writer_high",
             "server.memory.store.graph_support:support_sql",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
+            "server.memory.store.pg_records:high_heads",
             "server.memory.store.reads:evidence_marks",
+            "server.memory.store.reads:high_identity_keys",
             "server.memory.store.reads:high_memory_ids",
             "server.memory.store.redaction:keys_redacted",
         ),

@@ -216,6 +216,7 @@ def _records(schema: str) -> list[str]:
     return [
         ddl("memory_records"),
         ddl("memory_record_fields"),
+        ddl("memory_versions"),
         f"INSERT INTO loom.memory_records ({_COLUMNS}) VALUES {', '.join(rows)}",
         f"INSERT INTO loom.memory_record_fields ({_FIELD_COLUMNS}) VALUES {fields}",
     ]
@@ -253,7 +254,7 @@ def test_on_clickhouse_a_query_at_a_record_time_serves_the_records_not_ended_the
     rows = [_values(n, end, version, schema=schema) for n, end in enumerate(ends, 1)]
     insert = f"INSERT INTO loom.memory_record_versions ({_COLUMNS}) VALUES {', '.join(rows)}"
     sql, params = record_query._build_record_query_at(_query(schema_name=schema), _K, None, _LABEL)
-    found = run([ddl("memory_record_versions"), insert], sql, params)
+    found = run([ddl("memory_record_versions"), ddl("memory_versions"), insert], sql, params)
     assert sorted(r["rid"] for r in found) == [_rid(n) for n in served]
 
 
@@ -291,7 +292,7 @@ def test_on_clickhouse_a_read_about_a_world_time_inside_a_records_interval_serve
     insert = f"INSERT INTO loom.memory_record_versions ({_COLUMNS}) VALUES {row}"
     world = datetime.fromisoformat(f"{day}T00:00:00+00:00")
     sql, params = record_query._build_record_query_at(_query(), _K, world, _LABEL)
-    found = run([ddl("memory_record_versions"), insert], sql, params)
+    found = run([ddl("memory_record_versions"), ddl("memory_versions"), insert], sql, params)
     assert [r["rid"] for r in found] == ([_rid(1)] if served else [])
 
 
