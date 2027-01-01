@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.ch_params import spelled
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import mutations as erasure_mutations
@@ -33,6 +34,8 @@ EPISODE = "6f1c3a4e-1b2c-4d5e-8f90-123456789abc"
 OWN_EPISODE = "0b1c3a4e-1b2c-4d5e-8f90-123456789abc"
 # the predicate of the repositories' options that name the user as a setter
 _SETTER = "JSONExtractString(detail, 'auto_anchors_set_by')"
+# the terms that name the user as a row's writer and as a link's target's writer
+_USER, _TARGET = spelled("user_id", "uids"), spelled("target_user_id", "uids")
 EDGE = "1d2c3a4e-1b2c-4d5e-8f90-123456789abc"
 EDGE_KEY = ("docs", "doc://e.md", "derived_from", EDGE)
 ENDED_KEY = ("notes", "doc://ended.md", "derived_from", "2e3c3a4e-1b2c-4d5e-8f90-123456789abc")
@@ -162,7 +165,7 @@ async def test_a_users_rows_go_by_whole_key(deletes: list[Any]) -> None:
     (parses_read,) = ch.statements(
         "SELECT DISTINCT namespace, source_uri FROM loom.document_parses"
     )
-    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in parses_read.sql
+    assert _USER in parses_read.sql
     assert parses_read.params == {"org": "acme", "uids": ["ada", "ada@example.com"]}
     assert [(t, p.get("keys")) for t, _, p in deletes] == [
         ("loom.document_parses", [("docs", "doc://a.md")]),
@@ -188,13 +191,13 @@ async def test_a_users_rows_go_by_whole_key(deletes: list[Any]) -> None:
         assert "user_id" not in where
     (_, events_where, _) = deletes[4]
     # an event is a row of its own: the user's go, by the user's spellings
-    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in events_where
+    assert _USER in events_where
     named = [w for t, w, p in deletes if t in living_steps.LINK_TABLES and "keys" not in p]
-    assert all("lowerUTF8(target_user_id) IN {uids:Array(String)}" in w for w in named)
+    assert all(_TARGET in w for w in named)
     # the other writers' edges to the user's documents were scrubbed first
     (scrub,) = ch.statements("INSERT INTO loom.document_links", kind="execute")
     assert "'' AS target_uri, toUInt64(0) AS target_key" in scrub.sql
-    assert "NOT (lowerUTF8(user_id) IN {uids:Array(String)})" in scrub.sql
+    assert f"NOT ({_USER})" in scrub.sql
 
 
 async def test_an_ended_edge_still_naming_the_users_document_goes_whole(
@@ -206,7 +209,7 @@ async def test_an_ended_edge_still_naming_the_users_document_goes_whole(
     ch = _user_ch(ended=[ENDED_KEY])
     _, touched = await living_steps.delete_by_user("acme", ["ada"], ch=ch)
     (read,) = ch.statements("edge_id FROM loom.document_links FINAL")
-    assert "lowerUTF8(target_user_id) IN {uids:Array(String)}" in read.sql
+    assert _TARGET in read.sql
     keyed = [(t, p["keys"]) for t, _, p in deletes if "keys" in p]
     assert keyed == [(t, [ENDED_KEY]) for t in living_steps.LINK_TABLES]
     assert touched == {("notes", "doc://ended.md")}
@@ -226,7 +229,7 @@ async def test_a_users_names_are_blanked_in_the_rules_rows_that_hold_them(
         rewrite.sql
     )
     assert "(p.prefix, if(has({actors:Array(String)}, p.set_by), '', p.set_by)," in rewrite.sql
-    assert "if(lowerUTF8(user_id) IN {uids:Array(String)}, '-', user_id)" in rewrite.sql
+    assert f"if({_USER}, '-', user_id)" in rewrite.sql
     assert rewrite.params == {
         "org": "acme",
         "uids": ["ada"],
@@ -337,7 +340,7 @@ async def test_count_before_reads_every_table_in_the_erasures_scope() -> None:
     user, ns = counts[0], counts[tables]
     # a link row is in scope when its page is, or when it names a document that is
     links = [s.sql for s in counts if "loom.document_link" in s.sql]
-    assert all("lowerUTF8(target_user_id) IN" in sql for sql in links[:2])
+    assert all(_TARGET in sql for sql in links[:2])
     assert all("target_namespace IN {ns:Array(String)}" in sql for sql in links[2:])
     assert user.params == {"uids": ["ada"], "org": "acme", "cut": cut}
     assert ns.params == {"ns": ["docs", "notes"], "org": "acme", "cut": cut}
@@ -549,7 +552,7 @@ async def test_a_user_erasure_drops_a_purge_cursor_holding_its_documents_target_
     )
     await living_steps.delete_by_user("acme", ["ada"], ch=ch)
     (read,) = ch.statements("SELECT DISTINCT target_namespace, target_key")
-    assert "lowerUTF8(target_user_id) IN {uids:Array(String)}" in read.sql
+    assert _TARGET in read.sql
     (dropped,) = ch.statements("DELETE FROM loom.code_index_state")
     assert dropped.params["key"] == "purge/loom.document_link_targets/acme"
     kept = {"after": ["docs", 8, *erased_at[2:]]}
@@ -875,8 +878,8 @@ async def test_the_pages_whose_rests_on_edges_a_user_erasure_deletes_are_found()
     assert pages == {("notes", "doc://rests.md")}
     (read,) = ch.calls
     assert "FINAL" not in read.sql and "kind = 'rests_on'" in read.sql
-    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in read.sql
-    assert "lowerUTF8(target_user_id) IN {uids:Array(String)}" in read.sql
+    assert _USER in read.sql
+    assert _TARGET in read.sql
     assert (read.params["uids"], read.params["cut"]) == (["ada"], cut)
 
 

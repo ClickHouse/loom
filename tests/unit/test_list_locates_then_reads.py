@@ -197,7 +197,7 @@ async def test_count_only_lists_no_page(monkeypatch: pytest.MonkeyPatch) -> None
         counts.append(kw)
         return 7 if kw.get("created_since") is None else 2
 
-    async def nsv(org: str, ns: str) -> int:
+    async def nsv(org: str, ns: str, **kw: Any) -> int:
         return 1234
 
     monkeypatch.setattr(

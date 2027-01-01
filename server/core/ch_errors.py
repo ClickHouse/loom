@@ -163,6 +163,14 @@ def no_answer(e: BaseException) -> bool:
     )
 
 
+def shard_cause(e: BaseException) -> BaseException:
+    """What failed under `e`, raised by a content shard's client: a failed connect
+    (`ch.ContentShardClient.connect_once`) and a registry endpoint that is not `host:port`
+    (`content_directory._host_port`) come wrapped, and the cause tells a shard that does not
+    answer (`no_answer`) from any other failure."""
+    return e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+
+
 def retry_may_pass(e: BaseException) -> bool:
     """Whether a retry of what raised `e` may pass, the store being unable to answer now:
     ClickHouse down, busy or past the statement's deadline (`BACKEND_NOT_NOW`), a socket
@@ -453,5 +461,6 @@ __all__ = [
     "refused_a_row",
     "refused_at_admission",
     "refused_before_it_ran",
+    "shard_cause",
     "store_wide",
 ]

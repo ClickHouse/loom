@@ -102,14 +102,14 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | --- | --- | --- |
 | `erasure_id` | `str` | Id of the saga; pass it to `erasure.status`. |
 | `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `failed` when a step or the residue check failed (the recovery worker retries a failed saga), or `in_progress` when another run of the saga is still at work or the call stopped it a minute before its write deadline or could… |
-| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage, and each 0 where `counts_withheld` is true. |
+| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage, and each 0 where `counts_withheld` is true but for a step of the scope counts, each other step then noted `withheld`. |
 | `requested_at` | `datetime` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while it runs. |
 | `residue_count` | `int` | Rows left in scope; zero where `counts_withheld` is true, so zero alone does not prove absence. |
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` where `counts_withheld` is true does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld (`counts_withheld`). |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true; `None`… |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true, but for those… |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
@@ -201,7 +201,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` where `counts_withheld` is true does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld (`counts_withheld`). |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true. |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true, but for those… |
 | `counts_withheld` | `bool` | True when the answer leaves the receipt's counts out: its residue, census, the rows and residue of each store reached, `derived_outside_scope`, owner notices' and held documents and a residue failure's counts. |
 | `storage_clear_at` | `datetime \| None` | When the rows the saga deleted had left every active ClickHouse part (UTC): the first time the compaction pass found every table the saga deletes rewritten since the saga completed. |
 | `keys_retired` | `bool \| None` | Under the Postgres authority, once the saga completed: whether every content key and answer key it deleted is out of Postgres's files (its org's wrap retired and the tables of keys rewritten since), so the ciphertext its deletes left… |

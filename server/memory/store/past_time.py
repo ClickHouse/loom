@@ -65,13 +65,13 @@ holds rows that differ and leaves that key to the statements above, which do rea
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, naming, pg, request_work
-from server.core.ch import sequential_reads, uncounted_in_request
+from server.core.ch import decision_reads, sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
@@ -85,9 +85,9 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -96,7 +96,13 @@ from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.reads import SERVED_ROWS
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, INDEX_SET_CAP, SERVED_VALUE
+from server.memory.store.sql import (
+    _MEMORY_FINAL_PROJECTION,
+    INDEX_SET_CAP,
+    SERVED_VALUE,
+    unfenced_extractor_sql,
+    unfenced_user_sql,
+)
 
 # not a setting: the most versions of one key under one name the rule walks, so twice that
 # for a key the target and its shadow both hold; a key with more under a name is reported
@@ -111,6 +117,8 @@ NAMESPACES_PER_ID = 16
 
 # (agent, user_id, session_id, memory_key): one key of a namespace.
 KeyId = tuple[str, str, str, str]
+# One version of a key: the key, and the version stamp.
+VersionId = tuple[KeyId, int]
 _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
@@ -127,6 +135,22 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
 ).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
+# The read of each key's range at the bound, which a caller that names versions also
+# narrows by a term of its own between its two parts (`_VERSIONS_NAMED_READ`).
+_RANGE_HEAD = """
+        PREWHERE org = {org:String} AND /*key*/
+          AND (agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+          AND version <= {k:UInt64}"""
+_RANGE_TAIL = """/*unkept_where*/
+        """
+_RANGE = _RANGE_HEAD + _RANGE_TAIL
+# Each name's page of a key's versions, newest first, and the same page for each version
+# asked apart, where the rows carry the version asked (`bound`).
+_PAGE_HEAD = "ORDER BY version DESC\n        LIMIT {per_key:UInt32} BY "
+_PAGE_KEY = f"namespace, {_KEY_COLS}\n        "
+_PAGE = _PAGE_HEAD + _PAGE_KEY
+_EACH_PAGE = _PAGE_HEAD + "bound, " + _PAGE_KEY
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
 # matching rows only. The namespace is read by its names alone, so a version the
@@ -137,17 +161,7 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
 # crowd a name's out. Another person's kept version is no version of the key for the
 # request: left out after `FINAL`, since the label set is no column of the sort key, and
 # before the `LIMIT`.
-_VERSIONS_SQL = (
-    _VERSION_PROJECTION
-    + """
-        PREWHERE org = {org:String} AND /*key*/
-          AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-          AND version <= {k:UInt64}/*unkept_where*/
-        ORDER BY version DESC
-        LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key
-        """
-)
+_VERSIONS_SQL = _VERSION_PROJECTION + _RANGE + _PAGE
 
 # The same versions with the three value columns empty: the rule, the fence and the
 # item fields read no text, so a walk of many keys leaves every version's text unread.
@@ -158,19 +172,53 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# The same versions in one read for a caller that names the versions it serves: a row
-# of `named` keeps its text and every other row's three value columns are empty.
+# The versions asked, one row each: a key and the version asked of it (`bound`), which the
+# versions statement of a caller that names versions (`versions_naming`) takes joined to
+# the rows of its key by a hash of the key.
+_ASKED = "{asked:Array(Tuple(String, String, String, String, UInt64))}"
+_ASKED_JOIN = (
+    "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key,"
+    f" t.5 AS bound FROM (SELECT arrayJoin({_ASKED}) AS t)) AS asked USING ({_KEY_COLS})"
+)
+# The rows of each version asked's page, by the sort key alone: the key's versions at or
+# below it, as `_VERSIONS_SQL` at that bound reads them, so what one version asked holds
+# depends on no other version asked or held.
+_PAGE_ROWS = f"""
+            SELECT namespace, {_KEY_COLS}, version
+            FROM (SELECT namespace, {_KEY_COLS}, version
+                  FROM loom.memory_versions FINAL{_RANGE}) AS ranged
+            {_ASKED_JOIN}
+            WHERE version <= bound
+            {_EACH_PAGE}"""
+# The versions of every version asked: the rows of their pages read whole, once each, then
+# each with every version asked of its key at or above it, and paged again for each. A
+# version asked whole (`named`) keeps its text in its own list alone; every other row's
+# three value columns are empty before the rows are joined, so only the named rows' text
+# is copied for each version asked of their key.
 _NAMED = (
     "(agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
 )
-_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+_VERSIONS_NAMED_READ = (
+    _VERSION_PROJECTION.replace(
+        _TEXT_COLUMNS,
+        f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
+    )
+    + _RANGE_HEAD
+    + f"\n          AND (namespace, {_KEY_COLS}, version) IN ({_PAGE_ROWS})"
+    + _RANGE_TAIL
 )
+_VERSIONS_NAMED_TEXT_SQL = f"""
+        SELECT * REPLACE (if(bound = version, value, '') AS value,
+                          if(bound = version, value_text, '') AS value_text,
+                          if(bound = version, value_json, '') AS value_json)
+        FROM ({_VERSIONS_NAMED_READ}) AS held
+        {_ASKED_JOIN}
+        WHERE version <= bound
+        {_EACH_PAGE}"""
 
 # Whole versions by key and version: the text of the versions a page serves, which the
 # caller decided and judged by their label columns, so the condition on each keeps them.
@@ -383,7 +431,8 @@ class KeyBounds:
     # The content hash and status of the key's newest version.
     newest_sha256: str
     newest_status: str
-    # When the expiry anonymized `anonymized_through`; None when there is none.
+    # The `redacted_at` of `anonymized_through`: when the expiry anonymized it, or when a
+    # redaction scrubbed it since; None when there is none.
     anonymized_at: datetime | None = None
     # When the first version above the record bound the request may read that is not a
     # delete counts from, and the first such of a served status: where a read by key takes
@@ -509,29 +558,13 @@ async def versions_at(
     return out
 
 
-async def versions_naming(
-    org: str,
-    namespace: str,
-    named: Sequence[tuple[KeyId, int]],
-    record_ns: int,
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
-) -> dict[KeyId, list[MemoryRow]]:
-    """The versions at or below `record_ns` of each key `named` names a version of,
-    newest first, at most `VERSIONS_PER_KEY` a key under each name, those the request
-    may not read too, in one read: a version of `named` is whole, with its text, and
-    every other has an empty value. A key named at version 0 alone has no version read
-    whole. A key with none is absent, and a named version the list does not reach is not
-    in it."""
+def _asked_slices(asked: Sequence[VersionId]) -> Iterator[tuple[list[KeyId], list[Any]]]:
+    """`asked`, versions of keys, in slices whose keys and versions each fit one form field,
+    a key in one slice with every version asked of it, so no slice names a key twice: each
+    slice's keys and its versions as `(agent, user_id, session_id, memory_key, version)`."""
     of_key: dict[KeyId, list[int]] = {}
-    for key, version in named:
+    for key, version in asked:
         of_key.setdefault(key, []).append(int(version))
-    ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
-    out: dict[KeyId, list[MemoryRow]] = {}
-    # A key travels with the versions named of it, so no slice names a key twice.
     for keys in chunks_multi(
         list(of_key),
         widths=lambda key: (
@@ -539,9 +572,40 @@ async def versions_naming(
             sum(rendered_width((*key, v)) for v in of_key[key]),
         ),
     ):
-        named_here = [(*key, v) for key in keys for v in of_key[key]]
-        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
-            out.setdefault(_key_id(r), []).append(_hydrate(r))
+        yield keys, [(*key, v) for key in keys for v in of_key[key]]
+
+
+async def versions_naming(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    whole: Collection[VersionId],
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[VersionId, list[MemoryRow]]:
+    """For each version asked, its key's versions at or below it, newest first, as
+    `versions_at` at that version reads them: at most `VERSIONS_PER_KEY` under each name,
+    those the request may not read too. One statement reads them for each slice of the
+    versions asked that fits one form field (`_asked_slices`), each key's range once: its
+    pages by the sort key, then their rows whole. Each version asked holds what a read at
+    it alone holds, whatever else is asked. A version of `whole` has its text in its own
+    list, and every other row an empty value. A version whose key holds none at or below
+    it is absent."""
+    named = {(*key, int(version)) for key, version in whole}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
+    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
+    out: dict[VersionId, list[MemoryRow]] = {}
+    for keys, here in _asked_slices(asked):
+        bound = {
+            "ids": keys,
+            "asked": here,
+            "named": [v for v in here if v in named],
+            "k": max(v[4] for v in here),
+        }
+        for r in await ch.query_all(sql, params | bound):
+            out.setdefault((_key_id(r), int(r["bound"])), []).append(_hydrate(r))
     return out
 
 
@@ -888,6 +952,11 @@ _COUNTED = (
     " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
 )
 
+# Whether a key is `high` in any version a reduction reads, and the term that keeps no
+# such key: the one text of the list's reduction and of the search's one-name set.
+_EVER_HIGH = "max(sensitivity = 'high') AS ever_high"
+_NEVER_HIGH = "NOT ever_high"
+
 # The keys after a position, in the mirror's sort order. Written out column by column:
 # a tuple comparison does not narrow the primary-key range, and this form does.
 _AFTER = """
@@ -920,21 +989,22 @@ def fenced_and(
     users: Sequence[str], params: dict[str, Any], *, label: LabelScope, namespace: str
 ) -> str:
     """The predicate that leaves out what the fence of a user erasure drops
-    (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key of
-    the namespace that holds a version a consolidation wrote, which may hold any user's
-    text, whatever version a reader may see. Its parameters are set in `params`, which
-    name the org; the namespace is the caller's `/*key*/`, the names alone of its label
-    condition (`label_scope.fill`), less the kept sets of `label`, the request's label
-    scope of `namespace`, that the request does not read (`label_scope.unkept_and`): the
-    read by key judges the versions it read, which leave out another person's kept
-    versions, so a consolidated one of those drops no key here either. Empty for no
-    user, which binds none of those parameters."""
+    (`app.past_time.Fence.drops`): the versions of `users`, which the fence lowercases,
+    through the term `sql.unfenced_user_sql`; and every key of the namespace that holds a
+    version a consolidation wrote, which may hold any user's text, whatever version a
+    reader may see. Its parameters are set in `params`, which name the org; the namespace
+    is the caller's `/*key*/`, the names alone of its label condition
+    (`label_scope.fill`), less the kept sets of `label`, the request's label scope of
+    `namespace`, that the request does not read (`label_scope.unkept_and`): the read by
+    key judges the versions it read, which leave out another person's kept versions, so a
+    consolidated one of those drops no key here either. Empty for no user, which binds
+    none of those parameters."""
     if not users:
         return ""
     params["fenced"] = list(users)
     unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
     return f"""
-          AND lower(user_id) NOT IN {{fenced:Array(String)}}
+          AND {unfenced_user_sql("fenced")}
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
@@ -944,14 +1014,13 @@ def fenced_and(
 
 def extractor_fenced_and(fenced: bool, params: dict[str, Any]) -> str:
     """The predicate that leaves out what the fence of a speaker erasure drops
-    (`app.past_time.Fence.drops`): the keys the decision extractor writes, under its agent
-    with no user and no session. Its parameter is set in `params`. Empty when `fenced` is
-    false."""
+    (`app.past_time.Fence.drops`): the keys the decision extractor writes
+    (`sql.unfenced_extractor_sql`). Its parameter is set in `params`. Empty when `fenced`
+    is false."""
     if not fenced:
         return ""
-    params["fenced_agent"] = EXTRACTOR_AGENT
-    return """
-          AND NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"""
+    return f"""
+          AND {unfenced_extractor_sql("agent", params)}"""
 
 
 def _state(tested: Iterable[str]) -> str:
@@ -1043,6 +1112,25 @@ def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) 
     return where + scope_and(scope, params)
 
 
+def _admitted(label: LabelScope, world: datetime | None, params: dict[str, Any]) -> str:
+    """The aggregate that says whether `label` admits a version of a key under one name
+    that may decide at the bound: about the record alone the name's head
+    (`_ADMITTED_HEAD`); about the world time `world` the head too, unless a row of it
+    starts after the world time, and then any live version not below the name's last
+    delete (`_HEAD_DECIDES`, `_ADMITTED_LIVE`), the world time's second set in `params`.
+    Empty for a scope that reads no labels, which admits every row."""
+    if not label.reads_labels:
+        return ""
+    if world is None:
+        return _ADMITTED_HEAD
+    world_s = math.floor(as_aware_utc(world).timestamp())
+    if fits_datetime_column(world):
+        params["w_s"] = world_s
+        return f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+    # Before 1970 the live test, past the end of a DateTime column the head test.
+    return _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+
+
 def scope_reduction(
     query: ScopeQuery,
     record_ns: int,
@@ -1064,6 +1152,13 @@ def scope_reduction(
     monthly partitions written after the bound, since a key's first write is never
     later than the settle window after its first stamp. The keys of a user under an
     erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
+
+    Under a head tag filter that names a people tag a key under a name where one of its
+    versions is `high` is left out whatever its head passes, so a page reads, judges and
+    counts no key by such a name; the list then judges each key it reads across the names
+    the request may read (`decision_filters.keeps_high`). That statement reads the
+    partitions written after the bound too: a key deleted and written again holds its
+    later versions there, and one of them may be `high`.
 
     The mirror is read without `FINAL`, which costs the statement an eighth to a half
     more time by the scope's size. Two rows may share a key and a version with different
@@ -1141,18 +1236,7 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    if not label.reads_labels:
-        admitted = ""
-    elif world is None:
-        admitted = _ADMITTED_HEAD
-    else:
-        world_s = math.floor(as_aware_utc(world).timestamp())
-        if fits_datetime_column(world):
-            params["w_s"] = world_s
-            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
-        else:
-            # Before 1970 the live test, past the end of a DateTime column the head test.
-            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    admitted = _admitted(label, world, params)
     selected = f",\n               {admitted} AS admitted" if admitted else ""
     kept = " AND admitted" if admitted else ""
     # Under a label-reading scope each name's versions are read by the names alone, so the
@@ -1163,6 +1247,15 @@ def scope_reduction(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
     )
     passes = " AND ".join(having[1:])
+    ever_high, never_high, written_by = "", "", _BEGUN_BY_UNTIL
+    if head is not None and not keeps_high(head.tag_filter):
+        # Outside the head test, which a key whose head rows differ passes untested, and
+        # over every version of the key under the name, those of a life begun after the
+        # bound too.
+        ever_high = f",\n               {_EVER_HIGH}"
+        never_high = f" AND {_NEVER_HIGH}"
+        written_by = ""
+        del params["k_settle"]
     sql = f"""
         SELECT {_KEY_COLS}, max(head_version) AS head_version,
                max(head_differs) AS head_differs
@@ -1170,12 +1263,11 @@ def scope_reduction(
         SELECT namespace, {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows{selected}
+               countIf({_COUNTED}) AS counted_rows{selected}{ever_high}
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND {names}{where}
-          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+        WHERE org = {{org:String}} AND {names}{where}{written_by}
         GROUP BY namespace, {_KEY_COLS}
-        HAVING counted_rows > 0{kept} AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0{kept}{never_high} AND (head_differs OR ({passes}))
         )
         GROUP BY {_KEY_COLS}
         ORDER BY {_KEY_COLS}
@@ -1316,9 +1408,9 @@ async def ledger_and_sizes(
     holds (`refusal_store.refused_sized` takes them), in one statement for any number
     of probes: the ledger leg is the erasure fence's own predicate, and one leg reads
     the refusal scopes of the probes' users, each probe then taking the rows of its
-    own scope. User ids past one parameter's size ride a further statement. Read with
-    sequential consistency, as the fence and the probe each are when read apart; a
-    leg that fails fails the statement."""
+    own scope. User ids past one parameter's size ride a further statement. A decision
+    statement, read with sequential consistency, as the fence is when read apart; a leg
+    that fails fails the statement."""
     ch = ch or _default_client()
     ledger = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
     erasures: set[tuple[str, str]] = set()
@@ -1331,7 +1423,7 @@ async def ledger_and_sizes(
             if (binds["org"], binds["ns"]) != (org, namespace):
                 raise ValueError("a read's refusal probes are of the namespace it reads")
             sql, params = f"{sql} UNION ALL {leg}", ledger | binds
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             rows = await ch.query_all(sql, params)
         for r in rows:
             scope, kind = (str(r["scope_type"]), str(r["scope_value"])), str(r["kind"])
@@ -1626,9 +1718,8 @@ class ChangedPage:
 _AT_SINCE = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
 _AT_UNTIL = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
 _IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
-# The lives of a key begun by the later bound of a change read, which hold every version
-# that counts at it: the partitions written by then (`created_at`, as in
-# `scope_reduction`).
+# The lives of a key begun by a read's bound (the later bound of a change read), which
+# hold every version that counts at it: the partitions written by then (`created_at`).
 _BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 # Whether the request may read a version, tested on its own label columns inside the
 # aggregate (`label_scope.fill`), so each bound's version is judged once it is resolved.

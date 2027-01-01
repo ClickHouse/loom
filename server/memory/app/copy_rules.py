@@ -102,6 +102,7 @@ from server.memory.domain.copy_rules import (
     CopyRuleConditions,
     canonical,
     counted_run,
+    holds_people_tag,
     matches,
     next_due,
     rules_claim,
@@ -1007,8 +1008,13 @@ async def _evaluate(
     only a part of what the rule selects is refused before the destination is read. A
     rule that holds `served_to` is refused before any statement while read receipts are
     off, and otherwise keeps the candidates whose current content enough readers besides
-    the writer were served (`_served`)."""
+    the writer were served (`_served`). Conditions that name a people tag select no `high`
+    memory (`holds_people_tag`), and the answer of such an evaluation reports no store
+    figures."""
     _refuse_without_receipts(conditions)
+    if holds_people_tag(conditions):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     # A row of the source's derived shadow is never a candidate: a rule never copies it.
     label = label_scope.without_shadows(await label_scope.scope(org, [source]))
     if owner_label is not None:
@@ -1348,14 +1354,8 @@ def _labelled_subject(
     does not read, so no such copy withholds its row from the caller. With no such copy
     the subject is as given, and the row takes the labels the request noted
     (`audit_label.stored_subject`)."""
-    if not labels:
-        return subject
-    field = [dict(label) for label in labels]
     org, namespace = str(stored["org"]), str(stored["namespace"])
-    for label in audit_label.noted_labels(org, namespace, subject):
-        if label not in field:
-            field.append(label)
-    return {**subject, audit_label.FIELD: field}
+    return audit_label.with_labels(org, namespace, subject, labels)
 
 
 def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -> dict[str, Any]:

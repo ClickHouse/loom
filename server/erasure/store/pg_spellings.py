@@ -1,6 +1,8 @@
 """A user's spellings as a user erasure's Postgres statements bind them, so that each
-matches a person as its ClickHouse-only statement does with lowerUTF8
-(`trust.names_user`), whatever the database's locale.
+matches a stored name that `str.lower()` lowers to it, whatever the database's locale. A
+ClickHouse-only statement folds the stored name and the spelling with lowerUTF8 instead
+(`ch_params.spelled`); the two agree but on a capital Python keeps and lowerUTF8 lowers (such
+as U+A7DC), which the Postgres tables keep apart from its lower case.
 
 Postgres's lower() follows the database's locale, and under C it keeps `É` as it is. So a
 statement folds a person under "C" (`predicates.pg_names_user`), which lowers ASCII letters
@@ -45,7 +47,7 @@ PEOPLE: Mapping[str, Sequence[str]] = {**DOCUMENT_PEOPLE, **MEMORY_PEOPLE}
 
 
 def lowers_to(value: str, wanted: Container[str]) -> bool:
-    """Whether `value` lowers to one of `wanted` as lowerUTF8 lowers it."""
+    """Whether `value`, lowered by `str.lower()`, is one of `wanted`."""
     return value.lower() in wanted
 
 
