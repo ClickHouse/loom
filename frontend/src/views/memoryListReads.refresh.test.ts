@@ -451,7 +451,7 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     // The painted answer was taken: the rows it took off are not put back, marked as rows
-    // that came, to leave again at the next refresh.
+    // that came, to leave again two refreshes later.
     expect(keys(result)).toEqual([]);
     expect(result.current.newRows.size).toBe(0);
   });

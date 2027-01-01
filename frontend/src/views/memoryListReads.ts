@@ -868,8 +868,8 @@ export function useMemoryListRead({
           // An ended list lists no row and carries the note in two states: the server could not
           // read which scopes ended, or it read them in a namespace of more scoped lines than
           // it reads and none of those ended. The first passes and the second is the list. Both
-          // carry the same label, and the page does not read the reason beside it, which is a
-          // sentence for a person. Over rows painted from this filter the page holds one such
+          // carry the same label, and the page does not read the reason beside it, which is
+          // free text, not a contract. Over rows painted from this filter the page holds one such
           // answer and keeps what it shows, then paints the answer after it, the same one too.
           // A held answer is not taken: an earlier refresh still on its way says more of the
           // list. The one painted after it is taken, or that refresh would put back the rows it
