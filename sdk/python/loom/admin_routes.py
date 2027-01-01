@@ -26,7 +26,7 @@ class AdminRoutes:
         self._agent = agent
 
     async def audit_summary(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it."""
+        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window over the namespaces the caller may read, in the orgs it may read; with a namespace in the body, over that namespace alone."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/audit.summary", json=body or {}
         )
@@ -182,7 +182,7 @@ class AdminRoutes:
         )
 
     async def fleet_cost(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read."""
+        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read and the namespaces the caller may read there."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
         )

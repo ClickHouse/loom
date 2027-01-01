@@ -1126,9 +1126,9 @@ namespaces](../architecture/security.md#restricted-namespaces)). If the classifi
 cannot be read, access is denied.
 
 - Search fan-out, context packs, org-wide rollups and the platform-admin diagnostics
-  that name a namespace, an agent or a request (`/v1/admin/events.tail`,
-  `budget.violations`, `consumers`, and `fleet.cost` in every grouping, by org too) skip
-  the restricted namespaces the caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` in every
+  grouping, by org too, and `audit.summary`, naming a namespace or not) skip the
+  restricted namespaces the caller cannot read. `admin.users` lists no grant, request or owner of a restricted
   namespace the caller cannot read, and answers a call that names one as a call that
   names a namespace with no members. Every call runs the listing again, a call repeated
   with one idempotency key included, so each call that names one the caller can read

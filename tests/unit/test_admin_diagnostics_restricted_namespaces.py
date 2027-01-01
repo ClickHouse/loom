@@ -1,14 +1,14 @@
-"""The platform-admin diagnostics and a restricted namespace, on clickhouse-local against
-the real tables.
+"""The platform-admin diagnostics and a restricted or labelled namespace, on clickhouse-local
+against the real tables.
 
 `events.tail`, `budget.violations`, `consumers` (its rows, its outcome feedback and its
-tagging) and `fleet.cost` in every grouping leave out the rows of each restricted
-namespace the restricted gate refuses the caller at viewer, in their statements: before a
-group, a sum or a limit. The rows are matched as `(org, namespace)`, so a standard
-namespace of the same name in another org stays. `audit.summary` naming no namespace
-counts every row; `audit.summary` naming such a namespace counts none of it. A caller the
-gate admits reads the rows. A restricted set that cannot be read in one org answers 503.
-With auth off nothing is left out.
+tagging), `fleet.cost` in every grouping and `audit.summary`, whether it names a namespace
+or not, leave out the rows of each restricted namespace the restricted gate refuses the
+caller at viewer, and of each namespace whose default label the caller does not hold, in
+their statements: before a group, a sum or a limit. The rows are matched as
+`(org, namespace)`, so a standard namespace of the same name in another org stays. A caller
+the gate admits reads the rows. A restricted set or a label state that cannot be read in
+one org answers 503. With auth off nothing is left out.
 
 A diagnostic reads the restricted rows of the orgs it spans in one statement, and binds an
 org list longer than one parameter carries in as many parameters as it needs."""
@@ -26,9 +26,10 @@ from fastapi.testclient import TestClient
 
 import server.code.domain.index.repos as repos
 import server.identity.app.namespace_classification as nc
-from server.auth import aliases, authz, scim, tenancy
+from server.auth import aliases, authz, namespace_labels, scim, tenancy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
+from server.core import grant_cache
 from server.core.ch_params import fits
 from server.core.errors import (
     BackendUnavailableError,
@@ -265,18 +266,136 @@ def test_consumers_leave_out_the_refused_namespaces_rows_outcomes_and_tagging(st
     )
 
 
-def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> None:
-    def counts(body: dict[str, Any]) -> dict[str, int]:
-        return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
+def _audit_counts(body: dict[str, Any], token: str | None = "") -> dict[str, int]:
+    rows = _rows("audit.summary", {**_HOUR, **body}, token)
+    return {r["event_type"]: r["count"] for r in rows}
 
-    assert counts({"org": "acme", "namespace": "vault"}) == counts({"namespace": "nosuch"}) == {}
+
+def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> None:
+    assert _audit_counts({"org": "acme", "namespace": "vault"}) == {}
+    assert _audit_counts({"namespace": "nosuch"}) == {}
     # Naming no org, the name counts the org in which the gate does not refuse it.
-    assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
-    assert counts({"namespace": "triage"}) == {"memory.deleted": 1}
-    # Naming no namespace, the counts are whole, and no restricted set is asked for.
-    state["asked"].clear()
-    assert counts({}) == {"memory.deleted": len(_PLACES)}
-    assert state["asked"] == []
+    assert _audit_counts({"namespace": "vault"}) == {"memory.deleted": 1}
+    assert _audit_counts({"namespace": "triage"}) == {"memory.deleted": 1}
+
+
+def test_audit_summary_naming_no_namespace_leaves_out_the_refused_namespaces(state) -> None:
+    """Fails when a count that names no namespace counts the rows of a restricted namespace
+    the caller may not read: its count would be the difference between that count and the
+    sum of the counts naming each namespace the caller reads."""
+    answer = _post("audit.summary", _HOUR)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["total"] == len(_READABLE)
+    assert _audit_counts({}) == {"memory.deleted": len(_READABLE)}
+    assert _audit_counts({"org": "acme"}) == {"memory.deleted": 1}
+    assert set(state["asked"]) == {"acme", "globex"}
+
+
+# ---- a namespace a default label hides ----------------------------------------------
+
+# acme's `triage` carries a default label naming acme's `vault`, which the `*` platform
+# admin may not read; globex's `web` one naming globex's `vault`, which a platform admin of
+# another org reads only through a platform grant there.
+_LABELS = {"acme": {"triage": ["vault"]}, "globex": {"web": ["vault"]}}
+_LABEL_HIDDEN = {("acme", "triage"), ("globex", "web")}
+_LABEL_READABLE = sorted(set(_READABLE) - _LABEL_HIDDEN)
+
+
+@pytest.fixture
+def labelled(state, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`state` with the default labels of `_LABELS`; `labels_unread` the orgs whose label
+    state cannot be read."""
+    state["labels_unread"] = set()
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        if org in state["labels_unread"]:
+            raise namespace_labels.LabelStateUnavailable()
+        rows = [{"namespace": ns, "default_label": label} for ns, label in _LABELS[org].items()]
+        return namespace_labels._state_of(rows)
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    grant_cache.clear()
+    return state
+
+
+async def test_the_helper_names_the_labelled_namespaces_beside_the_restricted_ones(
+    labelled,
+) -> None:
+    caller = verify_token(_token())
+    hidden = await admin_routes.hidden_namespaces(caller, ["acme", "globex"])
+    assert hidden == sorted(_HIDDEN | _LABEL_HIDDEN)
+
+
+def test_every_diagnostic_leaves_out_the_namespaces_whose_label_the_caller_does_not_hold(
+    labelled,
+) -> None:
+    """Fails when a diagnostic counts, names or sums the rows of a namespace whose default
+    label names one the caller may not read."""
+    assert _tail({}) == _LABEL_READABLE == [("globex", "vault")]
+    assert _tail({"org": "acme", "namespace": "triage"}) == []
+    answer = _post("budget.violations", _HOUR)
+    assert answer.status_code == 200, answer.text
+    assert [(r["namespace"], r["violations"]) for r in answer.json()["rows"]] == [("vault", 1)]
+    assert answer.json()["total_violations"] == 1
+    for group_by, key in (("org", "globex"), ("namespace", "vault")):
+        rows = _rows("fleet.cost", {**_HOUR, "group_by": group_by})
+        assert [(r["key"], r["total_cost_usd"], r["total_calls"]) for r in rows] == [(key, 1.25, 1)]
+    answer = _post("consumers", {"windows_seconds": [3600]})
+    assert answer.status_code == 200, answer.text
+    (window,) = answer.json()["windows"]
+    assert sorted(r["consumer"] for r in window["rows"]) == [
+        "globex-vault-bot",
+        "globex-vault-hook",
+    ]
+    assert [(t["org"], t["agent"]) for t in window["tagging"]] == [("globex", "globex-vault-agent")]
+    assert _audit_counts({"namespace": "triage"}) == _audit_counts({"namespace": "web"}) == {}
+    assert _audit_counts({}) == {"memory.deleted": 1}
+
+
+def test_a_caller_who_reads_every_namespace_of_the_label_reads_the_labelled_namespace(
+    labelled,
+) -> None:
+    """The token that the restricted gate admits to acme's `vault` holds `triage`'s label;
+    globex's `web` stays out, since no platform grant there admits the caller to `vault`."""
+    labelled["grants"][("acme", "vault", "ops")] = Role.VIEWER
+    token = _token("ops", "vault")
+    assert sorted(_tail({}, token)) == [("acme", "triage"), ("acme", "vault"), ("globex", "vault")]
+    assert _audit_counts({"org": "acme", "namespace": "triage"}, token) == {"memory.deleted": 1}
+
+
+def test_a_platform_grant_on_the_label_namespace_admits_the_labelled_namespace_of_another_org(
+    labelled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        held = org == "globex" and subject == "platform:ops"
+        return grant_cache.GrantMap(ranks={"vault": 1} if held else {})
+
+    monkeypatch.setattr(grant_cache, "_read", read)
+    grant_cache.clear()
+    assert sorted(_tail({})) == [("globex", "vault"), ("globex", "web")]
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("events.tail", _HOUR),
+        ("budget.violations", _HOUR),
+        ("consumers", {"windows_seconds": [3600]}),
+        ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
+        ("fleet.cost", {**_HOUR, "group_by": "org"}),
+        ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
+    ],
+)
+def test_a_label_state_unread_in_one_org_answers_503(
+    labelled, route: str, body: dict[str, Any]
+) -> None:
+    """Fails when a diagnostic answers as if no namespace of an org carried a default label
+    while that org's label state cannot be read."""
+    labelled["labels_unread"].add("globex")
+    answer = _post(route, body)
+    assert answer.status_code == 503, answer.text
+    assert not {"rows", "windows"} & set(answer.json())
 
 
 # ---- the caller the gate admits ----------------------------------------------------
@@ -325,6 +444,7 @@ def test_a_grant_that_cannot_be_read_hides_its_namespace(state) -> None:
         ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
         ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
     ],
 )
 def test_a_restricted_set_unread_in_one_org_answers_503(
@@ -366,6 +486,7 @@ def test_every_statement_that_binds_orgs_binds_the_hidden_pairs(state) -> None:
         ("consumers", {"windows_seconds": [3600]}),
         ("fleet.cost", {**_HOUR, "group_by": "agent"}),
         ("fleet.cost", {**_HOUR, "group_by": "org"}),
+        ("audit.summary", _HOUR),
     ):
         state["sent"].clear()
         assert _post(route, body).status_code == 200

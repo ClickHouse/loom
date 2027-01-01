@@ -70,34 +70,32 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 async def audit_summary(
     since_seconds: int,
     *,
-    org: str | None = None,
+    orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregate audit_log by org and event_type over a window; the caller sums each
-    event type over the orgs it may read."""
+    """Aggregate audit_log by event_type over a window, over `orgs` (None: every org)
+    without the `hidden` namespaces of them, most rows first."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
-    where = [
-        "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
-        not_reserved_sql(),
-    ]
-    params: dict[str, Any] = {"since": int(since_seconds)}
-    if org:
-        where.append("org = {p_org:String}")
-        params["p_org"] = org
+    scoped, params = _orgs_filter(orgs, hidden)
+    params["since"] = int(since_seconds)
     if namespace:
-        where.append("namespace = {p_ns:String}")
+        scoped += " AND namespace = {p_ns:String}"
         params["p_ns"] = namespace
     return await ch.query_all(
         f"""
-        SELECT org,
-               event_type,
+        SELECT event_type,
                count() AS cnt,
                min(ts) AS first_ts,
                max(ts) AS last_ts
         FROM loom.audit_log
-        WHERE {" AND ".join(where)}
-        GROUP BY org, event_type
+        WHERE ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
+          AND {not_reserved_sql()}{scoped}
+        GROUP BY event_type
+        ORDER BY cnt DESC, event_type
         """,
         params=params,
     )
@@ -387,6 +385,19 @@ async def _orgs(sql: str, since_seconds: int, ch: _CHClient | None) -> list[str]
     ch = ch or _default_client()
     rows = await ch.query_all(sql, params={"since": int(since_seconds)})
     return [str(r["org"]) for r in rows]
+
+
+async def audit_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `audit_summary` reads over the window."""
+    return await _orgs(
+        f"""
+        SELECT DISTINCT org FROM loom.audit_log
+        WHERE ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
+          AND {not_reserved_sql()}
+        """,
+        since_seconds,
+        ch,
+    )
 
 
 async def event_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> list[str]:

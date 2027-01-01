@@ -452,56 +452,39 @@ def _refuse_unserved(namespace: str | None) -> None:
 async def admin_audit_summary(
     input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window, over the orgs the caller may read;
-    a namespace the body names is counted only where the caller may read it.
+    """Aggregate audit_log by event_type in a window over the namespaces the caller may
+    read, in the orgs it may read; with a namespace in the body, over that namespace alone.
 
-    A call that names no namespace counts every row, those of restricted namespaces
-    included, and asks for no restricted set. A call that names a namespace counts none
-    of an org's rows of it where it is restricted and the caller may not read it, as for
-    a namespace with no audit rows, and answers 503 when the restricted set of an org it
-    counts cannot be read."""
+    The rows of a namespace `hidden_namespaces` leaves out are not counted, whether or not
+    the body names it: a count that took them would tell theirs beside the counts of the
+    namespaces the caller may read. A call that names such a namespace counts none of its
+    rows, as for a namespace with no audit rows. A restricted set or a label state that
+    cannot be read in an org the call counts answers 503."""
     _refuse_unserved(input.namespace)
-    if input.org:
-        await admit_org(auth, input.org, "read the audit of", platform=True)
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the audit of",
+        lambda: admin_repo.audit_orgs(input.since_seconds),
+    )
     rows = await admin_repo.audit_summary(
         input.since_seconds,
-        org=input.org,
+        orgs=orgs,
+        hidden=await hidden_namespaces(auth, orgs),
         namespace=input.namespace,
     )
-    if not input.org:
-        readable = set(await admitted_orgs(auth, (r["org"] for r in rows)))
-        rows = [r for r in rows if r["org"] in readable]
-    if input.namespace:
-        # A count keyed by nothing inside a namespace is whole; one the body names is the
-        # namespace's own, and a caller the restricted gate refuses there counts none.
-        hidden = set(await hidden_namespaces(auth, (r["org"] for r in rows)))
-        rows = [r for r in rows if (r["org"], input.namespace) not in hidden]
-    by_type: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        t = by_type.setdefault(
-            r["event_type"],
-            {
-                "event_type": r["event_type"],
-                "cnt": 0,
-                "first_ts": r["first_ts"],
-                "last_ts": r["last_ts"],
-            },
-        )
-        t["cnt"] += int(r["cnt"])
-        t["first_ts"] = min(t["first_ts"], r["first_ts"])
-        t["last_ts"] = max(t["last_ts"], r["last_ts"])
     return AuditSummaryOutput.model_validate(
         {
             "rows": [
                 {
-                    "event_type": t["event_type"],
-                    "count": t["cnt"],
-                    "first_ts": t["first_ts"].isoformat(),
-                    "last_ts": t["last_ts"].isoformat(),
+                    "event_type": r["event_type"],
+                    "count": int(r["cnt"]),
+                    "first_ts": r["first_ts"].isoformat(),
+                    "last_ts": r["last_ts"].isoformat(),
                 }
-                for t in sorted(by_type.values(), key=lambda t: (-t["cnt"], t["event_type"]))
+                for r in rows
             ],
-            "total": sum(t["cnt"] for t in by_type.values()),
+            "total": sum(int(r["cnt"]) for r in rows),
             "since_seconds": input.since_seconds,
         }
     )
@@ -1795,13 +1778,17 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
 async def hidden_namespaces(
     info: AuthInfo | None, orgs: Iterable[str] | None
 ) -> list[tuple[str, str]]:
-    """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`: each
-    restricted namespace, by its directory row or its repository configuration, that the
-    restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
-    could not be read included. Empty with auth off and for no org. The restricted rows of
-    the orgs are read together, before any check: a set that cannot be read raises a 503
-    with no check started, so the read never answers for part of its orgs. The gate is then
-    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time."""
+    """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`, sorted:
+    each restricted namespace, by its directory row or its repository configuration, that
+    the restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose
+    grant could not be read included, and each namespace whose default label `info` does
+    not hold (`namespace_labels.hidden_names`), which in another org it holds only through
+    platform grants there. Empty with auth off and for no org. The restricted rows of the
+    orgs are read together, before any check: a set that cannot be read raises a 503 with
+    no check started, so the read never answers for part of its orgs. The gate is then
+    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time, and an org's label state
+    that cannot be read raises its 503 and ends the others."""
+    from server.auth import namespace_labels
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
 
@@ -1819,11 +1806,11 @@ async def hidden_namespaces(
     async def hidden_in(org: str) -> list[tuple[str, str]]:
         async with at_once:
             names = directory().restricted_code_namespaces(org) | restricted[org]
-            hidden = []
-            for name in sorted(names):
+            hidden = set(await namespace_labels.hidden_names(info, org))
+            for name in names - hidden:
                 if not await authz.restricted_verdict(info, Role.VIEWER, org, name):
-                    hidden.append((org, name))
-            return hidden
+                    hidden.add(name)
+            return [(org, name) for name in sorted(hidden)]
 
     with derived_once():  # the gate is asked of each restricted namespace
         checks = [asyncio.create_task(hidden_in(org)) for org in spanned]

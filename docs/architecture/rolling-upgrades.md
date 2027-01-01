@@ -39479,6 +39479,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1462. **The platform-admin diagnostics leave out the namespaces whose default label the
+      caller does not hold, and `audit.summary` leaves out every namespace they leave out**
+      (no migration, no setting, no stored form, no wire field;
+      `admin_routes.hidden_namespaces`, `admin_audit_summary`). N's `/v1/admin/events.tail`,
+      `budget.violations`, `consumers`, `fleet.cost`, `audit.summary` and
+      `vector_search.report` leave out, beside the restricted namespaces the caller may not
+      read, each namespace whose default label names a namespace the caller does not read,
+      which in another org than its token's a platform admin reads only through a platform
+      grant there, and answer 503 where an org's label state cannot be read; N-1 counts and
+      lists those namespaces and reads no label state. N's `audit.summary` naming no
+      namespace counts only the namespaces the caller may read, reads the orgs of its window
+      in a statement of its own first, as the other diagnostics do, and answers 503 where a
+      restricted set cannot be read; N-1 counts every namespace in one statement and asks
+      for no restricted set. So the same call can be answered larger counts, more rows and
+      more keys by N-1 than by N, and a 503 by N alone. A call is answered by the build of
+      the replica it reaches, so each holds for every call once every replica runs N, and a
+      rollback needs no step. `tests/unit/test_admin_diagnostics_restricted_namespaces.py`
+      and `tests/unit/test_cell_tenancy.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
