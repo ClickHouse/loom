@@ -1868,15 +1868,17 @@ while one holds the lease raises `LeaseBusy` at once. Each step records its end 
 `loom.cursors`: the namespaces verified, when the copy ended for every org (recorded only
 once every org's namespaces verified), each shard's verified backup and step 9's end, so a
 run stopped anywhere starts again where it stopped. A run after the copy ended copies
-nothing and goes on to steps 8 and 9, so it never stops a deployment from serving: the
-shards serve every namespace by then. A namespace that a document head or a sync member of
-main names with no verified copy then (`store.unverified`) can only follow a broken rule,
-such as a cleared mark or a write the previous release served on main. Step 9 refuses while
-it is there, naming it and what an operator does: for a cleared mark, check that its shard
-holds what main holds of it; for documents main took after the copy ended, write the ones
-still wanted again through the deployment; then mark the namespace verified
-(`store.content_cutover.set_done`), and step 9 drops main's rows of it. Under ClickHouse
-alone the run sends no statement.
+nothing and refuses nothing at the copy, and goes on to steps 8 and 9. It returns only once
+they end, and they can take long or refuse: step 8 waits up to two backup intervals for each
+shard's backup and stops on a lost shard (`ShardLost`) or a wait that gives up
+(`CutoverRefused`), and step 9 refuses while it cannot run. So only the copy comes before
+serving: the deployment serves once the copy's end is recorded, when the shards serve every
+namespace, and steps 8 and 9 run beside serving, their refusals stopping none of it. A
+namespace that a document head or a sync member of main names with no verified copy then
+(`store.unverified`) can only follow a broken rule, such as a cleared mark or a write the
+previous release served on main. Step 9 refuses while it is there, naming it, and main's
+tables stay: main may hold documents of it that no shard holds, so no step marks it verified
+and step 9 never drops main's rows of it. Under ClickHouse alone the run sends no statement.
 
 8. For each shard that holds a copied namespace, it checks that the shard still holds the
    namespace's `placement` row, then waits for a backup that started after the copy ended,
@@ -1915,9 +1917,9 @@ rebuild leaves itself a day to copy and replay. The shard is then restored from 
 that started after the copy's end; a restore refuses an older one, which lacks the copied
 rows. With no such backup, no restore brings back every write the shard took since the copy.
 A rebuild stopped midway is its restore's open run, which a restore from a backup does not
-take over. Run again, it goes on where it stopped: one short of its copy's end needs the
-same day, and one past it needs only that the batch logs still hold that row. Otherwise its
-refusal names the run.
+take over. Run again, it goes on where it stopped: one that has not finished copying onto
+the new shard (short of its `restored` step) needs the same day, and one past that needs
+only that the batch logs still hold that row. Otherwise its refusal names the run.
 
 ## Stale readers
 

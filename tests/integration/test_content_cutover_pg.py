@@ -21,12 +21,12 @@ the holds and a user erasure's wait of a populated cell, and drops and truncates
 every shard's backup verified: a killed run resumes, step 9 refuses before the copy ended
 for every org or with a shard with no verified backup and is not held by a namespace made
 since, the namespaces owed a copy are those main holds heads or sync members of, a run after
-the copy ended refuses them and copies nothing while the served writes and a namespace made
-on its shard since keep their rows, a namespace erasure's wait refuses its namespace before
-it is placed, a ClickHouse-only cell keeps its rows, and a shard lost before its backup
-verified, found by a connected process or one that connects first, is rebuilt from main's
-tables with what was written since replayed, while a restore from its backup taken before
-the copy ended is refused."""
+the copy ended copies nothing and its step 9 refuses them while the served writes and a
+namespace made on its shard since keep their rows, a namespace erasure's wait refuses its
+namespace before it is placed, a ClickHouse-only cell keeps its rows, and a shard lost
+before its backup verified, found by a connected process or one that connects first, is
+rebuilt from main's tables with what was written since replayed, while a restore from its
+backup taken before the copy ended is refused."""
 
 from __future__ import annotations
 
@@ -1876,8 +1876,7 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     then two rules break: main takes a document into a new namespace, and the copied
     namespace's mark is cleared. The next run copies nothing and changes no mark or record,
     and its step 9 refuses, naming both and not the one made on its shard; the served
-    documents and main's tables stay. Once an operator marks both verified, as the refusal
-    says, a run ends step 9 and the served documents stay."""
+    documents and main's tables stay."""
     _shard_writes(monkeypatch)
     org = unique_org("cutover-owed")
     await _one_document(org)
@@ -1913,7 +1912,9 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
     assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
-    assert str(refused.value).endswith("(`store.content_cutover.set_done`)")
+    assert str(refused.value).endswith(
+        "main's tables stay, since main may hold documents of them that no shard holds"
+    )
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed
@@ -1921,14 +1922,6 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     assert (await _current(entry, "doc://served")).state == "live"
     assert (await _current(made, "doc://fresh")).state == "live"
     assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
-
-    await store.set_done(org, NS)
-    await store.set_done(org, "later")
-    report = await content_cutover_run.run()
-    assert report.finished and copies == []
-    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads')") is None
-    assert (await _current(entry, "doc://served")).state == "live"
-    assert (await _current(made, "doc://fresh")).state == "live"
 
 
 async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Shards) -> None:

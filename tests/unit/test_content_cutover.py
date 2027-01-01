@@ -945,10 +945,8 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 
 OWED_TEXT = (
     "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
-    "'acme/later'; no run copies them, and step 9 keeps main's tables while main holds them. "
-    "Where a cleared mark left one, check that its shard holds what main holds of it; where "
-    "main took documents after the copy ended, write the ones still wanted again through the "
-    "deployment; then mark its copy verified (`store.content_cutover.set_done`)"
+    "'acme/later'; no run copies them, and main's tables stay, since main may hold documents "
+    "of them that no shard holds"
 )
 
 
@@ -1123,10 +1121,9 @@ async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a run after the copy ended copies a namespace main holds documents of
-    with no verified copy, or stops before step 8 on it: a copy from main's tables deletes
-    the rows the deployment served on its shard since, and a boot that runs the runner
-    before it serves would serve nothing, while the shards serve every namespace. Step 8
-    runs, and step 9 refuses naming the namespace and the step an operator takes."""
+    with no verified copy, or stops at the copy on it: a copy from main's tables deletes the
+    rows the deployment served on its shard since, and the shards that serve still need
+    step 8's backups. Step 8 runs, and step 9 refuses, naming the namespace."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:
