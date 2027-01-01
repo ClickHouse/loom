@@ -53,16 +53,18 @@ _LABEL: Final = ", ".join(_LABEL_FIELDS)
 # An ask whose label names a namespace, a removal or an item, which a reader of the memory
 # may not be served; every reader of it is served any other.
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
-# The memory ids of `ids` with a row in {ns} newer than {since}, one a memory id, change
-# and requester as the table keeps them, whose newest version is newer than any {to} holds
-# of it, unless that row is a `closed` decision: one store's verdict on a change against
-# its own head, which the other store reaches from its own.
+# The memory ids of `ids` with a row in {ns} newer than the stamp {sinces} holds for its
+# memory id, one a memory id, change and requester as the table keeps them, whose newest
+# version is newer than any {to} holds of it, unless that row is a `closed` decision: one
+# store's verdict on a change against its own head, which the other store reaches from its
+# own.
 _NOT_HELD: Final = """
 SELECT DISTINCT toString(memory_id) AS mid FROM (
   SELECT memory_id FROM loom.memory_change_requests
   WHERE org = {org:String} AND namespace IN ({ns:String}, {to:String})
     AND memory_id IN {ids:Array(UUID)}
-    AND (namespace = {to:String} OR version > {since:UInt64})
+    AND (namespace = {to:String}
+      OR version > arrayElement({sinces:Array(UInt64)}, indexOf({ids:Array(UUID)}, memory_id)))
   GROUP BY memory_id, fingerprint, requester
   HAVING maxIf(version, namespace = {ns:String}) > maxIf(version, namespace = {to:String})
     AND argMaxIf(state, version, namespace = {ns:String}) != 'closed')
@@ -275,19 +277,21 @@ async def not_held_in(
     held_in: str,
     memory_ids: Collection[str],
     *,
-    since: int,
+    since: int | Mapping[str, int],
     ch: _CHClient | None = None,
 ) -> set[str]:
     """The memory ids of `memory_ids` with an ask or a decision in `namespace`, at a version
-    newer than `since`, that `held_in` holds at no version as new: what a decision move's
-    purge of `namespace`, which takes every row of the ids, would delete that `held_in`, the
-    store the decision moves to, lacks, of the rows written since the move's stamp (0 for
-    every row). A row `held_in` holds newer stands over it there. Read with sequential
-    consistency, as the purge's deletes follow it."""
+    newer than `since` (one for every id, or by memory id, 0 for one it leaves out), that
+    `held_in` holds at no version as new: what a decision move's purge of `namespace`,
+    which takes every row of the ids, would delete that `held_in`, the store the decision
+    moves to, lacks, of the rows written since the move's stamp (0 for every row). A row
+    `held_in` holds newer stands over it there. Read with sequential consistency, as the
+    purge's deletes follow it."""
     if not memory_ids:
         return set()
     ids = sorted(set(memory_ids))
-    params = {"org": org, "ns": namespace, "to": held_in, "ids": ids, "since": since}
+    sinces = [since.get(i, 0) if isinstance(since, Mapping) else since for i in ids]
+    params = {"org": org, "ns": namespace, "to": held_in, "ids": ids, "sinces": sinces}
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             _NOT_HELD, params={**params, "lim": len(ids)}

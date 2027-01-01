@@ -953,18 +953,24 @@ async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_noth
     assert await ch.query_all(_COPIES) == [{"namespace": COLLECTION, "requester": "r1"}]
 
 
+async def _no_stamp(org: str, namespace: str) -> None:
+    """A carry's stamp the fence could not draw: the carry raises none, which the move
+    tests check (`decision_moves._raise_stamps`)."""
+
+
 async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_label(
-    moved: Moved,
+    moved: Moved, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the check a decision move's purge runs before its deletes
     (`change_requests.not_held_in`) misses a request of the decision's memory id written
     since the move's stamp that the store it moves to lacks, one filed after the copy or
     one asked again since at a newer version, or names one that store holds at the same or
     a newer version, one of another memory id, or one written before the stamp, which the
-    copy brought there and a redaction deleted since; or when the carry
-    (`decision_moves._carry_asks`) does not write it there at the key the move writes the
-    decision at, its label recorded there first, or writes back one written before the
-    stamp. Each carry leaves the check finding none."""
+    copy brought there and a redaction deleted since, or counts an id's requests from
+    another id's stamp; or when the carry (`decision_moves._carry_asks`) does not write it
+    there at the key the move writes the decision at, its label recorded there first, or
+    writes back one written before the stamp. Each carry leaves the check finding none."""
+    monkeypatch.setattr(decision_moves.decision_purge, "request_stamp", _no_stamp)
     ch = moved.ch
     moved.held[naming.shadow_of(MIRROR)] = {R_SET}
     stamp = 3
@@ -979,14 +985,23 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
 
     assert await lacking() == set()
     assert await lacking(since=0) == {mid}  # every request: the one a redaction deleted
+    other = another["memory_id"]
+    both = [mid, other]
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, both, since={mid: stamp}) == {
+        other
+    }
+    by_id = {mid: 0, other: stamp}
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, both, since=by_id) == {mid}
     late = _ask(MIRROR, "r3", input_namespaces=["r#5"], label_set_id=R_SET, version=5)
     await ch.insert(domain.TABLE, [late])
     assert await lacking() == {mid}
     to = {OLD: "decision:moved"}
 
+    stamps = decision_moves._Stamps(MIRROR, {mid: stamp}, {OLD: mid})
+
     async def carry() -> set[str]:
         return await decision_moves._carry_asks(
-            ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to, since=stamp
+            ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to, stamps=stamps
         )
 
     assert await carry() == {OLD}
@@ -1005,7 +1020,9 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
     assert {r["memory_key"] for r in held if r["requester"] in ("r1", "r3")} == {"decision:moved"}
 
 
-async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(moved: Moved) -> None:
+async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(
+    moved: Moved, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An ask filed at the source since the move's stamp, after the purge deleted the
     source's head (under Postgres a carry that failed leaves the key so until the next
     call), and a reader of the source's open changes that found no head there and closed
@@ -1016,6 +1033,7 @@ async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(moved
     to the store the decision moves to: there the change would read as decided at its last
     ask, and the ask, told recorded, would never show. It is carried alone, and the change
     waits there."""
+    monkeypatch.setattr(decision_moves.decision_purge, "request_stamp", _no_stamp)
     ch = moved.ch
     stamp = 3
     decided = {
@@ -1046,7 +1064,7 @@ async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(moved
         from_store=MIRROR,
         to_store=COLLECTION,
         renamed={OLD: "decision:moved"},
-        since=stamp,
+        stamps=decision_moves._Stamps(MIRROR, {mid: stamp}, {OLD: mid}),
     )
     assert carried == {OLD}
     assert await lacking() == set()

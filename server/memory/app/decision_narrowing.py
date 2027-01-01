@@ -1550,15 +1550,18 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
     Where another decision's row stands, only the decision's own edges there go. A change
     request filed on a copy since the stamp the move stored (`decision_moves.move_stamp`)
     is carried to the collection with it, by a whole purge and a removal alike. The stamp
-    is read once before any key is cleared and deleted here alone, once every key is
-    clear: a removal leaves it stored, so each key after it, or one left `busy` for a
-    later run, carries with the same stamp. '' once none is left; `busy` while one is, or
-    `refused` for one a write made at its key since keeps."""
+    is read once before any key is cleared, passed to each, whose carries raise it in
+    place, and deleted here alone, once every key is clear: a removal leaves it stored, so
+    each key after it, or one left `busy` for a later run, carries with it. '' once none
+    is left; `busy` while one is, or `refused` for one a write made at its key since
+    keeps."""
     if not keys:
         return ""
     org, memory_id = change.org, str(read.head.memory_id)
     copy_of = (change.collection, read.memory_key, memory_id)
-    since = await decision_moves.move_stamp(org, memory_id, from_store=change.collection)
+    stamps = await decision_moves.move_stamp(
+        org, read.memory_key, memory_id, from_store=change.collection
+    )
     for at in sorted(keys):
         if at in found.other:
             there = (await decision_moves.extractor_heads(org, change.mirror, [at])).get(at)
@@ -1570,7 +1573,7 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
                     found.every[at],
                     copy_of=copy_of,
                     copy_ids=found.mine,
-                    since=since,
+                    stamps=stamps,
                 )
                 if left:
                     return left
@@ -1581,11 +1584,11 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
             from_store=change.collection,
             to_store=change.mirror,
             to_key=at,
+            stamps=stamps,
         )
         if left:
             return left
-    if since is not None:
-        await decision_moves.drop_move_stamp(org, memory_id, since, from_store=change.collection)
+    await decision_moves.drop_move_stamp(org, stamps)
     return ""
 
 

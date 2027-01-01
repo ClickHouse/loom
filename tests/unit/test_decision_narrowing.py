@@ -1469,10 +1469,12 @@ def _theirs_at(
         return ""
 
     async def purge_left(_org: str, namespace: str, key: str, memory_ids: Any, **kw: Any) -> str:
-        assert (namespace, kw) == (
+        assert (namespace, kw["copy_of"], kw["copy_ids"]) == (
             MIRROR,
-            {"copy_of": (COLLECTION, KEY, "m-1"), "copy_ids": {"m-1"}, "since": None},
+            (COLLECTION, KEY, "m-1"),
+            {"m-1"},
         )
+        assert (kw["stamps"].since, kw["stamps"].of) == ({}, {})
         asked.append(f"purge {key} {sorted(memory_ids)}")
         return purged
 
@@ -1592,46 +1594,57 @@ async def test_a_keeper_purges_what_another_decision_left_at_its_key_then_moves(
     ids=["a stamp, every key clear", "a stamp, a key left", "no stamp", "no key beside"],
 )
 async def test_the_copies_a_move_left_are_cleared_with_its_stamp_read_once_and_dropped_last(
-    monkeypatch: pytest.MonkeyPatch, stamp: int | None, last: str, beside: bool
+    monkeypatch: pytest.MonkeyPatch, control: _Control, stamp: int | None, last: str, beside: bool
 ) -> None:
     """Moves of the decision whole stopped and left copies at three keys of the mirror, two
     beside another decision's leftovers, purged whole (`decision_moves.purge_left`), and one
     of its own between them, removed (`decision_moves.remove_moved`). Fails when a whole
-    purge is not given the move's stamp, or the decision's memory ids the collection's key
-    holds (`copy_ids`), read here already, or when the stamp is deleted before every key
-    is clear: a key left `busy` would then find none at the next run and carry no ask filed
-    on its copy. The stamp is read once before any key is cleared, passed to each whole
-    purge, and deleted, as read, only once every key is clear, after a lone removal too; it
-    stays while a key is left."""
+    purge is not given the decision's memory ids the collection's key holds (`copy_ids`),
+    read here already; when a purge or a removal is not given the one stamp read before
+    any key is cleared (`decision_moves.move_stamp`), whose raise by one carry the next
+    must see; or when the stamp is deleted before every key is clear: a key left `busy`
+    would then find none at the next run and carry no ask filed on its copy. The stamp is
+    deleted, as read, once every key is clear, after a lone removal too, and stays while a
+    key is left."""
     first, own, second = "decision:a", "decision:b", "decision:c"
     keys = [first, own, second] if beside else [own]
     other = {first: {"m-x"}, second: {"m-y"}} if beside else {}
     found = dn._AtKeys(
         set(keys), other, {"m-1", "m-0"}, {k: {"m-1", *other.get(k, ())} for k in keys}
     )
+    key = f"decision_move_stamp:{CHANGE.org}/m-1"
+    if stamp is not None:
+        body = {"from": COLLECTION, "since": stamp}
+        control.keys[key] = control_state.Versioned(key, 1, "g", "", body)
+    stored = dict(control.keys)
     steps: list[tuple[Any, ...]] = []
+    seen: list[Any] = []
+    read_stamp, drop_stamp = dn.decision_moves.move_stamp, dn.decision_moves.drop_move_stamp
 
     async def heads(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
-    async def move_stamp(_org: str, memory_id: str, *, from_store: str) -> int | None:
-        steps.append(("stamp", memory_id, from_store))
-        return stamp
+    async def move_stamp(*a: Any, **k: Any) -> Any:
+        steps.append(("stamp",))
+        return await read_stamp(*a, **k)
 
     async def purge_left(
-        _org: str, namespace: str, key: str, ids: Any, *, copy_of: Any, copy_ids: Any, since: Any
+        _org: str, namespace: str, key: str, ids: Any, *, copy_of: Any, copy_ids: Any, stamps: Any
     ) -> str:
         assert (namespace, copy_of) == (MIRROR, (COLLECTION, KEY, "m-1"))
         assert set(copy_ids) == {"m-1", "m-0"}
-        steps.append(("purge", key, since))
+        seen.append(stamps)
+        steps.append(("purge", key, dict(stamps.since)))
         return last if key == second else ""
 
     async def remove_moved(_org: str, _key: str, **kw: Any) -> str:
-        steps.append(("remove", kw["to_key"]))
+        seen.append(kw["stamps"])
+        steps.append(("remove", kw["to_key"], dict(kw["stamps"].since)))
         return ""
 
-    async def drop_move_stamp(_org: str, memory_id: str, since: int, *, from_store: str) -> None:
-        steps.append(("drop", memory_id, since, from_store))
+    async def drop_move_stamp(*a: Any) -> None:
+        steps.append(("drop",))
+        await drop_stamp(*a)
 
     monkeypatch.setattr(dn.decision_moves, "extractor_heads", heads)
     monkeypatch.setattr(dn.decision_moves, "move_stamp", move_stamp)
@@ -1640,13 +1653,15 @@ async def test_the_copies_a_move_left_are_cleared_with_its_stamp_read_once_and_d
     monkeypatch.setattr(dn.decision_moves, "drop_move_stamp", drop_move_stamp)
     read = _read(SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a"))
     assert await dn._remove_moved(CHANGE, read, keys, found) == last
+    since = {} if stamp is None else {"m-1": stamp}
     cleared = (
-        [("purge", first, stamp), ("remove", own), ("purge", second, stamp)]
+        [("purge", first, since), ("remove", own, since), ("purge", second, since)]
         if beside
-        else [("remove", own)]
+        else [("remove", own, since)]
     )
-    dropped = [("drop", "m-1", stamp, COLLECTION)] if stamp is not None and not last else []
-    assert steps == [("stamp", "m-1", COLLECTION), *cleared, *dropped]
+    assert steps == [("stamp",), *cleared, *([] if last else [("drop",)])]
+    assert all(stamps is seen[0] for stamps in seen)
+    assert control.keys == ({} if not last else stored)
 
 
 async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_kept(
@@ -1654,21 +1669,23 @@ async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_
 ) -> None:
     """A stopped move of the decision whole left copies at three keys of the mirror, its own
     between two beside other decisions' leftovers. The first run purges the first whole,
-    removes its own copy (the real `decision_moves.remove_moved`, over fakes below its
-    stamp handling) and finds the last `busy` (another holds a lease of the leftovers'
-    ids), while an agent files an ask on the copy there. Fails when the removal deletes the
-    move's stamp: the next run then reads none, counts every request of that copy, carries
-    none, and the key stays `busy` for good. The stamp stays stored through the first run;
-    the next carries the ask with it, clears the key and only then deletes the stamp."""
+    whose carry raises the move's stamp; removes its own copy (the real
+    `decision_moves.remove_moved`, over fakes below its stamp handling); and finds the last
+    `busy` (another holds a lease of the leftovers' ids), while an agent files an ask on
+    the copy there. Fails when the removal carries with a stamp other than the raised one,
+    or deletes it: the next run then reads none, counts every request of that copy, carries
+    none, and the key stays `busy` for good. The raised stamp stays stored through the
+    first run; the next carries the ask with it, clears the key and only then deletes the
+    stamp."""
     first, own, second = "decision:a", "decision:b", "decision:c"
     stamp_key = f"decision_move_stamp:{CHANGE.org}/m-1"
     body = {"from": COLLECTION, "since": 70}
-    control.keys[stamp_key] = stored = control_state.Versioned(stamp_key, 1, "g", "", body)
+    control.keys[stamp_key] = control_state.Versioned(stamp_key, 1, "g", "", body)
     other = {first: {"m-x"}, second: {"m-y"}}
     every = {k: {"m-1", *other.get(k, ())} for k in (first, own, second)}
     busy = {second}
     carried: list[tuple[str, int | None]] = []
-    removed: list[tuple[str, int | None]] = []
+    removed: list[tuple[str, dict[str, int]]] = []
 
     async def heads(_org: str, namespace: str, keys: list[str], **_k: Any) -> dict[str, Any]:
         head = SimpleNamespace(memory_id="m-1", version=3)
@@ -1681,18 +1698,21 @@ async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_
     async def leased(_org: str, ids: Any, **_k: Any) -> AsyncIterator[dict[str, str]]:
         yield {}
 
-    async def remove_held(_org: str, ids: Any, *, since: int | None, **kw: Any) -> Any:
-        removed.append((kw["renamed"][KEY], since))
+    async def remove_held(_org: str, ids: Any, *, stamps: Any, **kw: Any) -> Any:
+        removed.append((kw["renamed"][KEY], dict(stamps.since)))
         return dn.decision_moves._Strays()
 
     async def purge_left(_org: str, _ns: str, at: str, _ids: Any, **kw: Any) -> str:
-        since = kw.get("since")
+        stamps = kw.get("stamps")
+        since = None if stamps is None else stamps.since.get("m-1")
         if at in busy:
             busy.discard(at)
             return "busy"
         if at == second and since is None:
             return "busy"  # every request of the copy counted, the ask filed on it not carried
         carried.append((at, since))
+        if at == first and stamps is not None:
+            await dn.decision_moves._raise_stamps(CHANGE.org, stamps, ["m-1"], 90)
         return ""
 
     monkeypatch.setattr(dn.decision_moves, "extractor_heads", heads)
@@ -1703,11 +1723,11 @@ async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_
     read = _read(SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a"))
     found = dn._AtKeys({first, own, second}, other, {"m-1"}, every)
     assert await dn._remove_moved(CHANGE, read, found.held, found) == "busy"
-    assert (carried, removed) == ([(first, 70)], [(own, 70)])
-    assert control.keys == {stamp_key: stored}
+    assert (carried, removed) == ([(first, 70)], [(own, {"m-1": 90})])
+    assert [v.body for v in control.keys.values()] == [{"from": COLLECTION, "since": 90}]
     found = dn._AtKeys({second}, {second: other[second]}, {"m-1"}, {second: every[second]})
     assert await dn._remove_moved(CHANGE, read, found.held, found) == ""
-    assert carried == [(first, 70), (second, 70)]
+    assert carried == [(first, 70), (second, 90)]
     assert control.keys == {}
 
 
@@ -3450,7 +3470,8 @@ async def test_what_a_move_left_in_the_mirror_is_removed_before_a_split_copies_a
     before = (sorted(mirror.records), list(mirror.edges))
     asked: list[tuple[Any, ...]] = []
 
-    async def remove_moved(org: str, memory_key: str, **kw: Any) -> str:
+    async def remove_moved(org: str, memory_key: str, *, stamps: Any, **kw: Any) -> str:
+        assert (stamps.moved_from, stamps.since) == (COLLECTION, {})
         asked.append((org, memory_key, kw))
         if not left:
             mirror.records = {r: c for r, c in mirror.records.items() if c.memory_key != at}

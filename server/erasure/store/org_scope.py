@@ -21,8 +21,9 @@ shard step deletes; in `PG_ORG_KEPT` with its reason; or is the audit outbox, wh
 job publishes. The source worker accounts are revoked at their workers before the first
 batch.
 
-`loom.control_state`, in `ORG_STEP`, is reached under either authority through the control
-state's own backend (`delete_control_state`, `control_state_residue`).
+`loom.control_state`, in `ORG_STEP`, is reached through the control state's own backend, and
+under Postgres through the ClickHouse one too, which keeps what was written before the
+deployment moved (`delete_control_state`, `control_state_residue`).
 """
 
 from __future__ import annotations
@@ -815,26 +816,39 @@ async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
     return await count_batch_logs(ids) if ids else {}
 
 
-async def _control_keys(org: str) -> list[control_state.Versioned]:
-    """The control-state keys that name `org`: its decision moves' stamps, each
+def _control_stores() -> list[control_state.ControlStore]:
+    """The control-state backends that may hold an org's keys: the authority's, and under
+    Postgres the ClickHouse one too (`control_state.KeeperControlState`), which keeps the
+    keys a move wrote before the deployment moved to the Postgres authority."""
+    if pg.enabled():
+        return [control_state.control_state(), control_state.KeeperControlState()]
+    return [control_state.control_state()]
+
+
+async def _control_keys(
+    org: str, state: control_state.ControlStore
+) -> list[control_state.Versioned]:
+    """The keys of `state` that name `org`: its decision moves' stamps, each
     `<MOVE_STAMP_PREFIX><org>/<memory id>`. A key under the prefix with a `/` after it is
     another org's, whose name starts with `<org>/`."""
     prefix = f"{MOVE_STAMP_PREFIX}{org}/"
-    held = await control_state.control_state().read_prefix(prefix)
+    held = await state.read_prefix(prefix)
     return [v for v in held if "/" not in v.key[len(prefix) :]]
 
 
 async def delete_control_state(org: str) -> None:
-    """Delete the control-state keys that name `org` (`_control_keys`); one written again
-    since its read is left to the count (`control_state_residue`)."""
-    state = control_state.control_state()
-    for held in await _control_keys(org):
-        await state.delete_if(held.key, held.rev, held.gen)
+    """Delete the control-state keys that name `org` in each backend that may hold them
+    (`_control_stores`, `_control_keys`); one written again since its read is left to the
+    count (`control_state_residue`)."""
+    for state in _control_stores():
+        for held in await _control_keys(org, state):
+            await state.delete_if(held.key, held.rev, held.gen)
 
 
 async def control_state_residue(org: str) -> int:
-    """The control-state keys that name `org` left (`_control_keys`)."""
-    return len(await _control_keys(org))
+    """The control-state keys that name `org` left in each backend that may hold them
+    (`_control_stores`, `_control_keys`)."""
+    return sum([len(await _control_keys(org, state)) for state in _control_stores()])
 
 
 def bucket_prefix(org: str) -> str:
