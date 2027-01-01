@@ -91,16 +91,18 @@ The baseline image adds one layer to the same common image: a `CLAUDE.md` of
 public-domain prose (PEP 8, vendored with its upstream commit and digest, with no
 sentence that names a person, a tool or a product) cut to the size of what the Loom
 arms add, so the arms differ in what the context says and not in how much of it there
-is. Before the live job the primary study measures that size for each task without a
-provider request. It runs the solver's own command in the task's images against a
-stand-in for the provider on the container's loopback, which saves the session's first
-main request and never answers it, so the session stops before its end hook. The
-container holds a placeholder key and no provider credential, and the measurement
-refuses unless it saved exactly one main request and the run's spending journal did
-not change. A Loom session there uses a token of its own with the grants of the arm's
-attempts; the memory arm's names a namespace that setup seeds and certifies like a
-history slot, so no attempt's namespace changes, the index audit runs again after the
-measurement, and the namespace goes with the run's ClickHouse volume. The size is in
+is. Before the live job the primary study measures that size for each task, and the
+measured sessions send nothing to the provider. It runs the solver's own command in the
+task's images against a stand-in for the provider on the container's loopback, which
+saves the session's first main request and never answers it, so the session stops
+before its end hook. The container holds a placeholder key: the measurement refuses an
+env that holds the provider key or the gateway token, and refuses unless it saved
+exactly one main request. A Loom session there uses a token of its own with the grants
+of the arm's attempts; the memory arm's names a namespace that setup seeds and
+certifies like a history slot, so no attempt's namespace changes, the index audit runs
+again after the measurement, and the namespace goes with the run's ClickHouse volume.
+A model request the Loom server makes meanwhile, for that seeding or its own
+background work, is metered with the rest of setup's spend. The size is in
 characters of the request's system prompt and messages, tools excluded. The neutral
 text ends at the sentence nearest to the Loom arms' mean less the common image's
 request, and once more without the text Claude Code wraps around a `CLAUDE.md` when

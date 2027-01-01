@@ -1,6 +1,6 @@
 """The baseline's neutral CLAUDE.md is public-domain prose cut to what the Loom arms add to
 a session's first request, measured against a loopback stand-in for the provider: no
-credential in the container, one saved main request, an unchanged spending journal."""
+credential in the container and one saved main request."""
 
 import ast
 import hashlib
@@ -202,8 +202,8 @@ class Runner:
     image sends 10,000 characters, the Loom arms 14,000 and 16,000, and a baseline the
     common image's plus its neutral text and a CLAUDE.md wrapper."""
 
-    def __init__(self, wrappers, journal):
-        self.wrappers, self.journal, self.calls, self.texts = list(wrappers), journal, [], {}
+    def __init__(self, wrappers):
+        self.wrappers, self.calls, self.texts = list(wrappers), [], {}
 
     def build(self, text):
         image = f"sha256:base-{len(self.texts)}"
@@ -290,15 +290,10 @@ class Measurement(TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def measurement(self, wrappers, journal=None):
-        journal = [] if journal is None else journal
-        runner = Runner(wrappers, journal)
+    def measurement(self, wrappers):
+        runner = Runner(wrappers)
         measured = HookMeasurement(
-            self.plan,
-            self.agent,
-            Path(tempfile.mkdtemp(dir=self.root)),
-            runner=runner,
-            journal_length=lambda: len(journal),
+            self.plan, self.agent, Path(tempfile.mkdtemp(dir=self.root)), runner=runner
         )
         return measured, runner
 
@@ -322,7 +317,6 @@ class Measurement(TestCase):
         self.assertEqual(record["baseline"]["builds"], 2)
         self.assertLessEqual(abs(record["difference"]), hook_measurement.TOLERANCE)
         saved = json.loads((measured.output / "hook-measurement.json").read_text())
-        self.assertEqual(saved["paid_requests"], 0)
         self.assertNotIn("text", saved["source"])
         self.assertEqual(
             [call["image"] for call in runner.calls],
@@ -374,12 +368,7 @@ class Measurement(TestCase):
         with self.assertRaisesRegex(PermissionError, r"is \+\d\.\d% off the Loom arms' mean"):
             self.match(measured, runner)
 
-    def test_a_billed_request_or_an_attempt_namespace_refuses(self):
-        journal = []
-        measured, runner = self.measurement([100], journal)
-        journal.append({"event": "reserved"})
-        with self.assertRaisesRegex(PermissionError, "spending journal changed"):
-            self.match(measured, runner)
+    def test_a_measurement_in_an_attempt_namespace_refuses(self):
         scope = self.plan["measurement_scopes"]["task"]["loom-scip-memory"]
         scope["memory_namespace"] = "memory-2"
         measured, runner = self.measurement([100])

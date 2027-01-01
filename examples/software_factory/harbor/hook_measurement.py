@@ -110,15 +110,11 @@ def first_request(folder: Path, instruction: str, model: str) -> dict:
 
 
 class HookMeasurement:
-    """One study's measurement: `agent` is the study's solver (`study.solver_agent`),
-    `runner` runs a measurement container (`provision.Provisioner.run_measurement`) and
-    `journal_length` counts the rows of the run's spending journal, which must not
-    change."""
+    """One study's measurement: `agent` is the study's solver (`study.solver_agent`) and
+    `runner` runs a measurement container (`provision.Provisioner.run_measurement`)."""
 
-    def __init__(self, plan, agent, output: Path, *, runner, journal_length):
+    def __init__(self, plan, agent, output: Path, *, runner):
         self.plan, self.agent, self.runner, self.output = plan, agent, runner, output
-        self.journal_length = journal_length
-        self.journal_start = journal_length()
         self.neutral = source()
         self.records = {}
 
@@ -190,8 +186,6 @@ class HookMeasurement:
             folder=folder,
             timeout=WAIT_S,
         )
-        if self.journal_length() != self.journal_start:
-            raise PermissionError("The spending journal changed during the hook measurement")
         return {"image": image, **first_request(folder, instruction, env["ANTHROPIC_MODEL"])}
 
     def match(self, task_id, images, build_baseline):
@@ -239,14 +233,11 @@ class HookMeasurement:
         return image
 
     def freeze(self) -> dict:
-        """The measurement's record for the plan, once the spending journal is unchanged."""
-        if self.journal_length() != self.journal_start:
-            raise PermissionError("The spending journal changed during the hook measurement")
+        """The measurement's record for the plan."""
         record = {
             "source": {key: value for key, value in self.neutral.items() if key != "text"},
             "unit": "characters of the first request's system prompt and messages",
             "tolerance": TOLERANCE,
-            "paid_requests": 0,
             "tasks": self.records,
         }
         write(self.output / "hook-measurement.json", record)

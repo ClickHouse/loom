@@ -55,9 +55,10 @@ tests and linked history. Claude chooses its tools. The baseline adds one layer
 instead: a `/workspace/CLAUDE.md` of public-domain PEP 8 prose
 ([source](harbor/neutral-guidance/source.json)) cut, per task, to the size of
 what the Loom arms' instructions and hooks add to a session's first request.
-Preparation measures that size against a stand-in for the provider, with no
-credential and no provider request. The protocol freezes the instruction texts
-and hashes. Published runs retain the guidance from their serving revision.
+Preparation measures that size against a stand-in for the provider: the
+measured session holds no credential and sends nothing to the provider. The
+protocol freezes the instruction texts and hashes. Published runs retain the
+guidance from their serving revision.
 
 Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent, which
 loads the plugin with `--plugin-dir` when the attempt's task env holds the plugin's

@@ -492,15 +492,10 @@ def execute(args):
                     bootstrap_path,
                     output / "study",
                     build_owned_image=runtime.build_image,
-                    # The primary study sizes its baseline's instructions; a provider
-                    # request billed meanwhile refuses the measurement.
+                    # The primary study sizes its baseline's instructions.
                     measure_hooks=None
                     if study_name == "corrections"
-                    else partial(
-                        HookMeasurement,
-                        runner=runtime,
-                        journal_length=lambda: len(meter.rows),
-                    ),
+                    else partial(HookMeasurement, runner=runtime),
                     workspace_ids=[binding.id for binding in workspaces],
                     disable_prompt_caching=disable_prompt_caching,
                 )

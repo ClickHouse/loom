@@ -114,10 +114,9 @@ The baseline image adds one: a `/workspace/CLAUDE.md` of public-domain PEP 8 pro
 arms' instructions and hooks add to a session's first request. Preparation measures
 them per task by running the solver's command against a stand-in for the provider on
 the container's loopback, with no credential in the container. It stops if the
-baseline's first request is more than 2% off the Loom arms' mean or the run's
-spending journal changed. Setup checks identical parent layers and image
-configuration, and the audit checks each attempt's expected image, the staged
-guidance and neutral text hashes and the plugin tree.
+baseline's first request is more than 2% off the Loom arms' mean. Setup checks
+identical parent layers and image configuration, and the audit checks each attempt's
+expected image, the staged guidance and neutral text hashes and the plugin tree.
 The public reproduction manifest retains the exact instructions for the
 configured workflow. Use a published result's serving revision to reproduce it.
 The [Claude Code setup recipe](../../SETUP.md) shows how to use those instructions
