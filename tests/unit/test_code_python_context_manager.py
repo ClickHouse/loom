@@ -197,6 +197,26 @@ def test_visible_conflicts_preserve_order(file: str, body: str) -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    ("binding", "expected"),
+    [
+        ("import contextlib", True),
+        ("from . import alternate as contextlib", False),
+        ("import extra as contextlib", False),
+        ("contextlib = alternate", False),
+    ],
+)
+def test_a_qualified_decorator_keeps_its_import(binding: str, expected: bool) -> None:
+    st, rows = _example()
+    for unit in rows[:2]:
+        unit.body = unit.body.replace("@contextmanager", "@contextlib.contextmanager")
+    hidden = rows[-2].model_copy(
+        update={"unit_id": "binding", "start_line": 1, "end_line": 1, "body": binding + "\n"}
+    )
+    place_python_operations(st, rows, _QUERY, [hidden])
+    assert bool(st.body_group) is expected
+
+
 async def test_a_tight_budget_retains_both_bodies_before_the_class_outline() -> None:
     st, rows = _example()
     rows[0].body += "    # filler\n" * 100

@@ -214,14 +214,31 @@ def _declares(manager: CodeUnit, pieces: list[CodeUnit]) -> bool:
     )
 
 
+def _shadows_contextlib(unit: CodeUnit) -> bool:
+    if not _replaced(unit, {"contextlib": {}}, {"contextmanager"}):
+        return False
+    try:
+        nodes = _binding_nodes(ast.parse(unit.body))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    return binding_counts(nodes)["contextlib"] != 1 or not any(
+        isinstance(node, ast.Import)
+        and any(item.name == "contextlib" and not item.asname for item in node.names)
+        for node in nodes
+    )
+
+
 def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
     """Visible replacements invalidate even an otherwise resolved manager."""
     module, owner, method = manager.symbol.split("::")
+    qualified = "contextlib" in manager.body
     outlines = []
     for u in rows:
         if u.path != manager.path:
             continue
         symbol = unnumbered(u.symbol)
+        if qualified and (symbol == f"{module}::contextlib" or _shadows_contextlib(u)):
+            return False
         if symbol == f"{module}::{owner}":
             outlines.append(u)
         if u is not manager and symbol in (
