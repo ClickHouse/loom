@@ -943,6 +943,13 @@ REFUSALS: dict[str, str] = {
         "Revision {revision} already holds what this draft proposes; there is nothing to "
         "publish. Reject it with a note."
     ),
+    # A publish of a draft that records no label, which a build that records none
+    # stored (409).
+    "draft_label_unknown": (
+        "This draft does not record what its author read, so publishing it could show it "
+        "to readers the author's own write would not reach. Reject it, or ask its author "
+        "to send the same text again."
+    ),
     # An agent's new draft past the limits (409).
     "author_drafts_max": (
         "You hold {n} drafts waiting for review in {ns}; ask the user to review them before "

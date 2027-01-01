@@ -551,7 +551,8 @@ def test_the_retirement_pass_stamps_only_once_the_fleet_keeps_acknowledgements(
     assert ran == [] and (found.ack_due_soon, found.ack_withheld) == (0, 0)
     fleet[0] = True
     assert asyncio.run(source_retirements._stamp_due(found, held)) == (False, cut)
-    assert ran == [(source_retirements.STAMP_SECONDS, held)]
+    # (start + bound) - start rounds, so the budget is only near the bound.
+    assert ran == [(pytest.approx(source_retirements.STAMP_SECONDS), held)]
     assert (found.ack_due_soon, found.ack_withheld) == (2, 3)
 
 

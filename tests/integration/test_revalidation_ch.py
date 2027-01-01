@@ -147,9 +147,11 @@ async def test_a_page_reads_near_its_own_range(ch_client: Any) -> None:
     statements = _statements(ch_client, tag)
     assert len(statements) == 2
     # A part whose key range overlaps the page can cost a granule even if it returns
-    # no row of the org. Count the parts selected by each read, including those.
+    # no row of the org. Count the parts selected by each read, including those. A page
+    # more leaves room for the blocks a read in key order has begun; an open range reads
+    # all 200,000.
     read = sum(r for r, _, _ in statements)
-    assert read <= sum(PAGE + 2 * 64 * parts for _, parts, _ in statements), statements
+    assert read <= sum(2 * PAGE + 2 * 64 * parts for _, parts, _ in statements), statements
 
 
 class _Changes:

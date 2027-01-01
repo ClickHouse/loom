@@ -424,8 +424,15 @@ def http_owner_bag() -> RequestWork | None:
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
+    """Whether the HTTP request this context runs in, or the one `scope` names, read a
+    mirror (`mark_mirrored`). With no `scope`, inside `mirror_marks_held`, a mark that
+    block keeps counts too, so the block's logs, metrics and spans are dropped as they
+    would be unheld (`diagnostics.public_diagnostics`)."""
     owner = _http_owner.get() if scope is None else scope.get(_HTTP_OWNER_KEY)
-    return isinstance(owner, RequestWork) and owner.mirror_marked
+    if not isinstance(owner, RequestWork):
+        return False
+    held = _mirror_held.get() if scope is None else None
+    return owner.mirror_marked or (held is not None and held.marked)
 
 
 def begin() -> RequestWork:
@@ -636,6 +643,19 @@ class Served:
     item_sets: set[int] = field(default_factory=set)
     aside: set[str] = field(default_factory=set)
 
+    def add(self, other: Served) -> None:
+        """Note here everything `other` notes: each set and each shadow's sets joined,
+        `unknown` when either is."""
+        for name in vars(self):
+            mine, theirs = getattr(self, name), getattr(other, name)
+            if isinstance(mine, set):
+                mine.update(theirs)
+            elif isinstance(mine, dict):
+                for shadow, held in theirs.items():
+                    mine.setdefault(shadow, set()).update(held)
+            else:
+                setattr(self, name, mine or theirs)
+
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
 # never sets the variable, so every task the handler starts shares it.
@@ -835,6 +855,38 @@ def mirror_marks_unnoted() -> Iterator[None]:
         _marks_unnoted.reset(token)
 
 
+@dataclass
+class MirrorMarkHeld:
+    """Whether a read inside `mirror_marks_held` read a mirror (`mark_mirrored`)."""
+
+    marked: bool = False
+
+
+# Inside `mirror_marks_held`: the record a mark of a read of a mirror goes to, for the task
+# and those it starts, in place of the call and its HTTP request.
+_mirror_held: contextvars.ContextVar[MirrorMarkHeld | None] = contextvars.ContextVar(
+    "mirror_marks_held", default=None
+)
+
+
+@contextmanager
+def mirror_marks_held() -> Iterator[MirrorMarkHeld]:
+    """Keep a mark of a read of a mirror made inside (`mark_mirrored`) in what it yields
+    rather than on the call and its HTTP request, in this task and the tasks it starts,
+    where `mirror_marked` and `http_mirror_marked` read it as made, so the block's reads
+    turn private and its diagnostics are dropped as they would be unheld: for a read
+    whose answer the call may not serve, which marks the call (`mark_mirrored` again)
+    only where it serves it
+    (`document_reads._marks_apart`). A `mirror_marks_unnoted` block inside keeps its
+    marks off the record too."""
+    held = MirrorMarkHeld()
+    token = _mirror_held.set(held)
+    try:
+        yield held
+    finally:
+        _mirror_held.reset(token)
+
+
 def row_namespace() -> tuple[str, str] | None:
     """The pair `note_row_namespace` kept for this request; None when no handler check
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
@@ -847,6 +899,28 @@ def row_namespace() -> tuple[str, str] | None:
 _platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
     "platform_access_held", default=None
 )
+
+
+# Inside `platform_access_seen`: the set that keeps the platform grants' admissions noted
+# for the call there as well, for the task and those it starts.
+_platform_seen: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_seen", default=None
+)
+
+
+@contextmanager
+def platform_access_seen() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions noted for the call inside
+    (`note_platform_access`) in the set it yields as well, in this task and the tasks it
+    starts: for a read whose answer other calls of the same principal take, each of which
+    notes them for itself. An admission a `platform_access_held` block keeps is not the
+    call's, and not seen."""
+    seen: set[tuple[str, str]] = set()
+    token = _platform_seen.set(seen)
+    try:
+        yield seen
+    finally:
+        _platform_seen.reset(token)
 
 
 @contextmanager
@@ -867,12 +941,14 @@ def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._check_other_org`): the call leaves one `namespace.platform_access` audit row
     per pair, however many checks admitted it. Kept also while diagnostics hide the bag;
-    inside `platform_access_held`, kept in that block's set instead; nothing outside a
-    request."""
+    inside `platform_access_held`, kept in that block's set instead; inside
+    `platform_access_seen`, in that block's set too; nothing outside a request."""
     held = _platform_held.get()
     if held is not None:
         held.add((org, namespace))
         return
+    if (seen := _platform_seen.get()) is not None:
+        seen.add((org, namespace))
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
@@ -1224,16 +1300,78 @@ def audit_notes() -> dict[str, Any]:
     return dict(bag.audit_notes) if bag is not None else {}
 
 
+@dataclass
+class RowsNoted:
+    """What a read inside `rows_apart` noted of the rows it read: the run's record of
+    what it served (`Served`), the labels of its labelled rows by (org, target,
+    identifier) with whether it noted one (`audit_label.note`), and whether it read a
+    mirror (`mark_mirrored`)."""
+
+    served: Served = field(default_factory=Served)
+    labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(default_factory=dict)
+    labelled: bool = False
+    mirrored: bool = False
+
+
+# The innermost `rows_apart` block; None outside one.
+_rows_apart: contextvars.ContextVar[RowsNoted | None] = contextvars.ContextVar(
+    "loom_rows_apart", default=None
+)
+
+
+@contextmanager
+def rows_apart() -> Iterator[RowsNoted]:
+    """Keep what the block notes of the rows it reads and serves (`note_served_row` and
+    the other notes `Served` holds, `audit_label.note`) in what it yields rather than for
+    the request, in this task and the tasks it starts, whether or not a request is bound:
+    for a read whose answer several requests take, each of which notes the rows for
+    itself (`note_rows`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
+    well as made on the request, whose later reads turn private on it."""
+    kept = RowsNoted()
+    served, apart = _served.set(kept.served), _rows_apart.set(kept)
+    try:
+        yield kept
+    finally:
+        _rows_apart.reset(apart)
+        _served.reset(served)
+
+
+def note_rows(kept: RowsNoted) -> None:
+    """Note for the running request what a `rows_apart` block kept, as if its read had
+    run here: the served rows on the content read's record (nothing outside
+    `collect_served`), the mark that it read a mirror, and the rows' labels for the
+    request's audit rows (nothing outside a request or pass)."""
+    if (served := _served.get()) is not None:
+        served.add(kept.served)
+    if kept.mirrored:
+        mark_mirrored()
+    noted = row_labels()
+    if noted is None:
+        return
+    for key, labels in kept.labels.items():
+        mine = noted.setdefault(key, [])
+        mine.extend(label for label in labels if label not in mine)
+    if kept.labelled:
+        note_labelled_row()
+
+
 def row_labels() -> dict[tuple[str, str, str], list[dict[str, Any]]] | None:
     """The labels of the rows this request or pass noted (`audit_label.note`) by (org,
-    target, identifier), as a mapping it may add to; None outside a request or pass."""
+    target, identifier), as a mapping it may add to; inside `rows_apart`, that block's;
+    None outside a request, a pass and such a block."""
+    if (kept := _rows_apart.get()) is not None:
+        return kept.labels
     bag = _current.get()
     return bag.row_labels if bag is not None else None
 
 
 def note_labelled_row() -> None:
     """Note that this request wrote, removed or acted on a labelled row
-    (`audit_label.note`); nothing outside a request."""
+    (`audit_label.note`); inside `rows_apart`, for that block; nothing outside a request
+    and such a block."""
+    if (kept := _rows_apart.get()) is not None:
+        kept.labelled = True
+        return
     bag = _current.get()
     if bag is not None:
         bag.labelled_noted = True
@@ -1321,11 +1459,17 @@ def bound() -> bool:
 
 def mark_mirrored() -> bool:
     """Mark a leg; False means no outer request bag exists and it must serve no mirror.
-    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked. Inside
+    `mirror_marks_held` the mark is kept in that block's record alone. Inside
+    `rows_apart` the mark is kept in that block's notes too, for each request that takes
+    them (`note_rows`)."""
     bag = _current.get()
     if bag is None:
         return False
     if _marks_unnoted.get():
+        return True
+    if (held := _mirror_held.get()) is not None:
+        held.marked = True
         return True
     bag.mirror_marked = True
     bag.mirror_marks += 1
@@ -1333,6 +1477,8 @@ def mark_mirrored() -> bool:
     if owner is not None:
         owner.mirror_marked = True
         owner.mirror_marks += 1
+    if (kept := _rows_apart.get()) is not None:
+        kept.mirrored = True
     return True
 
 
@@ -1435,8 +1581,14 @@ async def decided_terms(
 
 
 def mirror_marked() -> bool:
+    """Whether the call read a mirror (`mark_mirrored`); inside `mirror_marks_held`, a
+    mark that block keeps counts too, so a read there that asks it turns private on it as
+    it would unheld (`http_mirror_marked` drops the block's diagnostics)."""
     bag = _current.get()
-    return bag is not None and bag.mirror_marked
+    if bag is None:
+        return False
+    held = _mirror_held.get()
+    return bag.mirror_marked or (held is not None and held.marked)
 
 
 def withhold_answer() -> None:

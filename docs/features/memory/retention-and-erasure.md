@@ -206,8 +206,10 @@ audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history
 
 ### Writer-set expiry
 
-A row is hidden from reads the moment its `expires_at` passes. The `memory_expiry_sweep`
-worker then applies the writer's `on_expire` as a new version:
+A row is hidden from reads the moment its `expires_at` passes. The read that compares a
+stored `memory.ask` answer with the rows of its window leaves the row out from that
+moment as well ([stored answers](search-and-ask.md#memoryask)). The
+`memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
 
 | `on_expire`           | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -1017,6 +1019,18 @@ flowchart TD
   rows by the verified emails among the spellings, read once at the saga's start: one
   directory read of the verified ties and, where it answers an email or the id is itself
   an address, the reads of the spellings once more.
+- **How a spelling matches a stored name.** The spellings are lower-cased. Where a stored
+  id or principal keeps the letter case it was written in, a step and the census fold it
+  and each spelling alike, with ClickHouse's `lowerUTF8`, and so does the directory read
+  that finds the accounts holding each spelling. Python's lower-casing keeps a few
+  capitals that `lowerUTF8` lowers, such as U+A7DC, so a spelling is folded again in the
+  statement, and a user whose id holds such a capital is matched under it, with their
+  account's verified email, as under any other. A name the server stores lowered as Python
+  lowers it is compared with the spellings as they are bound: a miss's asker, the holder
+  of a kept line, a question's and a task event's readers, a reminder's accounts, a run's
+  read subjects, a steward, a publication request's holders and requester, and the
+  members of the org identity's groups. Under the Postgres authority, its own tables
+  compare a spelling with a stored name lower-cased as Python lowers both.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -1633,14 +1647,16 @@ withheld" for one that failed after its census.
 The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
 whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
 `erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
-with a principal no step's rows, census, rows or residue of the stores past the census
-(`reach_extra`), residue count or residue failure counts, rows written by an older build
-included, and `audit.list` answers such a row with `row_hash` `''`. A completed saga's row
-keeps its counts for a reader of a scope that keeps them. A failed or abandoned saga's row
-names no scope, so a caller with a principal reads it without its counts whatever the scope.
-A snapshot's audit tail leaves the counts out for every caller, auth off included, as the
-file leaves the server. A session erasure's rows keep no count for anyone, and a mirror's
-keep its codes.
+with a principal, and `erasure.export` serves a read narrowed to an audience with auth off,
+no step's rows, census, rows or residue of the stores past the census (`reach_extra`),
+residue count or residue failure counts, rows written by an older build included: the
+counts, past what a completed saga's scope keeps, go only to a request that reads every row
+(`context.reads_every_copy`). `audit.list` answers such a row with `row_hash` `''`. A
+completed saga's row keeps its counts for a reader of a scope that keeps them. A failed or
+abandoned saga's row names no scope, so such a reader reads it without its counts whatever
+the scope. A snapshot's audit tail leaves the counts out for every caller, auth off
+included, as the file leaves the server. A session erasure's rows keep no count for anyone,
+and a mirror's keep its codes.
 
 #### Sources left without a reader
 
@@ -2179,7 +2195,9 @@ answers, per namespace:
   the decision extractor, is marked `kept` in either list: the erasure keeps it whatever
   it asks, and one whose current version quotes the person keeps that version as
   written, losing the person's words only from its earlier versions and pending
-  proposals;
+  proposals. A decision whose sensitivity is `high` is listed without its outcome; its
+  text is read by key or by id, which is audited
+  ([sensitivity](../../architecture/security.md#sensitivity));
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
@@ -2777,11 +2795,19 @@ and covers every document the code ingest pass keeps for it in the namespace
 `unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
-`knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
-`LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
-stays searchable. How it is built, and why a hold refuses a table TTL:
-[legal holds](../../architecture/legal-holds.md). An operator leaves
+89-day restore window, is refused as `unknown_document`. When your labels may hide a
+document of the namespace, a document target is held as every address it may name a
+document by instead: the value as typed and each of its other forms, a link's thread and
+channel-day among them, so one link can add several targets, a copy you cannot read is
+held too, and nothing is refused as `unknown_document`. Removing a target the hold names
+removes that target alone; removing another value removes each of its forms the hold names
+that no kept target's forms give. A hold's answers show a copy you cannot read as an
+address that holds nothing
+([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)). While a hold
+covers a document, `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+`knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a write that would drop
+its `source:<name>` tag. The document stays searchable. How it is built, and why a hold
+refuses a table TTL: [legal holds](../../architecture/legal-holds.md). An operator leaves
 `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and
 their table TTL would delete documents the hold keeps.

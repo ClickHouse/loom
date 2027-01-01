@@ -57,6 +57,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     fill_terms,
+    latest_links_sql,
     link_names,
     link_turns,
     memories_sql,
@@ -222,17 +223,26 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, support_type, char_start, char_end,"
+    " evidence_id, tombstoned_at IS NOT NULL AS tombstoned"
+)
+# The links of the terms' keys under each name they can be stored in.
+_LINKS_OF_TERMS = """org = {org:String}
+              AND namespace IN {linked:Array(String)}
+              AND memory_key IN (
+                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
+              )"""
+
+
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
 # memory id in its key. A key repeats across users, agents and sessions, and a capture links
 # every row of a key it wrote or adopted to the same turns, so a later row of another memory
-# of the key replaces a memory's link to a turn. The inner query is the merge: `LIMIT 1 BY`
-# over the key after `ORDER BY created_at DESC`, on the granules the terms' keys select. The
-# memory and tombstone tests sit outside it, so a link whose latest row names another memory,
-# or is a tombstone, opens nothing, before a merge as after it, when that row's second is
-# later. `created_at` is whole seconds: a tombstone wins a tie (`tombstoned_at IS NOT NULL
-# DESC`), as in the evidence support count, and of two live rows of one second the read
-# keeps the first it meets until a merge keeps the one written last.
+# of the key replaces a memory's link to a turn. The inner query is the merge
+# (`named_memories.latest_links_sql`), on the granules the terms' keys select. The memory and
+# tombstone tests sit outside it, so a link whose latest row names another memory, or is a
+# tombstone, opens nothing, before a merge as after it, when that row's second is later.
 # The link table has no identity or label columns, so the read keeps the links of the memory
 # rows of the terms (`memory_terms`) stored under the hits' name (`ns`) whose newest version
 # the request's label condition admits, since a record can cite a memory its reader may not
@@ -269,20 +279,9 @@ def _links_sql(
                has(own_memories, (memory_key, link_memory)) AS own_key,
                has(held_memories, (memory_key, link_memory)) AS memory_held,
                support_type, char_start, char_end, toString(evidence_id) AS evidence_id
-        FROM (
-            SELECT namespace, memory_key, memory_id AS link_memory, support_type, char_start,
-                   char_end, evidence_id, tombstoned_at
-            FROM loom.memory_belief_sources
-            WHERE org = {{org:String}}
-              AND namespace IN {{linked:Array(String)}}
-              AND memory_key IN (
-                SELECT arrayJoin(arrayMap(m -> m.1, arrayConcat(own_memories, cited_memories)))
-              )
-            ORDER BY namespace, memory_key, evidence_id, created_at DESC,
-                     tombstoned_at IS NOT NULL DESC
-            LIMIT 1 BY namespace, memory_key, evidence_id
+        FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_TERMS)}
         )
-        WHERE tombstoned_at IS NULL
+        WHERE NOT tombstoned
           AND (own_key OR has(cited_memories, (memory_key, link_memory)))
 """
 

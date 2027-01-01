@@ -638,7 +638,13 @@ A terms delete also writes one subject per derived row it purged, with
 `reason: derived_from:<cause>` and the memory id only when one was read
 ([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
 `worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
-under the caller.
+under the caller. Each subject of a pass carries the label of the decision's head as the
+pass read it, so a reader the decision's removal entries hide is not served the row,
+whether or not the act wrote a memory row. A subject about a key whose head the pass did
+not read leaves the document's namespace and address hash out and carries no label, so the
+record of a purge confirmed on a later pass stays listed and names no document ([audit
+rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). A restore's subjects take
+the label of the row it restored.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
@@ -1361,17 +1367,15 @@ the key, or a row the caller's labels leave out, changes neither the departure n
 successor, nor whether the successor's key is read. A scope that does not resolve, or a
 namespace without the grant, reads no state.
 
-A caller narrowed to a user or a session holds its request's store figures back
-(`request_work.withhold_store_parts`) before a namespace's decision reads, decided by the
-scope alone, whatever the reads find. Its `Server-Timing` and ledger row carry no `ch` or
-`pg` figures, and `cost.summary` counts its compute only for an org admin. A write judges
-liveness over every user's rows at the keys, so the rows and bytes of the ladder, its
-state statement and the moves read grow with another user's rows there. That read decides
-the answer and the state a linked key's edge stores, so it is counted work, not private
-work. A view or a state of a decision (`reader_view`, `reader_states`) reads the key's
-records whoever wrote them, so their rows and bytes grow with another user's record at
-the key. A caller that reads the whole namespace, in an org that holds no labelled row,
-keeps its figures.
+A write judges liveness over every user's rows at the keys, so the rows and bytes of the
+ladder, its state statement and the moves read grow with another user's rows there. That
+read decides the answer and the state a linked key's edge stores, so it is counted work,
+not private work. A view or a state of a decision (`reader_view`, `reader_states`) reads
+the key's records whoever wrote them, so their rows and bytes grow with another user's
+record at the key. A caller narrowed to a user or a session reports none of these figures:
+its request holds its store figures back as the transports admit it
+([the request ledger](labels.md#the-request-ledger-of-labelled-rows)). A caller that reads
+the whole namespace, in an org that holds no labelled row, keeps its figures.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
@@ -1436,9 +1440,10 @@ rest on it (`server/knowledge/app/resting_documents.py`). Reads of
 order, 1,000 rows, then twice as many each time up to 10,000, each from the last document
 the one before took, until they hold 1,000 documents that `link_targets.readable_rows`
 lets the caller know of, or the rows end. A document the caller may not read takes no
-place among those 1,000. Each read compares its cursor column by column and reads the
-rows of the keys past it, in whole granules of each part, every version and ended edge
-included; for R documents resting on the keys, the reads number at most
+place among those 1,000. Each read compares its cursor column by column; a read of one
+key reads the rows it takes and up to three granules of each part around them, and a read
+of several keys reads every row of each past the cursor, every version and ended edge
+included. For R documents resting on the keys, the reads number at most
 5 + ⌊(R − 15,000)/10,000⌋. Their rows include documents the caller may not read, so
 these reads, and the checks and withheld-copies reads of what they found, count in no part
 of the request (`item_links_read.uncounted`). A check keeps what it notes only for a
@@ -1609,13 +1614,15 @@ judged. The version stores that field `absent` and the record it supersedes keep
 so the write answers no refusal for a field its caller did not send, and a row whose write
 builds a success, failure or category tag (`decision.record`, `decision.outcome`, a version a
 source states) carries none of a value its record leaves out; a correction, an accept and a
-narrowing's copy keep those tags of the row they read. A value the write sets itself is judged
-as a record write's, before the row is written (`decisions.check_values`), so one a field
-refuses stores neither row nor record. `decision.record` judges the values its people step
-does not set before that step, which can call a model, so a call refused for one of them pays
-for no model call. A success or failure tag is built only for a `success` that is a boolean,
-as every read of a decision takes its verdict. A history version's record is checked before
-the version said before it is closed, so a refused one closes none.
+narrowing's copy keep those tags of the row they read. A person's name left out takes its ref
+and basis with it, since a read takes a person from the ref first: the version names no such
+person and its row carries no people tag of theirs. A value the write sets itself is judged as
+a record write's, before the row is written (`decisions.check_values`), so one a field refuses
+stores neither row nor record. `decision.record` judges the values its people step does not
+set before that step, which can call a model, so a call refused for one of them pays for no
+model call. A success or failure tag is built only for a `success` that is a boolean, as every
+read of a decision takes its verdict. A history version's record is checked before the version
+said before it is closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
@@ -1669,7 +1676,14 @@ holds no head becomes its head. In either form a value a change brings is judged
 write's, and one the stored record already holds that its field refuses is carried, not
 refused: a field row that holds it is written again as stored, and with no field row the
 value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. The JSON a record write or a rewrite stores holds an infinity or
+key's records unwritten. A field the record stores `unknown` or `rejected` is written
+again in that state, with its evidence id, while its value is empty or the stored one; a
+value the change brings to it is written as a value. A field the record stores `absent`
+beside a value in the record's JSON is written as that value: a rewrite whose record row
+is written and whose field rows are not leaves an `absent` row beside the value it
+brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
+or `rejected` is not repaired: the next rewrite finds the value in the stored record and
+keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
 a NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
@@ -1829,7 +1843,14 @@ live and kept folded edges, when it is above 0. Each placement counts one
 placement writes, each said time it stores, and each settle of a decision's versions that
 writes (a version retired, the active record moved or the memory row moved), leaves a
 hash-only `decision.version` audit row: the key, the action, the records and, for a
-placement, the source's namespace, its address's hash and whether its edge landed.
+placement, the source's namespace, its address's hash and whether its edge landed. A
+placement's row, the row of a said time it stores, the row of a settle the extractor
+writes when a document stops stating a decision, and the row of a settle the cascade's
+version leg, a narrowing or a re-derivation's expiry makes carry the label of the
+decision's row their writer read (a placement reads it under the lease, and it holds every
+removal entry of the source's label), so only a reader of the decision is served them,
+under `loom decisions extract` too, which notes nothing, and where a settle leaves the row
+as it is ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Per-item decisions
 
@@ -2318,7 +2339,9 @@ what an earlier one left.
   take no review lease, written since the copy leaves the key `busy`. The purge is called
   again while its mutations run, for up to 30 seconds or the rest of the widening's
   budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
-  row in the namespace (action `moved`). A key left is named `decisions_left` in the
+  row in the namespace (action `moved`), which carries the label of the decision as the
+  move read it: the move copies the label columns, and a decision a narrowing carried into
+  the mirror keeps its removal entries. A key left is named `decisions_left` in the
   assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
@@ -2979,7 +3002,8 @@ sees nothing rather than a refusal.
   request too. A write's owner check reads the item's participants again, since a worker
   pass that indexes items and writes their decisions shares one request context. A
   worklist read of a kind that reads its caller is shared only by calls of one principal
-  under one per-item scope and audience.
+  and token on one org host under one per-item scope and audience, and each call it
+  answers takes its mirror mark.
 - **Limits.** The Marked wrong view folds no per-item decision. A writer whose role comes
   from a token claim alone is not among the people a no-reviewer check names, so a
   decision such a writer could review may be counted as having no reviewer. That writer
@@ -3317,14 +3341,20 @@ counts as its rows hold them then: `decision_versions_rederived`,
 (`decision_rederivations.receipt`), and counts one `loom.decision.rederive` with its
 outcome, `done`, `moved` (a narrowing's version not stated again, whose copy the mirror
 holds) or `purged`. The rows hold references only: keys, record ids, the
-removal's id and the sources' addresses, never a source's words. A decision purge
-deletes the decision's pending rows, which would mark a later decision under the key as
-being stated again; the rows that ended stay, so the removal's counts keep every version
-it ended, a decision it purged whole included, and a namespace erasure deletes them all.
-The table holds one row per version: a later removal that strips a version again takes
-its row over, and an earlier removal's counts no longer include that version. The
-worker's scans of every org's pending rows read only the granules whose state index
-holds a pending row, so the rows that ended cost those scans index reads alone.
+removal's id and the sources' addresses, never a source's words. Each carries the label of
+the decision's head: the worker's own rows take the note its read of the head leaves, and
+the `rederive_purged` rows of the versions the cascade's version leg or a narrowing purges,
+whose read of the head notes nothing, carry the label of that head themselves ([audit rows
+of labelled rows](labels.md#audit-rows-of-labelled-rows)). A row the worker writes for a
+decision whose head is gone (`run_one`, `_expire_key`) has no head to read and carries no
+label; it names the key alone, no document. A decision purge deletes the decision's pending
+rows, which would mark a later decision under the key as being stated again; the rows that
+ended stay, so the removal's counts keep every version it ended, a decision it purged whole
+included, and a namespace erasure deletes them all. The table holds one row per version: a
+later removal that strips a version again takes its row over, and an earlier removal's
+counts no longer include that version. The worker's scans of every org's pending rows read
+only the granules whose state index holds a pending row, so the rows that ended cost those
+scans index reads alone.
 
 ## Lineage links
 

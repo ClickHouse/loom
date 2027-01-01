@@ -185,9 +185,10 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     asked, as a read by key does. Fails when a key with a version a consolidation wrote
     below the asked one is served while a user's erasure is unfinished, when a version
     above the asked one hides a key, when a key that holds a full list of versions
-    above the asked one is judged without the versions below it, when the versions are
-    read in more than one statement a bound, or when a version asked below a full list
-    loses its text to a second read that reached it first."""
+    above the asked one is judged without the versions below it, when the newest version
+    of such a key is judged over versions below its list, which a read by key of it does
+    not hold, when a version asked is read without its text, or when the versions are
+    read in more than one statement."""
     from datetime import UTC, datetime
 
     from server.memory.store import past_time as store
@@ -241,21 +242,20 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             row("long_kept", low, []),
         ],
     }
-    # Each read of the versions at or below a bound: the versions named, and the bound.
-    reads: list[tuple[list[Any], int]] = []
+    # Each read of the versions asked: the versions asked.
+    reads: list[list[Any]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, named: Any, record_ns: int, **_: Any
-    ) -> dict:
-        reads.append((list(named), record_ns))
-        whole = set(named)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        reads.append(list(asked))
         return {
-            key: [
-                row(key[3], r.version, r.tags, "the text") if (key, r.version) in whole else r
+            (key, version): [
+                row(key[3], r.version, r.tags, "the text")
+                if r.version == version and (key, version) in kw["whole"]
+                else r
                 for r in history[key]
-                if r.version <= record_ns
+                if r.version <= version
             ][: store.VERSIONS_PER_KEY]
-            for key in dict.fromkeys(key for key, _ in named)
+            for key, version in asked
         }
 
     async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
@@ -299,8 +299,7 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     later = (key_id("merged_below"), above)
     # The newest version and an early one of a key with a full list between them.
     newest, early = (key_id("long"), top), (key_id("long"), asked)
-    # Two versions below the newest of a full list, the higher asked first: the read
-    # at the higher one reaches the lower one too.
+    # Two versions below the newest of a full list, the higher asked first.
     kept_top, kept_mid, kept_early = ((key_id("long_kept"), v) for v in (top, asked + 5, asked))
     kept = [kept_top, kept_mid, kept_early]
     targets = [below, over, later, *kept, newest, early]
@@ -309,13 +308,15 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     assert read.answers[below].found is False and read.answers[below].dropped is True
     served = read.answers[over].row
     assert served is not None and served.value == "the text"
-    # The list of the key's newest versions ends above the early one, so the key is
-    # read again at it and the consolidated version below it hides the key.
+    # The early version is read at itself, so the consolidated version below it hides
+    # the key, whatever the list of the key's newest versions holds.
     assert read.answers[early].found is False and read.answers[early].dropped is True
+    # The newest version is judged over its own list, as `memory.get` of it reads it: the
+    # consolidated version below that list fences it no more than it fences that read.
+    served = read.answers[newest].row
+    assert served is not None and served.value == "the text"
     for target in kept:
         served = read.answers[target].row
         assert served is not None and served.value == "the text", target
-    # One statement reads every key at the highest version asked, naming the versions
-    # asked. A key with a full list is read again at each version asked below its
-    # newest, with every version asked of it named again.
-    assert reads == [(targets, top), (kept, asked + 5), ([*kept, newest, early], asked)]
+    # One statement reads every version asked at itself.
+    assert reads == [targets]
