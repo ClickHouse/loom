@@ -37805,7 +37805,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drafts by their address again. `tests/unit/test_draft_reads_own_label.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1408. **A content refusal recorded under a namespace or its derived shadow refuses a
+1415. **A content refusal recorded under a namespace or its derived shadow refuses a
       write stored under either name** (no migration, no setting; no wire field added or
       removed; no stored row changes shape; the text of the refusal checks' statements
       changes). On N every refusal check of a write, and every read that predicts or
