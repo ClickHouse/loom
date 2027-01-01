@@ -13,9 +13,18 @@ tombstones with no content refusal, so a document restored later can be mined ag
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -59,6 +68,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
+    DOCUMENT_RESTORE,
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
@@ -557,19 +567,65 @@ async def _judge(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R3: the documents are back within the window, so the row is restored. A row whose
     text was refused or redacted since, or past the window, stays tombstoned with its
-    edges `retired`, as for another writer's record (R3r)."""
-    out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
-    if out is None or out.expired or out.redacted:
-        return True
-    if not out.restored:
-        return False
+    edges `retired`, as for another writer's record (R3r). Under the decision's review
+    lease, never waited for, taken before the row is restored (`_leased`): the own
+    `retired` edges are stamped a document's restore first
+    (`decision_lineage.stamp_restore`), so a revive cut short between the row and the
+    edges leaves a row that answers to its documents (`lineage.restore_marked`), and a
+    restore that did not bring the row back clears the stamp again."""
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
-    turned = await _turn_live_leased(batch, memory_key, retired, int(out.version or 0))
+    try:
+        async with _leased(batch, memory_key):
+            stamped = await decision_lineage.stamp_restore(retired)
+            if stamped is None:
+                return False  # an edge moved since the read: judged again next pass
+            try:
+                out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
+            except Exception:
+                await _clear_stamps(batch, memory_key, stamped)
+                raise
+            if out is None or out.expired or out.redacted or not out.restored:
+                await decision_lineage.clear_restore_stamps(stamped)  # this revive wrote no row
+                return out is None or out.expired or out.redacted
+            turned = await _turn_live(batch, memory_key, stamped, int(out.version or 0))
+    except OverloadedError:
+        return False  # judged again next pass
     batch.counts["restored"] += 1
     batch.audit(
         memory_key, "restored", "source_restored", verdict.cause, batch.own(memory_key)[0].address
     )
     return turned
+
+
+@contextlib.asynccontextmanager
+async def _leased(batch: Batch, memory_key: str) -> AsyncIterator[None]:
+    """The decision's review lease for the block, never waited for (a busy one raises
+    OverloadedError), unless the cascade holds it through the act (`batch.leased`)."""
+    if memory_key in batch.leased:
+        yield
+        return
+    async with review_lease(batch.org, str(batch.heads[memory_key].memory_id), wait_s=0):
+        yield
+
+
+async def _clear_stamps(batch: Batch, memory_key: str, stamped: Sequence[LineageEdge]) -> bool:
+    """Clear a document restore's stamp on the head's own `stamped` edges while the head,
+    read again under the lease the caller holds, is still the tombstoned row the batch
+    read: a restore that raised may have brought the row back first, and its stamp then
+    keeps the row answering to its documents. Whether nothing is left to clear; best
+    effort (`decision_lineage.clear_restore_stamps`)."""
+    try:
+        head = await _head_now(batch, memory_key)
+    except Exception as e:  # noqa: BLE001 — best effort: the next pass clears a stamp it finds
+        log.warning("decision_cascade: reading %s to clear its stamp failed: %s", memory_key, e)
+        return False
+    if (
+        head is None
+        or head.tombstoned_at is None
+        or str(head.memory_id) != str(batch.heads[memory_key].memory_id)
+    ):
+        return True
+    return await decision_lineage.clear_restore_stamps(stamped)
 
 
 async def _release(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -587,10 +643,8 @@ async def _turn_live_leased(
     lease, which leaves the key for the next pass."""
     if not edges:
         return True
-    if memory_key in batch.leased:
-        return await _turn_live(batch, memory_key, edges, version)
     try:
-        async with review_lease(batch.org, str(batch.heads[memory_key].memory_id), wait_s=0):
+        async with _leased(batch, memory_key):
             return await _turn_live(batch, memory_key, edges, version)
     except OverloadedError:
         return False
@@ -627,7 +681,23 @@ async def _drop(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 
 
 async def _nothing(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    return True
+    """R12, R13 and every other key the verdict leaves. A document restore's stamp on a
+    tombstoned head's own `retired` edges, left by a restore stopped between the stamp and
+    the row, is cleared under the decision's review lease, never waited for, so a person's
+    later `memory.restore` of the row reads as one (`lineage.restore_marked`)."""
+    head = batch.heads.get(memory_key)
+    if head is None or head.tombstoned_at is None:
+        return True
+    stamped = [
+        e for e in batch.own(memory_key) if (e.state, e.kept_by) == ("retired", DOCUMENT_RESTORE)
+    ]
+    if not stamped:
+        return True
+    try:
+        async with _leased(batch, memory_key):
+            return await _clear_stamps(batch, memory_key, stamped)
+    except OverloadedError:
+        return False  # judged again next pass
 
 
 _ACTS: Mapping[str, Callable[[Batch, str, Verdict], Awaitable[bool]]] = {

@@ -23,6 +23,7 @@ from server.memory.domain.decision_versions import (
 )
 from server.memory.domain.lineage import (
     AUTHOR_STANCES,
+    DOCUMENT_RESTORE,
     RESTORED,
     SUPPORTING_STATES,
     LineageEdge,
@@ -253,9 +254,11 @@ def decide_versions(
 
 def _marks_restore(edge: LineageEdge) -> bool:
     """Whether the own `edge` of a served row carries a person's restore of the row, when
-    the row's own edges mark one (`lineage.restore_marked`): `retired`, or `kept` for that
-    restore."""
-    return edge.state == "retired" or (edge.state, edge.kept_by) == ("kept", RESTORED)
+    the row's own edges mark one (`lineage.restore_marked`): `retired` with no document
+    restore's stamp, or `kept` for that restore."""
+    if edge.state == "retired":
+        return edge.kept_by != DOCUMENT_RESTORE
+    return (edge.state, edge.kept_by) == ("kept", RESTORED)
 
 
 def expiry_plan(

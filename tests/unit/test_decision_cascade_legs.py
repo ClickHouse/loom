@@ -112,13 +112,15 @@ def _edge(uri: str, memory_id: str = M2, **over: Any) -> LineageEdge:
 
 class _Store:
     """The edge writes and the tombstone, recorded; `short` makes the next edge write
-    answer one edge fewer than it was given. The decision stated nothing under the
+    answer one edge fewer than it was given, and `lose_live` makes every write of `live`
+    edges land none (recorded as `set_edge_state_lost`). The decision stated nothing under the
     namespace's name (`stated_by_key`), so a delete under a row kept beside the head redacts
     nothing there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.short = False
+        self.lose_live = False
         self.confirmed: int | None = None
         self.stored: dict[Any, list[LineageEdge]] = {}
         # The pipeline actor each purge ran under: the one its lineage link sends carry.
@@ -127,6 +129,9 @@ class _Store:
         self.tombstoned: list[str] = []
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
+            if self.lose_live and kw["state"] == "live":
+                self.calls.append(("set_edge_state_lost", ([e.source_uri for e in edges], kw)))
+                return 0
             self.calls.append(("set_edge_state", ([e.source_uri for e in edges], kw)))
             if self.short:
                 self.short = False
@@ -749,10 +754,21 @@ async def test_a_row_a_document_restore_brought_back_is_purged_under_an_earlier_
 
 
 def _as_written(edges: list[LineageEdge], writes: list[Any]) -> list[LineageEdge]:
-    """`edges` as stored after the recorded edge writes."""
+    """`edges` as stored after the recorded edge writes, each at its next version: a write
+    replaces the state, cause and `kept_by` (both '' when it names none), and the judged
+    version when it names one."""
     for uris, kw in writes:
-        fields = {k: kw[k] for k in ("state", "cause", "kept_by", "judged_version") if k in kw}
-        edges = [replace(e, **fields) if e.source_uri in uris else e for e in edges]
+        fields = {
+            "state": kw["state"],
+            "cause": kw.get("cause", ""),
+            "kept_by": kw.get("kept_by", ""),
+        }
+        if isinstance(kw.get("judged_version"), int):
+            fields["judged_version"] = kw["judged_version"]
+        edges = [
+            replace(e, **fields, version=e.version + 1) if e.source_uri in uris else e
+            for e in edges
+        ]
     return edges
 
 
@@ -971,7 +987,9 @@ async def test_a_revive_whose_text_was_refused_since_leaves_the_row(
     """A person blacklisted, deleted or redacted the decision's text after the cascade
     retired it: memory.restore refuses it, or answers that there is nothing to bring
     back. Fails when the answer leaves the key (behind every pass for 14 days), is noted
-    as a failure, or the edges go `live` over a tombstone."""
+    as a failure, or the edges go `live` over a tombstone, or keep the stamp the revive
+    wrote before the restore, which would read a person's later restore of the row as a
+    document's."""
     failures: list[str] = []
     monkeypatch.setattr(acts.pass_context, "note_failure", lambda e, what: failures.append(what))
 
@@ -982,8 +1000,170 @@ async def test_a_revive_whose_text_was_refused_since_leaves_the_row(
     head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
     batch = _batch(head, [_edge("a.md", state="retired", cause="deleted")], gone=set())
     assert await acts.act(batch, KEY, Verdict("revive", "deleted"))
-    assert fake.named("set_edge_state") == [] and failures == []
+    assert fake.named("set_edge_state") == [
+        (["a.md"], {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}),
+        (["a.md"], {"state": "retired", "cause": "deleted", "pass_id": ""}),
+    ]
+    assert failures == []
     assert batch.counts == Counter() and batch.subjects == []
+
+
+@pytest.mark.asyncio
+async def test_a_revive_stamps_its_edges_under_its_lease_before_the_row(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when R3 restores the row before its edges carry a document restore's stamp,
+    or outside the decision's review lease: cut short between the row and the live write,
+    the row's `retired` edges would read as a person's restore (R8)."""
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+        fake.calls.append(("lease", wait_s))
+        yield
+        fake.calls.append(("let_go", memory_id))
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        fake.calls.append(("restore_row", key))
+        return MemoryRestoreOutput(restored=True, memory_id=M2, version=10)
+
+    monkeypatch.setattr(acts, "review_lease", lease)
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    batch = _batch(head, _retired_twice(), gone=set())
+    assert await acts.act(batch, KEY, Verdict("revive", "deleted"))
+    stamp = {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}
+    live = {"state": "live", "pass_id": "p1", "judged_version": 10}
+    assert fake.calls == [
+        ("lease", 0),
+        ("set_edge_state", (["a.md", "b.md"], stamp)),
+        ("restore_row", KEY),
+        ("set_edge_state", (["a.md", "b.md"], live)),
+        ("let_go", M2),
+    ]
+
+
+async def _cut_short(path: str, fake: _Store, monkeypatch: pytest.MonkeyPatch) -> list[LineageEdge]:
+    """A decision of a.md and b.md, both deleted and the row retired (R10), brought back
+    while a.md is back by `knowledge.restore` of a.md (`document`) or by the cascade's
+    revive (R3, `revive`), whose write that turns the edges live does not land: the edges
+    as stored after it."""
+    head = _frozen_head(pinned=False, tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    edges = _retired_twice()
+    fake.lose_live = True
+    lineage_app = acts.decision_lineage
+    if path == "revive":
+
+        async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+            return MemoryRestoreOutput(restored=True, memory_id=M2, version=10)
+
+        monkeypatch.setattr(lineage_app, "restore_row", restore_row)
+        assert not await acts.act(
+            _batch(head, edges, gone=set()), KEY, Verdict("revive", "deleted")
+        )
+        return _as_written(edges, fake.named("set_edge_state"))
+    from server.memory.app import decision_review
+
+    async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
+        return [e for e in edges if e.source_uri in uris]
+
+    async def readable(org: str, namespaces: Any) -> set[str]:
+        return set(namespaces)
+
+    async def admitted(org: str, keys: Any, *, include_tombstoned: bool) -> Any:
+        return dict.fromkeys(keys, head)
+
+    async def no_other(org: str, ns: str, key: str) -> bool:
+        return False
+
+    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int]) -> str:
+        versions[e.key] = 10
+        return "restored"
+
+    async def audited(org: str, edges: Any) -> None:
+        return None
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(lineage_app.store, "edges_of_documents", edges_of_documents)
+    monkeypatch.setattr(lineage_app, "_readable", readable)
+    monkeypatch.setattr(lineage_app, "_admitted_heads", admitted)
+    monkeypatch.setattr(lineage_app, "other_writer", no_other)
+    monkeypatch.setattr(lineage_app, "_restore_one", restore_one)
+    monkeypatch.setattr(lineage_app, "_audit_restored", audited)
+    monkeypatch.setattr(decision_review, "review_lease", lease)
+    assert await lineage_app.restore_for_document("acme", "docs", "a.md") == (1, 0, 0)
+    return _as_written(edges, fake.named("set_edge_state"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["document", "revive"])
+async def test_a_document_restore_cut_short_answers_to_its_documents(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A row brought back by a document's restore or by the cascade's revive whose write
+    that turns its edges live did not land, every own edge left `retired`, and b.md
+    deleted (again) since. No person restored the row, so it answers to its documents: it
+    stays while a.md is live, the pass purges it once an earlier row's document is removed
+    for privacy (R9), and retires it once a.md is deleted again (R10). Fails when the
+    `retired` edges read as a person's restore and R8 keeps the row, the privacy cause's
+    text with it."""
+    stored = await _cut_short(path, fake, monkeypatch)
+    assert all(e.state == "retired" for e in stored)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    served = _frozen_head(pinned=False)
+
+    def verdict(edges: list[LineageEdge], gone: set[str], causes: dict[str, Any]) -> Any:
+        batch = _batch(served, edges, gone=gone, causes=causes)
+        return acts.verdict_of(batch, KEY, authors, set(), NOW)[0]
+
+    assert verdict(stored, {"b.md"}, CAUSES_TWICE).action == "none"
+    marked = [*stored, _edge("c.md", M1, state="retired", cause="deleted")]
+    causes = {"b.md": ("deleted", T0), "c.md": ("retention", T0)}
+    assert verdict(marked, {"b.md", "c.md"}, causes) == Verdict("delete", "retention")
+    assert verdict(stored, {"a.md", "b.md"}, CAUSES_TWICE) == Verdict("retire", "deleted")
+    stamped = {"a.md"} if path == "document" else {"a.md", "b.md"}
+    assert {e.source_uri for e in stored if e.kept_by == "document"} == stamped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("back", [False, True], ids=["tombstoned", "restored since"])
+async def test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, back: bool
+) -> None:
+    """A document's restore stopped between its stamp on a.md's edge and the row's
+    restore; b.md is still gone. The pass finds the stamp on the tombstoned row's edge and
+    clears it, under the decision's review lease, so a person's `memory.restore` of the
+    row then reads as one and R8 keeps it. Fails when the stamp stays and the person's
+    restore reads as a document's, or when the pass clears the stamp of a row a restore
+    brought back since its read, which then answers to its documents."""
+    head = _frozen_head(pinned=False, tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    now = _frozen_head(pinned=False) if back else head
+
+    async def rows_now(idents: Any, **kw: Any) -> Any:
+        return {ident: now for ident in idents}
+
+    monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_now)
+    edges = [
+        _edge("a.md", state="retired", cause="deleted", kept_by="document", judged_version=8),
+        _edge("b.md", state="retired", cause="deleted", judged_version=8),
+    ]
+    batch = _batch(head, edges, gone={"b.md"}, causes=CAUSES_TWICE)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    verdict, _frozen = acts.verdict_of(batch, KEY, authors, set(), NOW)
+    assert verdict == Verdict("none")
+    assert await acts.act(batch, KEY, verdict)
+    if back:
+        assert fake.named("set_edge_state") == []
+        return
+    assert fake.named("set_edge_state") == [
+        (["a.md"], {"state": "retired", "cause": "deleted", "pass_id": ""})
+    ]
+    stored = _as_written(edges, fake.named("set_edge_state"))
+    fake.calls.clear()
+    restored = _batch(_frozen_head(pinned=False), stored, gone={"b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(restored) == Verdict("keep", "deleted", "restored")
 
 
 def test_only_a_key_r3_may_revive_is_checked_for_another_writer() -> None:

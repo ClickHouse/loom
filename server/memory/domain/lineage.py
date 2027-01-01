@@ -100,6 +100,13 @@ REMOVAL_CAUSES: Final = (
 )
 # The frozen reason of a row a person restored while one of its documents is gone (R8).
 RESTORED: Final = "restored"
+# The `kept_by` of a `retired` edge a document's restore stamps before it restores the row,
+# under the decision's review lease (`knowledge.restore`, the cascade's revive, R3), and
+# clears when it turns the edge live: a restore cut short between the row and its edges
+# leaves a row whose own edges mark no person's restore (`restore_marked`). A restore that
+# did not bring the row back clears it again, and the cascade clears one it finds on a
+# tombstoned row's edges.
+DOCUMENT_RESTORE: Final = "document"
 # The provider's terms cause a rolling copy's window stamps (`removals.TERMS_CAUSES`). The
 # rolling leg finds a decision resting on such a copy by its edges, so the extractor's
 # retire step stamps them `retired` with it rather than drop them, and the cascade purges
@@ -664,10 +671,14 @@ def restore_edge[E: _Kept](edges: Iterable[E]) -> E | None:
 
 def restore_marked(own: Sequence[_Kept]) -> bool:
     """Whether a served row's `own` edges mark a person's restore of the row: one edge
-    kept for it (`restore_edge`), or every one `retired`, the state R10 leaves, which a
-    `memory.restore` keeps since it writes no edge. A `knowledge.restore` of a document
-    turns that document's edges live, so a row it brought back marks none."""
-    return restore_edge(own) is not None or (bool(own) and all(e.state == "retired" for e in own))
+    kept for it (`restore_edge`), or every one `retired` with no document restore's stamp
+    (`DOCUMENT_RESTORE`), the state R10 leaves, which a `memory.restore` keeps since it
+    writes no edge. A `knowledge.restore` of a document stamps that document's edges before
+    it restores the row and turns them live after, so a row it brought back marks none,
+    cut short between the two or not."""
+    return restore_edge(own) is not None or (
+        bool(own) and all(e.state == "retired" and e.kept_by != DOCUMENT_RESTORE for e in own)
+    )
 
 
 def _earlier_marked(e: EdgeView) -> bool:

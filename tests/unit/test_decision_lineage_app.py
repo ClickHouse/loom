@@ -4,7 +4,8 @@ do to their decisions."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -220,6 +221,23 @@ async def test_record_mined_rewrites_a_retired_edge_a_document_restore_left(
     await _mine(mined)
     assert [(e.source_uri, e.state) for e, _version in st.rewrites] == [("a.md", "live")]
     assert decision_lineage.restore_marked_by(mined, [retired]) is True
+
+
+async def test_record_mined_rewrites_the_edges_a_document_restore_cut_short_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `knowledge.restore` of a.md brought the row back, but its edge write did not land:
+    a.md's edge is `retired` with the restore's stamp, b.md's `retired`. The own edges
+    mark no person's restore, so a mining of a.md turns that edge live. Fails when the
+    all-`retired` edges read as a person's restore and the mining leaves the edge."""
+    mined = _row()
+    stamped = _edge(mined, state="retired", cause="deleted", kept_by="document")
+    other = _edge(mined, "b.md", state="retired", cause="deleted")
+    st = _Store(monkeypatch, [stamped, other])
+    await _mine(mined)
+    assert [(e.source_uri, e.state, e.kept_by) for e, _v in st.rewrites] == [("a.md", "live", "")]
+    assert decision_lineage.restore_marked_by(mined, [stamped, other]) is False
+    assert decision_lineage.restore_marked_by(mined, [replace(stamped, kept_by=""), other])
 
 
 async def test_the_edges_of_a_run_are_one_read_and_one_insert(
@@ -447,7 +465,11 @@ M4 = "00000000-0000-0000-0000-0000000000a4"
 class _Restore:
     """A deleted document's edges with each key's head (tombstoned or served), its
     author, the caller's namespaces, another writer's records and memory.restore, for
-    `restorable_counts` and `restore_for_document`."""
+    `restorable_counts` and `restore_for_document`. The edge writes land on what the reads
+    answer after them (`stored`, by memory id and address), but with `lose_live` a write of
+    `live` edges, which lands none; a restore serves its row from then on, and an answer
+    `("written", error)` raises once it has. `events` orders the review leases taken, the
+    stamps, restores, clears and live writes."""
 
     def __init__(
         self,
@@ -461,14 +483,22 @@ class _Restore:
         self.restored: list[str] = []
         self.written: list[tuple[list[str], dict[str, Any]]] = []
         self.audited: list[tuple[str, list[str]]] = []
+        self.events: list[tuple[str, str]] = []
+        self.lose_live = False
+        self.stored = {(e.memory_id, e.source_uri): (e.state, e.kept_by) for e in edges}
         by_key = {decision_lineage.memory_key_of(h): h for h in heads}
+        self.heads = by_key
         answers = restore or {}
 
+        def now(e: LineageEdge) -> LineageEdge:
+            state, kept_by = self.stored[(e.memory_id, e.source_uri)]
+            return replace(e, state=state, kept_by=kept_by)
+
         async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
-            return [e for e in edges if e.source_uri in uris]
+            return [now(e) for e in edges if e.source_uri in uris]
 
         async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
-            return {k: [e for e in edges if e.key == k] for k in keys}
+            return {k: [now(e) for e in edges if e.key == k] for k in keys}
 
         async def by_identity(keys: Any, **kw: Any) -> Any:
             return {k: by_key[k[1:]] for k in keys if k[1:] in by_key}
@@ -489,10 +519,16 @@ class _Restore:
 
         async def handle_memory_restore(input: Any) -> Any:
             self.restored.append(input.memory_key)
+            self.events.append(("restore", input.memory_key))
             answer = answers.get(input.memory_key, "restored")
             if isinstance(answer, BaseException):
                 raise answer
-            row = by_key[(input.namespace, AGENT, "-", "-", input.memory_key)]
+            key = (input.namespace, AGENT, "-", "-", input.memory_key)
+            row = by_key[key]
+            if answer == "restored" or isinstance(answer, tuple):
+                by_key[key] = SimpleNamespace(**{**vars(row), "tombstoned_at": None})
+            if isinstance(answer, tuple):
+                raise answer[1]
             return MemoryRestoreOutput(
                 restored=answer == "restored",
                 expired=answer == "expired",
@@ -501,14 +537,30 @@ class _Restore:
             )
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
+            if not edges:
+                return 0
+            kept_by = kw.get("kept_by", "")
+            kind = "live" if kw["state"] == "live" else "stamp" if kept_by else "clear"
+            self.events.extend((kind, e.memory_id) for e in edges)
+            if self.lose_live and kind == "live":
+                return 0
             self.written.append(([e.memory_id for e in edges], kw))
+            for e in edges:
+                self.stored[(e.memory_id, e.source_uri)] = (kw["state"], kept_by)
             return len(edges)
+
+        @contextlib.asynccontextmanager
+        async def review_lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+            self.events.append(("lease", memory_id))
+            yield
 
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
             self.audited.append((namespace, [s["memory_id"] for s in subjects]))
 
+        from server.memory.app import decision_review
         from server.memory.app import restore as memory_restore
 
+        monkeypatch.setattr(decision_review, "review_lease", review_lease)
         monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
         monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(decision_sources, "content_authors", authors)
@@ -611,8 +663,86 @@ async def test_a_restore_brings_back_the_edge_of_a_decision_another_document_s_r
     assert (got.retired, got.restorable, got.ids) == (1, 1, (M3,))
     assert await decision_lineage.restore_for_document("o", "docs", "b.md") == (1, 0, 0)
     key = decision_lineage.memory_key_of(row)
-    assert fake.written == [([M3], {"state": "live", "judged_version": {key: 43}})]
+    assert fake.written == [
+        ([M3], {"state": "retired", "cause": "", "kept_by": "document", "pass_id": ""}),
+        ([M3], {"state": "live", "judged_version": {key: 43}}),
+    ]
     assert fake.restored == ["decision:back"]
+
+
+async def test_a_restore_stamps_the_edge_under_the_lease_before_it_restores_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the document's restore restores the row before its edge carries the
+    restore's stamp, or outside the decision's review lease: cut short between the row and
+    the live write, the row's `retired` edges would read as a person's restore (R8), which
+    no privacy cause or deletion of its documents undoes."""
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    row = _row("decision:back", **gone)
+    fake = _Restore(monkeypatch, [_edge(row, state="retired", changed_at=datetime.now(UTC))], [row])
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+    assert fake.events == [
+        ("lease", M2),
+        ("stamp", M2),
+        ("restore", "decision:back"),
+        ("live", M2),
+    ]
+    assert fake.stored == {(M2, "a.md"): ("live", "")}
+
+
+async def test_a_restore_that_did_not_bring_the_row_back_clears_its_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore that failed before it wrote the row, and one past the window, each after
+    the edge was stamped. Fails when either leaves the stamp, which would read a person's
+    later `memory.restore` of the row as a document's, or when the stamp of a restore that
+    failed after it wrote the row is cleared: that row answers to its documents."""
+    from server.core.errors import BackendUnavailableError
+
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    rows = [
+        _row(f"decision:{name}", memory_id=mid, **gone)
+        for name, mid in (("down", M1), ("written", M2), ("expired", M3))
+    ]
+    edges = [_edge(r, state="retired", changed_at=datetime.now(UTC)) for r in rows]
+    answers = {
+        "decision:down": BackendUnavailableError("down"),
+        "decision:written": ("written", BackendUnavailableError("down after the write")),
+        "decision:expired": "expired",
+    }
+    fake = _Restore(monkeypatch, edges, rows, restore=answers)
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 1)
+    assert fake.stored == {
+        (M1, "a.md"): ("retired", ""),
+        (M2, "a.md"): ("retired", "document"),
+        (M3, "a.md"): ("retired", ""),
+    }
+    assert [kind for kind, _id in fake.events if kind == "live"] == []
+
+
+async def test_a_restore_cut_short_is_finished_by_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision of a.md and b.md, both deleted and the row retired; a.md is restored,
+    but the write that turns its edge live does not land. Fails when the row's edges then
+    read as a person's restore (every one `retired`, the stamp left), or when a retried
+    `knowledge.restore` of a.md leaves the edge: it counts and turns it live."""
+    now = datetime.now(UTC)
+    gone = {"tombstoned_at": now, "source_trace": "decision_cascade:deleted"}
+    row = _row("decision:back", **gone)
+    edges = [
+        _edge(row, state="retired", cause="deleted", changed_at=now),
+        _edge(row, "b.md", state="retired", cause="deleted", changed_at=now),
+    ]
+    fake = _Restore(monkeypatch, edges, [row])
+    fake.lose_live = True
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+    assert fake.stored[(M2, "a.md")] == ("retired", "document")
+    key = decision_lineage.memory_key_of(row)
+    back = fake.heads[key]
+    stored = (await decision_sources.edges_of_decisions("o", [key]))[key]
+    assert decision_lineage.served(back) and not decision_lineage.restore_marked_by(back, stored)
+    fake.lose_live = False
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+    assert fake.stored == {(M2, "a.md"): ("live", ""), (M2, "b.md"): ("retired", "")}
 
 
 async def test_a_restore_leaves_a_decision_another_writer_holds(
@@ -625,7 +755,10 @@ async def test_a_restore_leaves_a_decision_another_writer_holds(
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 1, 0)
     assert fake.restored == ["decision:free"]
     key = decision_lineage.memory_key_of(free)
-    assert fake.written == [([M2], {"state": "live", "judged_version": {key: 43}})]
+    assert fake.written == [
+        ([M2], {"state": "retired", "cause": "", "kept_by": "document", "pass_id": ""}),
+        ([M2], {"state": "live", "judged_version": {key: 43}}),
+    ]
 
 
 async def test_a_restore_never_touches_a_refused_or_marked_edge_or_an_unreadable_row(
@@ -655,7 +788,9 @@ async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
     """A content refusal (422) or a blacklist pattern answers `replaced`; a backend
     failure counts in no outcome and leaves the edge `retired` for the worker's revive,
     while its siblings are still restored. Fails when a transient failure reads as
-    `replaced`, or one decision's failure fails the others."""
+    `replaced`, or one decision's failure fails the others, or when a restore that did not
+    bring its row back leaves the document restore's stamp on its edge, which would read
+    a person's later restore of the row as a document's."""
     from fastapi import HTTPException
 
     from server.core.errors import BackendUnavailableError, ValidationError
@@ -678,7 +813,13 @@ async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
     fake = _Restore(monkeypatch, edges, rows, restore=answers)
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 2, 0)
     assert sorted(fake.restored) == sorted(r.memory_key for r in rows)
-    assert [ids for ids, _kw in fake.written] == [[M4]]
+    assert [ids for ids, kw in fake.written if kw["state"] == "live"] == [[M4]]
+    assert fake.stored == {
+        (M1, "a.md"): ("retired", ""),
+        (M2, "a.md"): ("retired", ""),
+        (M3, "a.md"): ("retired", ""),
+        (M4, "a.md"): ("live", ""),
+    }
     assert noted == ["decisions_deferred"]
 
 

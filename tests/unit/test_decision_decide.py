@@ -232,6 +232,27 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "",
             Verdict("keep", "deleted", "restored"),
         ),
+        # A document restore cut short between the row and its edges stamped them first.
+        (
+            "R12 once a document restore's stamp is on a retired edge, one document back",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(state="retired", cause="deleted", kept_by="document"),
+            ],
+            "",
+            Verdict("none"),
+        ),
+        (
+            "R10 once a document restore's stamp is on a retired edge, every document gone",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(state="retired", cause="deleted", kept_by="document", **GONE),
+            ],
+            "",
+            Verdict("retire", "deleted"),
+        ),
         ("R8", head(), [edge(**GONE)], "pinned", Verdict("keep", "deleted", "pinned")),
         # A pin after a person's restore keeps the restore the edge records.
         (
