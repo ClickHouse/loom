@@ -6,7 +6,13 @@ import re
 
 from server.code.app.search.java_context import _LOCAL, _Method, _method, _production
 from server.code.app.search.java_documentation import _accepts_calls
-from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _request
+from server.code.app.search.java_members import (
+    _INERT,
+    _LITERAL,
+    _outcome,
+    _request,
+    _unresolved_type,
+)
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -142,10 +148,15 @@ def select_java_companions(
     text = _LITERAL.sub("#", query)
     request = _request(text)
     calls = set(re.findall(r"(?<![\w$.])([a-z]\w*) *\( *\)", request))
+    owner = bare_name(unnumbered(root.symbol))
     if (
         len(calls) != 2
         or text.count("(") != 2
         or re.search(r"[.#>$] *\w+ *\(", text)
+        # A receiver can follow the invocation in prose, even when its
+        # declaration did not make the page.
+        or _unresolved_type(request, {owner: root})
+        or any(name != owner for name in re.findall(r"\) +(?:on|of|from|for) +(\w+)", request))
         or any("(" not in part for part in request.split("?") if part.strip())
         or not _outcome(request)
         or any(token in text for token in ("::", "->", "/*", "//", r"\u"))
