@@ -1901,6 +1901,10 @@ class _Watched(dict[str, DocumentRow]):
         self._note()
         return super().__iter__()
 
+    def keys(self) -> Any:  # a copy (`{**rows}`) reads them so, even when they are none
+        self._note()
+        return super().keys()
+
     def values(self) -> Any:
         self._note()
         return super().values()
@@ -2063,7 +2067,7 @@ async def test_no_model_is_asked_at_an_address_whose_label_sets_pass_the_item_bo
     model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
     _short_read(monkeypatch, {"capped": frozenset({SHADOW})}, reads=True, past=True)
     _protected(names)
-    (refused, text, extra), _ = await _as_caller(seam, _drafter_call("model-one-path"))
-    assert refused is namespace_labels.LabelSetsPastBound, text
-    assert extra["retryable"] is False
+    answer, _ = await _as_caller(seam, _drafter_call("model-one-path"))
     assert model.prompts == [] and _drafts(seam) == []
+    assert answer[0] is namespace_labels.LabelSetsPastBound, answer
+    assert answer[2]["retryable"] is False
