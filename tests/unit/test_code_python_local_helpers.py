@@ -258,11 +258,16 @@ async def test_ambiguous_binding_keeps_the_original_page(method: bool, issue: st
     [
         'describe.__defaults__ = ("", lambda v: "override")',
         'describe.__kwdefaults__ = {"formatter": other}',
+        'describe.__kwdefaults__["formatter"] = other',
+        "describe.__kwdefaults__.update(formatter=other)",
+        'defaults = describe.__kwdefaults__\ndefaults["formatter"] = other',
         "_show.__code__ = other.__code__",
     ],
 )
 async def test_runtime_overrides_keep_the_original_order(where: str, replacement: str) -> None:
     rows, state = _case(False), _state()
+    if "__kwdefaults__" in replacement:
+        rows[0].body = rows[0].body.replace("formatter=_show", "*, formatter=_show")
     if where == "module":
         row = _unit("override", 50, replacement + "\n")
         row.kind, row.symbol = "other", ""
@@ -270,7 +275,7 @@ async def test_runtime_overrides_keep_the_original_order(where: str, replacement
     else:
         exports = next(u for u in rows if u.unit_id == "exports")
         exports.body += replacement + "\n"
-        exports.end_line += 1
+        exports.end_line += len(replacement.splitlines())
     assert await place_related(state, rows, _DEFAULT, []) is rows
     assert not state.body_group
 

@@ -327,10 +327,13 @@ def select_local_helpers(
     if not selected or selected[1] < _FIRST_PAGE:
         return None
     units = [ranked[i] for i in selected]
-    # Replacing a function's defaults or code changes dispatch without
-    # rebinding its name. The module and its package may both do this.
+    # A keyword default can change through an alias to the defaults
+    # dictionary, without rebinding the function or its attribute.
+    initializer = root.path.rpartition("/")[0] + "/__init__.py"
+    if any(u.path in (root.path, initializer) and "__kwdefaults__" in u.body for u in rows):
+        return None
     related = {bare_name(u.symbol) for u in units}
-    related.update({"__defaults__", "__kwdefaults__", "__code__"})
+    related.update({"__defaults__", "__code__"})
     if owner:
         related |= {"__init__", *_OVERRIDES}
     if match[2] and not _exported(root, rows, match[2], owner or name, frozenset(related)):
