@@ -71,7 +71,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from itertools import islice
@@ -2147,21 +2147,31 @@ UNCONFIRMED = "the write was sent and not confirmed in"
 
 
 async def retire_landed_rows(
-    rows: Sequence[Mapping[str, Any]], *, op: str, confirmed: bool, ch: Any = None
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    op: str,
+    confirmed: bool,
+    only: Collection[str] | None = None,
+    ch: Any = None,
 ) -> None:
     """The second retirement of a write that stores `rows`, memory versions, in a derived
     shadow under labels admitting more readers (`apart_turns.retire_links_of`, one call
     per shadow): run once the write was sent, answered or not, whatever the steps after it
-    did, for a capture's link written since the retirement before the insert. The rows may
-    be in, so a retirement that fails does not fail the write: it is recorded for the
-    repair loop (`projection_failures.LINKS_RETIRE`, under `op`), which retires the rows'
-    links again. A write not `confirmed` in is recorded too, after a retirement that ran:
-    its rows may land later, past a capture's recheck, and the repair retires the links
-    written until the bound the failure records."""
+    did, for a capture's link written since the retirement before the insert. With `only`,
+    evidence ids, the links to those turns alone, for a writer that wrote those links. The
+    rows may be in, so a retirement that fails does not fail the write: it is recorded for
+    the repair loop (`projection_failures.LINKS_RETIRE`, under `op`), which retires the
+    rows' links again, every one written by the bound it records. A write not `confirmed`
+    in is recorded too, after a retirement that ran: its rows may land later, past a
+    capture's recheck, and the repair retires the links written until that bound."""
     for (org, shadow), group in _by_shadow(rows).items():
         try:
             await apart_turns.retire_links_of(
-                org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
+                org,
+                shadow,
+                [(str(r["memory_key"]), str(r["memory_id"])) for r in group],
+                only=only,
+                ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — the rows may be in; the repair retires their links
             log.warning("retirement of links once a write was sent failed (repaired): %s", e)
@@ -2184,10 +2194,13 @@ def _by_shadow(
 class Landing:
     """What the write `links_retired` surrounds reports of its rows: `send` right before
     its insert or commit is sent, from which they may be in, and `confirm` once they are
-    confirmed in."""
+    confirmed in. `retired` holds the tombstones the retirement before the block wrote
+    (`apart_turns.retire_links_of`), for a writer that gives the links back when its write
+    landed nothing (`apart_turns.restore_turn_links`)."""
 
     sent: bool = False
     confirmed: bool = False
+    retired: list[dict[str, Any]] = field(default_factory=list)
 
     def send(self) -> None:
         self.sent = True
@@ -2214,12 +2227,12 @@ async def links_retired(
     private work under the op's name (`privately`)."""
     from server.memory.app.high_fence import may_have_landed
 
+    landing = Landing()
     with privately(True):
         for (org, shadow), group in _by_shadow(rows).items():
-            await apart_turns.retire_links_of(
+            landing.retired += await apart_turns.retire_links_of(
                 org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
             )
-    landing = Landing()
     try:
         yield landing
     except BaseException as e:

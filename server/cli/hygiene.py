@@ -9,7 +9,7 @@ import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -18,6 +18,9 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+
+if TYPE_CHECKING:
+    from server.erasure.store.steps_pg import LabelReach
 
 
 def _bucket_client_installed() -> bool:
@@ -489,8 +492,10 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     centroids of clustered document copies a rollout left (rules 14, 158, 202, 247, 253,
     296, 730 and 1302 of docs/architecture/rolling-upgrades.md), the rows of other
     namespaces an erased name's labels reach that a late write left (its rule on label
-    entries an erasure replaced) and the read receipts that landed after their census
-    (docs/architecture/read-receipts.md). For a saga whose steps name
+    entries an erasure replaced), the label heads (`loom.document_label_heads`) a saga, a
+    label reach or a release of held documents by a build without their step left (its
+    rule on the held list's label heads) and the read receipts that landed after their
+    census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
     lease, then deletes the scope's copy rows written before the census. With `--purge`,
@@ -635,9 +640,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     and the documents that name them as their publisher, protector or hidden-passage
     reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
     know either. So are the clustered copies an older build's erasure left without
-    re-centring them (`_clusters_left`), and for a namespace the rows of other namespaces
-    its label names reach that its plan admits (`_label_reached_left`). 1 while any are
-    left or a user saga's directory cannot be read, else 0. The checks run inside the
+    re-centring them (`_clusters_left`), for a namespace the rows of other namespaces its
+    label names reach that its plan admits (`_label_reached_left`), and the label heads a
+    saga left as a build without their step leaves them (`_label_heads_left`). 1 while any
+    are left or a user saga's directory cannot be read, else 0. The checks run inside the
     removal path `erasure.request`, as quorum writes, and write no record: the erasure's
     own covers them."""
     from server.core import governance_journal
@@ -690,8 +696,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             )
             clusters = await _clusters_left(ch, row, scope_type, scope, cut, resume=resume)
             reached = await _label_reached_left(row, scope_type, scope, resume=resume)
+            heads = await _label_heads_left(ch, row, scope_type, scope, cut, resume=resume)
     left = (links, late, history, living, drafts, principals, people, lineage, turns)
-    return int(any((*left, clusters, reached)))
+    return int(any((*left, clusters, reached, heads)))
 
 
 async def _label_reached_left(
@@ -730,6 +737,192 @@ async def _label_reached_left(
         "    rows other namespaces hold that the erased label names reach: "
         f"erased {erased}; left {left}"
     )
+    return left
+
+
+async def _label_heads_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The label heads (`loom.document_label_heads`) an erasure left as a build that had no
+    `LABEL_HEADS_STEP` left them: for a saga that completed without that step, the
+    scope's head rows whose document holds no row at that version; and for a namespace
+    saga whose steps name `label_reach.STEP`, the same rows among those it reached in
+    other namespaces of a label set its plan admits there, which such a build took whole
+    through the document steps without their heads (`label_reach.admitted_reach`: from
+    the label state at the incarnation of the erasure's recorded time, which outlives the
+    rows the erasure deleted, as a rerun of the step finds them, so the check is never
+    wider than the step). Only heads stamped at or before `cut`, the saga's census. A
+    document written after the census keeps its head; so does one a legal hold keeps,
+    which holds its row. A rerun of the step after the census by such a build's own
+    `--resume` of this command takes whole a document written since with the erased
+    name's label and leaves its head, which this check neither counts nor deletes.
+    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
+    the heads' step's own name. How many are left."""
+    from server.core.ch import decision_reads
+    from server.erasure.app import label_reach
+    from server.erasure.app.saga_steps import LABEL_HEADS_STEP
+    from server.erasure.store.steps_pg import LabelReach
+
+    steps = row.get("steps_completed") or ()
+    left = 0
+    if LABEL_HEADS_STEP not in steps:
+        what = "an erasure without their step"
+        left += await _heads_left(ch, row, scope_type, scope, None, what, cut=cut, resume=resume)
+    if scope_type == "namespace" and label_reach.STEP in steps:
+        with decision_reads():
+            for n, r, admitted in await label_reach.admitted_reach(str(row["org"]), scope, row):
+                kept = None if admitted is None else tuple(admitted)
+                reach = LabelReach(tuple(r.label_set_ids), tuple(r.entries), kept)
+                what = f"a label reach in {n}"
+                left += await _heads_left(
+                    ch, row, "namespace", [n], reach, what, cut=cut, resume=resume
+                )
+    return left
+
+
+async def _heads_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    reach: LabelReach | None,
+    what: str,
+    *,
+    cut: datetime,
+    resume: bool,
+) -> int:
+    """The scope's label heads stamped at or before `cut`, the saga's census, whose
+    document holds no row at that version, with `reach` those of the rows a label reach
+    reached and its plan admits alone (`steps_memory.label_heads_left`): counted, and
+    with `resume` deleted beside the documents a legal hold covers, under the saga's id
+    and the heads' step's name. How many are left."""
+    from server.erasure.app.saga_steps import LABEL_HEADS_STEP, beside_holds
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory
+
+    org = str(row["org"])
+    found = await steps_memory.label_heads_left(
+        org, scope_type, scope, before=cut, reach=reach, ch=ch
+    )
+    if not found or not resume:
+        print(f"    label heads {what} left: {found}")
+        return found
+
+    async def delete() -> int:
+        return await steps_memory.delete_label_heads_left(
+            org, scope_type, scope, before=cut, reach=reach, ch=ch
+        )
+
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope(LABEL_HEADS_STEP),
+    ):
+        deleted = await beside_holds(
+            org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
+        )
+    left = await steps_memory.label_heads_left(
+        org, scope_type, scope, before=cut, reach=reach, ch=ch
+    )
+    print(f"    label heads {what} left: deleted {deleted}; left {left}")
+    return left
+
+
+# The `done` hold waits one read of `_released_heads_left` takes.
+RELEASED_PAGE: Final = 10_000  # not a setting: wait rows one read answers
+
+
+async def _released_heads_left(
+    ch: Any, since: datetime, *, org: str | None, ids: Collection[str], resume: bool
+) -> int:
+    """The label heads a release of held documents left, as one a build with no
+    `document_label_heads.delete` step runs: for every hold wait of a document scope
+    whose release finished at or after `since` (`hold_waits.released_since`), of `ids`'
+    erasures alone if any are named, the heads at its address, the user's alone for a
+    user's erasure, whose document holds no row at that version. Driven by the wait rows,
+    which outlive their saga's ledger row, whatever build completed the saga and whatever
+    its steps. Counted per erasure and namespace, and with `resume` deleted
+    (`_released_group_left`). 1 while any are left, else 0."""
+    from server.erasure.store import hold_waits as waits_store
+
+    groups = 0
+    left = 0
+    after: tuple[str, str, str, str] | None = None
+    while True:
+        page = await waits_store.released_since(
+            since, org=org, after=after, limit=RELEASED_PAGE, ch=ch
+        )
+        by_group: dict[tuple[str, str, str, str], list[str]] = {}
+        for w in page:
+            if ids and w["erasure_id"] not in ids:
+                continue
+            user = str(w["user_id"]) if w["scope_type"] == "user_id" else ""
+            key = (str(w["org"]), str(w["namespace"]), str(w["erasure_id"]), user)
+            by_group.setdefault(key, []).append(str(w["source_uri"]))
+        for (w_org, namespace, erasure_id, user), uris in by_group.items():
+            groups += 1
+            left += await _released_group_left(
+                ch, w_org, namespace, erasure_id, user, uris, resume=resume
+            )
+        if len(page) < RELEASED_PAGE:
+            break
+        last = page[-1]
+        after = (
+            str(last["org"]),
+            str(last["namespace"]),
+            str(last["erasure_id"]),
+            str(last["source_uri"]),
+        )
+    print(f"{groups} erasure namespace(s) whose held documents were released since {since}")
+    return int(bool(left))
+
+
+async def _released_group_left(
+    ch: Any,
+    org: str,
+    namespace: str,
+    erasure_id: str,
+    user_id: str,
+    source_uris: Sequence[str],
+    *,
+    resume: bool,
+) -> int:
+    """The label heads at the addresses an erasure's release finished in the namespace,
+    the user's alone for a user's erasure (`user_id`), whose document holds no row at
+    that version: counted, and with `resume` deleted beside the documents a legal hold
+    covers, inside the removal path `erasure.request`, under the erasure's id and the
+    release leg's name for the heads' step. How many are left."""
+    from server.core import governance_journal
+    from server.erasure.app.saga_steps import LABEL_HEADS_STEP, beside_holds
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory
+
+    user = user_id or None
+    found = await steps_memory.label_heads_left_at(org, namespace, source_uris, user_id=user, ch=ch)
+    where = f"  {erasure_id} {org}/{namespace}" + (" (a user's)" if user else "")
+    if not found or not resume:
+        print(f"{where}: label heads a release left: {found}")
+        return found
+
+    async def delete() -> int:
+        return await steps_memory.delete_label_heads_left_at(
+            org, namespace, source_uris, user_id=user, ch=ch
+        )
+
+    scope_type, scope = ("user_id", user_id) if user else ("namespace", namespace)
+    with (
+        governance_journal.journalled_by("erasure.request"),
+        erasure_mutations.saga_scope(erasure_id),
+        erasure_mutations.step_scope(f"{erasure_mutations.RELEASE_STEP_PREFIX}{LABEL_HEADS_STEP}"),
+    ):
+        deleted = await beside_holds(org, scope_type, scope, delete, user_id=user_id, ch=ch)
+    left = await steps_memory.label_heads_left_at(org, namespace, source_uris, user_id=user, ch=ch)
+    print(f"{where}: label heads a release left: deleted {deleted}; left {left}")
     return left
 
 
@@ -1458,15 +1651,108 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     return 0 if out.status == "completed" else 1
 
 
-async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
+async def _re_verify_failed(
+    ch: Any, row: Mapping[str, Any], *, resume: bool, skip_external: bool
+) -> int:
+    """Re-verify one failed saga: print its fresh census and, with `resume`, run the saga
+    again from it. 1 while a replay is pending, when its scope or census cannot be read,
+    when residue or an unread store is left, or when the resumed saga did not complete."""
     from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import census as erasure_census
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store.rows import RequestRow
+
+    if row.get("failure_reason") == REPLAY_PENDING_REASON:
+        # A `loom reconcile` replay that did not finish: a census of its scope counts
+        # the user's writes made after the erasure, and a resume would delete them.
+        # Or an erasure the reconcile holds back for a legal hold, which its run
+        # after the hold is placed again replays or requeues, or a later erasure of
+        # the same scope ends when it completes.
+        print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
+        return 1
+    if row["scope_type"] == "speaker":
+        return await _re_verify_speaker(row, resume=resume)
+    scope_type, scope_value, _external = _re_verify_scope(row)
+    values = await _census_values_or_none(row, scope_type, scope_value)
+    if values is None:
+        return 1
+    spellings, contact_keys = values
+    with erasure_mutations.recorded_scope(row["requested_at"]):
+        async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
+            census, unread = await erasure_census.evidence_census(
+                str(row["org"]),
+                scope_type,
+                scope,
+                ch=ch,
+                spellings=spellings,
+                contact_keys=contact_keys,
+            )
+            if scope_type == "namespace":
+                # The rows of other namespaces its names reach that its plan admits, as
+                # its census counts them, so a resume runs their step again.
+                request = cast(RequestRow, dict(row))
+                try:
+                    census |= await label_reach.residue(str(row["org"]), scope, request)
+                except Exception as e:  # noqa: BLE001 — reported as unread; later sagas are still listed
+                    unread["label_reached"] = e
+            scope_names = len(erasure_mutations.namespaces_of(scope))
+    residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
+    done = list(row.get("steps_completed") or [])
+    print(
+        f"  {row['id']} {row['org']}/{row['scope_type']} attempts={row['attempts']} "
+        f"steps_done={len(done)} scope={scope_names} name(s)"
+    )
+    print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
+    print(f"    residue now: {sum(residue.values())} {json.dumps(residue, sort_keys=True)}")
+    for store, error in unread.items():
+        print(f"    {store}: could not be read ({error_summary(error)})")
+    if resume:
+        from server.erasure.app.saga import request_row_template, run_saga
+
+        try:
+            input_obj = _re_verify_input(row, skip_external=skip_external)
+        except ValueError as e:
+            print(f"    not resumed: {e}", file=sys.stderr)
+            return 1
+        # The owners of every table the fresh census, or the ledger's for a store it
+        # could not read, found rows in run again, checkpointed or not (`run_saga`).
+        last = erasure_census.parse_residue(row.get("residue"))
+        abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
+        out = await run_saga(
+            input=input_obj,
+            row=request_row_template(
+                erasure_id=str(row["id"]),
+                input=input_obj,
+                actor=row["actor"],
+                requested_at=row["requested_at"],
+                attempts=int(row["attempts"]) + 1,
+                mirror_marked=bool(row.get("mirror_marked")),
+                reference=str(row.get("reference") or ""),
+                detail=str(row.get("detail") or ""),
+            ),
+            erasure_id=str(row["id"]),
+            requested_at=row["requested_at"],
+            previously_completed=set(done),
+            residue={**last, **census},
+            resumes_abandoned=abandoned,
+        )
+        touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
+        skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
+        print(
+            f"    resumed → {out.status}: residue={out.residue_count} "
+            f"{json.dumps(out.residue, sort_keys=True)} rows per step={json.dumps(touched)} "
+            f"skipped={skipped} ran={len(out.steps) - skipped}"
+            + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
+        )
+        return 0 if out.status == "completed" else 1
+    return 1 if residue or unread else 0
+
+
+async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
-    from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import stamped
-    from server.erasure.store.rows import RequestRow
 
     rc = 0
     # --completed-since and --purge take the completed sagas instead of the failed ones.
@@ -1504,96 +1790,25 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
         if completed:
             rc = max(rc, await _re_verify_completed(ch, row, resume=bool(args.resume)))
             continue
-        if row.get("failure_reason") == REPLAY_PENDING_REASON:
-            # A `loom reconcile` replay that did not finish: a census of its scope counts
-            # the user's writes made after the erasure, and a resume would delete them.
-            # Or an erasure the reconcile holds back for a legal hold, which its run
-            # after the hold is placed again replays or requeues, or a later erasure of
-            # the same scope ends when it completes.
-            print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
-            rc = 1
-            continue
-        if row["scope_type"] == "speaker":
-            rc = max(rc, await _re_verify_speaker(row, resume=bool(args.resume)))
-            continue
-        scope_type, scope_value, _external = _re_verify_scope(row)
-        values = await _census_values_or_none(row, scope_type, scope_value)
-        if values is None:
-            rc = 1
-            continue
-        spellings, contact_keys = values
-        with erasure_mutations.recorded_scope(row["requested_at"]):
-            async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
-                census, unread = await erasure_census.evidence_census(
-                    str(row["org"]),
-                    scope_type,
-                    scope,
-                    ch=ch,
-                    spellings=spellings,
-                    contact_keys=contact_keys,
-                )
-                if scope_type == "namespace":
-                    # The rows of other namespaces its names reach that its plan admits, as
-                    # its census counts them, so a resume runs their step again.
-                    request = cast(RequestRow, dict(row))
-                    try:
-                        census |= await label_reach.residue(str(row["org"]), scope, request)
-                    except Exception as e:  # noqa: BLE001 — reported as unread; later sagas are still listed
-                        unread["label_reached"] = e
-                scope_names = len(erasure_mutations.namespaces_of(scope))
-        residue = {t.removeprefix("loom."): n for t, n in census.items() if n}
-        done = list(row.get("steps_completed") or [])
-        print(
-            f"  {row['id']} {row['org']}/{row['scope_type']} attempts={row['attempts']} "
-            f"steps_done={len(done)} scope={scope_names} name(s)"
+        rc = max(
+            rc,
+            await _re_verify_failed(
+                ch, row, resume=bool(args.resume), skip_external=bool(args.skip_external)
+            ),
         )
-        print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
-        print(f"    residue now: {sum(residue.values())} {json.dumps(residue, sort_keys=True)}")
-        for store, error in unread.items():
-            print(f"    {store}: could not be read ({error_summary(error)})")
-        if args.resume:
-            from server.erasure.app.saga import request_row_template, run_saga
-
-            try:
-                input_obj = _re_verify_input(row, skip_external=bool(args.skip_external))
-            except ValueError as e:
-                print(f"    not resumed: {e}", file=sys.stderr)
-                rc = 1
-                continue
-            # The owners of every table the fresh census, or the ledger's for a store it
-            # could not read, found rows in run again, checkpointed or not (`run_saga`).
-            last = erasure_census.parse_residue(row.get("residue"))
-            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
-            out = await run_saga(
-                input=input_obj,
-                row=request_row_template(
-                    erasure_id=str(row["id"]),
-                    input=input_obj,
-                    actor=row["actor"],
-                    requested_at=row["requested_at"],
-                    attempts=int(row["attempts"]) + 1,
-                    mirror_marked=bool(row.get("mirror_marked")),
-                    reference=str(row.get("reference") or ""),
-                    detail=str(row.get("detail") or ""),
-                ),
-                erasure_id=str(row["id"]),
-                requested_at=row["requested_at"],
-                previously_completed=set(done),
-                residue={**last, **census},
-                resumes_abandoned=abandoned,
-            )
-            touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
-            skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
-            print(
-                f"    resumed → {out.status}: residue={out.residue_count} "
-                f"{json.dumps(out.residue, sort_keys=True)} rows per step={json.dumps(touched)} "
-                f"skipped={skipped} ran={len(out.steps) - skipped}"
-                + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
-            )
-            if out.status != "completed":
-                rc = 1
-        elif residue or unread:
-            rc = 1
+    if completed and not args.purge:
+        # The heads a release of held documents left, by the wait rows, which outlive the
+        # ledger rows of their sagas.
+        rc = max(
+            rc,
+            await _released_heads_left(
+                ch,
+                args.completed_since,
+                org=args.org or None,
+                ids=wanted,
+                resume=bool(args.resume),
+            ),
+        )
 
     if args.orphan_graph:
         if not args.org:
@@ -1750,7 +1965,7 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt or citation "
         "credit landed after. "
-        "Ten things are counted: their orphan row links (entity_triple_rows, "
+        "Eleven things are counted: their orphan row links (entity_triple_rows, "
         "entity_edge_rows, entity_type_rows, memory_event_refs and memory_folds rows whose "
         "memory has no live row and no row written since the census); the read receipts "
         "and citation credits that landed after the census (a namespace's stamped before "
@@ -1767,12 +1982,18 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "as the writer of a version of a memory not their own, from before the census, and "
         "the document versions of any writer, with the Postgres authority's heads and owed "
         "rows, that name them as publisher, protector or hidden-passage reviewer before it; "
-        "and for a saga whose steps name chunk_ivf.delete, the clustered document copies "
-        "that erasure may have left computed from erased vectors. A build without those "
-        "steps left them; --resume deletes them, rewrites to <erased> a user named on a "
-        "memory or in a document, and re-centres each clustered copy from the rows left, "
-        "one namespace at a time under its clusters lease, then deletes the scope's copy "
-        "rows written before the census",
+        "for a saga whose steps name chunk_ivf.delete, the clustered document copies "
+        "that erasure may have left computed from erased vectors; and for a saga whose "
+        "steps name no document_label_heads.delete, the scope's document_label_heads rows "
+        "stamped before the census whose document holds no row at that version, for a saga "
+        "whose steps name label_reached.erase the same rows among those it reached in "
+        "other namespaces and its plan admits, and, at the addresses of every held "
+        "document whose release finished since then (read from the hold waits), the rows "
+        "whose document holds no row at that version. "
+        "A build without those steps left them; --resume deletes them, rewrites to "
+        "<erased> a user named on a memory or in a document, and re-centres each "
+        "clustered copy from the rows left, one namespace at a time under its clusters "
+        "lease, then deletes the scope's copy rows written before the census",
     )
     p_erv.add_argument(
         "--purge",

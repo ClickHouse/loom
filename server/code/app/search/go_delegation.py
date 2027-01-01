@@ -4,17 +4,12 @@ from __future__ import annotations
 
 import re
 
-from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.priors import _noise_path
-from server.code.app.search.state import _POOL_KEEP, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 from server.settings import settings
-
-# A cursor retry asks for the offset plus the page size. Always rank the
-# same prefix, including when a client changes page size between calls.
-_FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 # Only a single return on the declared receiver. Exclude nested calls, comments,
 # quoted literals and closures. A selector in an argument is common.
