@@ -37618,7 +37618,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_worker_write_label_scope.py` and `tests/unit/test_pass_run_id.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1408. **Under the Postgres authority a `memory.search` overlays only the namespaces its
+1410. **Under the Postgres authority a `memory.search` overlays only the namespaces its
       caller reads whole** (no migration, no setting, no wire field; no stored row changes
       shape). On N a search loads its caller's label scope before its gap read, and a
       namespace whose rows the scope may leave out (a lapsed removal entry the caller does
