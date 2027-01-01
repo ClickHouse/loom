@@ -53,22 +53,25 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    rows lack, then those orgs' org list rows on the restored shard and the restored
    namespaces' on their other shards, and each org trains again
    (`org_lists.after_shard_restore`).
-3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
-   before the backup started, or the flip (`_since`), are replayed a page at a time, every
-   bucket's in the order they were logged (`content_replay`), and a user erasure that may
-   have missed a batch of unknown outcome ends its versions again, or waits for the legal
-   holds that name their document; each bucket gets an epoch above every head replayed; a
-   namespace with a legal hold record gets the hold rule's `erased` heads again, which no
-   batch log carries (`content_holds.rule_after_restore`); its pass watermarks start at the
-   epoch, so the first masking run looks at every head the restore left; its listings are
-   marked stale, and its permission feeds take a gap (`permission_feeds.mark_restored`); its
-   spaces keep their newest complete generation and every vector without a code row gets
-   one; its access bitmaps are rebuilt; its `term_df` is recounted from its postings; its
-   queue rows the drain has nothing to send for are deleted and its counts of chunks without
-   a vector recounted from its chunks; its count of live documents is recounted from its
-   heads; its term statistics are written whole; then it is `active` two generations above
-   the one it was restored at, on the new shard after a whole shard's restore, and its
-   leases go back.
+3. Each namespace, smallest first, several at once: its writer buckets' batch logs since an
+   hour before the backup started, or the flip (`_since`), are replayed a page at a time,
+   every bucket's in the order they were logged (`content_replay`), and a user erasure that
+   may have missed a batch of unknown outcome ends its versions again, or waits for the
+   legal holds that name their document; each bucket gets an epoch above every head
+   replayed; a namespace with a legal hold record gets the hold rule's `erased` heads again,
+   which no batch log carries (`content_holds.rule_after_restore`); its pass watermarks
+   start at the epoch, so the first masking run looks at every head the restore left; its
+   listings are marked stale, and its permission feeds take a gap
+   (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
+   every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
+   is recounted from its postings; its queue rows the drain has nothing to send for are
+   deleted and its counts of chunks without a vector recounted from its chunks; its count of
+   live documents is recounted from its heads; its term statistics are written whole; then
+   it is `active` two generations above the one it was restored at, on the new shard after a
+   whole shard's restore, and its leases go back. The namespaces' steps and the statements
+   of their recounts share one bound (`content_recount.now_concurrency`), each namespace
+   serves once its own steps end, and one that fails before it serves stays `restoring`
+   while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -94,6 +97,7 @@ from typing import Any, Final
 
 from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_backups, content_directory, content_placement, pg
+from server.core.background import bounded_gather
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
 from server.core.listed_names import quoted_name
@@ -823,39 +827,45 @@ async def _bring_back(
     *,
     lost: int,
     into: int,
+    slots: asyncio.Semaphore,
     set_back: bool = False,
 ) -> None:
     """Replay `entry`'s buckets on shard `lost` onto shard `into` (behind `c`), make its
     derived rows whole, and set it `active` on `into`, two generations above the one it was
-    restored at: its fence took the one above. The recount comes after the bitmaps are
-    rebuilt, since it reads which chunks the namespace-wide bitmap holds. A `set_back`
-    places the namespace on its source copy only while the source serves and no whole
-    restore of it runs (`content_directory.check_set_back`)."""
+    restored at: its fence took the one above. Its steps hold a slot of `slots`, the bound
+    the run's namespaces share, but for its recount, whose plan and ranges take a slot each
+    (`content_recount.recount_now`). The recount comes after the bitmaps are rebuilt, since
+    it reads which chunks the namespace-wide bitmap holds. A `set_back` places the namespace
+    on its source copy only while the source serves and no whole restore of it runs
+    (`content_directory.check_set_back`)."""
     buckets = [b for r in entry.shards if r.shard == lost for b in range(r.first, r.last + 1)]
-    replayed = await _replay(c, entry, buckets, await _since(run, entry, lost))
-    await _next_epochs(c, entry, replayed)
-    replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
-    await content_masking.start_over(c, [entry])
-    await mirrors.stale_listings(entry.org, [entry.namespace])
-    await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
-    await spaces_whole(c, entry, replayed.recoded)
-    await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
-    await settle_queue(c, entry)
-    await count_unembedded(c, entry)
-    await _count_documents(c, run, entry)
-    await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
-    generation = entry.generation + 2
-    serving = content_placement.placed_row(entry, "active", generation)
-    for shard_id in sorted({into if r.shard == lost else r.shard for r in entry.shards}):
-        client = c if shard_id == into else await content_directory.writer_client(shard_id)
-        await content_placement.insert(client, [serving])
-    async with content_directory.writing() as w:
-        if set_back:
-            # The namespace's row before the source's registry row, the order `_set_back`
-            # and the drop's claim take them in.
-            await content_directory.lock_namespace(w.conn, entry.org, entry.namespace)
-            await content_directory.check_set_back(w.conn, into)
-        await content_directory.end_restore(w, entry, generation, lost=lost, into=into)
+    async with slots:
+        replayed = await _replay(c, entry, buckets, await _since(run, entry, lost))
+        await _next_epochs(c, entry, replayed)
+        replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
+        await content_masking.start_over(c, [entry])
+        await mirrors.stale_listings(entry.org, [entry.namespace])
+        await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
+        await spaces_whole(c, entry, replayed.recoded)
+    # Not under the namespace's slot: its ranges would wait for the slot it holds.
+    await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id), slots)
+    async with slots:
+        await settle_queue(c, entry)
+        await count_unembedded(c, entry)
+        await _count_documents(c, run, entry)
+        await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
+        generation = entry.generation + 2
+        serving = content_placement.placed_row(entry, "active", generation)
+        for shard_id in sorted({into if r.shard == lost else r.shard for r in entry.shards}):
+            client = c if shard_id == into else await content_directory.writer_client(shard_id)
+            await content_placement.insert(client, [serving])
+        async with content_directory.writing() as w:
+            if set_back:
+                # The namespace's row before the source's registry row, the order
+                # `_set_back` and the drop's claim take them in.
+                await content_directory.lock_namespace(w.conn, entry.org, entry.namespace)
+                await content_directory.check_set_back(w.conn, into)
+            await content_directory.end_restore(w, entry, generation, lost=lost, into=into)
     await leases.hand_back(entry)
     report.namespaces += 1
     report.batches += replayed.batches
@@ -873,10 +883,31 @@ async def _bring_back_all(
     lost: int,
     into: int,
 ) -> None:
-    """Each of `entries` brought back, smallest first."""
+    """Each of `entries` brought back, smallest first, several at once: their steps and
+    their recounts' statements share one bound of `content_recount.now_concurrency()` at a
+    time (`_bring_back`), and each serves once its own steps end. One that fails is logged
+    as it fails while the others go on, and stays `restoring` if it failed before it was set
+    `active`; the error of the smallest one that failed is raised once every namespace has
+    ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
-    for entry in sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id)):
-        await _bring_back(c, run, entry, leases, report, lost=lost, into=into)
+    ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
+    at_once = content_recount.now_concurrency()
+    slots = asyncio.Semaphore(at_once)
+
+    async def back(entry: Entry) -> None:
+        try:
+            await _bring_back(c, run, entry, leases, report, lost=lost, into=into, slots=slots)
+        except Exception as e:
+            # Logged as it fails: the run raises it only once the others have ended.
+            log.warning("content restore: %s failed: %s", entry.quoted(), e)
+            raise
+
+    # No more namespaces under way than slots. A freed slot goes to the longest waiter, so a
+    # namespace's next step can wait behind every range another has queued.
+    found = await bounded_gather(at_once, (back(e) for e in ordered), return_exceptions=True)
+    failed = [f for f in found if isinstance(f, BaseException)]
+    if failed:
+        raise failed[0]
 
 
 # -- a move's target ----------------------------------------------------------------------
@@ -996,8 +1027,17 @@ async def _set_back(move: content_moves.Move) -> bool:
         if placed.state != "restoring":
             await _fence(c, [started])
         report = Report(str(move.move_id), move.target, source)
+        slots = asyncio.Semaphore(content_recount.now_concurrency())
         await _bring_back(
-            c, run, started, leases, report, lost=move.target, into=source, set_back=True
+            c,
+            run,
+            started,
+            leases,
+            report,
+            lost=move.target,
+            into=source,
+            slots=slots,
+            set_back=True,
         )
     finally:
         await leases.close()

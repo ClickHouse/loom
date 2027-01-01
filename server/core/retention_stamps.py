@@ -1,4 +1,5 @@
-"""The retention stamps every row of a table under namespace retention carries.
+"""The retention stamps every row of a table under namespace retention carries, but the
+audit log's and the documents' label heads', whose clauses read none.
 
 A row of these tables stores the retention its namespace set (`retention_days`,
 `warm_days`) and its org's default (`org_retention_days`) at the moment it was written,

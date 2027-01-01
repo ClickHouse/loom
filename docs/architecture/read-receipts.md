@@ -1281,15 +1281,26 @@ item `reported_and_served`.
   answered with no version.
 - **No reader in the answer.** The statement selects no reader column.
 - **A failed read fails the op.** A partial list would print "not recorded" for a
-  receipt that was not read. A run id on a read is client input, so the receipt read is
-  the caller's to shape and runs under the caller-shaped ceilings
-  (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
-  refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session; and fewer namespaces first,
-  when the call named others. A read past the read deadline
+  receipt that was not read. A run id on a read is client input, so the read grows with
+  the receipts that carry it, but the statement reads the receipts of keys whose items
+  the caller is not served too
+  ([reading a shadow](labels.md#reading-a-shadow)). So it is not caller-shaped: it runs
+  as the server's ClickHouse user under no caller-shaped row or memory ceiling, which
+  counts every row and byte the statement takes, so no 422 tells of those receipts. Its
+  grouping spills to disk past 256 MiB; one item's recorded pairs do not split, so they
+  can take memory past it. Time is the bound it keeps: the caller-shaped time ceiling
+  (`LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`), or the read deadline
   (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
-  fails the op.
+  where that is shorter, and none when both are 0. A read stopped at the bound answers
+  504, as one past the read deadline does. The read's time still grows with the receipts
+  of hidden keys, and so do whether it ends inside that bound, whether the spill runs out
+  of temporary disk, the memory one item's pairs take, and the call's latency: no 422
+  follows them, but a failure past the bound can. With `include_content`, the read of
+  the passages of the documents the answer lists takes their receipts alone and stays
+  under the caller-shaped ceilings: past one it answers 422 and names what narrows it,
+  one run id for each run, or, for a run that names a session's run, the run's close and
+  a new MCP session, or, for a request id, one request id for each request.
 
 ### What the run was served, as it was then
 
@@ -1452,6 +1463,28 @@ LIMIT {lim:UInt32}
 It reads one range of the primary key. A receipt's stamp is a whole second, so the
 runs served in one second are ordered by id, and a cut keeps the same runs on every
 read.
+
+A receipt is filed under the namespace its read named, which a read by key, such as a
+history, names for a labelled row too, and what is stored at the item may be labelled or
+removed since: a later caller may not read it. So the item is judged first, in the
+judgment `run.reliance` gives the items its receipts name (`run._keys_served`), within what
+is left of the op's judged budget. A memory key is judged as a key a run's row stores is
+([labels](labels.md#reading-a-shadow)), after the request's one wait for Postgres: none
+while the caller's labels may hide a row of the namespace, and otherwise a key only while
+a row, live or deleted, or a live shared copy the caller's read scope reads is stored at
+it, and the caller reads every row stored there. A document is judged after the same wait,
+and a skill with none, by the rule a read of each takes: a document while a head the
+caller is served is stored at its address (`source_claims.served_heads`), a skill by the
+rule of a read of its revisions (`skills.stored_names`). An item the caller is not
+served lists no run and no cut, as one no run read does. When the wait fails, the
+judgment runs past its time or a memory key's read passes its ceiling, the item lists no
+run, `degraded` names `stored_keys_unread` and the `coverage` block lists an
+`access_unchecked` gap of `receipts`, as it does for a memory key while the caller's
+labels may hide a row. The judgment and the statement above, which runs only for an item
+served, are private work: whether the statement runs, and what the judgment reads, follow
+rows hidden from the caller, so they count in neither `Server-Timing` nor the request's
+ledger row, and an item hidden from the caller leaves on the request what one no run read
+leaves.
 
 ### The op that reads an item's revisions
 

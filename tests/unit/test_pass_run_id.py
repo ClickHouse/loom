@@ -3,17 +3,24 @@ shape in Python (`is_pass_run_id`, `is_request_run_id`, `is_curator_run_id`), th
 shapes in the SQL predicates that keep those rows out of the reads that count an
 agent's work (`NOT_A_CURATOR_ROW`) and a request's row out of every listing
 (`NOT_A_REQUEST`), and those reads run on clickhouse-local against the real
-`loom.agent_runs`."""
+`loom.agent_runs`. Also the run a pipeline of the server's own writes under
+(`is_process_run_id`), which no caller opens or closes."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
+from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.tasks.api.models_run import RunBeginInput, RunCompleteInput
+from server.tasks.app import run as run_app
 from server.tasks.domain.session_runs import (
     is_curator_run_id,
     is_pass_run_id,
     is_request_run_id,
+    is_reserved_run_id,
     request_filed_s,
     request_run_id,
     session_run_id,
@@ -79,6 +86,60 @@ def test_the_request_id_shape_is_exact() -> None:
     assert [v for v in [*NOT_REQUESTS, *NOT_PASSES] if is_curator_run_id(v)] == []
     # A request's id is outside the range the pass statement reads.
     assert not (PASS <= REQUEST < "cur.") and "curq-" <= REQUEST < "curq."
+
+
+# The run `reflection_distill` writes its contrast reflections under
+# (`session_outcomes.CONTRAST_PROCESS`), and ids one edit away from a pipeline's.
+CONTRAST = "process:session_contrast"
+NOT_PROCESSES = [
+    "Process:session_contrast",
+    " " + CONTRAST,
+    "process-session_contrast",
+    "a-process:x",
+]
+
+
+def test_a_pipeline_run_is_reserved_and_no_id_one_edit_away_is() -> None:
+    """`process:` and a name is a pipeline's run, the contrast pass's among them; an id
+    one edit away is a caller's own."""
+    from server.memory.app.session_outcomes import CONTRAST_PROCESS
+
+    assert is_reserved_run_id(CONTRAST) and CONTRAST_PROCESS == CONTRAST
+    assert [v for v in NOT_PROCESSES if is_reserved_run_id(v)] == []
+
+
+@pytest.mark.asyncio
+async def test_a_caller_opens_and_closes_no_run_under_a_pipelines_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The contrast pass's reflections carry its run id, under which it opens no row. A
+    caller's run under that id would take those reflections as its own run's rows, which a
+    read narrowed to the run (`memory.search` with `run_id`) serves; its close neither
+    lists them as written nor retires them, since both leave reflections out. `run.begin`
+    opens the caller's run under an id of its own, the same on a retry, and `run.complete`
+    answers as for a missing run, with a row under the id there."""
+    scope = {"org": "o", "namespace": "team"}
+    held = {**scope, "agent": "a", "user_id": "-", "session_id": "-", "run_id": CONTRAST}
+    held |= {"status": "active", "metadata": "{}"}
+    opened: list[str] = []
+
+    async def fetch_run(ch: Any, org: str, ns: str, run_id: str, **_: Any) -> Any:
+        return dict(held) if run_id == CONTRAST else None
+
+    async def open_run(ch: Any, input: Any, run_id: str, existing: Any, **_: Any) -> Any:
+        opened.append(run_id)
+        return run_id
+
+    monkeypatch.setattr(run_app, "get_client", lambda: None)
+    monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
+    monkeypatch.setattr(run_app, "_open_run", open_run)
+    begin = RunBeginInput(**scope, agent="a", goal="forged", run_id=CONTRAST)
+    assert await run_app.handle_run_begin(begin) == await run_app.handle_run_begin(begin)
+    assert len(set(opened)) == 1 and opened[0] != CONTRAST
+    with pytest.raises(NotFoundError):
+        await run_app.handle_run_complete(
+            RunCompleteInput(**scope, run_id=CONTRAST, status="completed")
+        )
 
 
 def _dropped(predicate: str, values: list[str]) -> list[bool]:

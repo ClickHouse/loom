@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 
 import pydantic
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
@@ -530,14 +530,19 @@ async def _load_key_embeddings(
     condition and read scope admit, as the search that found the candidates read them: a
     key's vector is its newest such row's, and a row the reader's labels hide, or another
     user's row under a token bound to one user, answers for none. A key whose rows hold
-    no key vector is missing from the result."""
+    no key vector is missing from the result. A key without its writer is no prefix of the
+    sort key past the namespace, so the read scans the namespaces by their names and holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     from server.core.ch import get_client
 
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
     params: dict[str, Any] = {"org": org, "keys": keys}
     # The read scope tests a row's identity, the same for every version of it.
     scoped = scope_and(request_scope(), params)
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, keys_by_ns.keys())
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
         f"""
         SELECT namespace, memory_key,
                memory_key_embedding     AS key_embedding,
@@ -551,9 +556,8 @@ async def _load_key_embeddings(
         ORDER BY version DESC
         LIMIT 1 BY namespace, memory_key
         """,
+        label,
         params,
-        org=org,
-        targets=keys_by_ns.keys(),
         table=EMBEDDINGS,
     )
     rows = await get_client().query_all(sql, params)

@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -357,7 +358,8 @@ async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_n
     """Fails when the answer to a decision on a change the caller is not served differs in
     `Server-Timing` from one on a memory nobody asked to change: the statements that read
     its asks count rows the caller is not told of. Both answer as for no change and leave
-    the store parts out, and so do the list, the worklist and a request."""
+    the store parts out, and so do the list, a request and, where the org may hold a
+    labelled row, the worklist."""
     _scope(monkeypatch, reads_asked=True)
     asked = await _pinned(store)
     other = await _set("Builds run nightly.", key="builds", label=None)
@@ -375,6 +377,8 @@ async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_n
             assert (said.decided, said.state) == (False, "")
             timings.append(server_timing_header(5, narrowed=False))
     assert timings == ["app;dur=5", "app;dur=5"]
+    # The worklist holds its figures back only where the org may hold a labelled row.
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
     for listed in (
         app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS)),
         app.waiting_for_worklist(ORG, NS, 10, None),  # type: ignore[arg-type]

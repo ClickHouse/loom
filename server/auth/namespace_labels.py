@@ -848,9 +848,12 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
     the checks its build made and the namespaces the audience cut in them
-    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). Inside
-    `item_loads_apart` a scope it builds loads its items within a bound of its own while
-    the request's `ApartLoads` allow it, and within the request's bounds after."""
+    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). A scope taken for
+    a check that serves no row (`label_scope.unnoted_scope`) notes none of these; the gate
+    checks its build makes still note what they note for the request, the namespaces the
+    audience cut among them (`_admission`). Inside `item_loads_apart` a scope it builds
+    loads its items within a bound of its own while the request's `ApartLoads` allow it,
+    and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -931,7 +934,11 @@ def _note_taken(scope: LabelScope) -> None:
     some of those rows alone and notes each with its own set
     (`request_work.note_served_row`), so a row of the request noted without its set
     (`Served.fallback_shadows`) does not record the items of rows no read served. A
-    requested row's set is noted with the shadow's readable sets."""
+    requested row's set is noted with the shadow's readable sets. A scope loaded for a
+    check that serves no row notes none of this (`label_scope.unnoted_scope`); the gate
+    checks of its build still note theirs (`_admission`)."""
+    if not label_scope.noting():
+        return
     _note_admitted(scope)
     if scope.uncounted:
         reach.note_uncounted()
@@ -1056,13 +1063,18 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
 
 def unattended_loader() -> label_scope.Loader | None:
     """The loader a write that runs in no request binds (`label_scope.judged_as`): the
-    queue's replay of a deferred `memory.set_from_messages` and the observe worker's
-    distillation of a session, its facts, events, hint and procedure. It is the scope of no
-    principal (`principal_loader`), whoever asked for the write: the rows every reader of
-    the namespace reads, so such a write is judged beside, and supersedes, no row whose
-    removal lapsed, and while the removals are unread no row that carries one. No stored
-    identity decides it, so none can widen it. None with auth off, where every caller
-    reads every row."""
+    queue's replay of a deferred `memory.set_from_messages`, the observe worker's
+    distillation of a session, its facts, events, hint and procedure, the curator's dry
+    run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's `memory.bulk_set` calls; and, for the reads of their peers alone
+    (`label_scope.peers_judged_as`), the writes that rewrite a row they read held to its
+    hash: the decision extractor, the decision cascade, re-derivation, a narrowed
+    source's split, the code link worker's revisions and the close of a correction the
+    curator prepared. It is the scope of no principal (`principal_loader`), whoever
+    asked for the write: the rows every reader of the namespace reads, so such a write
+    is judged beside, and supersedes, no row whose removal lapsed, and while the
+    removals are unread no row that carries one. No stored identity decides it, so none
+    can widen it. None with auth off, where every caller reads every row."""
     if not settings.auth_actually_required():
         return None
     return principal_loader(())
@@ -2532,7 +2544,7 @@ async def citing(
     writer lacks is not read, one of no items whose entries it holds is, and the items of
     one that carries them are loaded and checked. The scopes are built in memos of their own
     for the scopes, the gate checks and the item loads (`_scopes_in`) and apart from the
-    request (`_apart_from_request`): their statements, which the sets of rows the writer may
+    request (`apart_from_request`): their statements, which the sets of rows the writer may
     not read decide, count in nothing the writer is served; they note nothing as served, no
     audience cut and no check a repeat of the call must pass, since their checks decide
     which cited rows the write reads, as a label set's checks do; and they read copies of
@@ -2572,7 +2584,7 @@ async def citing(
     shadow = naming.shadow_of(namespace) if cited else ""
     scopes: dict[_ScopeKey, LabelScope] = {}
     gates = GateChecks()
-    with _apart_from_request(), _scopes_in(scopes, gates):
+    with apart_from_request(), _scopes_in(scopes, gates):
         if cited:
             # A lapsed removal the writer does not hold hides a head whatever sets a scope
             # reads: such a head is left out before a cited set is read by its id or checked.
@@ -2620,25 +2632,28 @@ def _carries_unheld(scope: LabelScope, namespace: str, row: Mapping[str, Any]) -
 
 
 @contextmanager
-def _apart_from_request() -> Iterator[None]:
+def apart_from_request(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, a label scope's build keeps nothing on the request that the sets
     it reads decide: its statements are private work, it notes nothing as served
     (`request_work.uncollected`), no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
-    (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
-    (`request_work.memos_apart`), those binding its principal binds
-    (`context.request_memos_apart`), the login handles its reach reads
-    (`reach.login_handle`) and the collection limits its item checks read
+    (`reach.noted_apart`), and it reads and fills memos of its own: copies of the
+    request's memos (`request_work.memos_apart`), of those binding its principal binds
+    (`context.request_memos_apart`), of the login handles its reach reads
+    (`reach.login_handle`) and of the collection limits its item checks read
     (`per_item_scope.limits_apart`), so no later read of the request takes an answer the
-    block read."""
+    block read. With `seeded`, the block's gate checks and item loads start from copies of
+    what the request judged, so a scope it builds judges as the request did, within the
+    item bound the request spent; else they start empty. With `logs_after`, the records it
+    logs are logged once it ends (`private_work`)."""
     from server.auth import context
 
     with (
-        private_work(),
+        private_work(logs_after=logs_after),
         request_work.uncollected(),
         request_work.handler_checks_unnoted(),
         request_work.memos_apart(),
-        context.request_memos_apart(),
+        context.request_memos_apart(seeded=seeded),
         reach.noted_apart(reads_apart=True),
         per_item_scope.limits_apart(),
     ):
@@ -2646,10 +2661,10 @@ def _apart_from_request() -> Iterator[None]:
 
 
 @contextmanager
-def judged_apart() -> Iterator[None]:
+def judged_apart(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, the label scopes a read builds and takes keep nothing on the
     request: they are built in memos of their own (`_scopes_in`) and apart from it
-    (`_apart_from_request`), and what a read under them notes stays in the block: the
+    (`apart_from_request`), and what a read under them notes stays in the block: the
     platform grants that admitted their checks (`request_work.platform_access_held`), the
     rows they leave out, the counts of them a bound or a failed read left incomplete, the
     limits they name and the reads of limits their item checks make
@@ -2662,10 +2677,15 @@ def judged_apart() -> Iterator[None]:
     the request that serves a row of such a namespace builds its scope again and notes
     what it notes, and the answer's count covers none of the block's rows. A check that
     could not verify still marks the answer the server's once the block ends
-    (`fail_closed.keeping_unverified`), as it fails closed."""
+    (`fail_closed.keeping_unverified`), as it fails closed. With `seeded`, the scopes are
+    built in the copies `apart_from_request` binds, whose gate checks and item loads start
+    from what the request judged, so a read under them judges as the request did, within
+    the item bound it spent: for a read that chooses, among rows the request's own scopes
+    admitted, those an answer serves (`pg_validation._read_apart`). With `logs_after`, the
+    records it logs are logged once it ends (`private_work`)."""
     with fail_closed.keeping_unverified(
-        _apart_from_request(),
-        _scopes_in({}, GateChecks()),
+        apart_from_request(seeded=seeded, logs_after=logs_after),
+        nullcontext() if seeded else _scopes_in({}, GateChecks()),
         request_work.platform_access_held(),
         per_item_scope.deciding(serves_nothing=True),
         reach.counting_uncounted(_unmarked, _unnoted),
@@ -2729,9 +2749,10 @@ async def _cited_scope(org: str, namespace: str) -> LabelScope:
     scope, heard = await fail_closed.noting_unverified(
         label_scope.scope(org, [namespace]), apart=True
     )
-    if heard or scope.shadows_unread or scope.items_unchecked or scope.removals_unverified:
+    unvouched = label_scope.sets_unvouched(scope)
+    if heard or scope.removals_unverified or unvouched == "unread":
         raise LabelStateUnavailable("The label sets the cited items carry went unread.")
-    if scope.items_past_bound:
+    if unvouched == "past_bound":
         raise LabelSetsPastBound(
             "The cited items carry more label sets or item rows than one read checks."
         )

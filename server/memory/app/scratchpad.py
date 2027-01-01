@@ -121,16 +121,32 @@ def note_served_blocks(rows: Iterable[Mapping[str, Any]]) -> None:
         )
 
 
+async def _held_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope over `namespace`, with the request's store figures held
+    back by it (`request_work.withhold_store_parts_under`) before a read of blocks, under
+    either authority: a run's blocks are read by run id and a session's with the agent or
+    user the caller left open, neither a prefix of the sort key past the namespace, so the
+    read scans the namespace by its names."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    return label
+
+
 async def _select(
-    ch: Any, org: str, namespace: str, where: str, params: dict[str, Any], limit: int
+    ch: Any,
+    org: str,
+    label: label_scope.LabelScope,
+    where: str,
+    params: dict[str, Any],
+    limit: int,
 ) -> list[dict[str, Any]]:
-    """The namespace's live blocks matching `where`, newest first, inside the request's
-    read scope: per block the newest live row its label scope admits under either name
+    """The live blocks of `label`'s namespace matching `where`, newest first, inside the
+    request's read scope: per block the newest live row `label` admits under either name
     (after FINAL, so each name's newest version decides, and a tombstone retires the row
     of its own name alone: a person's kept block and the shared one each outlive a delete
     of the other)."""
     params = {**params, "org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = label_scope.namespaces_sql(label, params)
     where = f"org = {{org:String}} AND {names} AND {where}"
     where += scope_and(request_scope(), params)
     block = "agent, user_id, session_id, run_id, block_key"
@@ -158,11 +174,12 @@ async def run_rows(
     ch: Any, org: str, namespace: str, run_id: str, *, limit: int
 ) -> list[dict[str, Any]]:
     """The run's blocks. The run id is unique to one execution: it IS the scope."""
+    label = await _held_scope(org, namespace)
     if pg.enabled():
         return await pg_working_memory.run_blocks(
             org, namespace, run_id, scope=request_scope(), limit=limit
         )
-    return await _select(ch, org, namespace, "run_id = {run:String}", {"run": run_id}, limit)
+    return await _select(ch, org, label, "run_id = {run:String}", {"run": run_id}, limit)
 
 
 async def _session_rows(
@@ -177,6 +194,7 @@ async def _session_rows(
 ) -> list[dict[str, Any]]:
     """The session axis's blocks written without a run, on the identity axes the
     caller named."""
+    label = await _held_scope(org, namespace)
     if pg.enabled():
         return await pg_working_memory.session_blocks(
             org,
@@ -195,7 +213,7 @@ async def _session_rows(
     if user_id:
         clauses.append("user_id = {uid:String}")
         params["uid"] = user_id
-    return await _select(ch, org, namespace, " AND ".join(clauses), params, limit)
+    return await _select(ch, org, label, " AND ".join(clauses), params, limit)
 
 
 async def load(

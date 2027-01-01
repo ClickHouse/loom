@@ -588,9 +588,9 @@ def test_an_undo_under_an_erasure_deletes_inside_its_journal_path(
     assert in_postgres == ["loom.knowledge_heads", "loom.knowledge_deliveries"]
     path = governance_journal.REMOVAL_PATHS["knowledge.restore_undo"]
     assert {"loom.documents", *(f"pg:{table}" for table in in_postgres)} <= path.tables
-    [row], [deleted, heads] = w.inserted, ch.statements("DELETE FROM", kind="execute")
+    [row], [heads, deleted] = w.inserted, ch.statements("DELETE FROM", kind="execute")
     assert deleted.sql.split()[2] == "loom.documents" and deleted.params["v"] == row["version"]
-    # the document's label head, written again from the row left
+    # the document's label head goes first, and is written again from the row left
     assert heads.sql.split()[2] == "loom.document_label_heads"
     assert w.retired_again == [(41, _AT)]
     # Outside the undo the guard refuses the document row's delete.

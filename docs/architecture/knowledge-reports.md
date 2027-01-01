@@ -292,10 +292,10 @@ admin of the report's namespace may not read, so a hit of another namespace, a h
 mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
 counts them: the answer is the one a report with fewer hits gives. Both checks run on
 every such read of a report with hits. Under the Postgres memory authority the memory
-check starts once ClickHouse holds every revision the namespace committed
-(`published_reads`). A check that fails fails the read, never serving the hits
-unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
-of the item. The list's rows carry no search.
+check starts once ClickHouse holds every revision the namespace committed that the
+reader's label scope admits (`published_reads`). A check that fails fails the read, never
+serving the hits unchecked. A hit's key is an identifier, as `target_key` is, and the
+read serves no text of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the

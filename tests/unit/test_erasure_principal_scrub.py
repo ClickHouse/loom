@@ -513,7 +513,13 @@ def test_the_postgres_rewrite_takes_each_principal_and_the_writer_and_marker_by_
     the export read, or when a bound repair dates a writer by the row rather than by its
     memory."""
     assert set(steps_pg.PG_PRINCIPAL_CENSUS) == {
-        f"{c}:pg:loom.{t}" for c in MEMORY_PRINCIPALS for t in ("memory_current", "memory_journal")
+        *(
+            f"{c}:pg:loom.{t}"
+            for c in MEMORY_PRINCIPALS
+            for t in ("memory_current", "memory_journal")
+        ),
+        # The writer a commit's delivery and its marker name, the committer's.
+        *(f"{WRITER}:pg:loom.{t}" for t in ("memory_deliveries", "memory_unconfirmed")),
     }
     heads = steps_pg._erased_principals("loom.memory_current", "", "c.")
     assert ", actor =" not in heads and "jsonb_strip_nulls" in heads

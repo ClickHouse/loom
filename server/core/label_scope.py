@@ -1379,6 +1379,20 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
+def sets_unvouched(scope: LabelScope) -> Literal["unread", "past_bound"] | None:
+    """Why `scope` may lack a label set of a shadow its request reads, None when it cannot:
+    "unread" when the sets, or the grant of a namespace one names, went unread
+    (`shadows_unread`) or a set that carries items was refused with an item check unread
+    or unverified (`items_unchecked`); "past_bound" when a bound on what the request
+    checks left such a set out (`items_past_bound`). A read under such a scope serves fewer
+    rows; a caller whose answer must hold whole refuses (`namespace_labels._cited_scope`),
+    and one that keeps what it judges past the request holds more
+    (`legal_holds._Counted.narrowed`)."""
+    if scope.shadows_unread or scope.items_unchecked:
+        return "unread"
+    return "past_bound" if scope.items_past_bound else None
+
+
 def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None = None) -> bool:
     """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
     the label state the scope was built from, never by a row: the removals were read and
@@ -2650,14 +2664,22 @@ def scoped() -> bool:
     return _loader is not None or _judged.get() is not None
 
 
+def judging() -> bool:
+    """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
+    no request, judged as no principal, so a guard hides from it each row that scope leaves
+    out, as from a request that cannot read the row."""
+    return _judged.get() is not None
+
+
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child), for a write that runs in no request: a
-    queued extraction's replay and the observe worker's distillation are judged in the
-    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
-    every reader of the namespace reads. None binds nothing, so the block reads as any
-    other."""
+    and in a process with none (the workers child, the CLI), for a write that runs in no
+    request: a queued extraction's replay, the observe worker's distillation, the curator's
+    dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's import are judged in the scope of no principal
+    (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
+    namespace reads. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
@@ -2666,6 +2688,43 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
         yield
     finally:
         _judged.reset(bound)
+
+
+# The loader a write no request carries judges its peers in, bound by `peers_judged_as`;
+# None elsewhere.
+_peers: ContextVar[Loader | None] = ContextVar("loom_label_peers", default=None)
+
+
+@contextmanager
+def peers_judged_as(loader: Loader | None) -> Iterator[None]:
+    """A write that runs in no request and rewrites rows it reads, held to their hash,
+    judges its peers through `loader`, the scope of no principal
+    (`namespace_labels.unattended_loader`): every read of the block marked
+    `judging_peers` answers through it, and every other read, of the write's own rows
+    among them, as it would outside. `judged_as` cannot bind such a write: its own row
+    would read as missing when it carries a removal entry whose rule lapsed. None binds
+    nothing."""
+    if loader is None:
+        yield
+        return
+    bound = _peers.set(loader)
+    try:
+        yield
+    finally:
+        _peers.reset(bound)
+
+
+@contextmanager
+def judging_peers() -> Iterator[None]:
+    """The block reads a write's peers: the rows under other keys it may merge into, be
+    stored as a duplicate of, be refused by, flag in conflict or refine, the other rows of
+    its key, a pinned row of its key under another agent, user or session, the rows a
+    restored row was a duplicate of or in conflict with, and the frozen decisions the
+    extractor weighs a candidate against. Inside `peers_judged_as`, every `scope` of the
+    block answers through its loader, as inside `judged_as`, and `judging` is true;
+    elsewhere the block reads as any other."""
+    with judged_as(_peers.get()):
+        yield
 
 
 async def may_hold_labelled_rows(org: str) -> bool:
@@ -2687,14 +2746,38 @@ def readiness_check() -> readiness.CheckResult:
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); inside
-    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
-    installed."""
+    `judged_as`, and in a `judging_peers` block inside `peers_judged_as`, the scope its
+    loader answers; the plain namespace filter when no loader is installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
     if (judged := _judged.get()) is not None:
         return await judged(org, key)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)
+
+
+# Set inside `unnoted_scope`: the loader notes none of what the scope it answers lets in.
+_unnoted: ContextVar[bool] = ContextVar("loom_label_scope_unnoted", default=False)
+
+
+async def unnoted_scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+    """`scope(org, targets)` for a check that serves no row, such as a wait for publication
+    (`pg_validation.caller_scope`): the loader notes none of what the scope lets in
+    (`noting`), no shadow on the reply and no platform grant on the call's audit rows, which
+    stay those of the reads that serve rows, each of which notes them when it takes the
+    scope. The gate checks a load makes still note what they note for the request, such as
+    the namespaces the audience cut."""
+    token = _unnoted.set(True)
+    try:
+        return await scope(org, targets)
+    finally:
+        _unnoted.reset(token)
+
+
+def noting() -> bool:
+    """Whether the loader notes what the scope it answers lets in: not inside
+    `unnoted_scope`."""
+    return not _unnoted.get()
 
 
 async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
