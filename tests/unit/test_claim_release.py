@@ -521,7 +521,7 @@ def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_inde
     async def granted(org: str, email: str) -> bool:
         return email == "inv@acme.io"
 
-    async def remove(email: str, org: str) -> None:
+    async def remove(email: str, org: str, *, settled: bool = False) -> None:
         posted.append(("remove", email))
 
     async def invited(email: str, org: str) -> None:
@@ -562,9 +562,21 @@ def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_inde
                 **_ROW,
                 "owner_email": "",
                 "contact_email": "",
+                "active": False,
                 "released_aliases": ["ann@x.com", "ann"],
             },
             ["ann@x.com"],
+        ),
+        # A released row registered again with no owner and no email: active, so not a
+        # retry, and the addresses the earlier release kept were never its own.
+        (
+            {
+                **_ROW,
+                "owner_email": "",
+                "contact_email": "",
+                "released_aliases": ["ann@x.com", "ann"],
+            },
+            [],
         ),
         # A released row registered again under another owner, with no email: a first
         # release, and the addresses the earlier one kept were never this owner's.

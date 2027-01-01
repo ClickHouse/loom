@@ -991,6 +991,58 @@ async def test_a_mark_line_keeps_the_marker_of_the_decision_it_quotes(
     )
 
 
+@pytest.mark.asyncio
+async def test_a_checkout_line_stands_only_under_a_gone_name_the_mask_leaves_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key of `still_names` is a gone name, a text of the item: a mask of a field class
+    reads it by whole words, as it reads the entry of `gone_names`, and leaves out each
+    entry whose key it replaces the whole or one word of. Fails when the walk is handed
+    the mapping as built (the table of mappings keyed by a text does not name it, or
+    `changes` does not read the table); when the line of a name the mask leaves whole
+    is left out or is not the line as built; or when a request that reads the class is
+    not served the mapping as built."""
+    second = part(
+        key="p2",
+        declared="#parseToken",
+        place=ServedPlace("src/auth/read.ts", "readToken", 5, 9),
+        was=ServedPlace("src/auth/parse.ts", "parseToken", 3, 30),
+    )
+    third = part(key="p3", state="missing", declared="src/auth/legacy.ts#auth.oldName", place=None)
+    fourth = part(key="p4", state="missing", declared="#keptName", place=None, was=None)
+    marked = stale(parts=(part(), second, third, fourth))
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (marked,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    hidden = ("validateToken", "parseToken", "oldName")
+    for value in hidden:
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert row.checkout.gone_names == [MASKED, MASKED, f"auth.{MASKED}", "keptName"]
+    assert row.checkout.still_names == {"keptName": stored.checkout.still_names["keptName"]}
+    served = json.dumps([m.model_dump(mode="json") for m in (*got.rows, *got.marks)])
+    assert not [value for value in hidden if value in served]
+
+    hook_world(monkeypatch)
+    covered = await _hook()
+    checkout = covered.rows[0].checkout
+    assert checkout is not None
+    assert (checkout.gone_names, checkout.still_names) == ([MASKED], {})
+    assert "validateToken" not in json.dumps([r.model_dump(mode="json") for r in covered.rows])
+
+    classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
+    read = (await _hook()).rows[0].checkout
+    assert read is not None and read.gone_names == ["validateToken"]
+    assert list(read.still_names) == ["validateToken"]
+    assert "validateToken" in read.still_names["validateToken"]
+
+
 _CALL = (
     '    Read it: loom_op knowledge.outline {{namespace: "{namespace}", source_uri: '
     '"{source_uri}", section_path: ["{heading}"]}}'

@@ -88,14 +88,15 @@ read. The rows derived from a document's text or access carry only their ids:
 | Table                     | Holds                                                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------- |
 | `postings`, `term_df`     | a chunk's terms, and per term the chunk and posting counts; no `ins_time`                 |
+| `pair_postings`           | a chunk's kept-term pairs, as postings; no `ins_time`                                     |
 | `chunk_terms`             | a chunk's term ids, their counts in it and its length                                     |
 | `vectors`, `vector_codes` | a chunk's int8 vector of record with its scale and input HMAC, and its sign code and list |
 | `vector_centres`          | a slice's IVF centres per model and generation                                            |
 | `access_principal_groups` | per principal and source, a bitmap of the access-group indexes that name it               |
 
 A document-keyed row's identity is its head's. A term row in term order would carry a random
-`ins_time` on each of a chunk's rows, so postings and term counts carry none; a move copies
-postings whole and from the batch logs, and term counts summed ([moving a
+`ins_time` on each of a chunk's rows, so postings, pairs and term counts carry none; a move
+copies postings and pairs whole and from the batch logs, and term counts summed ([moving a
 namespace](#moving-a-namespace)).
 
 ## The tables
@@ -110,6 +111,7 @@ namespace](#moving-a-namespace)).
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
+| `pair_postings`                                      | MergeTree, `postings`' key                                                                                                           | none yet: a chunk's kept-term pairs ([postings and term counts](#postings-and-term-counts))                                                              |
 | `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
 | `term_changes`                                       | ReplacingMergeTree, `(…, term)`, written by a view on `term_df`                                                                      | the term statistics refresh, an hour at a time                                                                                                           |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
@@ -161,8 +163,8 @@ covers its originals with its other rows.
 
 ## Partitions and parts
 
-`heads`, `segments`, `vectors`, `chunk_terms`, `vector_codes`, `postings` and
-`access_principal_groups` are partitioned by `ns_id % 64`, which ClickHouse prunes for
+`heads`, `segments`, `vectors`, `chunk_terms`, `vector_codes`, `postings`, `pair_postings`
+and `access_principal_groups` are partitioned by `ns_id % 64`, which ClickHouse prunes for
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `vector_codes_org` is
 partitioned by `list % 64` instead, so an org list lives in one partition and a probe of it
@@ -183,6 +185,8 @@ part, which reads apply and merges fold in, instead of rewriting a compact part 
 granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
 2,048 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
 fewer rows but cost more CPU a granule, and 2,048 costs less CPU than 1,024.
+`pair_postings` use granularity 256 with the same blocks: a pair is read to a limit of a few
+thousand rows a namespace, and the rows of a granule past that limit are read for nothing.
 
 `segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
 with the batches that write it, so a merged part holds a run of versions and a key falls in
@@ -217,12 +221,26 @@ services](content-directory.md#warehouse-services)). Merges stop at 4 GiB
 (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit the
 cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every part
 whose range brackets its key, and every heads part spans every document, so a full shard's
-partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's partition
-keeps to about 16 parts: the lexical leg reads a range of each term in every part, and its
-cost follows the ranges it reads. `heads` and `vectors` set
-`merge_max_bytes_to_prewarm_cache` to their ceiling and
+partition keeps to a few big parts. `postings` and `pair_postings` stop at 128 GiB, so a
+full shard's partition keeps to about 16 parts of postings and 19 of pairs: the lexical leg
+reads a range of each term in every part, and its cost follows the ranges it reads. `heads`
+and `vectors` set `merge_max_bytes_to_prewarm_cache` to their ceiling and
 `merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
 writer service caches the compact parts it merges.
+
+Every replica that loads a table's parts, writer and search alike, holds their primary
+index, and the hourly masking delete reads every part of its namespace's partition, so lazy
+loading would not make it smaller. The index holds one entry a granule, of the key's leading
+columns up to the first whose value changes at 90% or more of a part's granules
+(`primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`, 0.9 by default). In
+`postings` and `pair_postings` that is 24 B for `(org_id, ns_id, term)`, 34 B where a common
+term's rows span granules and the entry keeps `level` and `doc_key8` too, and 46 B, the
+whole key, where `doc_key8` repeats across granules as well. At granularity 256 a 24 B entry
+is about 0.094 B a pair row, eight times a posting's at 2,048. At 123 pairs and 74 postings
+a chunk, a full shard of a billion chunks holds about 11.5 GB of `pair_postings` index at
+24 B, 16 GB at 34 B and 22 GB at 46 B, against 0.9 GB, 1.2 GB and 1.7 GB of `postings`
+index, which [the warehouse's
+sizing](../operations/cell-administration.md#size-a-content-warehouses-services) counts.
 
 Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the writer
 service's merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse
@@ -492,6 +510,11 @@ the chunk; every other table keeps the full key `doc_key`. Integer order is the 
 order, so a table keyed by the full key reads a posting's document as the range of keys that
 start with those bytes (`content_postings.full_keys`), and a range of posting keys is the
 range of full keys between them.
+
+`pair_postings` holds a chunk's kept-term pairs, two adjacent words its postings keep, with
+the columns and key of `postings`; no writer fills it yet. Every path that carries
+`postings` carries it in the same role and by the same document keys: the batch and its
+log, the cutover copy, a move, a restore and the erasure passes.
 
 `chunk_terms` holds one row a chunk version: the low 32 bits of each of its term ids
 (`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
@@ -1915,10 +1938,12 @@ namespace's writer then runs, ahead of its queued batches:
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
 completes leaves none to find. A writer's refusal fails the step, which runs again, and so
 does a namespace of the org being restored when the step starts, or when a page that read it
-is about to write (`namespace_restoring`). The earlier head rows that still name the user,
-among them the batch's row below a user's `withdrawn` version that the erasure stripped, and
-an erased version's segments, vectors and code rows, stay on the shard, refused by the head
-check, until the masking pass deletes them ([the masking pass](#the-masking-pass)).
+is about to write (`namespace_restoring`). That refusal does not count the erasure's
+attempt: a restore ends, or waits for an operator, so it never abandons the erasure. The
+earlier head rows that still name the user, among them the batch's row below a user's
+`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
+code rows, stay on the shard, refused by the head check, until the masking pass deletes them
+([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -1942,11 +1967,12 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
-being moved or restored fails the step, which runs again. The step marks itself in the
-ledger row in the transaction that deletes the last namespace's keys, or alone when no
-namespace of the scope is on a shard, so a Postgres restore that keeps the mark keeps every
-namespace's drop, and its replay runs the step again only for an erasure whose mark the
-restore lost.
+being moved or restored fails the step, which runs again; a restore's refusal does not count
+the erasure's attempt. The step marks itself in the ledger row in the transaction that
+deletes the last namespace's keys, or alone when no namespace of the scope is on a shard, so
+a Postgres restore that keeps the mark keeps every namespace's drop, and its replay runs the
+step again only for an erasure whose mark the restore lost.
+
 Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
 and 4: its directory row turns `dropping`, so reads leave it out and writes answer
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
@@ -1999,12 +2025,12 @@ reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key'
 columns (on `vector_codes_org`, by the set index on `content_version`), and every row of a
 dropped namespace's `(org_id, ns_id)`:
 
-| Table                                                        | The versions whose rows go                                                 |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
-| `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
-| `vectors`, `vector_codes_org`                                | superseded, erased and withdrawn                                           |
-| `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                                  |
+| Table                                                                     | The versions whose rows go                                                 |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `heads`                                                                   | the head rows below the newest of an erased, scrubbed or withdrawn version |
+| `segments`, `held_keys`, the per-document tables of the cell              | erased and withdrawn                                                       |
+| `vectors`, `vector_codes_org`                                             | superseded, erased and withdrawn                                           |
+| `vector_codes`, `chunk_terms`, `postings`, `pair_postings`, `embed_queue` | superseded, deleted, erased and withdrawn                                  |
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors, org list rows and per-document rows, which `knowledge.restore` brings back with
@@ -2896,16 +2922,16 @@ Each namespace, under its writer leases:
   target since.
 - A backup copies the tables one at a time while writes go on, so a batch can be in some
   restored tables and not in others. The replay inserts only what a table lacks: on a
-  MergeTree table (`segments`, `vectors`, `chunk_terms`, `postings`, `dataset_rows`) a row
-  whose key it does not hold, read by a prefix of the key; on `heads` a row whose key and
-  `head_version` it does not hold. On a table versioned by insert time (`sync_entries`,
-  `held_keys`, `hold_waits`, the access tables and the rest) it inserts each key's newest
-  logged row of a page, pages in log order, so a key's newest logged row, which a copy in
-  the backup can only trail, goes in last and replaces the others, a key logged by two
-  buckets (a document's rows after a change of bucket count) included. A run started again
-  inserts those rows again in the same order. `access_principal_groups` rows go in whole,
-  since their bitmaps only union, and so do `embed_queue` rows, whose key holds the time the
-  writer queued them, so a copy in the backup is the same row.
+  MergeTree table (`segments`, `vectors`, `chunk_terms`, `postings`, `pair_postings`,
+  `dataset_rows`) a row whose key it does not hold, read by a prefix of the key; on `heads`
+  a row whose key and `head_version` it does not hold. On a table versioned by insert time
+  (`sync_entries`, `held_keys`, `hold_waits`, the access tables and the rest) it inserts
+  each key's newest logged row of a page, pages in log order, so a key's newest logged row,
+  which a copy in the backup can only trail, goes in last and replaces the others, a key
+  logged by two buckets (a document's rows after a change of bucket count) included. A run
+  started again inserts those rows again in the same order. `access_principal_groups` rows
+  go in whole, since their bitmaps only union, and so do `embed_queue` rows, whose key holds
+  the time the writer queued them, so a copy in the backup is the same row.
 - `term_df` and `metering` are not replayed: a sum has no key to cut its copy by. The
   namespace's `term_df` counts are recounted from its postings
   (`content_recount.recount_now`) once its bitmaps are rebuilt (below), since the recount
@@ -2926,11 +2952,14 @@ Each namespace, under its writer leases:
   bytes read the backup's, and their bytes written in the hour and the day's spend count
   only the rows the backup and the new shard hold.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
-  For each such bucket the run reads the org's user erasures that are not failed and did not
-  complete more than an hour before the batch was logged, the margin of the writer's clock
-  against the service's, and writes over the batch's versions what the erasure's step would
-  have: an `erased` head for a version whose head is an erased user's, and `<erased>` in
-  each person column that names an erased user.
+  For each such bucket the run reads the org's user erasures that did not complete or fail
+  more than an hour before the batch was logged, the margin of the writer's clock against
+  the service's, and writes over the batch's versions what the erasure's step would have: an
+  `erased` head for a version whose head is an erased user's, and `<erased>` in each person
+  column that names an erased user. Of a document an active legal hold names it writes
+  neither, but a `hold_waits` row per hold and erasure, which the release leg runs. Holds
+  that cannot be read fail the run, which runs again. A failed erasure counts: a step it
+  completed does not run again when it resumes.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
   and every replayed head's, and the heads the run writes for user erasures go in that
   epoch, so the next holder's heads outrank every replayed one.
@@ -2997,16 +3026,16 @@ last step. A move an erasure aborted stays unfinished until its target copy is `
    the range is copied again, up to `content_move_check_attempts` times, past which the run
    stops. The check compares rows, not a count and a hash of each side: a source row a merge
    replaced since its copy is not read, so a target that also holds it passes. `postings`,
-   which carry no `ins_time`, are copied the same way once `t0` is read, by ranges of
-   `content_move_postings_rows` of the source's rows in the order of their key's `term`,
-   `level` and `doc_key8`. A read of the source in that order finds the key each range ends
-   at, so the corpus term every chunk has, or a common word, spreads over several ranges,
-   and no statement holds the hashes of more of the target's rows in memory than a range and
-   the rows of one document that share its last key. These ranges are not checked: the
-   source takes writes meanwhile, which no insert time bounds, and step 3 replays every
-   posting the writers logged after the copy read.
+   then `pair_postings`, which carry no `ins_time`, are copied the same way once `t0` is
+   read, by ranges of `content_move_postings_rows` of the source's rows of the table in the
+   order of their key's `term`, `level` and `doc_key8`. A read of the source in that order
+   finds the key each range ends at, so the corpus term every chunk has, or a common word,
+   spreads over several ranges, and no statement holds the hashes of more of the target's
+   rows in memory than a range and the rows of one document that share its last key. These
+   ranges are not checked: the source takes writes meanwhile, which no insert time bounds,
+   and step 3 replays every posting and pair the writers logged after the copy read.
 3. The ranges again from `t0` less the send bound up to the clock now, `t1`: a row inserted
-   before `t0` lands within the send bound. The postings come from the [batch
+   before `t0` lands within the send bound. The postings and pairs come from the [batch
    logs](content-writers.md#the-batch-log) the writers wrote since an hour before `t0`, what
    the target lacks of them by key, as a restore replays them: a term row carries no insert
    time to range on.
@@ -3019,8 +3048,8 @@ last step. A move an erasure aborted stays unfinished until its target copy is `
    them again.
 5. Under the leases, where no write lands, the ranges from `t1` less the send bound to
    each table's last row, `embed_queue` whole, since the writer process stamps its
-   `ins_time` and its clock may run ahead of or behind the source's, and the postings
-   logged since an hour before `t1`.
+   `ins_time` and its clock may run ahead of or behind the source's, and the postings and
+   pairs logged since an hour before `t1`.
 6. The rows no range copies, each of the target's rows of the namespace deleted first:
    `term_df` as one summed row per (term, level), the metering hours before the source's
    current one, and `access_principal_groups` whole, whose merges fold several inserts into
@@ -3229,16 +3258,16 @@ differ in these ways:
 - `--to` defaults to the shard a new namespace of the org would go to, of those that hold
   none of the namespace, and the source is the shard that holds the buckets.
 - Each copy and check reads the rows of the range's document keys
-  (`content_directory.bucket_keys`), by `doc_key`, `postings` by `doc_key8`, and the
-  postings replayed from the batch logs are kept to those keys too. Of `document_blobs`
-  each copy and check reads the originals of its insert-time range that the range's heads
-  name (`content_sha256`), and of the heads only those that name one of them. The tables
-  no document key places are copied whole, and the source keeps them: `access_members`,
-  `sync_entries`, and `access_groups` and `writer_epochs`, whose bucket numbers name other
-  documents after a change of bucket count. The kept buckets' writers go on inserting into
-  those and into `document_blobs`, so step 5 reads them up to the source's clock as it
-  starts, past every row the moved buckets' stopped writers wrote, and not to their last
-  row.
+  (`content_directory.bucket_keys`), by `doc_key`, `postings` and `pair_postings` by
+  `doc_key8`, and the rows of both replayed from the batch logs are kept to those keys too.
+  Of `document_blobs` each copy and check reads the originals of its insert-time range that
+  the range's heads name (`content_sha256`), and of the heads only those that name one of
+  them. The tables no document key places are copied whole, and the source keeps them:
+  `access_members`, `sync_entries`, and `access_groups` and `writer_epochs`, whose bucket
+  numbers name other documents after a change of bucket count. The kept buckets' writers go
+  on inserting into those and into `document_blobs`, so step 5 reads them up to the source's
+  clock as it starts, past every row the moved buckets' stopped writers wrote, and not to
+  their last row.
 - No code row or centre is copied. The target trains its slice's centres from the vectors
   copied once they pass `content_exhaustive_rows` (`vector_training.train_uncoded`), and
   codes each vector (`vector_training.cover`); steps 3 and 5 code again each version whose
@@ -3330,19 +3359,19 @@ The shard tables are named `content.<table>` in the registries:
 - The erasure census lists every one in `CONTENT_SHARD_SUBSTRATES`
   (`server/erasure/store/census.py`) with its namespace predicate on `ns_id`, its user and
   speaker predicates, and no session step. A user's rows of `segments`, `postings`,
-  `vectors`, `vector_codes` and `chunk_terms` are those of the user's heads, read within the
-  org's range of `heads`, since tenants share a shard: postings, vectors, vector codes and
-  chunk terms carry no identity, and a read of `segments` names the versions it reads, as
-  its key leads with them. Postings match the heads' keys cut to their first 8 bytes. The
-  cell's residue census never reads them. A namespace's drop deletes its rows from every
-  table but `placement`, whose `dropped` row is not residue: it keeps the namespace's ids
-  from being issued again ([content directory](content-directory.md#ids)).
-  `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and counts only,
-  `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
-  `document_blobs` takes the predicates of the cell's `loom.document_blobs`: an original's
-  sealed rows are shared by every upload of the same bytes, so they have no user predicate,
-  and the uploader is in the cell's upload records (`loom.blob_uploads`, or Postgres
-  `document_uploaders`).
+  `pair_postings`, `vectors`, `vector_codes` and `chunk_terms` are those of the user's
+  heads, read within the org's range of `heads`, since tenants share a shard: postings,
+  pairs, vectors, vector codes and chunk terms carry no identity, and a read of `segments`
+  names the versions it reads, as its key leads with them. Postings and pairs match the
+  heads' keys cut to their first 8 bytes. The cell's residue census never reads them. A
+  namespace's drop deletes its rows from every table but `placement`, whose `dropped` row is
+  not residue: it keeps the namespace's ids from being issued again ([content
+  directory](content-directory.md#ids)). `CONTENT_NO_MEMORY_CONTENT` names the tables that
+  hold ids, marks and counts only, `hold_waits` and `pass_sets` among them.
+  `content_tables()` takes the rest. `document_blobs` takes the predicates of the cell's
+  `loom.document_blobs`: an original's sealed rows are shared by every upload of the same
+  bytes, so they have no user predicate, and the uploader is in the cell's upload records
+  (`loom.blob_uploads`, or Postgres `document_uploaders`).
 - `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
   access tables with the reason a person erasure removes words, not access.
 - `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns;

@@ -2349,7 +2349,8 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
     for scope, readable, oldest in ((READS_MINE, 9, 9), (_READS_BOTH, 5, 5), (none, 0, 11)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
         assert await store.earliest_readable_version("o", SHADOW, ch=ch) == readable
-        found = await memory_rollback.earliest_version("o", NS, retention_days=None, now=now, ch=ch)
+        windows = dict.fromkeys(memory_rollback.names(NS))
+        found = await memory_rollback.earliest_version("o", NS, windows=windows, now=now, ch=ch)
         assert found == oldest
 
 

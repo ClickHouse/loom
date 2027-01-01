@@ -32,7 +32,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import governance_journal, jobs, label_scope, pg
+from server.core import governance_journal, jobs, label_scope, naming, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, current_record_sql
@@ -567,13 +567,16 @@ _WRITER_HIDDEN = (
 )
 
 
-async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
-    """The term that holds for a head (`r`) of `namespace` the request may not read, its
-    values appended to `args`. Its record is a typed copy of its writer's memory row at the
-    key, so it is hidden when that row's head carries a removal the request's label scope
-    leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
-    when the scope leaves out no row of the namespace."""
-    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+async def _hidden(org: str, namespace: str | None, args: list[Any]) -> str:
+    """The term that holds for a head (`r`) of `namespace`, or of any namespace of the org
+    for None, that the request may not read, its values appended to `args`. Its record is a
+    typed copy of its writer's memory row at the key, so it is hidden when that row's head
+    carries a removal the request's label scope leaves out (`label_scope.pg_namespaces`),
+    whatever label it was published with. '' when the scope leaves out no row of the
+    namespace, or of the org."""
+    scope = label_scope.without_requested(
+        await label_scope.scope(org, None if namespace is None else [namespace])
+    )
     if not scope.narrows:
         return ""
     admits = label_scope.pg_namespaces(
@@ -582,9 +585,10 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     return _WRITER_HIDDEN.format(admits=admits)
 
 
-async def _served(org: str, namespace: str, args: list[Any]) -> str:
-    """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
-    read (`_hidden`), its values appended to `args`; '' when it reads them all."""
+async def _served(org: str, namespace: str | None, args: list[Any]) -> str:
+    """The term that keeps a read of `namespace`'s heads (`r`), or of the org's for None, to
+    those the request may read (`_hidden`), its values appended to `args`; '' when it reads
+    them all."""
     hidden = await _hidden(org, namespace, args)
     return f" AND NOT {hidden}" if hidden else ""
 
@@ -1381,17 +1385,21 @@ async def current_records(
 async def namespaces_holding(
     org: str, schema_name: str, memory_key: str, *, limit: int
 ) -> list[str]:
-    """The namespaces of `org` holding a head of the schema at `memory_key`, at most
-    `limit`, in name order (the `records_decision_keys` index, for a decision)."""
+    """The namespaces of `org` holding a head of the schema at `memory_key` that the
+    request's org-wide label scope admits, at most `limit`, in name order (the
+    `records_decision_keys` index, for a decision): a mirror's, a code store's and a derived
+    shadow's heads left out, and a head whose writer's memory head at the key carries a
+    removal the request does not hold (`_served`), as the ClickHouse lookup's label
+    condition leaves them out."""
     if not _storable(org, schema_name, memory_key):
         return []
+    args: list[Any] = [org, schema_name, memory_key, int(limit)]
+    served = await _served(org, None, args)
     rows = await pg.fetch(
-        "SELECT DISTINCT namespace FROM loom.records "
-        "WHERE org = $1 AND schema_name = $2 AND memory_key = $3 ORDER BY namespace LIMIT $4",
-        org,
-        schema_name,
-        memory_key,
-        int(limit),
+        "SELECT DISTINCT r.namespace FROM loom.records r "
+        "WHERE r.org = $1 AND r.schema_name = $2 AND r.memory_key = $3 "
+        f"AND r.{naming.NOT_RESERVED_PG}{served} ORDER BY r.namespace LIMIT $4",
+        *args,
     )
     return [str(r["namespace"]) for r in rows]
 

@@ -2034,7 +2034,13 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 
 
 def unkept_and(
-    scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "", table: str = ""
+    scope: LabelScope,
+    target: str,
+    params: dict[str, Any],
+    *,
+    of: str = "",
+    table: str = "",
+    name: str = "uk",
 ) -> str:
     """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow
     (`LabelScope.kept`) that a read of `target` under the request's mode (`request_mode`)
@@ -2051,7 +2057,8 @@ def unkept_and(
     leaves those rows out already. `of` qualifies the two columns it tests by their table
     or an alias (`memory_versions.` where the statement's select list names an aggregate
     after one of them, as an alias shadows its column); its values are set in `params`
-    under names that start with `uk_`.
+    under names that start with `name` and `_`, so a statement that judges the shadows of
+    several targets binds each one's under a name of its own.
 
     '' when the read names no set of the shadow, which it then reads no row of (`key_sql`);
     a capped shadow whose sets are stored in ClickHouse is read by every request through
@@ -2093,29 +2100,32 @@ def unkept_and(
     if not read:
         return ""
     shadow = read[0]
-    params["uk_shadow"] = shadow.name
+    params[f"{name}_shadow"] = shadow.name
     if shadow.name in scope.capped and scope.admit is not None:
         checked = scope.per_item.get(shadow.name, frozenset())
-        params["uk_org"], params["uk_p"], params["uk_k"] = (
+        params[f"{name}_org"], params[f"{name}_p"], params[f"{name}_k"] = (
             scope.org,
             PERSON_ENTRY_PREFIX,
             KEPT_SUFFIX,
         )
-        params["uk_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
-        rule = _admitted_sql(scope.admit, params, "uk_a")
+        params[f"{name}_i"] = sorted({i for i in shadow.ids if i in checked}.union(shadow.own))
+        rule = _admitted_sql(scope.admit, params, f"{name}_a")
         sets = (
             f"{of}label_set_id IN (SELECT label_set_id FROM loom.label_sets FINAL"
-            " WHERE org = {uk_org:String} AND namespace = {uk_shadow:String}"
-            " AND arrayExists(e -> startsWith(e, {uk_p:String}) AND endsWith(e, {uk_k:String}),"
+            f" WHERE org = {{{name}_org:String}} AND namespace = {{{name}_shadow:String}}"
+            f" AND arrayExists(e -> startsWith(e, {{{name}_p:String}})"
+            f" AND endsWith(e, {{{name}_k:String}}),"
             f" input_namespaces) AND NOT (removed = 0 AND item_set_id = 0 AND {rule})"
-            " AND label_set_id NOT IN {uk_i:Array(UInt64)})"
+            f" AND label_set_id NOT IN {{{name}_i:Array(UInt64)}})"
         )
     else:
         kept = scope.kept.get(shadow.name, frozenset())
         unread = sorted(kept.difference(shadow.ids, shadow.own))
-        sets, bound = ch_params.one_of_unfolded(f"{of}label_set_id", unread, "uk_sets", of="UInt64")
+        sets, bound = ch_params.one_of_unfolded(
+            f"{of}label_set_id", unread, f"{name}_sets", of="UInt64"
+        )
         params |= bound
-    return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
+    return f" AND NOT ({of}namespace = {{{name}_shadow:String}} AND {sets})"
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
@@ -2468,17 +2478,40 @@ def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
     return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
 
 
-def judged_rows[R: Mapping[str, Any]](
+def judged_rows[R](
     rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
 ) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
-    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    it is held under (`naming.key_names`), each a mapping of column to value or an object
+    with the columns as attributes: its live rows, those with no stamp in
     `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
     of two at one version. A tombstone carries the label of the row it replaced, so a row
     deleted or moved stays hidden from a caller who could not read it, and a live row under
     the other name outranks it."""
-    live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
+    live = [row for row in rows if _getter(row)(deleted_column, None) is None]
+    return live or sorted(rows, key=lambda row: int(_getter(row)(version_column, 0)))[-1:]
+
+
+def decides(row: object, scope: LabelScope) -> bool:
+    """Whether `row` takes part in judging its key or address under `scope` where a read
+    answers from deleted rows too: every row but a person's kept version `scope` does not
+    admit (`holds_kept` over its entries), which decides nothing. So every other reader
+    judges the key by the shared row as when no one kept a version, and learns nothing of
+    the kept one."""
+    return admits(row, scope) or not holds_kept(_getter(row)("input_namespaces", None) or ())
+
+
+def admitted_judged[R](
+    rows: Sequence[R], scope: LabelScope, *, deleted_column: str = "superseded_at"
+) -> list[R]:
+    """Of `rows`, a key's or address's newest row under each name it is held under, the
+    rows it is judged by (`judged_rows`) that `scope` admits. Empty when `scope` admits
+    none of them, which answers as a key or address that holds nothing: a tombstone a live
+    or newer row under the other name outranks is admitted for no reader, whatever label
+    that row carries. A read that answers from deleted rows passes only the rows that
+    decide (`decides`)."""
+    judged = judged_rows(rows, deleted_column=deleted_column)
+    return [row for row in judged if admits(row, scope)]
 
 
 def present(namespace: str) -> str:
@@ -2902,6 +2935,10 @@ _CAPTURE_TURNS = (
     "erasure of a name the label of those facts names through the links of the facts it "
     "takes and the raw-turn chunks it reaches"
 )
+_LABEL_COPY = (
+    "a copy of each document's newest label columns, read only to judge the held rows of "
+    "the document by the head it copies; no read serves its rows"
+)
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
     "tables), written with the document and read through it"
@@ -2976,6 +3013,13 @@ _MINING_STATE = (
 _CAPTURE_WAITING = (
     "a capture waiting to land in loom.memory, its row and that row's label columns kept "
     "whole; no search or fetch serves it, only its landing reads it"
+)
+
+_CHANGE_ASKS = (
+    "an agent's ask to change a memory, stored in the memory's namespace and served only "
+    "with that memory's head, under the label of what its asker read, kept in the label "
+    "columns, which a reader's label scope must admit for each ask of a change "
+    "(`change_requests._served`)"
 )
 
 _CONTENT_THROUGH_HEAD = (
@@ -3179,7 +3223,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
-                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_folds",
                 "loom.memory_record_conflicts",
@@ -3195,6 +3238,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_change_requests": _CHANGE_ASKS,
+        # Each document's newest row of `loom.documents`, its label columns among them, which
+        # its view copies: only the held rows' label term reads it, to judge a held row by
+        # the row it copies, and no read serves a row of it.
+        "loom.document_label_heads": _LABEL_COPY,
         "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (
@@ -3306,6 +3354,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "content.segments",
                 "content.document_blobs",
                 "content.postings",
+                "content.pair_postings",
                 "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",

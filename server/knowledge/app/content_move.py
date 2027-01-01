@@ -19,25 +19,25 @@ started again goes on after the last one.
    row skipped, by an `INSERT … SELECT` on the target's writer service that inserts the
    source rows the target lacks. Each range is then checked: of the source's rows in it,
    none may be missing on the target, else it is copied again, up to
-   `content_move_check_attempts` times. `postings`, which carry no `ins_time`, are copied
-   the same way by ranges of `content_move_postings_rows` rows in their key's order, and not
-   checked: the source takes writes meanwhile, and steps 3 and 5 replay the postings logged
-   after. A split copies the rows of its buckets' document keys alone, the tables no
-   document key places whole, and no code row or centre: the target trains its own slice's
-   centres from the vectors copied (`vector_training.train_uncoded`) and codes each one
-   (`vector_training.cover`).
+   `content_move_check_attempts` times. `postings` and `pair_postings`, which carry no
+   `ins_time`, are copied the same way by ranges of `content_move_postings_rows` rows in
+   their key's order, and not checked: the source takes writes meanwhile, and steps 3 and 5
+   replay the rows of both logged after. A split copies the rows of its buckets' document
+   keys alone, the tables no document key places whole, and no code row or centre: the
+   target trains its own slice's centres from the vectors copied
+   (`vector_training.train_uncoded`) and codes each one (`vector_training.cover`).
 3. The same from `t0` less the send bound up to the clock again (`t1`), and the postings
-   the writers logged since an hour before `t0` (a split's of its buckets' documents); a
-   split codes what it copied, and codes again each version the logged heads moved to
-   another group or made live.
+   and pairs the writers logged since an hour before `t0` (a split's of its buckets'
+   documents); a split codes what it copied, and codes again each version the logged heads
+   moved to another group or made live.
 4. The target checked as the flip checks it (`content_directory.check_move_target`), then
    every writer lease of the buckets moved handed to the run, or taken once it expired
    (`content_writer.operation_leases`); a write meanwhile answers `writer_starting`.
 5. Under the leases: the ranges from `t1` less the send bound to each table's last row,
    `embed_queue` whole, since the writer process stamps its `ins_time`, and the postings
-   logged since an hour before `t1`. In a split the kept buckets' writers go on, so the
-   tables it copies whole are read up to the source's clock as the step starts, past every
-   row the moved buckets' stopped writers wrote.
+   and pairs logged since an hour before `t1`. In a split the kept buckets' writers go on,
+   so the tables it copies whole are read up to the source's clock as the step starts, past
+   every row the moved buckets' stopped writers wrote.
 6. The rows no range copies: `term_df` as one summed row per (term, level), the closed
    metering hours, the access bitmaps whole; a split recounts `term_df` and the live
    documents from what it copied instead. Then the derived rows made whole as a restore
@@ -124,7 +124,7 @@ from server.knowledge.app import (
     vector_training,
 )
 from server.knowledge.domain import content_metering, vector_lists
-from server.knowledge.domain.content_postings import TermCount
+from server.knowledge.domain.content_postings import POSTING_TABLES, TermCount
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_moves as moves
@@ -139,14 +139,15 @@ log = logging.getLogger(__name__)
 POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes no outcome
 # Step 9 starts the target's backup under the backup pass's own lease.
 LEASE_KINDS: Final = ("content-backup",)
-# The tables no range copies: `postings` and `term_df` carry no `ins_time`; the metering
-# hours, and `access_principal_groups`, whose merges fold rows of several inserts into one,
-# are copied whole under the leases; the passes' own rows start from nothing on the
-# target; the move writes the `placement` rows itself; and the org lists list the
-# namespace's code rows on the target again (`org_lists`).
+# The tables no insert-time range copies: `postings`, `pair_postings` and `term_df` carry
+# no `ins_time`, and the first two are copied by ranges of their key instead (`_postings`);
+# the metering hours, and `access_principal_groups`, whose merges fold rows of several
+# inserts into one, are copied whole under the leases; the passes' own rows start from
+# nothing on the target; the move writes the `placement` rows itself; and the org lists
+# list the namespace's code rows on the target again (`org_lists`).
 _NOT_RANGED: Final = frozenset(
     {
-        "postings",
+        *POSTING_TABLES,
         "term_df",
         "term_changes",
         "metering",
@@ -182,7 +183,7 @@ class Report:
     ranges: int = 0
     rows: int = 0
     copied_again: int = 0
-    # The logged postings the run inserted.
+    # The logged rows of both posting tables, words' and pairs', the run inserted.
     postings: int = 0
     waiting: str = ""
 
@@ -492,42 +493,47 @@ async def _ranges(
 
 
 async def _postings(run: _Run) -> None:
-    """The namespace's `postings`, which carry no insert time: `content_move_postings_rows`
-    of the source's rows at a time in its key's order, each range ending at the key the
-    source reads that many rows on (`moves.postings_bound`), however its rows spread over
-    terms, of a split's buckets alone. No range is checked: the source takes writes
-    meanwhile, and the batch logs from an hour before `t0` hold every posting a copy did not
-    read (steps 3 and 5)."""
+    """The namespace's `postings`, then its `pair_postings`, which carry no insert time:
+    `content_move_postings_rows` of the source's rows of a table at a time in its key's
+    order, each range ending at the key the source reads that many rows on
+    (`moves.postings_bound`), however its rows spread over terms, of a split's buckets
+    alone. No range is checked: the source takes writes meanwhile, and the batch logs from
+    an hour before `t0` hold every row a copy did not read (steps 3 and 5)."""
     e = run.entry
-    [table] = await moves.tables(run.target, run.source, ["postings"])
-    after: moves.PostingKey | None = None
-    while True:
-        with ch.statement_timeout(settings.content_move_statement_seconds):
-            upto = await moves.postings_bound(
-                run.source, e.org_id, e.ns_id, after, settings.content_move_postings_rows
+    for table in await moves.tables(run.target, run.source, POSTING_TABLES):
+        after: moves.PostingKey | None = None
+        while True:
+            with ch.statement_timeout(settings.content_move_statement_seconds):
+                upto = await moves.postings_bound(
+                    run.source,
+                    table.name,
+                    e.org_id,
+                    e.ns_id,
+                    after,
+                    settings.content_move_postings_rows,
+                )
+            copy = partial(
+                moves.copy_postings,
+                run.target,
+                table,
+                run.reach,
+                e.org_id,
+                e.ns_id,
+                after,
+                upto,
+                run.buckets,
             )
-        copy = partial(
-            moves.copy_postings,
-            run.target,
-            table,
-            run.reach,
-            e.org_id,
-            e.ns_id,
-            after,
-            upto,
-            run.buckets,
-        )
-        run.report.rows += await _write(run, copy)
-        run.report.ranges += 1
-        if upto is None:
-            return
-        after = upto
+            run.report.rows += await _write(run, copy)
+            run.report.ranges += 1
+            if upto is None:
+                break
+            after = upto
 
 
 async def _postings_since(run: _Run, since: datetime) -> content_restore.Logged:
-    """The postings of the moved buckets' documents their writers logged since `since`,
-    inserted where the target lacks them (`content_restore.replay_postings`), and for a
-    split, which codes its versions on the target, the versions to code again."""
+    """The postings and pairs of the moved buckets' documents their writers logged since
+    `since`, inserted where the target lacks them (`content_restore.replay_postings`), and
+    for a split, which codes its versions on the target, the versions to code again."""
     moved = run.move.moved
     buckets = range(moved.first, moved.last + 1)
     async with _announced(run) as announce:
