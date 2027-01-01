@@ -685,7 +685,9 @@ _ERASED_ADDRESS = "n/decision:0123456789abcdef"
 
 def _decision_scrub_rows():
     """A resting page whose decision row names an erased address, so the scrub's
-    rewrite renders; each rewrite's count finds the row, then none left."""
+    rewrite renders; each rewrite's count finds the row, then none left, and its
+    mutation is done. The mutation read, which counts the replicas that list the
+    command, is answered before the counts."""
     from server.knowledge.domain import marks
 
     change = marks.PartChange(
@@ -713,6 +715,8 @@ def _decision_scrub_rows():
             return [row]
         if "SELECT DISTINCT namespace, source_uri FROM" in sql:
             return [{"namespace": "n3", "source_uri": "doc://r"}]
+        if "system.mutations" in sql:
+            return [{"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
         if "count()" in sql:
             counts[sql] = counts.get(sql, 0) + 1
             return [{"n": counts[sql] % 2}]

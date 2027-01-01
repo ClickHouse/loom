@@ -907,7 +907,19 @@ flowchart TD
   its mutation, then fails naming it, and the server log names the last failure reason
   ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
   sends again starts a mutation of its own, and the step waits for that one before it is
-  recorded. A saga still running a minute before its call's [write
+  recorded.
+- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
+  its own progress on a mutation, and a read it serves holds the rows until it has
+  applied it. So a step reads `system.mutations` on every server of the cluster, the one
+  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
+  one server. The mutation is done once each of them lists it done, and a failure any of
+  them reports counts. A server that does not answer fails the step, and the recovery
+  worker runs it again. On ClickHouse Cloud every replica lists the one shared mutation.
+  A statement a step sends with `mutations_sync = 2` or `lightweight_deletes_sync = 2`
+  is waited on by ClickHouse on every replica. A step's partition drop answers once every
+  replica has dropped the partition (`alter_sync = 2`). The shared proven-query purge
+  confirms a record by a count on one replica, so it then waits for its mutations on
+  every replica. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
@@ -1913,9 +1925,9 @@ other work, and for one in progress past a day
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
 fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
-report a failure, and the server log names the mutation and its reason. A poll that
-reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
-three: ClickHouse retries such a part once the server has room, so the step keeps
+report a failure on any replica, and the server log names the mutation and its reason.
+A poll that reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out
+of the three: ClickHouse retries such a part once the server has room, so the step keeps
 waiting. Polls that report any failure for 45 seconds in a row fail the step with
 `MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
 counts the attempt and goes on to the next saga. A step still waiting at
@@ -1930,6 +1942,9 @@ its cause (`loom` is your `LOOM_CH_DATABASE`):
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations
 WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
+
+On a self-hosted replicated cluster each replica lists its own failures: read
+`clusterAllReplicas('<cluster>', system.mutations)` and add `hostName()` to see them all.
 
 Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
 finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has

@@ -39,6 +39,7 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    replicas,
     shard_replaced_tables,
 )
 from server.core.cell_ch import databases
@@ -46,7 +47,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import error_line, retry_may_pass, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store import key_tables, org_deletions, removal_markers
+from server.erasure.store import key_tables, mutations, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
@@ -651,16 +652,24 @@ async def count_orgs(
     return {str(r["org"]): int(r["n"]) for r in rows if int(r["n"])}
 
 
+# The job's deletes of a table that some replica has not finished, and why one last failed.
+_RUNNING_SQL = (
+    "SELECT count() AS n, max(latest_fail_reason) AS reason FROM {mutations} "
+    "WHERE database = {{db:String}} AND table = {{name:String}} AND NOT is_done "
+    "AND position(command, 'loom.org_delete') > 0"
+)
+
+
 async def delete_running(table: str, *, ch: _CHClient | None = None) -> str | None:
-    """Why a delete the job issued on `table`, still running, last failed ('' while it has
-    not); None when none is running."""
+    """Why a delete the job issued on `table`, still running on some replica, last failed
+    ('' while it has not); None when none is running. Every replica is asked: one that
+    finished the delete counts none of the org's rows while another still holds them."""
     ch = ch or _default_client()
     database, name = ch_names.split_table(table)
     row = await ch.query_one(
-        "SELECT count() AS n, max(latest_fail_reason) AS reason FROM system.mutations "
-        "WHERE database = {db:String} AND table = {name:String} AND NOT is_done "
-        "AND position(command, 'loom.org_delete') > 0",
-        params={"db": database, "name": name},
+        *replicas.read(
+            await mutations.mutation_cluster(ch), _RUNNING_SQL, {"db": database, "name": name}
+        )
     )
     if not row or not int(row["n"]):
         return None

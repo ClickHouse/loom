@@ -32,6 +32,7 @@ from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods, vector_centroids
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -73,19 +74,49 @@ _A, _B = "043f26609d5709f21cfcebdd4a4c0d07", "c710c13928c84fa5333df81d2afde458"
 
 def test_the_drop_carries_the_size_limit_setting() -> None:
     """ClickHouse refuses a partition drop above `max_partition_size_to_drop` unless the
-    statement lifts the limit; the id is bound, never rendered."""
+    statement lifts the limit; the id is bound, never rendered. Fails too when the drop
+    answers once the replica it reached dropped the partition (`alter_sync` 1, the
+    default), while another replica still serves its rows."""
     ch = _StubCH([(_A, 3)])
     n = asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
     assert n == 3
     assert ch.executed == [
         (
             "ALTER TABLE loom.chunk_vectors DROP PARTITION ID {partition_id:String} "
-            "SETTINGS max_partition_size_to_drop = 0",
+            "SETTINGS max_partition_size_to_drop = 0, alter_sync = 2",
             {"partition_id": _A},
         )
     ]
     # nothing of the scope is in the statement text
     assert "ns" not in ch.executed[0][0].split() and "'" not in ch.executed[0][0]
+
+
+def test_the_index_builds_drops_answer_for_the_replica_they_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The build drops copies it no longer needs: an inactive replica would fail each
+    drop that waits for every replica. Fails when a drop hook of the build waits for
+    them, or an erasure's drop of the same tables does not."""
+    ch = _StubCH([(_A, 3)])
+    monkeypatch.setattr(steps, "_default_client", lambda: ch)
+
+    async def build() -> None:
+        await saga_steps.drop_chunk_vectors_of_build("o", "ns")
+        await saga_steps.drop_memory_vectors_of_build("o", "ns")
+        await saga_steps.drop_memory_chunk_vectors_of_build("o", "ns")
+        for cls in CLASS_INDEXES:
+            await saga_steps.drop_class_vectors_of_build(cls, "o", "ns")
+        await saga_steps.drop_vector_partitions_of_build("o", "ns", steps.CHUNK_TABLE, ())
+
+    asyncio.run(build())
+    built = [sql for sql, _ in ch.executed]
+    assert built and set(built) <= set(steps._DROPS.values())
+    ch.executed.clear()
+    asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch))
+    assert [sql for sql, _ in ch.executed] == [
+        steps._DROPS[table] + ", alter_sync = 2"
+        for table in (steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE])
+    ]
 
 
 def test_the_partitions_are_read_under_the_scopes_own_predicate() -> None:
@@ -180,7 +211,10 @@ def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:
     assert asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch)) == 4
     read = [sql.split(" FROM ", 1)[1].split()[0] for sql, _ in ch.reads]
     assert read == [steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]]
-    assert [sql for sql, _ in ch.executed] == [steps.DROP_PARTITION, steps.DROP_PARTITION_3]
+    assert [sql for sql, _ in ch.executed] == [
+        steps.DROP_PARTITION + steps.EVERY_REPLICA,
+        steps.DROP_PARTITION_3 + steps.EVERY_REPLICA,
+    ]
 
 
 def test_an_empty_table_issues_no_alter() -> None:
@@ -307,8 +341,8 @@ class _SagaCH:
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
         kind = {
             S.write_reset: "reset",
-            steps._DROPS[self.placed]: "drop",
-            steps.STAGING_DROP_PARTITION: "staging_drop",
+            steps._DROPS[self.placed] + steps.EVERY_REPLICA: "drop",
+            steps.STAGING_DROP_PARTITION + steps.EVERY_REPLICA: "staging_drop",
         }[sql]
         self.events.append((kind, dict(params or {})))
 

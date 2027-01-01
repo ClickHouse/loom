@@ -36430,6 +36430,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_audit_counts.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1373. **An erasure step is recorded once every replica has applied its deletes** (no
+      migration, no setting, no stored form, no wire field;
+      `mutations.wait_for_mutation`, `find_pending_mutation` and `latest_mutation`
+      through `mutations.mutation_cluster`, `org_scope.delete_running`,
+      `steps_index_vectors.EVERY_REPLICA`, `saga_steps._own_mutations_done`). N reads
+      every replica's `system.mutations` for a step's mutation, its probe before a send
+      included, and counts the mutation done once each replica lists it done, with a
+      failure any of them reports; an erasure's partition drop waits for every replica;
+      the shared proven-query purge waits for its mutations on every replica once its
+      count on one replica confirms the records; an org deletion's check for a delete
+      still running asks every replica; and the retention and patch-fold workers count a
+      mutation they find by `latest_mutation` done the same way. N-1 reads the replica
+      its statement reaches, so on a self-hosted replicated cluster a step N-1 runs can be
+      recorded, and its saga completed, while another replica has not applied the step's
+      mutation and serves the rows to a read it reaches, until that replica applies it.
+      N finds a command N-1 sent that some replica still runs and waits for it rather
+      than sending another; a step N-1 recorded is not waited for again. On ClickHouse
+      Cloud, where every replica lists the one shared command, and on one server, both
+      builds answer alike. A rollback needs no step.
+      `tests/unit/test_erasure_mutation_wait.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

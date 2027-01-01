@@ -24,7 +24,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import local_orgs, org_claims, tenancy
-from server.core import authority_copy, instances, org_registry, pg, rmt_carry
+from server.core import authority_copy, instances, org_registry, pg, replicas, rmt_carry
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -36,7 +36,7 @@ from server.core.errors import (
 )
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete, org_delete_content
-from server.erasure.store import org_deletions, org_scope
+from server.erasure.store import mutations, org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
 from server.erasure.store.org_deletions import Deletion
 from server.identity.api.models_org import OrgDeleteInput
@@ -48,7 +48,7 @@ from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, run
 from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
@@ -2034,6 +2034,46 @@ class _BatchLogs:
 
 # The content ids the orgs' deletions kept at their content key step.
 _KEPT_IDS = {"acme": 7, "beta": 8}
+
+_EVERY_REPLICA = "clusterAllReplicas({c:String}, system.mutations)"
+
+
+class _TwoReplicas:
+    """Two replicas of a Replicated Loom database, read through clickhouse-local: the job's
+    delete of `loom.chunks` is done on replica 1, the one a statement reaches, and still
+    running on replica 2, where it last failed on a part."""
+
+    _COMMAND = "'DELETE WHERE (''loom.org_delete'' = ''loom.org_delete'')'"
+    _LISTS = (
+        "CREATE TABLE loom.replica_mutations (replica UInt8, database String, table String, "
+        "command String, is_done UInt8, latest_fail_reason String) ENGINE = Memory",
+        f"INSERT INTO loom.replica_mutations VALUES (1, 'loom', 'chunks', {_COMMAND}, 1, ''), "
+        f"(2, 'loom', 'chunks', {_COMMAND}, 0, 'Code: 241. MEMORY_LIMIT_EXCEEDED')",
+    )
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if sql == replicas.CLUSTER_SQL:
+            return {"replicated": 1, "n": 2}
+        if _EVERY_REPLICA in sql:
+            sql = sql.replace(_EVERY_REPLICA, "loom.replica_mutations")
+        else:  # the connected replica's own list
+            sql = sql.replace(
+                "system.mutations", "(SELECT * FROM loom.replica_mutations WHERE replica = 1)"
+            )
+        rows = run(list(self._LISTS), sql, params)
+        return rows[0] if rows else None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_delete_another_replica_still_runs_is_found_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the job reads the replica its statement reaches alone: that replica
+    finished the delete and counts none of the org's rows, while another still holds and
+    serves them, so the job would count the table clean and go on."""
+    monkeypatch.setattr(mutations, "mutation_cluster", replicas.cluster)
+    ch: Any = _TwoReplicas()
+    assert await _DELETE_RUNNING("loom.chunks", ch=ch) == "Code: 241. MEMORY_LIMIT_EXCEEDED"
 
 
 def _kept_ids(monkeypatch: pytest.MonkeyPatch, kept: dict[str, int]) -> None:

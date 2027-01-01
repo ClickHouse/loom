@@ -3770,6 +3770,16 @@ saga purges the extractor's decisions that quote the person, with their records 
 conflict rows (`speaker.decisions`), and the fence names no person, so it leaves out every
 row the extractor wrote in the namespace until the saga ends.
 
+A step is checkpointed only once its deletes are done on every replica: the census counts
+on one replica, and a self-hosted ReplicatedMergeTree replica that has not applied a
+mutation still serves its rows to a read it reaches. `erasure/store/mutations.py` sends
+each mutation or lightweight delete with no wait and polls `system.mutations` on every
+server of the cluster (`replicas.read`, through `mutation_cluster`) until each lists the
+command done; a failure any of them reports counts, and one that does not answer fails the
+step. A statement sent with `mutations_sync = 2` or `lightweight_deletes_sync = 2` is
+waited on by ClickHouse on every replica, and an erasure's partition drop carries
+`alter_sync = 2`. On SharedMergeTree every replica lists the one shared command.
+
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
 (`objects.document_originals`, up to one listing page of the scope's own keys per

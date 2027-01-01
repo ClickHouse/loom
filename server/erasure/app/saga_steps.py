@@ -883,9 +883,10 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     version at, in either store, stays. A key a purge leaves unconfirmed is purged again
     once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
     which carry the step's tag, or with none of those pending, any other writer's, behind
-    which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
-    in all. An own mutation that keeps failing fails the run with `MutationFailed`
-    (`wait_for_mutation`), one still running when the wait runs out with
+    which it sends none of its own. Once every key is confirmed, the step waits for its
+    mutations to finish on every replica (`_own_mutations_done`). A run waits for them up
+    to `erasure_mutation_wait_s` in all. An own mutation that keeps failing fails the run
+    with `MutationFailed` (`wait_for_mutation`), one still running when the wait runs out with
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
@@ -915,6 +916,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         )
         left = sorted(set(left) - set(done))
         if not left:
+            await _own_mutations_done(tag, deadline)
             return len(every)
         if done:
             idle = 0
@@ -927,6 +929,15 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
             raise BackendUnavailableError(unconfirmed)
         else:
             idle += 1
+
+
+async def _own_mutations_done(tag: str, deadline: float) -> None:
+    """Wait until every replica has finished the running saga's mutations on the purge's
+    mutation tables, until `deadline` (`MutationStillRunning` past it). The residue check
+    that confirmed the keys read one replica, which can have finished a mutation another
+    has not. Outside a saga a mutation carries no tag, so none is waited for."""
+    for table in decision_purge.MUTATION_TABLES if tag else ():
+        await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
@@ -2695,7 +2706,7 @@ async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str
     for the class's index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors the class's base tables still hold."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=CLASS_INDEXES[cls].index_table
+        org, namespace, table=CLASS_INDEXES[cls].index_table, every_replica=False
     )
 
 
@@ -2744,7 +2755,7 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
     waits out its own fill statements before it calls this; the rows are copies of
     chunks `loom.chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=DOCUMENT_INDEX.index_table
+        org, namespace, table=DOCUMENT_INDEX.index_table, every_replica=False
     )
 
 
@@ -2755,9 +2766,10 @@ async def drop_vector_partitions_of_build(
     of its `scope` alone for an index built per scope, but those whose id `keep` names,
     for the index build: a staging table's rows it no longer needs, the graph table's
     partitions that the staging table's parts do not replace, and the rows a graph table
-    holds of a namespace whose index is in another."""
+    holds of a namespace whose index is in another. A drop answers once the replica it
+    reached has dropped the partition: the rows are copies the build no longer needs."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep, scope=scope
+        org, namespace, table=table, keep=keep, scope=scope, every_replica=False
     )
 
 
@@ -2782,7 +2794,7 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     for the memory index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors `loom.memory_embeddings` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_INDEX.index_table
+        org, namespace, table=MEMORY_INDEX.index_table, every_replica=False
     )
 
 
@@ -2803,7 +2815,7 @@ async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
     table, for the memory chunk index build: the rows are copies of vectors
     `loom.memory_chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table, every_replica=False
     )
 
 

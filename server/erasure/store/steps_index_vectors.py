@@ -30,7 +30,7 @@ still commit.
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from typing import Any
+from typing import Any, Final
 
 from server.core.ch import decision_settings
 from server.core.repo_base import _CHClient, _default_client
@@ -249,6 +249,11 @@ _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
     "WHERE {where} GROUP BY _partition_id ORDER BY _partition_id"
 )
+# An erasure's drop answers once every replica has dropped the partition, not the one it
+# reached alone (`alter_sync` 1, ClickHouse's default), so no replica serves the rows once
+# the step is recorded and the census counts. The index build's drops go without it: they
+# remove copies the build no longer needs, and an inactive replica would fail each one.
+EVERY_REPLICA: Final = ", alter_sync = 2"
 
 
 async def _drop_partitions(
@@ -257,12 +262,15 @@ async def _drop_partitions(
     params: dict[str, Any],
     ch: _CHClient | None,
     keep: Collection[str] = (),
+    *,
+    every_replica: bool = True,
 ) -> int:
     """Drop every partition of `table` that holds a row under `where`, but those whose
     id `keep` names; the rows they held. The listing decides what is dropped, so a
     decision read. With no row in scope it issues no `ALTER`, so a step that runs again
-    costs one read."""
-    drop = _DROPS[table]
+    costs one read. `every_replica`: each drop answers once every replica has dropped
+    its partition (`EVERY_REPLICA`)."""
+    drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
     rows = await ch.query_all(
         _PARTITIONS.format(table=table, where=where), params=params, settings=decision_settings()
@@ -286,23 +294,25 @@ async def drop_partitions_by_namespace(
     table: str = CHUNK_TABLE,
     keep: Collection[str] = (),
     scope: str = "",
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of `table`, one graph table or staging table, of the namespace, or
     of each namespace of a list, but those whose id `keep` names; with `scope`, those of
     that scope of the one namespace alone, in a table partitioned by scope (`MEMORY_TABLE`
-    and its staging table)."""
+    and its staging table). `every_replica`: as `_drop_partitions`, False for the index
+    build alone."""
     if scope:
         if not isinstance(namespace, str):
             raise ValueError("a scope's partitions are those of one namespace")
         where = f"{ORG_NS} AND scope = {{scope:String}}"
-        return await _drop_partitions(
-            table, where, {"org": org, "ns": namespace, "scope": scope}, ch, keep
-        )
-    if isinstance(namespace, str):
-        return await _drop_partitions(table, ORG_NS, {"org": org, "ns": namespace}, ch, keep)
-    names = {"org": org, "ns": [str(ns) for ns in namespace]}
-    return await _drop_partitions(table, ns_list_predicate(ORG_NS), names, ch, keep)
+        params: dict[str, Any] = {"org": org, "ns": namespace, "scope": scope}
+    elif isinstance(namespace, str):
+        where, params = ORG_NS, {"org": org, "ns": namespace}
+    else:
+        where = ns_list_predicate(ORG_NS)
+        params = {"org": org, "ns": [str(ns) for ns in namespace]}
+    return await _drop_partitions(table, where, params, ch, keep, every_replica=every_replica)
 
 
 async def drop_graph_partitions(
@@ -310,13 +320,17 @@ async def drop_graph_partitions(
     namespace: str | Sequence[str],
     *,
     table: str = CHUNK_TABLE,
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in each graph
-    table of the index whose first graph table is `table`."""
+    table of the index whose first graph table is `table`. `every_replica`: as
+    `_drop_partitions`."""
     dropped = 0
     for graph in GRAPH_TABLES_OF[table]:
-        dropped += await drop_partitions_by_namespace(org, namespace, table=graph, ch=ch)
+        dropped += await drop_partitions_by_namespace(
+            org, namespace, table=graph, every_replica=every_replica, ch=ch
+        )
     return dropped
 
 
@@ -325,13 +339,18 @@ async def drop_index_by_namespace(
     namespace: str | Sequence[str],
     *,
     table: str = CHUNK_TABLE,
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in the staging
     table and then in each graph table of the index whose first graph table is
-    `table`."""
-    staged = await drop_partitions_by_namespace(org, namespace, table=STAGING_OF[table], ch=ch)
-    return staged + await drop_graph_partitions(org, namespace, table=table, ch=ch)
+    `table`. `every_replica`: as `_drop_partitions`, False for the index build alone."""
+    staged = await drop_partitions_by_namespace(
+        org, namespace, table=STAGING_OF[table], every_replica=every_replica, ch=ch
+    )
+    return staged + await drop_graph_partitions(
+        org, namespace, table=table, every_replica=every_replica, ch=ch
+    )
 
 
 async def holds_session_turns(

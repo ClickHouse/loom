@@ -1,5 +1,5 @@
 """How an erasure step changes rows: count, then an ALTER UPDATE/DELETE (or a
-lightweight DELETE) awaited through system.mutations by its own tag.
+lightweight DELETE) awaited through system.mutations by its own tag, on every replica.
 
 The count and the mutation share one filter, so the count can never report
 rows the mutation didn't touch.
@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+from server.core import replicas
 from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
@@ -54,7 +55,11 @@ def _now_naive() -> datetime:
 # timeout while ClickHouse keeps mutating. So the ALTER returns at once and
 # the step polls system.mutations for its own command, found by a tautology
 # carrying a per-submission tag — `('erasure:<hex>' = 'erasure:<hex>')`
-# survives into system.mutations.command verbatim.
+# survives into system.mutations.command verbatim. A self-hosted ReplicatedMergeTree
+# replica lists its own progress on the command, so every read asks every replica
+# (`replicas.read`) and the command is done once each of them lists it done: the replica
+# the step reached can be done while another still serves the rows to a read it reaches.
+# On SharedMergeTree every replica lists the one shared command.
 _MUTATION_TAG_PARAM = "erasure_mutation_tag"
 _MUTATION_POLL_S = 1.0
 _MUTATION_POLL_SLOW_S = 5.0
@@ -346,49 +351,83 @@ def _saga_tags() -> str:
     return f"erasure:{saga}:" if saga else ""
 
 
+async def mutation_cluster(ch: _CHClient) -> str:
+    """The cluster whose every server a read of system.mutations asks, '' for the
+    connected server alone (`replicas.cluster`)."""
+    return await replicas.cluster(ch)
+
+
 def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
-    """The system.mutations read for the command carrying a tag, newest first; with
-    `since`, only one created at or after the bound `{since:DateTime}`."""
-    pending = "AND is_done = 0 " if pending_only else ""
-    after = "AND create_time >= {since:DateTime} " if since else ""
-    return f"""
-        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time
-        FROM system.mutations
-        WHERE database = {{db:String}} AND table = {{t:String}}
-          {pending}{after}AND command LIKE {{pat:String}}
-        ORDER BY create_time DESC
+    """The system.mutations read of every replica for the command carrying a tag, newest
+    first, as `replicas.read` fills it in: done once every server lists it done, pending
+    while one lists it unfinished or does not list it yet, its parts left summed and a
+    failure any of them reports; with `since`, only one created at or after the bound
+    `{since:DateTime}`. A server lists a command once."""
+    pending = "WHERE is_done = 0 " if pending_only else ""
+    after = "AND create_time >= {{since:DateTime}} " if since else ""
+    return (
+        """
+        SELECT mutation_id, done AS is_done, parts_left AS parts_to_do,
+               failure AS latest_fail_reason, created AS create_time
+        FROM (
+            SELECT mutation_id,
+                   toUInt8(min(is_done) = 1 AND count() = {servers}) AS done,
+                   sum(parts_to_do) AS parts_left,
+                   anyIf(latest_fail_reason, latest_fail_reason != '') AS failure,
+                   min(create_time) AS created
+            FROM {mutations}
+            WHERE database = {{db:String}} AND table = {{t:String}}
+              """
+        + after
+        + """AND command LIKE {{pat:String}}
+            GROUP BY mutation_id
+        )
+        """
+        + pending
+        + """ORDER BY created DESC
         LIMIT 1
         """
+    )
 
 
-def _mutation_params(table: str, tag: str) -> dict[str, Any]:
+def _mutation_read(
+    cluster: str, table: str, tag: str, *, pending_only: bool, since: datetime | None = None
+) -> tuple[str, dict[str, Any]]:
+    """The statement and parameters of `_mutation_sql` on the servers of `cluster`."""
     db, name = split_table(table)
-    return {"db": db, "t": name, "pat": f"%{tag}%"}
+    params: dict[str, Any] = {"db": db, "t": name, "pat": f"%{tag}%"}
+    if since is not None:
+        params["since"] = to_naive_utc(since).replace(microsecond=0)
+    return replicas.read(
+        cluster, _mutation_sql(pending_only=pending_only, since=since is not None), params
+    )
 
 
 async def latest_mutation(
     table: str, tag: str, *, since: datetime, ch: _CHClient | None = None
 ) -> MutationRow | None:
     """The newest mutation carrying `tag` on `table` created at or after `since`,
-    finished or not. A command that is the same on every run (a MATERIALIZE TTL has no
-    WHERE to carry a tag) is told from an earlier run's by `since`."""
+    finished on every replica or not. A command that is the same on every run (a
+    MATERIALIZE TTL has no WHERE to carry a tag) is told from an earlier run's by
+    `since`."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        _mutation_sql(pending_only=False, since=True),
-        params={
-            **_mutation_params(table, tag),
-            "since": to_naive_utc(since).replace(microsecond=0),
-        },
+    sql, params = _mutation_read(
+        await mutation_cluster(ch), table, tag, pending_only=False, since=since
     )
+    rows = await ch.query_all(sql, params=params)
     return cast("MutationRow", dict(rows[0])) if rows else None
 
 
 async def find_pending_mutation(
-    table: str, tag: str, *, ch: _CHClient | None = None
+    table: str, tag: str, *, ch: _CHClient | None = None, cluster: str | None = None
 ) -> MutationRow | None:
-    """The still-running mutation carrying `tag` on `table`, if any."""
+    """The mutation carrying `tag` on `table` that some replica has not finished, if any.
+    `cluster`: the servers to ask (`mutation_cluster`), read here when None."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_mutation_sql(pending_only=True), params=_mutation_params(table, tag))
+    if cluster is None:
+        cluster = await mutation_cluster(ch)
+    sql, params = _mutation_read(cluster, table, tag, pending_only=True)
+    rows = await ch.query_all(sql, params=params)
     return cast("MutationRow", dict(rows[0])) if rows else None
 
 
@@ -427,8 +466,9 @@ async def _submit_and_wait(
     and the wait after the send reads the command that carries them, among
     every command `tag` lists. The probe before a send reads by `tag` alone,
     so it finds a pending command of any send."""
+    cluster = await mutation_cluster(ch)
     if _SAGA_ID.get():
-        pending = await find_pending_mutation(table, tag, ch=ch)
+        pending = await find_pending_mutation(table, tag, ch=ch, cluster=cluster)
         if pending is not None:
             log.info(
                 "erasure: step re-run found its mutation %s on %s still pending "
@@ -437,12 +477,12 @@ async def _submit_and_wait(
                 table,
                 pending.get("parts_to_do"),
             )
-            return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s)
+            return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s, cluster=cluster)
         # The digits of this send, after the digest: the wait below reads the command
         # that carries them, among every command the statement's tag lists.
         tag = f"{tag}{uuid.uuid4().hex}"
     await ch.execute(statement, params={**params, _MUTATION_TAG_PARAM: tag})
-    return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s)
+    return await wait_for_mutation(table, tag, ch=ch, wait_s=wait_s, cluster=cluster)
 
 
 async def run_mutation(
@@ -695,12 +735,18 @@ async def wait_for_mutation(
     ch: _CHClient | None = None,
     wait_s: float | None = None,
     pending_only: bool = False,
+    cluster: str | None = None,
 ) -> MutationRow | None:
-    """Poll system.mutations until the command carrying `tag` is done. With
-    `pending_only` every poll reads the pending commands alone, and the wait ends at the
-    first that lists none, the first poll too: for a tag several commands carry (a
-    saga's prefix), where the newest command listed may be a finished one."""
+    """Poll every replica's system.mutations until the command carrying `tag` is done on
+    each of them. With `pending_only` every poll reads the pending commands alone, and
+    the wait ends at the first that lists none, the first poll too: for a tag several
+    commands carry (a saga's prefix), where the newest command listed may be a finished
+    one. `cluster`: the servers to ask (`mutation_cluster`), read here when None. A
+    replica that does not answer fails the poll, and so the step."""
     ch = ch or _default_client()
+    if cluster is None:
+        cluster = await mutation_cluster(ch)
+    sql, params = _mutation_read(cluster, table, tag, pending_only=pending_only)
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
     seen = False
@@ -710,9 +756,7 @@ async def wait_for_mutation(
     failing = 0
     last_reason = ""
     while True:
-        rows = await ch.query_all(
-            _mutation_sql(pending_only=pending_only), params=_mutation_params(table, tag)
-        )
+        rows = await ch.query_all(sql, params=params)
         row = rows[0] if rows else None
         elapsed = time.monotonic() - started
         if row is None:

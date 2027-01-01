@@ -17,6 +17,7 @@ import pytest
 
 import server.erasure.app.saga as saga
 from scripts.ops import table_rebuild as tool
+from server.core import replicas
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -24,6 +25,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.workers import recovery
 from server.settings import settings
 from server.workers.registry import pass_deadline_seconds
+from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 
@@ -465,3 +467,210 @@ async def test_each_send_of_a_statement_carries_its_tag_and_digits_of_its_own(
     )
     await _send(ch)
     assert re.fullmatch(r"erasure:[0-9a-f]{32}", ch.sent[2])
+
+
+# A Replicated Loom database of two replicas, which names its cluster after itself.
+_TWO_REPLICAS = {"replicated": 1, "n": 2}
+_EVERY_REPLICA = "clusterAllReplicas({c:String}, system.mutations)"
+_SERVERS = "(SELECT count() FROM system.clusters WHERE cluster = {c:String})"
+
+
+@pytest.fixture
+def cluster_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The servers a read of system.mutations asks, read as a server reads them
+    (`replicas.cluster`), where the suite asks the connected server alone."""
+    monkeypatch.setattr(erasure_mutations, "mutation_cluster", replicas.cluster)
+
+
+class _Cluster:
+    """Two replicas that count 3 rows to mutate, keep every read of system.mutations, and
+    answer a probe for pending commands with none and a poll with the command done."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return _TWO_REPLICAS if sql == replicas.CLUSTER_SQL else {"n": 3}
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        return None
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        assert "system.mutations" in sql
+        self.reads.append((sql, dict(params or {})))
+        return [] if "is_done = 0" in sql else [_DONE]
+
+
+@pytest.mark.usefixtures("cluster_read")
+@pytest.mark.parametrize(
+    "lightweight", [False, True], ids=["run_mutation", "run_lightweight_delete"]
+)
+async def test_a_replicated_deployment_reads_the_mutations_of_every_replica(
+    lightweight: bool,
+) -> None:
+    """A self-hosted ReplicatedMergeTree replica lists its own progress on a command. Fails
+    when the probe before the send or the poll after it reads the connected replica
+    alone, skips a replica that does not answer, or takes a command for done before as
+    many servers list it done as the cluster has."""
+    ch: Any = _Cluster()
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        row = await _send(ch, lightweight=lightweight)
+    assert row is not None and row["is_done"] == 1
+    assert [("is_done = 0" in sql) for sql, _ in ch.reads] == [True, False]  # probe, poll
+    for sql, params in ch.reads:
+        assert _EVERY_REPLICA in sql and "FROM system.mutations" not in sql
+        assert f"count() = {_SERVERS}" in sql
+        assert sql.rstrip().endswith("SETTINGS skip_unavailable_shards = 0")
+        assert params["c"] == "loom"  # the cluster a Replicated database is named after
+
+
+_LISTS = (
+    "CREATE TABLE loom.replica_mutations (replica UInt8, database String, table String, "
+    "mutation_id String, command String, create_time DateTime, is_done UInt8, "
+    "parts_to_do Int64, latest_fail_reason String) ENGINE = Memory"
+)
+_CLUSTER = (
+    "CREATE TABLE loom.replica_servers (cluster String) ENGINE = Memory",
+    "INSERT INTO loom.replica_servers VALUES ('loom'), ('loom')",
+)
+# What system.mutations reads as on the replica a statement reaches, replica 1.
+_CONNECTED = "(SELECT * EXCEPT replica FROM loom.replica_mutations WHERE replica = 1)"
+
+
+def _quoted(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class _Replicas:
+    """Two replicas of a Replicated Loom database, each with its own system.mutations,
+    read through clickhouse-local: every replica's list is `loom.replica_mutations`, the
+    connected replica's is replica 1's rows of it, and the cluster's servers are
+    `loom.replica_servers`. `execute` registers the command it sends on replica 1, done,
+    and on replica 2 as `other` says: running, failing, or not listed yet. `catch_up`
+    finishes it on replica 2."""
+
+    def __init__(self, other: str) -> None:
+        self.other = other
+        self.lists: dict[int, dict[str, Any]] = {}
+        self.sent: list[str] = []
+        self.polls = 0
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return _TWO_REPLICAS if sql == replicas.CLUSTER_SQL else {"n": 3}
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        tag = str((params or {})["erasure_mutation_tag"])
+        self.sent.append(tag)
+        self.list(tag)
+
+    def list(self, tag: str) -> None:
+        """Register a command carrying `tag`, as a send of it would."""
+        self.lists[1] = self._row(tag, done=True)
+        if self.other == "running":
+            self.lists[2] = self._row(tag, done=False)
+        elif self.other == "failing":
+            self.lists[2] = self._row(tag, done=False, reason=_TYPE_MISMATCH["latest_fail_reason"])
+
+    def catch_up(self) -> None:
+        self.lists[2] = {**self.lists[1], "replica": 2}
+
+    @staticmethod
+    def _row(tag: str, *, done: bool, reason: str = "") -> dict[str, Any]:
+        return {
+            "replica": 1 if done else 2,
+            "command": f"DELETE WHERE (org = 'org-a') AND ('{tag}' = '{tag}')",
+            "is_done": int(done),
+            "parts_to_do": 0 if done else 1,
+            "latest_fail_reason": reason,
+        }
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.polls += "is_done = 0" not in sql
+        if _EVERY_REPLICA in sql:
+            sql = sql.replace(_EVERY_REPLICA, "loom.replica_mutations")
+            sql = sql.replace("system.clusters", "loom.replica_servers")
+        else:
+            sql = sql.replace("FROM system.mutations", f"FROM {_CONNECTED}")
+        rows = ", ".join(
+            f"({r['replica']}, 'loom', 'llm_response_cache', '0000000001', "
+            f"{_quoted(r['command'])}, '2026-12-01 00:00:00', {r['is_done']}, "
+            f"{r['parts_to_do']}, {_quoted(r['latest_fail_reason'])})"
+            for r in self.lists.values()
+        )
+        setup = [_LISTS, *_CLUSTER]
+        if rows:
+            setup.append(f"INSERT INTO loom.replica_mutations VALUES {rows}")
+        return clickhouse_local.run(setup, sql, params)
+
+
+def _replica_catches_up(monkeypatch: pytest.MonkeyPatch, ch: _Replicas) -> None:
+    """Each poll sleep ends with the command finished on replica 2."""
+
+    async def _catch_up(_s: float) -> None:
+        ch.catch_up()
+
+    monkeypatch.setattr(erasure_mutations.asyncio, "sleep", _catch_up)
+
+
+_NO_BINARY = pytest.mark.skipif(
+    clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
+)
+_REPLICAS = pytest.mark.usefixtures("cluster_read")
+
+
+@_NO_BINARY
+@_REPLICAS
+@pytest.mark.parametrize("other", ["running", "unlisted"])
+async def test_the_wait_ends_once_every_replica_lists_the_command_done(
+    monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """The replica the statement reached lists the command done, and the other lists it
+    running or does not list it yet. Fails when the wait returns before the other replica
+    lists it done: a read it reaches would serve the rows after the step is recorded."""
+    ch = _Replicas(other)
+    _replica_catches_up(monkeypatch, ch)
+    monkeypatch.setattr(erasure_mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
+    row = await erasure_mutations.run_mutation(
+        _TABLE, mutation="DELETE", where=_WHERE, params=dict(_PARAMS), ch=ch
+    )
+    assert row is not None and row["is_done"] == 1 and row["parts_to_do"] == 0
+    assert ch.polls == 2
+
+
+@_NO_BINARY
+@_REPLICAS
+async def test_a_failure_another_replica_reports_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replica the statement reached finished the command, and the other keeps failing
+    on a part. Fails when the step is recorded done rather than failing with the reason."""
+    _no_sleep(monkeypatch)
+    ch = _Replicas("failing")
+    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
+        await erasure_mutations.run_mutation(
+            _TABLE, mutation="DELETE", where=_WHERE, params=dict(_PARAMS), ch=ch
+        )
+    assert ch.polls == erasure_mutations._MUTATION_FAIL_POLLS
+
+
+@_NO_BINARY
+@_REPLICAS
+async def test_a_rerun_waits_on_its_command_another_replica_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An earlier run's send of the statement is done on the replica the probe reaches and
+    running on the other. Fails when the run sends the statement again, or is recorded
+    before the other replica lists it done."""
+    ch = _Replicas("running")
+    _replica_catches_up(monkeypatch, ch)
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        ch.list(f"{_statement_tag()}{uuid.uuid4().hex}")
+        row = await erasure_mutations.run_mutation(
+            _TABLE, mutation="DELETE", where=_WHERE, params=dict(_PARAMS), ch=ch
+        )
+    assert ch.sent == []
+    assert row is not None and row["is_done"] == 1 and ch.polls == 2
