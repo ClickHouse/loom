@@ -654,6 +654,34 @@ async def test_a_delete_that_keeps_the_served_document_keeps_the_other_too(
     assert (world.acted, sorted(world.live)) == ([], [NS, SHADOW])
 
 
+@pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
+async def test_a_delete_whose_publication_is_owed_still_removes_the_other_names_document(
+    world: World, monkeypatch: pytest.MonkeyPatch, served: bool
+) -> None:
+    """The served target document's tombstone commits with its publication owed
+    (PublicationPending). Fails when the delete raises it before it removes the older
+    shadow document, one the caller is served or one it is not: that document is served
+    at the address once the tombstone is published, and a client never resends a
+    committed delete. Both go, and the delete still answers PublicationPending."""
+    from server.core.pg_lease import PublicationPending
+
+    world.put(_doc(SHADOW, 1, "source:wiki"))
+    world.put(_doc(NS, 2))
+    _scope(monkeypatch, served=served)
+    found = writes._delete_found  # the fixture's
+
+    async def owed(input: KnowledgeDeleteInput, namespace: str, *args: Any, **kw: Any) -> Any:
+        out = await found(input, namespace, *args, **kw)
+        if namespace == NS:
+            raise PublicationPending
+        return out
+
+    monkeypatch.setattr(writes, "_delete_found", owed)
+    with pytest.raises(PublicationPending):
+        await _delete()
+    assert (world.acted, world.live) == ([NS, SHADOW], {})
+
+
 def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A write whose label stores it in the shadow; the steps past the judge are recorded."""
     ran: list[str] = []

@@ -37559,6 +37559,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1408. **`knowledge.bulk_delete` removes at each address what `knowledge.delete` removes
+      there** (no migration, no setting, no wire field; no stored row changes shape;
+      `writes._bulk_delete_served`, `writes._remove_hidden_many`, `writes._remove_rest`).
+      N deletes the served document and, once the call's passes went, an older document
+      under the other name of the address that the caller reads, judged with the served
+      one, then the live documents the caller is not served at the named addresses, beside
+      a served document or at an address served none, as private work. N-1 deletes the
+      served document alone: an older copy under the other name stays and is served at the
+      address next, and a document the caller is not served stays for its readers. While
+      both builds serve, a bulk delete that N-1 serves can leave such a document, which a
+      resend on N, or a `knowledge.delete` of the address on either build, removes; an
+      agent's bulk delete that N-1 answers can be refused 423 on N over a protected older
+      copy under the other name. Both builds answer the same counts for every address, and
+      each removal N makes after the passes files a governance removal of its own, as a
+      `knowledge.delete` does. N reads every named address under the derived shadow,
+      whatever the caller's scope reads there, uncounted in the request, where N-1 reads it
+      only for a scope that reads a shadow set, so `Server-Timing` and the ledger row carry
+      the same figures on both builds and N's removals add only time. N's
+      `knowledge.delete` also removes the other name's documents when its tombstone commits
+      with its publication owed (503 `PUBLICATION_PENDING`), where N-1 leaves them for the
+      address's next write or delete. A rollback needs no step: what N removed stays
+      removed, as a `knowledge.delete` on N-1 removes it.
+      `tests/unit/test_bulk_document_writes_labelled.py` and
+      `tests/unit/test_label_one_document.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

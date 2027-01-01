@@ -5865,8 +5865,8 @@ holds name a source, that check sends the label read for every address the delet
 whatever each holds, before the claim. Under the claim the check runs again only for an
 address whose served document is stored in the shadow, and the delete sends the label read
 again for the addresses where its caller is served no live document. As at any address
-that holds a hidden document, the delete and a single write still remove the moved
-document as private work; a bulk write reads the namespace alone and leaves it.
+that holds a hidden document, a delete, single or bulk, and a single write still remove the
+moved document as private work; a bulk write reads the namespace alone and leaves it.
 `knowledge.inspect` leaves such a tombstone out of its one-document read, its deleted
 count and earlier revisions, its retired versions and the longer addresses it names,
 leaves the chunks left live below it out of its chunk totals, and reads its source's jobs
@@ -8900,44 +8900,57 @@ tombstoned one included.
   stays fails the call, since it would be served next: a hold placed since the check keeps
   it (423), as do holds that cannot be read (503), a head that moved since its read or one
   ClickHouse does not hold (409, [storage
-  authority](storage-authority.md#knowledge-documents)) and a failure removing it.
-  `knowledge.bulk_delete` reads each address under the target and, when the caller's scope
-  reads it, the shadow, and deletes the served document under the name it is stored under,
-  judged by the target's rules. It leaves the other name's document, which is then served,
-  and every document the caller is not served: an address where the caller is served no
-  live document answers as a missing one, judging, deleting and counting nothing of a
+  authority](storage-authority.md#knowledge-documents)) and a failure removing it. A
+  tombstone that committed with its publication still owed removes the other documents as
+  one that published does, then answers 503 `PUBLICATION_PENDING`.
+  `knowledge.bulk_delete` removes at each address what `knowledge.delete` removes there.
+  It reads each address under the target and the shadow, the shadow's read uncounted
+  whatever the caller's scope reads there, and deletes the served document under the name
+  it is stored under, judged by the target's rules. An older document under the other name
+  that the caller reads, which reads would serve next, is judged with the served one, so a
+  protected one refuses the call first, and goes once the call's passes went, under a
+  governance removal of its own and with its chunks uncounted; one that stays fails the
+  call. Beside a person's kept version nothing else goes. An address where the caller is
+  served no live document answers as a missing one, judging and counting nothing of a
   hidden document, and is read, checked for a head ClickHouse does not hold and counted as
-  a missing one is, its figures dropped. The target's deleted head at such an address is
-  judged by the request's scope too, and one the caller is not served, or one a labelled
-  write left whose moved row the caller does not read, reads as no document: the call does
-  not delete it again, so the chunks left below its tombstone are neither retired nor
-  answered, its datasets stay, and its governance record goes as for
-  an empty address. Under the Postgres authority a head of the target above the row the
-  call's read of the address answered, one ClickHouse does not hold, is judged by the
-  removals its head read returns. At an address where the caller is served no live
-  document under the target, one it is not served refuses nothing: the address goes as it
-  goes without that head, left as it is where the read answered a hidden head, and deleted
-  again where it answered a deleted head the caller is served. One it is served refuses
-  the call 409. The chunks at an address under a head the caller is not served, live or
-  deleted, are neither answered nor retired, so the address answers as one that holds
-  none, and they stay for whoever is served that head. A served deleted head deleted again
-  below a head the caller is not served has its datasets cleared by a read of the dataset
-  ids up to the version it retires (`datasets._ids`), so the hidden head's catalog row
-  adds no statement. One residual stays: any such head over a live document the caller is
-  served refuses the call 409, served or not, as the commit of that document's tombstone
-  would, where the same call without the head deletes the document. The request holds its
-  store figures back from its first statement in an org that may hold a labelled row,
+  a missing one is, its figures dropped. Once the passes decided the answer, still under
+  the claims and before the answer goes out, the live documents the caller is not served
+  at the named addresses, beside a served document or at an address served none, go as
+  private work, with one read of the target's holds and one commit per name: a hold on one
+  keeps it, and a failure is logged from no request and leaves it, so the answer, the audit
+  row and every figure the request counts are those of the call without them. The target's
+  deleted head at an address served no live document is judged by the request's scope too,
+  and one the caller is not served, or one a labelled write left whose moved row the caller
+  does not read, reads as no document: the call does not delete it again, so the chunks left
+  below its tombstone are neither retired nor answered, its datasets stay, and its
+  governance record goes as for an empty address. Under the Postgres authority a head of
+  the target above the row the call's read of the address answered, one ClickHouse does not
+  hold, is judged by the removals its head read returns. At an address where the caller is
+  served no live document under the target, one it is not served refuses nothing: the
+  address goes as it goes without that head, left as it is where the read answered a hidden
+  head, and deleted again where it answered a deleted head the caller is served. One it is
+  served refuses the call 409. The chunks at an address under a head the caller is not
+  served, live or deleted, are neither answered nor retired, so the address answers as one
+  that holds none, and they stay for whoever is served that head. A served deleted head
+  deleted again below a head the caller is not served has its datasets cleared by a read of
+  the dataset ids up to the version it retires (`datasets._ids`), so the hidden head's
+  catalog row adds no statement. One residual stays: any such head over a live document the
+  caller is served refuses the call 409, served or not, as the commit of that document's
+  tombstone would, where the same call without the head deletes the document. The request
+  holds its store figures back from its first statement in an org that may hold a labelled
+  row,
   since its hold check before the claims and the target's read under them take each
   address's head whatever label columns it carries. It checks the target's legal
   holds as `knowledge.delete` does, before its claims and again on the own source tags of
-  each served shadow document it deletes, and deletes the served shadow documents in a
+  each shadow document it deletes, and deletes the served shadow documents in a
   commit of their own before the
-  target's, so a refusal of the second leaves the first in place: the call can partly
-  succeed, and a resend of it then deletes the target's document at an address whose
-  shadow document went, which `knowledge.delete` removes in its first call. A shadow
-  commit whose publication is still owed lets the target's pass run, and the call then
-  answers 503 `PUBLICATION_PENDING`; a refused target pass answers its own refusal
-  instead, since a committed 503 would tell the caller the target's documents went. Its
+  target's, so a refusal of the second leaves the first in place and removes nothing
+  after them: the call can partly succeed, and a resend of it then deletes the target's
+  document at an address whose shadow document went, which `knowledge.delete` removes in
+  its first call. A pass whose publication is still owed lets what follows it run, the
+  removals after the passes included, and the call then answers 503
+  `PUBLICATION_PENDING`; a refused target pass answers its own refusal instead, since a
+  committed 503 would tell the caller the target's documents went. Its
   governance record is filed under the target. The in-process removals that call it (a
   privacy removal's tombstones, a source's retirement, a released hold's deletes) delete
   the target's documents whatever a reader may see. `knowledge.update_metadata` edits the

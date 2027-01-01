@@ -10,12 +10,14 @@ for a moved head), and the other entries land. Holds the store cannot read and a
 unfinished erasure refuse the whole call, and the heads removed alone before such a
 refusal stay removed. `knowledge.bulk_delete` deletes the document
 its caller is served where it is stored, the target's derived shadow included and first,
-and answers a document its caller is not served, live or the target's deleted head, as a
-missing one, judging, deleting and counting none of it and sending the statements a missing
-one sends, its store figures held back where the org may hold a labelled row; the internal
-callers that delete whatever a reader may see still delete it. The documents live in memory
-(`document_store_fake` for the writes, a namespace-keyed shelf for the deletes) under a
-label scope that hides a removal entry or serves the shadow's label set."""
+then the older one under the other name it reads, judged with it, and answers a document
+its caller is not served, live or the target's deleted head, as a missing one, judging and
+counting none of it and sending the statements a missing one sends, its store figures held
+back where the org may hold a labelled row; a live one goes after the call's passes as
+private work, as `knowledge.delete` removes it. The internal callers that delete whatever a
+reader may see still delete it. The documents live in memory (`document_store_fake` for the
+writes, a namespace-keyed shelf for the deletes) under a label scope that hides a removal
+entry or serves the shadow's label set."""
 
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, governance_journal, label_scope, naming, pg, request_work
+from server.core import ch, diagnostics, governance_journal, label_scope, naming, pg, request_work
 from server.core.errors import (
     DocumentLockedError,
     ErasureUnfinished,
@@ -874,6 +876,11 @@ class Shelf:
     # Each label read of the addresses under one name, a deleted row included: the
     # namespace, the addresses (`documents._newest_rows`).
     labels_read: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    # Each commit's namespace run as private work inside a request
+    # (`labels.unserved_apart`), whose chunk counts, retirements, dataset sweeps and
+    # effects the lists above leave out too.
+    apart: list[str] = field(default_factory=list)
+    held: set[str] = field(default_factory=set)  # the addresses a hold of the target covers
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
@@ -901,7 +908,8 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         return found[0] if found else None
 
     async def mark_doc_superseded(org: str, namespace: str, uri: str, **_: Any) -> None:
-        s.retired.append((namespace, uri))
+        if not diagnostics.codes_only():
+            s.retired.append((namespace, uri))
         s.chunks[(namespace, uri)] = 0
 
     async def insert_many(rows: list[Any], *, retire_older: Any = (), **_: Any) -> int:
@@ -916,7 +924,7 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
             await governance_journal.commit_pending(namespace)
         else:
             await governance_journal.record_pending()
-        s.inserted.append(namespace)
+        (s.apart if diagnostics.codes_only() else s.inserted).append(namespace)
         for r in rows:
             key = (r["namespace"], r["source_uri"])
             s.rows[key] = DocumentRow(**r)
@@ -926,17 +934,34 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
             raise PublicationPending()
         return len(rows)
 
+    async def insert_one(row: Any, *, retire_older: bool = False, **_: Any) -> int:
+        return await insert_many([row], retire_older={row["source_uri"]} if retire_older else ())
+
     async def count_active_by_uri(
         org: str, namespace: str, uris: list[str], *, before_version: int | None = None
     ) -> dict[str, int]:
-        s.counted.append((namespace, tuple(uris)))
+        if not diagnostics.codes_only():
+            s.counted.append((namespace, tuple(uris)))
         return {u: n for u in uris if (n := s.chunks.get((namespace, u), 0))}
 
+    async def count_active_for_doc(org: str, namespace: str, uri: str) -> int:
+        return (await count_active_by_uri(org, namespace, [uri])).get(uri, 0)
+
+    async def held_set(org: str, namespace: str) -> Any:
+        assert namespace == NS, "the target's holds cover both names"
+        return SimpleNamespace(covers=lambda names, uri: uri in s.held)
+
     async def forget_published(org: str, namespace: str, retired: dict[str, int]) -> None:
-        s.forgotten.append((namespace, dict(retired)))
+        if not diagnostics.codes_only():
+            s.forgotten.append((namespace, dict(retired)))
 
     async def after_delete_many(contexts: list[Any]) -> None:
-        s.effects.extend((c.namespace, c.source_uri) for c in contexts)
+        if not diagnostics.codes_only():
+            s.effects.extend((c.namespace, c.source_uri) for c in contexts)
+
+    async def after_delete(context: Any) -> Any:
+        await after_delete_many([context])
+        return SimpleNamespace(marks_cleared=[])
 
     @asynccontextmanager
     async def removal(path: str, *, namespace: str, **_: Any) -> Any:
@@ -954,7 +979,8 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
 
     async def mark_docs_superseded(org: str, namespace: str, before: Any, **_: Any) -> None:
         for uri in before:
-            s.retired.append((namespace, uri))
+            if not diagnostics.codes_only():
+                s.retired.append((namespace, uri))
             s.chunks[(namespace, uri)] = 0
 
     async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
@@ -971,9 +997,13 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", mark_doc_superseded)
     monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", mark_docs_superseded)
     monkeypatch.setattr(documents_repo, "insert_many", insert_many)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
     monkeypatch.setattr(knowledge_repo, "count_active_by_uri", count_active_by_uri)
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", count_active_for_doc)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(datasets_repo, "forget_published", forget_published)
     monkeypatch.setattr(document_effects, "after_delete_many", after_delete_many)
+    monkeypatch.setattr(document_effects, "after_delete", after_delete)
     monkeypatch.setattr(governance_journal, "removal", removal)
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
     monkeypatch.setattr(kh, "_heads_above", heads_above)
@@ -989,6 +1019,13 @@ def _bulk_delete(*uris: str) -> Any:
     body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=list(uris))
     assert knowledge_bulk_delete.handler is kh.handle_knowledge_bulk_delete_op
     return asyncio.run(kh.handle_knowledge_bulk_delete_op(body))
+
+
+def _answered(*uris: str) -> Any:
+    """`_bulk_delete` inside an HTTP request, so the removals of documents its caller is
+    not served run as private work (`labels.unserved_apart`), which the shelf tells apart."""
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        return _bulk_delete(*uris)
 
 
 def _counts(out: Any) -> dict[str, int]:
@@ -1043,46 +1080,123 @@ def test_a_bulk_delete_refuses_a_served_shadow_document_whose_head_clickhouse_do
     assert (shelf.inserted, shelf.effects, shelf.forgotten) == ([], [], [])
 
 
-def test_a_bulk_delete_deletes_a_served_target_document_beside_a_hidden_shadow_one(
-    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("served_in", "shadow_read"),
+    [(NS, True), (NS, False), (SHADOW, True)],
+    ids=["served the target's", "served the target's, no shadow read", "served the shadow's"],
+)
+def test_a_bulk_delete_removes_a_hidden_copy_under_the_other_name_apart_from_its_answer(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, served_in: str, shadow_read: bool
 ) -> None:
-    """The address holds a target document its caller is served and a shadow document
-    under a label set the caller does not read. Fails when the call deletes, judges or
-    counts the shadow document, or leaves the target one: the target document goes with
-    its chunks, and the shadow one stays as it is, with no hold check of its own."""
-    shelf.put(_doc(NS, URI), chunks=3)
-    shelf.put(_doc(SHADOW, URI, label_set=UNREAD), chunks=2)
+    """The address holds a document its caller is served and, under the other name, a
+    protected one it is not served: a shadow document under a label set the caller does
+    not read, or a target document under a removal it does not hold. Fails when the hidden
+    one stays, which its readers are served at the address once the served one went, where
+    `knowledge.delete` removes it, or when the call judges it (an agent's call refused
+    423), counts it, or sends the request another statement than the same call with no
+    hidden document there: it goes once the call's passes went, as private work, and the
+    answer, the chunk counts, the head and hold checks and the commits are those of the
+    call without it, whatever shadow sets the caller reads."""
+    if served_in == NS:
+        hidden = _doc(SHADOW, URI, label_set=UNREAD, protected_by=PERSON)
+    else:
+        hidden = _doc(NS, URI, removed=REMOVAL, protected_by=PERSON)
+    _lacks_the_removal(monkeypatch, shadow_served=shadow_read)
+    sent: dict[str, list[Any]] = {
+        "counted": shelf.counted,
+        "heads_read": shelf.heads_read,
+        "checked": shelf.checked,
+        "inserted": shelf.inserted,
+    }
+
+    def call() -> dict[str, Any]:
+        shelf.put(_doc(served_in, URI), chunks=2)
+        shelf.put(_doc(NS, OTHER), chunks=3)
+        seen: dict[str, Any] = {"answer": _answered(URI, OTHER).model_dump()}
+        for name, log in sent.items():
+            seen[name] = list(log)
+            log.clear()
+        return seen
+
+    empty = call()
+    assert empty["answer"]["deleted"] == [
+        {"source_uri": URI, "chunks_tombstoned": 2},
+        {"source_uri": OTHER, "chunks_tombstoned": 3},
+    ]
+    shelf.put(hidden, chunks=4)
+    assert call() == empty
+    assert not shelf.live(NS, URI) and not shelf.live(SHADOW, URI)
+    assert shelf.apart == [hidden.namespace] and shelf.chunks[(hidden.namespace, URI)] == 0
+
+
+@pytest.mark.parametrize("served_in", [SHADOW, NS], ids=["served the shadow's", "the target's"])
+def test_a_bulk_delete_removes_the_older_copy_under_the_other_name_its_caller_reads(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, served_in: str
+) -> None:
+    """The address holds a document under each name, both of which the caller reads, and
+    it is served the newer one. Fails when the older one stays, which reads serve at the
+    address next, so the call answers a delete that left a document served there, where
+    `knowledge.delete` removes it. It goes once the served one went, its shadow copy's own
+    source tags checked against the target's holds first, and the answer counts the served
+    document's chunks alone, as `knowledge.delete`'s does."""
+    other = SHADOW if served_in == NS else NS
+    shelf.put(_doc(served_in, URI).model_copy(update={"version": 6}), chunks=2)
+    shelf.put(_doc(other, URI), chunks=3)
     _lacks_the_removal(monkeypatch, shadow_served=True)
-    out = _bulk_delete(URI)
-    assert (_counts(out), out.total_chunks_tombstoned) == ({URI: 3}, 3)
-    assert not shelf.live(NS, URI) and shelf.live(SHADOW, URI)
-    assert shelf.chunks[(SHADOW, URI)] == 2
-    assert (shelf.effects, shelf.inserted) == ([(NS, URI)], [NS])
-    assert shelf.checked == [(NS, True, None, None)]
+    out = _answered(URI)
+    assert (_counts(out), out.total_chunks_tombstoned) == ({URI: 2}, 2)
+    assert not shelf.live(NS, URI) and not shelf.live(SHADOW, URI)
+    assert shelf.chunks == {(NS, URI): 0, (SHADOW, URI): 0}
+    assert (shelf.inserted, shelf.apart) == ([served_in, other], [])
+    assert shelf.checked == [(NS, True, None, None), (NS, True, {URI: frozenset({"wiki"})}, 1)]
+
+
+@pytest.mark.parametrize("protected", ["the older copy", "both"])
+def test_an_agents_bulk_delete_is_refused_over_a_protected_copy_under_the_other_name(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, protected: str
+) -> None:
+    """The caller, an agent, reads both documents at the address and is served the newer,
+    in the shadow. Fails when the call deletes anything while the older copy under the
+    target, which goes with the served one, is protected: removing it is a delete of it,
+    so the whole call is refused 423 before anything goes, naming the address once when
+    both documents are protected."""
+    shelf.put(_doc(SHADOW, URI, protected_by=PERSON if protected == "both" else ""), chunks=2)
+    shelf.rows[(SHADOW, URI)] = shelf.rows[(SHADOW, URI)].model_copy(update={"version": 6})
+    shelf.put(_doc(NS, URI, protected_by=PERSON), chunks=3)
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(DocumentLockedError) as refused:
+        _answered(URI)
+    assert refused.value.extra["source_uris"] == [URI]
+    assert shelf.live(SHADOW, URI) and shelf.live(NS, URI)
+    assert (shelf.inserted, shelf.apart, shelf.effects) == ([], [], [])
 
 
 @pytest.mark.parametrize("protected", [False, True], ids=["plain", "protected"])
 def test_a_bulk_delete_answers_a_document_its_caller_is_not_served_as_a_missing_one(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, protected: bool
 ) -> None:
-    """Fails when a bulk delete judges, deletes or counts a target document under a
-    removal its caller does not hold: an agent's call is refused 423 naming a protected
-    one, or the answer counts its chunks, where an empty address answers none. It also
-    fails when the call sends other statements than an empty address's: its chunk count
-    and its check for a head ClickHouse does not hold. The document stays with its
-    chunks, and the internal path that deletes whatever a reader may see
-    (`handle_knowledge_bulk_delete`) still deletes it."""
+    """Fails when a bulk delete judges or counts a target document under a removal its
+    caller does not hold: an agent's call is refused 423 naming a protected one, or the
+    answer counts its chunks, where an empty address answers none. It also fails when the
+    call sends the request other statements than an empty address's (its chunk count and
+    its check for a head ClickHouse does not hold) or commits on the request, or leaves
+    the document, which `knowledge.delete` removes: it goes once the call's pass went, as
+    private work. The internal path that deletes whatever a reader may see
+    (`handle_knowledge_bulk_delete`) deletes it on its own pass."""
     _lacks_the_removal(monkeypatch)
-    missing = _bulk_delete(URI)
-    sent = (list(shelf.counted), list(shelf.heads_read))
+    missing = _answered(URI)
+    sent = (list(shelf.counted), list(shelf.heads_read), list(shelf.inserted))
     shelf.counted.clear()
     shelf.heads_read.clear()
-    shelf.put(_doc(NS, URI, removed=REMOVAL, protected_by=PERSON if protected else ""), chunks=3)
-    hidden = _bulk_delete(URI)
+    shelf.inserted.clear()
+    doc = _doc(NS, URI, removed=REMOVAL, protected_by=PERSON if protected else "")
+    shelf.put(doc, chunks=3)
+    hidden = _answered(URI)
     assert hidden.model_dump_json() == missing.model_dump_json()
-    assert (shelf.counted, shelf.heads_read) == sent == ([(NS, (URI,))], [(NS, (URI,))])
-    assert shelf.live(NS, URI) and shelf.chunks[(NS, URI)] == 3
-    assert shelf.effects == [] and all(URI not in held for _, held in shelf.forgotten)
+    assert (shelf.counted, shelf.heads_read, shelf.inserted) == sent
+    assert sent == ([(NS, (URI,))], [(NS, (URI,))], [])
+    assert not shelf.live(NS, URI) and shelf.chunks[(NS, URI)] == 0 and shelf.apart == [NS]
+    shelf.put(doc, chunks=3)
     body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI])
     if protected:  # the internal path judges what it deletes as its route
         with pytest.raises(DocumentLockedError):
@@ -1361,22 +1475,3 @@ def test_under_postgres_a_partial_success_keeps_the_record_its_shadow_commit_car
         SHADOW,
     )
     assert json.loads(record["body"])["addresses"] == [address_sha256(URI), address_sha256(OTHER)]
-
-
-def test_a_bulk_delete_leaves_a_hidden_target_document_beside_a_served_shadow_one(
-    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The address holds a shadow document its caller is served and a protected target
-    document under a removal the caller does not hold. Fails when the call judges (an
-    agent's call refused 423), deletes, counts or checks the head of the target document:
-    the shadow document goes, and the target one stays with its chunks, out of the target's
-    head check and chunk count."""
-    shelf.put(_doc(SHADOW, URI), chunks=2)
-    shelf.put(_doc(NS, URI, removed=REMOVAL, protected_by=PERSON), chunks=3)
-    _lacks_the_removal(monkeypatch, shadow_served=True)
-    out = _bulk_delete(URI)
-    assert (_counts(out), out.total_chunks_tombstoned) == ({URI: 2}, 2)
-    assert not shelf.live(SHADOW, URI) and shelf.live(NS, URI)
-    assert shelf.chunks[(NS, URI)] == 3 and shelf.effects == [(SHADOW, URI)]
-    assert (NS, (URI,)) not in shelf.heads_read and (SHADOW, (URI,)) in shelf.heads_read
-    assert shelf.counted == [(SHADOW, (URI,))]
