@@ -582,7 +582,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
-            "server.knowledge.store.chunk_terms:postings",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
@@ -603,6 +602,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.vector_index:kept_count",
         ),
         _STATISTICS,
+    ),
+    "server.knowledge.store.chunk_terms:postings": (
+        f"{_STATISTICS}. The postings report's two counts (`knowledge.inspect`, `loom "
+        "lexical-postings-status`) are of the namespace's chunk rows by its name alone, while "
+        "the caller's labels can narrow the chunk counts beside them in the same reply"
     ),
     **dict.fromkeys(
         (
@@ -911,8 +915,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
-            "server.core.schema.mode_views:redefined",
-            "server.core.schema.mode_views:stale",
             "server.core.schema.mode_views:statement",
             "server.core.schema.prechecks:_say_other_widths",
             "server.core.schema.prechecks:copy_backfill_complete",
@@ -928,6 +930,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.observability.integrity_census:slice_sql",
         ),
         _SCHEMA,
+    ),
+    **dict.fromkeys(
+        ("server.core.schema.mode_views:redefined", "server.core.schema.mode_views:stale"),
+        f"{_SCHEMA}: credited with `loom.conversations` through `MODE_VIEWS`, whose view "
+        "text reads it, and running no statement on it: `redefined` matches a migration's "
+        "text, `stale` compares the stored view's text in `system.tables`",
     ),
     **dict.fromkeys(
         (
@@ -2067,6 +2075,9 @@ def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
 
 
 _BUILT_FIXTURE = """
+import textwrap
+from typing import NamedTuple
+
 from server.core import label_scope
 
 
@@ -2074,21 +2085,50 @@ def _counted(sql):
     return f"SELECT count() FROM ({sql})"
 
 
+def _qualified(table):
+    return table
+
+
+class Copy(NamedTuple):
+    count: str
+
+
 _CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}<of>"
 ALL_CHUNKS = _CHUNKS.replace("<of>", "")
+LITERAL = "SELECT 1 FROM loom.skills WHERE org = {org:String}<of>".replace("<of>", "")
+_BRIEFS = "loom.session_briefs"
+FSTRING = f"SELECT 1 FROM {_BRIEFS} WHERE org = {{org:String}}<of>".replace("<of>", "")
 _DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String} AND {term}"
 FORMATTED = _DOCUMENTS.format(term="1")
 COUNTED = _counted(_DOCUMENTS)
 KINDS = {_DOCUMENTS: "documents"}
+_REVISIONS = "SELECT 1 FROM loom.session_brief_revisions WHERE org = {org:String}"
+STATEMENTS = {"revisions": _REVISIONS, "counted": _counted("SELECT 1")}
+WORKING = _qualified("loom.working_memory")
+_THREADS = "SELECT 1 FROM loom.conversation_threads WHERE org = {org:String}"
+_THREADS = textwrap.dedent(_THREADS)
+_THREADS = _THREADS + " LIMIT 1"
+_RECORDS = "SELECT count() FROM loom.memory_records WHERE org = {org:String}<of>"
+RECORDS = Copy(count=_RECORDS.replace("<of>", ""))
 _IN_DIRECTORY = (
     "SELECT 1 FROM loom.memory FINAL WHERE {names} AND namespace IN "
     "(SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}<of>)"
 )
 IN_NAMED = _IN_DIRECTORY.replace("<of>", " AND namespace = {ns:String}")
+_TERMED = "SELECT 1 FROM loom.skills FINAL WHERE {names} AND namespace = {ns:String}"
+UNTERMED = _TERMED.replace(" AND namespace = {ns:String}", "")
 
 
 async def replaced(ch, org):
     return await ch.query_all(ALL_CHUNKS, {"org": org})
+
+
+async def replaced_literal(ch, org):
+    return await ch.query_all(LITERAL, {"org": org})
+
+
+async def replaced_f_string(ch, org):
+    return await ch.query_all(FSTRING, {"org": org})
 
 
 async def formatted(ch, org):
@@ -2103,32 +2143,64 @@ def kind_of(sql):
     return KINDS.get(sql)
 
 
+async def through_a_dict_holding_a_call(ch, org):
+    return [await ch.query_all(sql, {"org": org}) for sql in STATEMENTS.values()]
+
+
+async def through_a_table_named_by_a_call(ch, org):
+    return await ch.query_all(f"SELECT 1 FROM {WORKING} WHERE org = {{org:String}}", {})
+
+
+async def reassigned(ch, org):
+    return await ch.query_all(_THREADS, {"org": org})
+
+
+async def through_a_replaced_field(ch, copy: Copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+
+
 async def converted_bounded_by_a_replaced_directory_read(ch, org, ns):
     params = {"org": org, "ns": ns}
     names = await label_scope.where(params, org=org, targets=[ns])
     return await ch.query_all(IN_NAMED.format(names=names), params)
+
+
+async def converted_with_its_term_replaced_away(ch, org, ns):
+    params = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(UNTERMED.format(names=names), params)
 """
 
 
 def test_the_check_reads_a_statement_built_by_replace_or_another_call() -> None:
-    """Fails when a module-level statement built of another by `replace`, by another
-    method of it or by a call it is handed to is not seen as a read of that statement's
-    tables, so a read with no condition would pass; when a dict's keys are read as the
-    statements a lookup serves; or when a `replace` is not made where it stands, so the
-    namespace term it puts in a read of a table without labels would count as the
+    """Fails when a module-level statement built of another by `replace` (on a module
+    string, a literal or an f-string, or given as an instance's field), by another method
+    of it, by a call it is handed to, or in a dict one of whose values is a call is not
+    seen as a read of that statement's tables, so a read with no condition would pass;
+    when a table named through a constant built by a call, or a statement assigned a value
+    built of itself, is lost; when a dict's keys are read as the statements a lookup
+    serves; or when a `replace` is not made where it stands, so the namespace term it puts
+    in a read of a table without labels, or one it takes away, would count as the
     converted read's own."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _BUILT_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert {name: fn.tables for name, fn in reads.items()} == {
         "replaced": {"chunks"},
+        "replaced_literal": {"skills"},
+        "replaced_f_string": {"session_briefs"},
         "formatted": {"documents"},
         "counted": {"documents"},
+        "through_a_dict_holding_a_call": {"session_brief_revisions"},
+        "through_a_table_named_by_a_call": {"working_memory"},
+        "reassigned": {"conversation_threads"},
+        "through_a_replaced_field": {"memory_records"},
         "converted_bounded_by_a_replaced_directory_read": {"memory"},
+        "converted_with_its_term_replaced_away": {"skills"},
     }
-    converted = reads.pop("converted_bounded_by_a_replaced_directory_read")
-    assert converted.guarded and not label_reads.own_term(converted, module)
-    assert not any(fn.guarded for fn in reads.values())
+    converted = {name: fn for name, fn in reads.items() if name.startswith("converted")}
+    assert all(fn.guarded and not label_reads.own_term(fn, module) for fn in converted.values())
+    assert not any(fn.guarded for name, fn in reads.items() if name not in converted)
 
 
 _FIELD_FIXTURE = """
