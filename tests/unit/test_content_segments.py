@@ -483,18 +483,26 @@ def _naming(pattern: re.Pattern[str]) -> set[str]:
 
 
 def test_only_the_content_writer_imports_the_segments_and_the_shard_reads_their_reads() -> None:
-    """ClickHouse-only and Loom Lite send no new statement: the one server module that
-    imports the segment reads (`shard_segments`) is the source documents' shard twin
-    (`shard_documents`), which no op or worker reaches until the content tier's cutover.
-    They, the content writer and the shard reads use `domain.segments`, all under the
-    Postgres authority alone: the writer seals a write's segments and joins their text for
-    its index and embeddings, its batch takes only the `Segment` type, a search's page,
-    get, outline and grep open the segments they read, the embedding drain opens the
-    segments of the versions it embeds, and the cutover copy cuts and seals the segments of
-    the documents it copies from main."""
-    assert _naming(_READS) == {"server/knowledge/store/shard_documents.py"}
+    """ClickHouse-only and Loom Lite send no new statement: the server modules that import
+    the segment reads (`shard_segments`) are the source documents' shard twin
+    (`shard_documents`), the heads' twin of a list refresh's read, which opens a head's
+    sealed metadata (`shard_heads`), and the knowledge writes' batches, whose restore reads
+    the segments it indexes again (`content_documents`), none of which an op or worker
+    reaches until the content tier's cutover. They, the content writer and the shard reads
+    use `domain.segments`, all under the Postgres authority alone: a knowledge write cuts a
+    new version's segments, the writer seals them and joins their text for its index and
+    embeddings, its batch takes only the `Segment` type, a search's page, get, outline and
+    grep open the segments they read, the embedding drain opens the segments of the
+    versions it embeds, and the cutover copy cuts and seals the segments of the documents it
+    copies from main."""
+    assert _naming(_READS) == {
+        "server/knowledge/app/content_documents.py",
+        "server/knowledge/store/shard_documents.py",
+        "server/knowledge/store/shard_heads.py",
+    }
     assert _naming(_SEGMENTS) == {
         "server/knowledge/app/content_cutover.py",
+        "server/knowledge/app/content_documents.py",
         "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
         "server/knowledge/app/embed_drain.py",

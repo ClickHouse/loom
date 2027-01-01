@@ -220,10 +220,20 @@ moment as well ([stored answers](search-and-ask.md#memoryask)). The
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
 | `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
 
+After an `anonymize` expiry, `memory.history` and the SQL surface's
+`sql_v1_memory_history` return no value and no hash for the expiry's version or for any
+version of the key below it
+([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
+
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
+
+`memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
+(422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
+copy is a row of its own, and an expiry set on its source later leaves the copy's row as
+it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -891,7 +901,7 @@ writes the receipt and the completed row only and keeps the turns, and one that 
 completed row of the apply writes nothing. A build from migration
 `205_session_erasure.sql` to 559 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `560_erasure_receipts.sql`
+holds erasures from the last time any build before migration `561_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1665,7 +1675,7 @@ when the write fails, which the recovery worker runs again: it outlives the ledg
 session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`560_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. The
+`561_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. The
 [governance
 journal](../../architecture/governance-journal.md#evidence-records)'s `erasure.receipt`
 record keeps `[store, rows, residue]` for each store reached, which the host's

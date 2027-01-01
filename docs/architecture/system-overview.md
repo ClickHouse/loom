@@ -354,12 +354,14 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
   Listings follow registry order and do not embed caller-specific context.
-  Code search runs with the deployment's body mode and response budget over both HTTP
-  and MCP. Exact symbol matches include their complete retained source in automatic
-  body mode; incomplete source is disclosed as elided.
-  An MCP search reply lists places: path, span, definition, the rank each leg gave
+  Exact symbol matches include their complete retained source in automatic
+  body mode. Incomplete source is disclosed as elided.
+  An MCP lookup lists places with path, span, definition, the rank each leg gave
   it and its matching lines. A call can ask for source with `bodies: "auto"`.
-  By default, the first result can carry its source when no other result competes
+  On coding connections, MCP can select a [bounded source page](../features/code-index/operations.md#search-replies-over-mcp)
+  for a behavior question. Validation selects the page before the handler budgets
+  it, and the reply uses the validated body mode.
+  Among places, the first result can carry its source when no other result competes
   with it and the source is at most 30 lines. It must fit alongside every place
   before MCP adds matching lines. A session re-reads a reply on every later request, so
   source the caller did not ask to read costs more than the read it saves. For a reply

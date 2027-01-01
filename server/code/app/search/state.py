@@ -197,6 +197,8 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # Use the same symbol IDs for the call path as for the fan-in prior.
+    ranked_symbols: dict[str, list[str]] = dc_field(default_factory=dict)
     # A unique method can be called through a local variable rather than
     # its declaring type. None records a collision in the same name lookup.
     java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)

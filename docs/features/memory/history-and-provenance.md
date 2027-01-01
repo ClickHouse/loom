@@ -349,8 +349,9 @@ namespace's retention window and a key labelled `high` in any version whose row 
 its expiry list no revisions. Neither does a key whose newest write has not reached the
 version history yet: a read of one of its versions answers `pending` until it has. A key
 deleted and written again lists no revision of the earlier life once the retention
-window has removed that life. Every revision of a key an expiry anonymized is listed as
-its redaction marker, with no text or hash. The anonymized revision's `redaction_reason`
+window has removed that life. Every revision of a key at or below the newest revision an
+expiry anonymized is listed as its redaction marker, with no text or hash, and a revision
+written after it is listed as any other. The anonymized revision's `redaction_reason`
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
 earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
 text copied from outside Loom, and only the anonymized revision names the class it was

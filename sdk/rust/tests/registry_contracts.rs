@@ -8270,6 +8270,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:copies_delete_at"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.update:counts_withheld"
+    );
+    assert_eq!(
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:channels"
@@ -8972,6 +8977,11 @@ fn knowledge_source_consolidate() {
         encoded["preview_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.consolidate:preview_sha256"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:counts_withheld"
     );
 }
 #[test]
