@@ -554,7 +554,9 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
         asked["edges"] = list(keys)
         return {}
 
-    async def writer_versions(org: str, ns: str, writers: Any) -> dict[Any, list[Version]]:
+    async def writer_versions(
+        org: str, ns: str, writers: Any, **_kw: Any
+    ) -> dict[Any, list[Version]]:
         return {
             (*_EXTRACTOR, "k1"): [Version(10, "a"), Version(20, "b")],
             (*_PLANNER, "k1"): [Version(15, "c")],
@@ -625,7 +627,7 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     stamped: list[tuple[MemoryKey, list[str], str | None]] = []
     redacted: list[tuple[str, int]] = []
 
-    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool) -> Any:
+    async def versions(org: str, ns: str, keys: Any, *, with_proposals: bool, **_kw: Any) -> Any:
         return read
 
     async def holding_of(org: str, ns: str, person_keys: Any, keys: Any) -> set[MemoryKey]:

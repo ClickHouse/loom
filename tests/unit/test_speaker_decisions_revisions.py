@@ -21,7 +21,7 @@ import pytest
 from server.core.naming import shadow_of
 from server.erasure.app import speaker_saga
 from server.erasure.domain.speaker_match import DocMatch
-from server.memory.app import decision_cascade, speaker_decisions
+from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import PersonWords
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
@@ -204,7 +204,7 @@ async def test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shado
         return {}
 
     monkeypatch.setattr(speaker_decisions, "memory_rows_by_identity_keys", by_identity)
-    monkeypatch.setattr(decision_cascade, "memory_rows_by_identity_keys", by_identity)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", by_identity)
     monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
     monkeypatch.setattr(decision_sources, "content_authors", content_authors)
     monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)

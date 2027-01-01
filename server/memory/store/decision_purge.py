@@ -1508,12 +1508,14 @@ async def scrub_left(
     version (`_unsettled_records`), in both record tables; a field row of a scrubbed text
     holding a value, or below its record's highest version; a conflict row naming one (as
     `redaction.kind_record_scrubs` selects them); an edge with a quote supporting only
-    them or the deleted proposals; one of the memory versions not redacted; a proposal
-    still stored. One count() each, however many decisions, sequential; a table with none
-    is absent."""
+    them or the deleted proposals; one of the memory versions not redacted, under either
+    name of `namespace` (`naming.key_names`: a labelled write stores a version of the key
+    in the derived shadow); a proposal still stored. One count() each, however many
+    decisions, sequential; a table with none is absent."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
+        "names": key_names(namespace),
         "keys": sorted(set(keys)),
         "rids": sorted(set(record_ids)),
         "vers": sorted({(*k[1:], v) for k, v in memory_versions}),
@@ -1545,9 +1547,10 @@ async def scrub_left(
             " AND hasAll({stamped:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
         )
     if memory_versions:
+        # Under either name: a labelled write stores a version of the key in the shadow.
         for table in ("loom.memory", "loom.memory_versions"):
             counts[table] = (
-                f"SELECT count() AS n FROM {table} WHERE {_NS}"
+                f"SELECT count() AS n FROM {table} WHERE {_NAMES}"
                 " AND (agent, user_id, session_id, memory_key, version)"
                 " IN {vers:Array(Tuple(String, String, String, String, UInt64))}"
                 " AND redacted_at IS NULL"
@@ -1599,10 +1602,13 @@ async def version_ids(
     org: str, versions: Sequence[tuple[MemoryKey, int]], *, ch: _CHClient | None = None
 ) -> dict[tuple[MemoryKey, int], str]:
     """(key, version) -> the memory id of each of `versions` of the memory rows at their
-    keys: a key written again over a deleted head holds another id from then on.
-    Sequential."""
+    keys, under either name of the key's namespace (`naming.key_names`), each answered by
+    the key of the name that holds it: a labelled write stores a version of the key in the
+    derived shadow, and a key written again over a deleted head holds another id from then
+    on. Sequential."""
     if not versions:
         return {}
+    stored = {(name, *k[1:], v) for k, v in versions for name in key_names(k[0])}
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version,"
@@ -1612,8 +1618,8 @@ async def version_ids(
             " IN {vers:Array(Tuple(String, String, String, String, String, UInt64))}",
             {
                 "org": org,
-                "nss": sorted({k[0] for k, _v in versions}),
-                "vers": sorted({(*k, v) for k, v in versions}),
+                "nss": sorted({v[0] for v in stored}),
+                "vers": sorted(stored),
             },
         )
     return {

@@ -36189,7 +36189,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and its review leases take the rows at the decision's key under both names, its
       census counts the people tags left under both names on either authority, and its
       judge of a document reads a decision's row under the shadow's name where the
-      namespace's is a move's tombstone or gone (`decision_cascade._where_stored`), so it
+      namespace's is a move's tombstone or gone (`decision_purge.heads_under_other_name`), so it
       records and purges that decision; the terms cascade reads the rows derived from a
       decision under both names and purges each name's rows in a call of their own. N-1
       reads the namespace's name alone: its people clear leaves the person's tags on a row

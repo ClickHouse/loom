@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -411,6 +412,10 @@ class World:
     outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
+    # key -> (the namespace its served row is stored in, that row's label set) of a
+    # decision a labelled write stored in the derived shadow; any other is stored under
+    # its own namespace with none
+    decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version
     judged: dict[MemoryKey, Judged] = field(default_factory=dict)
@@ -1079,11 +1084,27 @@ class World:
                 w.people_rows.pop(k, None)
             return sorted(set(keys) & w.unconfirmed)
 
-        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def decision_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
+            # The served row of each decision with texts or versions, where it is stored.
+            return {
+                k: SimpleNamespace(
+                    namespace=w.decision_stored.get(k, (k[0], 0))[0],
+                    label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
+                )
+                for k in keys
+                if k in w.decision_texts or w.decision_versions.get(k)
+            }
+
+        async def texts_of(
+            org: str, keys: Sequence[MemoryKey], **_kw: Any
+        ) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
 
-        async def every_text_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def every_text_of(
+            org: str, rows: Mapping[MemoryKey, Any]
+        ) -> dict[MemoryKey, list[str]]:
             # Over every record version, as `texts_of` answers one with none.
+            keys = list(rows)
             whole = [k for k in keys if not w.decision_versions.get(k)]
             out = {
                 k: [t for v in w.decision_versions[k] for t in version_texts(v)]
@@ -1327,6 +1348,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
         monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
+        monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

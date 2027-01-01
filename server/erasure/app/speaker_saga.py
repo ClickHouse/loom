@@ -1768,6 +1768,7 @@ async def _judged_outside(
         speaker_decisions.quoted_in(quoted),
         person_keys=pkeys,
         needles=run.person.needles,
+        apart=True,
     )
     quoting = {
         k: j.judgement in ("quoting", "scrub_only") for k, j in judged.items() if j.judgement
@@ -1818,7 +1819,7 @@ async def _judge_page(
         return {pair for key, pair in asked.items() if key in held}
 
     judged = await speaker_decisions.judge_keys(
-        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles
+        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles, apart=True
     )
     purge = {
         k for k, j in judged.items() if j.purged(include_naming) and speaker_decisions.purgeable(k)
@@ -3496,6 +3497,7 @@ async def _keep_quoting(
         speaker_decisions.quoted_in(quoted),
         person_keys=(),
         needles=se.person.needles,
+        apart=True,
     )
     include_naming = bool(se.include_naming_decisions)
     for k, j in sorted(judged.items()):

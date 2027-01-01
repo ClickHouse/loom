@@ -11,7 +11,8 @@ since the read reported as done, a rewrite that holds no review lease of a write
 records it changes, an edge a stamp left reported as done, a tag clear lost to a head
 written since its read, a census that reads one decision a statement, and one that passes
 under the Postgres authority while a scrubbed version's revision or a cleared tag is
-still held there, the derived shadow's heads included.
+still held there, the derived shadow's heads included, and a scrub or census that misses
+a memory version a labelled write stored in the derived shadow.
 """
 
 from __future__ import annotations
@@ -32,10 +33,12 @@ from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import pg_memory, record_rewrites
+from server.memory.store import decision_purge as purge_store
+from server.memory.store import pg_memory, record_rewrites, records
 from server.memory.store.decision_purge import HeldRecord
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 KEY = ("eng", EXTRACTOR_AGENT, "-", "-", "decision.launch")
 KEYS = ("pk-ana",)
@@ -462,3 +465,64 @@ async def test_the_authoritys_tag_census_counts_the_heads_under_both_names(
     [(sql, args)] = sent
     assert "namespace = ANY($2::text[])" in sql
     assert args == ("acme", ["eng", shadow_of("eng")], [KEY[4]], tags)
+
+
+M1 = "00000000-0000-0000-0000-0000000000b1"
+
+
+def _version_row(namespace: str, version: int, *, redacted: bool = False) -> str:
+    """A memory version of the decision KEY's writer under `namespace`, of the memory M1."""
+    at = "'2026-01-03 00:00:00'" if redacted else "NULL"
+    return (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_id, version, redacted_at) VALUES"
+        f" ('acme', '{namespace}', '{KEY[1]}', '-', '-', '{KEY[4]}', '{M1}', {version}, {at})"
+    )
+
+
+# Fails when the erasure's version read, the scrub's id read or its census binds the
+# namespace's name alone: a labelled write moved the decision's row into the derived
+# shadow and back, so a memory version there holds an earlier version quoting the person,
+# which the scrub never names or redacts and the census passes with.
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_kept_decisions_version_stored_in_the_shadow_is_named_redacted_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kept decision's earlier version is held by a memory version under the
+    namespace's name (10) and by one under its derived shadow's (30); another there (31) is
+    redacted already. The erasure's version read names all three, where a worker's read of
+    the namespace names the first alone; the scrub redacts the two it is given, each by
+    its id; the census counts the two not yet redacted."""
+    shadow = shadow_of(KEY[0])
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _version_row(KEY[0], 10),
+        _version_row(shadow, 30),
+        _version_row(shadow, 31, redacted=True),
+    )
+    writer = (*KEY[1:4], KEY[4])
+    every = await records.writer_versions("acme", KEY[0], [writer], every_name=True, ch=ch)
+    assert sorted(v.version for v in every[writer]) == [10, 30, 31]
+    plain = await records.writer_versions("acme", KEY[0], [writer], ch=ch)
+    assert sorted(v.version for v in plain[writer]) == [10]
+    redacted: list[tuple[str, int]] = []
+
+    async def target(org: str, memory_id: str, version: int) -> Any:
+        return SimpleNamespace(redacted_at=None)
+
+    async def redact(org: str, t: Any, version: int, **kw: Any) -> Any:
+        redacted.append((kw["memory_id"], version))
+        return SimpleNamespace(refused_head=False)
+
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(decision_purge, "find_history_target", target)
+    monkeypatch.setattr(decision_purge.curation, "redact_version", redact)
+    left = await decision_purge.redact_decision_versions(
+        "acme", KEY, [10, 30], reason="erasure", redacted_by="erasure"
+    )
+    assert (left, redacted) == (0, [(M1, 10), (M1, 30)])
+    held = [(KEY, 10), (KEY, 30), (KEY, 31)]
+    assert await purge_store.scrub_left("acme", KEY[0], [], [], held, [], ch=ch) == {
+        "loom.memory_versions": 2
+    }

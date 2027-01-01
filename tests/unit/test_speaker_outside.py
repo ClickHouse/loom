@@ -28,9 +28,10 @@ no later confirmation), or none of their names beside those ids (a preview none 
 blocks matches the ids finds the row by nothing), a row left on a name alone found by a
 request for someone else of that name, a previewed decision the current words found
 read, its sources' runs loaded or recorded again, a receipt that names a namespace the reader may not see or
-counts copies as recorded by a step that recorded none, or a confirmation that reads the
+counts copies as recorded by a step that recorded none, a confirmation that reads the
 runs of the left decisions' sources once a decision, or a namespace's preview list again
-when nothing needs it."""
+when nothing needs it, or a decision a labelled write stored in the derived shadow recorded
+under the namespace's name without its label set, or judged later by the shadow's name."""
 
 from __future__ import annotations
 
@@ -385,9 +386,9 @@ async def test_a_previewed_decision_the_current_words_found_is_not_judged_again(
     asked: list[Any] = []
     every_text_of = speaker_decisions.every_text_of
 
-    async def spy(org: str, keys: Any) -> Any:
-        asked.extend(keys)
-        return await every_text_of(org, keys)
+    async def spy(org: str, rows: Any) -> Any:
+        asked.extend(rows)
+        return await every_text_of(org, rows)
 
     loaded: list[Any] = []
     load = speaker_saga.Runs.load
@@ -452,6 +453,51 @@ async def test_a_decision_with_no_record_version_naming_the_person_outside_is_re
         (REPO, key_text(previewed), "names"),
     ]
     assert run.counts["decisions_outside_scope"] == 2
+
+
+# Fails when a decision a labelled write stored in the derived shadow is recorded under the
+# namespace's name with no label set: a later preview lists it to any admin of the
+# namespace, the label unchecked (`speaker_outside._label_readable`).
+@pytest.mark.parametrize("judged", ["quotes", "names"])
+async def test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_there_with_its_label(
+    world: World, judged: str
+) -> None:
+    world.add(_planning())
+    there = _quoting("k2", REPO)
+    if judged == "names":
+        there = dataclasses.replace(there, quoting=False, naming=True, versioned=False)
+    world.quoting[PLANNING] = [there]
+    world.stored_keys.add(there.key)
+    world.decision_texts[there.key] = (
+        [f"Decided: {SHIP}"] if judged == "quotes" else ["Ana Ruiz owns the export"]
+    )
+    world.decision_stored[there.key] = (f"{REPO}~derived", 7)
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}}, names=["Ana Ruiz"])
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == []
+    assert run.counts["decisions_outside_scope"] == 1
+    [row] = world.outside.values()
+    stored = key_text((f"{REPO}~derived", *there.key[1:]))
+    assert (row.namespace, row.row_key, row.label_set_id, row.basis) == (REPO, stored, 7, judged)
+    if judged == "quotes":
+        assert set(row.runs_sha256) == sm.text_run_hashes(ORG, [SHIP])
+
+
+# Fails when a later confirmation judges such a row by the shadow's name, which no reach
+# holds: the decision stays outside with the person's words.
+async def test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name(
+    world: World,
+) -> None:
+    run = _run(namespaces=(REPO,))
+    key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
+    stored = key_text((f"{REPO}~derived", *key[1:]))
+    _left_by_earlier(world, run, REPO, stored, "decision")
+    world.decision_texts[key] = [f"Ana said: {SHIP}"]
+    world.stored_keys.add(key)
+    assert await speaker_saga.step_decisions(run) == 1
+    assert world.purged_keys == [[key]]
+    assert [r.removed_by for r in world.outside.values()] == [sw.ERASURE_ID]
+    assert run.counts["decisions_outside_scope"] == 0
 
 
 async def test_a_replay_records_no_outside_row(world: World) -> None:

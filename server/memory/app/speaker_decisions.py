@@ -36,7 +36,6 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision import read_class
-from server.memory.app.decision_cascade import _where_stored
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decision_trust import _value_withheld
@@ -56,6 +55,7 @@ from server.memory.domain.decision_verdicts import (
     version_texts,
 )
 from server.memory.domain.decision_versions import VersionRead
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
@@ -141,17 +141,19 @@ def by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[MemoryKey]]:
 async def _rows(
     org: str, keys: Collection[MemoryKey], *, apart: bool = False
 ) -> dict[MemoryKey, MemoryRow]:
-    """The served row of each decision of `keys`, under the namespace's name. With `apart`,
-    each key's row where its decision is stored (`decision_cascade._where_stored`): a key
-    whose row there is a move's tombstone, or that holds no row there, takes its row under
-    the key's other name, where a labelled write stored the decision with its identity and
-    id while its edges and records stay here, when that one is served: an erasure's read,
-    which purges the decision under both names. A listing leaves such a decision out, as a
-    read of the namespace's rows does."""
+    """The served row of each decision of `keys` under the namespace's name. With `apart`
+    (an erasure's read, whose purge takes a decision's rows under both names), the served
+    row where the decision is stored: under the key's other name
+    (`decision_purge.heads_under_other_name`, as the cascade judges it) when a labelled
+    write moved the decision into the derived shadow, leaving a move's tombstone under the
+    namespace's name or, once the retention window took that, no row. Its edges and
+    records stay under the namespace's name either way. Without `apart`, as a read of the
+    namespace serves, such a decision is left out."""
     idents = [(org, *k) for k in keys]
     found = await memory_rows_by_identity_keys(idents, include_tombstoned=apart)
-    if apart:
-        found = await _where_stored(idents, found)
+    moved = [i for i in idents if apart and ((row := found.get(i)) is None or left_by_a_move(row))]
+    if moved:
+        found = {**found, **await decision_purge.heads_under_other_name(moved)}
     return {k6[1:]: row for k6, row in found.items() if served(row)}
 
 
@@ -273,12 +275,28 @@ def _judged(
     ]
 
 
-async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, list[str]]:
+async def stored_rows(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, MemoryRow]:
+    """The served row of each decision of `keys` where it is stored (`_rows` with
+    `apart`): an erasure reads a decision's texts from it (`every_text_of`) and records a
+    decision it leaves under its name and label set. One row read, two for a decision
+    stored apart."""
+    return await _rows(org, keys, apart=True)
+
+
+async def texts_of(
+    org: str, keys: Collection[MemoryKey], *, apart: bool = False
+) -> dict[MemoryKey, list[str]]:
     """key -> every text of each served decision of `keys` a run of words may sit in (its
     record's fields and the quotes of its served edges), as `find_decisions` judges one
-    with no record version; a key no served row holds is in no answer. One row read, one
-    edge read, then per namespace one record read."""
-    rows = await _rows(org, keys)
+    with no record version; a key no served row holds is in no answer. `apart`: an
+    erasure's read, which takes a decision's row where it is stored (`_rows`). One row
+    read, one edge read, then per namespace one record read."""
+    return await _row_texts(org, await _rows(org, keys, apart=apart))
+
+
+async def _row_texts(org: str, rows: Mapping[MemoryKey, MemoryRow]) -> dict[MemoryKey, list[str]]:
+    """`texts_of` over the served rows of decisions already read: their edges and records
+    stay under the namespace's name wherever the row is stored."""
     if not rows:
         return {}
     edges = await store.edges_of_decisions(org, sorted(rows))
@@ -291,12 +309,14 @@ async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, lis
     return out
 
 
-async def every_text_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, list[str]]:
-    """key -> every text of each served decision of `keys` a run of words may sit in, over
-    every version and proposal it holds (`version_texts`), as a person erasure judges it;
-    one with no record version as `texts_of` answers it. One row read, then per
-    namespace one version read, and `texts_of` for those with none."""
-    rows = await _rows(org, keys)
+async def every_text_of(
+    org: str, rows: Mapping[MemoryKey, MemoryRow]
+) -> dict[MemoryKey, list[str]]:
+    """key -> every text of each decision of `rows` (its served row, as `stored_rows`
+    reads it) a run of words may sit in, over every version and proposal it holds
+    (`version_texts`), as a person erasure judges it; one with no record version as
+    `texts_of` answers it. Per namespace one version read, then for those with none one
+    edge read and per namespace one record read."""
     out: dict[MemoryKey, list[str]] = {}
     whole: list[MemoryKey] = []
     for ns, found in sorted(by_namespace(rows).items()):
@@ -308,7 +328,7 @@ async def every_text_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey
                 out[k] = [t for v in versions for t in version_texts(v)]
             else:
                 whole.append(k)
-    return out | (await texts_of(org, whole) if whole else {})
+    return out | await _row_texts(org, {k: rows[k] for k in whole})
 
 
 async def citing_counts(
@@ -411,6 +431,7 @@ __all__ = [
     "every_text_of",
     "find_decisions",
     "served_edges",
+    "stored_rows",
     "texts_of",
 ]
 
@@ -613,17 +634,22 @@ async def judge_keys(
     *,
     person_keys: Collection[str],
     needles: Needles,
+    apart: bool = False,
 ) -> dict[MemoryKey, Judged]:
     """Each decision of `keys`, of any namespace, judged over every version and
     proposal it holds and over its stored records (`held`); `quoted_of` answers which of
-    the versions read quote the person. JUDGE_PAGE keys of a namespace at a time, each
-    page one version read and one people read, of which only the judgements are kept."""
+    the versions read quote the person. `apart`: an erasure's judgement, whose versions
+    name the memory versions under both names of a namespace whatever its caller reads
+    (`decision_versions_read.versions` with `every_name`), so its scrub redacts one a
+    labelled write stored in the derived shadow; a preview's names those its caller is
+    served. JUDGE_PAGE keys of a namespace at a time, each page one version read and one
+    people read, of which only the judgements are kept."""
     out: dict[MemoryKey, Judged] = {}
     for namespace, of in sorted(by_namespace(set(keys)).items()):
         ordered = sorted(of)
         for start in range(0, len(ordered), JUDGE_PAGE):
             page = ordered[start : start + JUDGE_PAGE]
-            out |= await _judged_page(org, namespace, page, quoted_of, person_keys, needles)
+            out |= await _judged_page(org, namespace, page, quoted_of, person_keys, needles, apart)
     return out
 
 
@@ -634,10 +660,13 @@ async def _judged_page(
     quoted_of: QuotedOf,
     person_keys: Collection[str],
     needles: Needles,
+    apart: bool,
 ) -> dict[MemoryKey, Judged]:
     names = sorted({k[4] for k in page})
     with decision_reads():
-        read = await decision_versions_read.versions(org, namespace, names, with_proposals=True)
+        read = await decision_versions_read.versions(
+            org, namespace, names, with_proposals=True, every_name=apart
+        )
         held = await purge_store.holding_of(org, namespace, sorted(person_keys), names)
     # Each writer's decision on its own versions: another writer's at the key are not its.
     versions = {k: read.get(k, []) for k in page}

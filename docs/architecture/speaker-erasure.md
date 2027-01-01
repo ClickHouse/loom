@@ -959,7 +959,7 @@ records under the namespace's name and leaves a move's tombstone there
 (`speaker_saga._judged_decisions`, which the hold release and the judge of a mining after
 the erasure share) reads such a decision's row under the shadow's name where the
 namespace's row is a move's tombstone or gone (`speaker_decisions.find_decisions` with
-`apart`, through `decision_cascade._where_stored`, the read the cascade judges by), so it
+`apart`, through `decision_purge.heads_under_other_name`, the read the cascade judges by), so it
 finds, records and purges it, the purge taking its rows under both names. The preview
 reads the namespace's rows alone and lists no such decision, as a read of the namespace
 serves none.
