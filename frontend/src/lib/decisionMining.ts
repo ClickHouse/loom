@@ -78,6 +78,11 @@ export const ROLLING_MINING_QUESTION = "Turn on decision mining?";
 export const MINING_DISCOVERING =
   "Starting: finding the source's documents. Mining starts once all are found, newest first.";
 export const MINING_PAUSED = "Paused: the daily budget is $0.";
+/** Said, while mining is on, in place of how far the documents are, the day's spend and
+ *  the queue of a source whose counts the server withheld (`counts_withheld`): the view's
+ *  counts, spend and backfill then read 0 and false, which are no count. */
+export const MINING_WITHHELD =
+  "Mining counts and today's spend are not shown: your labels may hide documents of this namespace.";
 const DEFAULT = " (deployment default)";
 
 const whole = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
@@ -96,9 +101,14 @@ export function miningReason(view: Pick<MiningView, "default_reason" | "origin">
 }
 
 /** How far the documents are, while mining is on: the starting line while they are found,
- *  then the documents waiting; "" for neither. */
-export function miningProgress(view: Pick<MiningView, "mine_decisions" | "discovering" | "pending">): string {
+ *  then the documents waiting; "" for neither. MINING_WITHHELD where the counts were
+ *  `withheld`. */
+export function miningProgress(
+  view: Pick<MiningView, "mine_decisions" | "discovering" | "pending">,
+  withheld = false,
+): string {
   if (view.mine_decisions !== true) return "";
+  if (withheld) return MINING_WITHHELD;
   if (view.discovering === true) return MINING_DISCOVERING;
   const pending = whole(view.pending);
   return pending
@@ -136,17 +146,19 @@ export function miningSelection(view: Pick<MiningView, "select" | "exclude">): s
 /** The budget's lines: the budget and today's spend, or the paused line at $0. */
 export function miningBudget(
   view: Pick<MiningView, "daily_budget_usd" | "daily_budget_default" | "spent_today_usd">,
+  withheld = false,
 ): string[] {
   const budget = view.daily_budget_usd;
   if (!(typeof budget === "number" && budget > 0)) return [MINING_PAUSED];
-  return [
-    `Daily budget: ${usdWords(budget)}${view.daily_budget_default === false ? "" : DEFAULT}`,
-    `Spent today (UTC): ${usdWords(view.spent_today_usd)}`,
-  ];
+  const daily = `Daily budget: ${usdWords(budget)}${view.daily_budget_default === false ? "" : DEFAULT}`;
+  // A withheld spend reads 0, which is no spend (`miningProgress` says so).
+  return withheld ? [daily] : [daily, `Spent today (UTC): ${usdWords(view.spent_today_usd)}`];
 }
 
-/** The documents queued for the next day's budget; "" for none. */
-export function miningQueued(view: Pick<MiningView, "queued">): string {
+/** The documents queued for the next day's budget; "" for none, and where the counts were
+ *  `withheld`. */
+export function miningQueued(view: Pick<MiningView, "queued">, withheld = false): string {
+  if (withheld) return "";
   const queued = whole(view.queued);
   return queued ? `Queued: ${documents(queued)} ${queued === 1 ? "waits" : "wait"} for the next day's budget` : "";
 }
@@ -158,18 +170,18 @@ export function miningQuiet(view: Pick<MiningView, "quiet_period_s" | "quiet_per
 }
 
 /** Every line `loom knowledge source inspect` prints for the view, which the card shows
- *  piece by piece. */
-export function miningLines(view: MiningView): string[] {
+ *  piece by piece; `withheld` where the source's counts were (`counts_withheld`). */
+export function miningLines(view: MiningView, withheld = false): string[] {
   if (view.not_mined) return [`Decision mining: not mined. ${view.not_mined}`];
   const head = `Decision mining: ${view.mine_decisions === true ? "on" : "off"}.`;
   const reason = miningReason(view);
   return [
     reason ? `${head} ${reason}` : head,
-    miningProgress(view),
+    miningProgress(view, withheld),
     miningNoticeWait(view),
     miningSelection(view),
-    ...miningBudget(view),
-    miningQueued(view),
+    ...miningBudget(view, withheld),
+    miningQueued(view, withheld),
     miningQuiet(view),
   ].filter(Boolean);
 }
