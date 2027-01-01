@@ -870,7 +870,10 @@ writes above do (`conflict_candidates.pinned_key_holders`): such a row refuses t
 whether it states the row's text or another, and the refusal names no row. The write's
 own pinned row is read as outside. In the scope of no principal, a read whose scope was
 never loaded is refused, as under an installed loader (`label_scope.scoped`). A serving
-replica reports not ready until the loader is installed.
+replica reports not ready until the loader is installed. A document write or delete
+under a scope that failed closed, which would decide over a hidden row its caller may
+read as over one it is not served, is refused instead, on the scope alone
+(`writes.write_scope`).
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -908,10 +911,11 @@ of a document head applies `admits` to the row it returns, and a read of heads w
 a head the condition hides, so a hidden document answers as missing, at every time, and
 none of its drafts is served or counted. A count or list of open drafts judges each draft
 against every head, and leaves out the drafts at an address whose newest row the condition
-hides. An org-wide read never serves a shadow row; a member reads a labelled row by naming
-its namespace. A result kept for later requests, such as a repository's document listing,
-is kept and served only while the request reads the plain filter (`LabelScope.plain`), so
-one reader's rows never serve another. A count kept once per namespace for all its readers,
+hides, and those whose own label it hides ([a draft's own label](#a-drafts-own-label)). An
+org-wide read never serves a shadow row; a member reads a labelled row by naming its
+namespace. A result kept for later requests, such as a repository's document listing, is
+kept and served only while the request reads the plain filter (`LabelScope.plain`), so one
+reader's rows never serve another. A count kept once per namespace for all its readers,
 such as the document sets of a catalogue card, counts only rows that carry no entry, with
 `empty(reach_removed)` in every org, one with no removal entry too: an entry can lapse
 while the count is kept, and the count would then hold a row that a reader who does not
@@ -4635,7 +4639,9 @@ person. Who reads such a decision is the current list of the item it governs fro
   (the key's other name, which a move's tombstone records, as does a row the purge read
   under that name) counts for no caller. Nor does a `deleted` edge a decision move's own
   clean-up writes (cause `moved`): the decision lives on in another namespace, or held no
-  row here already. A scope that leaves no row of the namespace out
+  row here already. A move copies no `deleted` edge, and its clean-up writes no `moved`
+  row over one that records a decision purged for good, so that deletion counts in the
+  namespace that purged it alone. A scope that leaves no row of the namespace out
   (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
   either name and a label not known included. In an org that may hold a labelled row its
   statement also reads the decision rows of the namespace and of the shadow sets the scope
@@ -5510,8 +5516,71 @@ removal the text was written under: always for a draft that records nothing, who
 author's label is not known, and for a `carried` draft once it is outdated, as it was
 written over a revision the address no longer holds, whose label may carry a removal the
 row there now lacks. A merge of `loom.documents` keeps a document's newest version alone,
-so no read is sure to find that revision's row. The erasure of a label namespace
-leaves drafts ([erasure](#erasure)).
+so no read is sure to find that revision's row. The erasure of a label namespace takes
+each draft with a version that carries its removal ([erasure](#erasure)).
+
+#### A draft's own label
+
+A draft is served by the label it records beside its address's newest row
+(`drafts.label_served`): one that records its author's label (`computed`) only to a reader
+that label admits, since its text holds what its author read, and that label holds the
+removals of the row it was written over (`labels.revised`). One that records no label of
+its own (`carried`, and `''` from a build that records none) is judged by the address's row
+while the address still holds what it was written over (`drafts.holds_base`), which is
+then that row; once it no longer does, the row there may lack a removal of the row it was
+written over, so the draft is served only to a reader whose scope leaves out no row of its
+namespace. A draft a reader is not served is not there for them: `knowledge.get` serves no
+`draft`, `your_draft` or `drafts` entry of it, `knowledge.list` lists none of it and its
+`has_open_draft` and `my_drafts` filters select no document by it, the counts of waiting
+drafts (`document_drafts.open_counts`, the worklist, the review queue and the namespace
+badges) and their listing (`open_rows`) leave it out, and `knowledge.draft_decide` answers
+it as a missing draft, before it decides anything and again under the claim
+(`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
+not served; a publish's `outdated_drafts` names none of it. `code.draft_targets` and
+`code.draft_doc` answer and decide by the code drafts the reader is served
+(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is not
+served, open or rejected, writes as at an address without that draft, and an address whose
+newest row, a deleted one included, the reader is not served answers as one that holds
+nothing, its live document too, as `knowledge.get` answers it and as the write, which runs
+under the reader's label scope (`code_drafts.write_code_draft`), decides over it: the draft
+builds on no revision, and the live document goes under the write's claim, unannounced,
+when the draft is stored, before any review; a reject does not bring it back. Its
+protection is judged so too, before any model is asked and by the write alike
+(`code_drafts.refuse_protected`): a document the reader is not served, and the tombstone a
+labelled write left at the address when it moved the document into the derived shadow
+under a set the reader does not read, which carries that document's protection
+(`writes.decided_head`), refuse no agent 423 and name no protector, outside a protected
+prefix, under which the 423 names the prefix's setter as at an address that holds nothing.
+Where a legal hold covers that document the call is refused 422 `row_key_held` before any
+model is asked (`code_drafts.refuse_held`), as the write would refuse it. A scope that
+cannot tell the documents the reader reads from those it does not refuses every call
+before anything is read or a model asked, 503 `label_state_unavailable`
+(`code_drafts.refuse_unjudged`), as it refuses the write. Under one that reads the shadow
+short, the sets of the documents at the address are judged by their ids before any model
+is asked (`code_drafts.judge_address`) and by the write (`writes.write_scope`), so a
+document under the shadow's name there that the reader reads is not recorded for the
+draft's publish to remove (`beside_version`). The checks before the write read the
+target's own rows, which such a read hides none of, and where the reader is served no live
+document there, `refuse_protected` also reads the shadow's row at the address, under the
+scope judged there, to tell a tombstone a labelled write left from a deleted document
+(`writes.decided_head`). Where those sets pass the item bounds, a one-path call is refused
+and a tree passes the module over (`labels_past_bound_skipped`). The requester's own
+drafts decide too, served or not, as its write builds on its own open draft and answers
+its own last decision: a rerun at their inputs answers `unchanged` or `skipped` and writes
+nothing, and an `unchanged` row names no draft the requester is not served. An index page
+states no purpose from a draft the reader is not served (`purpose_lines`). Each statement
+that lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
+`_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one address's
+drafts (`document_drafts.of_document`, at most 1,000) leaves them out the same way, an
+outdated draft that records no label too, by the live heads ClickHouse holds, and the
+request judges what it reads against the address's row it read (`GetReads.served_rows`). A
+request that may leave a draft out holds its store figures back before it reads
+(`request_work.withhold_store_parts_under`); a decision then reads the same rows for a
+hidden draft as for an id no draft holds. A deleted row at the address is not judged by a
+decision: its publish decides over it as the person's own write would
+(`writes._publish_under_claim`). The counts a write charges its draft limits with, and the
+drafts a write builds on or outdates, read every draft, as the write reads every row it
+replaces.
 
 ### Reading a shadow
 
@@ -5960,7 +6029,43 @@ judged-rows rule as a term of the read), and `namespace.tune` reads the sources 
 format no extractor takes through the same term. Both hold the request's store figures
 back first in an org that may hold a labelled row, since the term reads the shadow's rows
 whatever label they carry. A reader of the set is answered as before, and an org that
-holds no labelled row sends none of these reads.
+holds no labelled row sends none of these reads. The job reads judge a source by the one
+document row its caller is served at the address, the newest live one, else the newest
+deleted one (`inspect._per_source`), so a source counts once for a caller who reads a row
+under both names there: a reader of the set, who reads the tombstone and the moved row,
+and a person who reads their kept version beside the shared document.
+
+Under the Postgres authority the two rows of a move reach ClickHouse apart: when the
+write's own publication fails, the tombstone's can land first, and the moved row waits
+for the delivery worker. Until it lands, the term also leaves the tombstone out where the
+writes' judgement finds the address empty: `documents.moved_away`, which reads the
+committed heads beside ClickHouse's rows, run over the addresses whose head under the
+derived shadow is owed to ClickHouse (`documents._moved_unpublished`, reading at most
+`documents.MAX_SHADOW_OWED` of them, 1,000, with `documents.heads_owed_in`, or for the
+report of one document the head at its address, `documents.heads_owed_at`). Past that
+bound every read of the request that takes the term fails with `ShadowOwedTooMany`, as a
+speaker erasure stops at the same bound: a part of the owed heads could leave a moved
+document's tombstone counted. The addresses found are bound in as many parameters as
+they take (`ch_params.one_of_unfolded`), narrowed as the read is, so a backlog of the
+shadow's publication stays within what one form field carries and a read of a few
+addresses reads no other's rows. Under the ClickHouse authority a write lands before it
+answers, so no moved row waits and the term binds no list: the deployment decides it,
+never a row. The read runs once a request, as private work, since which addresses it
+judges follows the shadow's heads whatever label they carry. When the authority does not
+answer it, or another read of the request found it not answering first
+(`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
+namespace's commits, its job comparison or its listing check finds Postgres not
+answering), every later read of the request that has no list yet fails with an error of
+that class, without asking the authority again, and `knowledge.inspect` names each such
+section in `skipped`. The request's duration and its failure path still follow whether
+owed heads of the shadow exist, as `_confirm`'s reads do: a busy pool there adds
+`skipped` entries, and a ClickHouse store that is down fails the request. Past the bound,
+the failed sections tell that more than 1,000 of the shadow's heads wait, whatever label
+they carry. While the tombstone's own commit waits on its publication, the reads count
+the document the move replaced as live, as after any delete not yet published, and
+`skipped` counts that commit. A reader of the set counts the tombstone as deleted while
+the moved row waits, with nothing in `skipped`, which counts the commits of the
+namespace and none of its derived shadow's.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
@@ -9198,6 +9303,46 @@ tombstoned one included.
   columns, original, marks and reusable chunks, which a write under the other name does
   not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
+  A scope that cannot tell the heads its caller reads from those it does not hides heads
+  the caller reads: the org's removals went unread or are more than
+  `label_removals_max`, the gate check that holds a lapsed entry could not verify, the
+  derived shadow's label sets went unread, or a set that carries items was left out
+  unchecked (`summary_unread`, `removals_unverified`, `shadows_unread`,
+  `items_unchecked`). Every document write and delete is then refused on the scope alone,
+  before it reads a row and whatever its address holds (`writes.write_scope`, through
+  `namespace_labels.short_scope`; `knowledge.upsert`, `knowledge.add`,
+  `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`, the code drafter):
+  503 `label_state_unavailable`, `retryable` as raised before the op ran, and past
+  `label_removals_max` `LabelSetsPastBound`, refused again until the org holds fewer
+  removals or an operator raises the setting past them. Otherwise a write or
+  `knowledge.delete` would remove a document its caller reads, past that document's
+  protection, and `knowledge.bulk_delete` would leave it and answer it as missing. A
+  scope that reads the shadow short instead, more label sets than one read loads
+  (`capped`, `SETS_READ_MAX`) or more sets that carry items, or item rows, than one check
+  takes (`items_past_bound`, `SHADOW_IDS_BOUND_MAX`, `LABEL_ITEM_ROWS_LOADED_MAX`), is
+  narrowed to the op's addresses (`writes.judge_addresses`): one decision read of the
+  shadow's live heads there, whatever their label, and their sets judged as a citation
+  judges them (`namespace_labels.judged_at`), by their ids where the loaded copy lacks
+  them, their items checked alone. That scope answers the request's later reads of the
+  target, so a head there the caller reads is decided as served, and one it does not as at
+  an address that holds nothing. The reads of sets by id are private work, and a head the
+  caller does not read answers as a missing one, but for what a citation names
+  (`namespace_labels.citing`): a read by id of its set that fails, or a gate check of a
+  namespace its set names, or of whom the caller reads as, that cannot verify, refuses
+  `LabelStateUnavailable`; where the caller holds its set's entries and the set carries
+  items, their load counts toward the bounds; and the build over its set repeats reads,
+  such as the incarnation reads, that a missing head leaves unread. The op is refused only
+  when those sets could not be read, `retryable`, or themselves carry more sets that carry
+  items or item rows than one check takes (`LabelSetsPastBound`: the same write is refused
+  again, and no setting raises the bounds, so it is not `retryable`, carries no
+  `retry_after_s` and is classed `configuration`, which no SDK resends; fewer addresses in
+  one call carry fewer). A document stored at a judged address since, under a set the
+  judgement neither read nor hid and the scope neither reads nor judges by its entries,
+  refuses the op, `retryable`, rather than be removed (`write_labels.unjudged`). The code
+  drafter judges each address before it asks a model for it (`code_drafts.judge_address`)
+  and at its write, each in a block of that address alone (`code_drafts.one_address`), and
+  a tree passes over a module whose own sets pass the bounds
+  (`labels_past_bound_skipped`).
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it
@@ -9206,10 +9351,10 @@ tombstoned one included.
   rows through a placeholder its text keeps: each held row carries the label set and
   removals of the document version it describes, and the write reads only the rows the
   label scope it decides over the head with admits
-  ([held values](../features/knowledge.md#held-values)). A write judged a draft decides its
-  draft first and writes it last (`writes._draft_under_claim`): only a draft it answers
-  stored removes such a live head, the same way, before the draft is written, since a draft
-  of a new address over a live document reads outdated to every reader and no publish could
+  ([held values](../features/knowledge.md#held-values)). A write judged a draft decides its draft
+  first and writes it last (`writes._draft_under_claim`): only a draft it answers stored
+  removes such a live head, the same way, before the draft is written, since a draft of a
+  new address over a live document reads outdated to every reader and no publish could
   land it. A draft refused (a drafts limit, a conflict with the author's own draft)
   removes nothing, and a removal refused (a hold placed since the claim, a head moved, an
   unfinished erasure) writes no draft. A draft insert that fails after the removal leaves
@@ -10611,38 +10756,49 @@ authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete
 every publisher that may still land a copy in ClickHouse. It then takes one namespace at a
 time, a derived shadow right before its target: in a shadow it deletes the turns a capture
 stored apart there beside the facts it takes, as told below, and then, in every namespace,
-the admitted rows from every table that carries the label columns but the document drafts
-(`steps_labels.REACH_TABLES`). The documents of each namespace go only after that. A key
-whose latest version is admitted goes whole, as the Postgres head does: every version in
-its head and history, and in its dependent tables the admitted rows, or every row once the
-key also holds a version the plan does not take (`steps_labels.FAMILIES`). Deleting the
-reached version alone would serve an older one again. A draft held in another namespace
-whose label carries a removal of the erased name stays with its text, which that
-namespace's draft reads serve by the row of its document; its publish stores the removal
-of the erased incarnation, which no reader holds, so the published row is served to no
-reader, and a later erasure of the name reaches it. A change request's ask goes as a row
-of its label (`steps_labels.requests_reached_where`): it is stored in its memory's
-namespace whatever its label, so a shadow's reach takes the target's asks whose label has
-a set, and a target's those whose label has none; a scoped plan counts those it leaves
-too. A decision move that copies an ask into the other store of its collection records the
-ask's label under that store before the copy, and the label of an ask filed while the copy
-ran, once the copy wrote it (`decision_moves._carry_ask_labels`), so the reach finds each
-copy at the target as it finds the ask. A skill, whose reads fold every act and hide the
-skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
-none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
-its admitted older versions go from ClickHouse, while a Postgres head keeps every
-revision, which the journal holds until its horizon drops them. Each such version carries
-an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
-its row: the row carries removals for its title alone, the one text it derives from its
-turns, while its metadata and run are the thread's own. So a reached thread's title is
-blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
-authority a newer version with no title is written first, a page of threads at a time,
-then the reached versions go; under the Postgres authority the head is blanked in place,
-in pages, whose publication carries that version, and once every publication that may
-still send a titled version read before the blanking has passed its lease, the reached
-versions of the projection go. The titler titles the thread again from the turns left if
-one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
-of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
+the admitted rows from every table that carries the label columns but the document tables
+and drafts (`steps_labels.REACH_TABLES`). The documents of each namespace go only after
+that. A key whose latest version is admitted goes whole, as the Postgres head does: every
+version in its head and history, and in its dependent tables the admitted rows, or every
+row once the key also holds a version the plan does not take (`steps_labels.FAMILIES`).
+Deleting the reached version alone would serve an older one again. Each document draft
+with an admitted version goes whole, every version (`steps_labels.reached_drafts`,
+`delete_drafts`), since a draft's next version keeps the removals of the one it builds on,
+as its text keeps what that version drew on, and its publish would store the erased
+incarnation's removal on a document. A derived shadow stores no draft, so none is read
+there. The drafts go after the documents, and a document the document steps take whole
+takes its address's drafts. A draft at an address a hold covers stays, outside
+`label_outside`, and its address's wait row names it (`label_reach.DRAFT_KEY`); the
+release takes it by its id once no hold covers the address (`release_reached`). Meanwhile
+no read serves it: the entry it carries names an erased incarnation, which lapsed for
+every reader. A wait row that names a draft has a scope type of its own
+(`DRAFT_WAIT_SCOPE`), which it keeps beside the versions of a document held there too,
+since the drafts' row is written last: a build whose release knows no draft leaves it
+waiting, where its release of a document's row would run the document steps at an address
+that holds no named version, or take the named versions alone and leave the drafts. A
+change request's ask goes as a row of its label (`steps_labels.requests_reached_where`):
+it is stored in its memory's namespace whatever its label, so a shadow's reach takes the
+target's asks whose label has a set, and a target's those whose label has none; a scoped
+plan counts those it leaves too. A decision move that copies an ask into the other store
+of its collection records the ask's label under that store before the copy, and the label
+of an ask filed while the copy ran, once the copy wrote it
+(`decision_moves._carry_ask_labels`), so the reach finds each copy at the target as it
+finds the ask. A skill, whose reads fold every act and hide the skill while one act is
+hidden, goes whole once the plan admits one of its acts and leaves none of those the
+erasure reaches. A key whose latest version the plan leaves keeps it: its admitted older
+versions go from ClickHouse, while a Postgres head keeps every revision, which the journal
+holds until its horizon drops them. Each such version carries an entry of the erased
+name's earlier incarnation, which no reader holds. A thread keeps its row: the row carries
+removals for its title alone, the one text it derives from its turns, while its metadata
+and run are the thread's own. So a reached thread's title is blanked with its removals
+(`steps_labels._untitle_threads`): under the ClickHouse authority a newer version with no
+title is written first, a page of threads at a time, then the reached versions go; under
+the Postgres authority the head is blanked in place, in pages, whose publication carries
+that version, and once every publication that may still send a titled version read before
+the blanking has passed its lease, the reached versions of the projection go. The titler
+titles the thread again from the turns left if one of them falls within its window
+(`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of them are live
+(`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
 
 Documents go last. A document whose latest version the plan admits goes through the
 document steps as a released hold's do (`hold_waits.run_page`), a page at a time, which
@@ -10688,16 +10844,18 @@ and a user erasure of the user one of its rows or its open mark names take each 
 and an erasure of the label a row carries takes it too. A document a hold covers stays,
 with a `label_reached` wait row of the erasure that carries the erasure's reference and
 whose `decision_keys` name the versions the step would take (`version:<n>`; such a row
-names no decision). A derived shadow holds no hold of its own: every target of its
-target's holds keeps its documents, here as in the target's own erasure
-([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
-its stored versions and takes the named ones (`label_reach.release_reached`): the whole
-document when no other version is stored, and the named versions alone when it was written
-again during the hold, since the release cannot judge a version the step never read; a
-version written after the release's read goes with a whole document. A document it takes
-whole takes every episode at its address. In a derived shadow, before the versions it
-takes alone go, go the open rows and every version of the episodes of their labels that no
-other version carries: the labels are read from the versions' rows of `loom.documents`,
+names no decision), a `label_reached_drafts` row when the step holds drafts at the address
+too, which it names (`draft:<id>`). A derived shadow holds no hold of its own: every
+target of its target's holds keeps its documents, here as in the target's own erasure
+([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg
+takes each draft its row names, by its id, then reads the stored versions and takes
+the named ones (`label_reach.release_reached`): the whole document when no other
+version is stored, and the named versions alone when it was written again during the
+hold, since the release cannot judge a version the step never read; a version written
+after the release's read goes with a whole document. A document it takes whole takes
+every episode at its address. In a derived shadow, before the versions it takes alone
+go, go the open rows and every version of the episodes of their labels that no other
+version carries: the labels are read from the versions' rows of `loom.documents`,
 which go last, so a release stopped part way reads them again while one is left. The same
 sweep runs again once the versions went, with the labels read, for an episode a wave wrote
 of one of them meanwhile: a pass raises an episode from a taken version's parse while it
@@ -10706,19 +10864,19 @@ label neither a stored version nor a taken one carries stays. Their vector copie
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
 `waiting_on_holds`, a shadow's document under its target, only for a request with no
-caller: such a document exists only in an org that may hold a labelled row, where a
-caller with a principal is answered neither
-([legal holds](legal-holds.md#counts-and-labels)). The memory index of each namespace
-that lost a row, and the document index of each that lost a document or version with
-vector copies, are built again at their next audit; the document index's rebuild is asked
-for once the documents are gone, also when the step stopped part way, since a rerun no
-longer finds them. A page of whole documents, in the step or at the release, reads the
+caller: such a document exists only in an org that may hold a labelled row, where a caller
+with a principal is answered neither ([legal holds](legal-holds.md#counts-and-labels)). An
+address whose wait row names drafts alone counts as one document. The memory index of each
+namespace that lost a row, and the document index of each that lost a document or version
+with vector copies, are built again at their next audit; the document index's rebuild is
+asked for once the documents are gone, also when the step stopped part way, since a rerun
+no longer finds them. A page of whole documents, in the step or at the release, reads the
 document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
-its steps; a page whose documents had no vector copy in either reads both again after them,
-once `chunk_ivf.recentre` waited out the index build's fill statements that may have read
-their chunks, and asks for the rebuild when a copy is stored then; a page whose steps or
-second read failed asks for it unread
-([legal holds](legal-holds.md#erasures-and-legal-holds)).
+its steps; a page whose documents had no vector copy in either reads both again after
+them, once `chunk_ivf.recentre` waited out the index build's fill statements that may have
+read their chunks, and asks for the rebuild when a copy is stored then; a page whose steps
+or second read failed asks for it unread ([legal
+holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one
@@ -10736,21 +10894,22 @@ label state, and a writer whose insert comes long after checks again right befor
 insert. A write that checked right before the bump can still store its row after the step
 read what the name reaches, and so can a restore, its reconcile or a declassify rewrite,
 which store the labels rows carry as they are, and a derivation (an embedding, a record, a
-summary) that read a reached row before the step deleted it and copies the row's label.
-So the namespace's residue census reads the reached rows again as the step reads them and
+summary) that read a reached row before the step deleted it and copies the row's label. So
+the namespace's residue census reads the reached rows again as the step reads them and
 counts those the request's plan admits that are still stored (`label_reach.residue`): the
 rows of each table the step erases from and the change requests' asks it takes as rows of
 their label, read in a statement of their own (`steps_labels.count_reached`), the document
-versions at an address no hold covers, and under the Postgres authority the heads
-(`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
-erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
-not counted, since a version that stays may still carry its label. A row of such a write
-or derivation stored after the census stays once the erasure completed: that needs its
-check, or its read, and its insert further apart than the erasure's steps from the bump to
-the census. No reader holds its label, and it stays until
-`loom erasure-re-verify --completed-since` counts it for the completed erasure and, with
-`--resume`, runs the step again under the request's plan
-([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
+versions at an address no hold covers, the document drafts at such an address, by their
+ids, outside a derived shadow, which stores none (`label_reach._reached_drafts`), and
+under the Postgres authority the heads (`steps_pg.count_pg_reached`), each as
+`label_reached:<table>`. A count fails the erasure's try and reopens
+`label_reached.erase`, whose next run erases them. An episode is not counted, since a
+version that stays may still carry its label. A row of such a write or derivation stored
+after the census stays once the erasure completed: that needs its check, or its read, and
+its insert further apart than the erasure's steps from the bump to the census. No reader
+holds its label, and it stays until `loom erasure-re-verify --completed-since` counts it
+for the completed erasure and, with `--resume`, runs the step again under the request's
+plan ([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
 erases it. A plan that names the label sets it admits fixes them when the erasure is
 requested (`labels.reach_plan`), so a late row stored under a set first stored after the
 request is outside it: the step, its census and the re-verify leave the row, which

@@ -420,7 +420,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
-            "server.knowledge.app.drafts:term",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
             "server.knowledge.app.lexical_leg:_holding_copies",
@@ -452,7 +451,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_recent_live_threads",
             "server.knowledge.store.conversations:_recent_unstamped_threads",
             "server.knowledge.store.document_drafts:_effective_open",
-            "server.knowledge.store.document_drafts:open_keys_term",
             "server.knowledge.store.document_facets:admission_sql",
             "server.knowledge.store.document_facets:counts",
             "server.knowledge.store.document_facets:mirror_groups",
@@ -1284,6 +1282,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_drafts:_served",
             "server.memory.store.graph_support:support_sql",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import document_reads, drafts, source_access
 from server.knowledge.app.links_read import PageLinks
@@ -196,11 +197,12 @@ async def test_only_a_writer_naming_the_draft_gets_its_review(
         draft_id="00000000-0000-4000-8000-000000000001",
         actor="process:ci-bot",
     )
-    reads = drafts.GetReads("process:ci-bot", writer, [row], row, [], datetime(2025, 1, 3))
+    plain = LabelScope(targets=("team",))
+    reads = drafts.GetReads("process:ci-bot", writer, [row], row, [], datetime(2025, 1, 3), plain)
     served = await reads.served("acme", _head())
     assert served.draft is not None
     assert (served.draft.review is not None) == reviewed
     # `draft: "mine"`: the author's open draft read with its text beside the drafts.
-    mine = drafts.GetReads("process:ci-bot", True, [row], None, [row], datetime(2025, 1, 3))
+    mine = drafts.GetReads("process:ci-bot", True, [row], None, [row], datetime(2025, 1, 3), plain)
     served = await mine.served("acme", _head())
     assert served.draft is not None and served.draft.review is None
