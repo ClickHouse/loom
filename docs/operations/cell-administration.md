@@ -446,6 +446,16 @@ run slower until it returns. Inserts take little of the writer's CPU; the erasur
 and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
 of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
 
+Size a replica's memory apart from its CPU, and take the larger of the two. Every replica of
+either service holds the primary index of each part it has loaded ([content
+shards](../architecture/content-shards.md#settings)), and
+`primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns` sets how much of the key
+each entry keeps. A full shard's `pair_postings` take about 11.5 GB of it, 16 GB where
+common terms' rows span granules and up to 22 GB, and its `postings` 0.9 GB, 1.2 GB and up
+to 1.7 GB. A replica of a warehouse of four full shards holds about 50 GB of index for those
+two tables, 70 GB where common terms' rows span granules and up to 95 GB, beside what its
+merges and searches take.
+
 The search service merges nothing. A merge writes its output through the merging service's
 cache, and on the search service it would evict the parts its searches keep warm. A
 read-only service loads a new part when a query first reads it, so the first searches after

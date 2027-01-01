@@ -1239,6 +1239,15 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Each document's newest row as its view copies it: the address, the label columns and
+    # the writer, no text. A user's rows are those they wrote, an older one a merge has not
+    # dropped yet included. Its own step, so a saga that completed without it is found.
+    Substrate(
+        "loom.document_label_heads",
+        UID,
+        "document_label_heads.delete",
+        "document_label_heads.delete",
+    ),
     # Lineage edges of mined decisions: quotes are document text, and `speaker` and
     # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
     # scope counts. In the user scope the edges holding text of the user's documents count:
@@ -1509,11 +1518,12 @@ _CENSUS: tuple[Substrate, ...] = (
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
 # `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
-# read within the org's range of them, since tenants share a shard: postings, vectors and
-# vector codes carry no identity, and a read of segments names the versions it reads, as its
-# key leads with them. Term counts, centres and access bitmaps hold no document, so no user
-# count finds one in them. A posting names its document by the first 8 bytes of the key
-# (`content_postings.doc_key8`), so postings are read by the user's heads' keys cut to them.
+# read within the org's range of them, since tenants share a shard: postings, pairs, vectors
+# and vector codes carry no identity, and a read of segments names the versions it reads, as
+# its key leads with them. Term counts, centres and access bitmaps hold no document, so no
+# user count finds one in them. A posting or a pair names its document by the first 8 bytes
+# of the key (`content_postings.doc_key8`), so both are read by the user's heads' keys cut
+# to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
@@ -1587,6 +1597,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
         for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
     ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
+    # Each chunk's kept-term pairs, keyed as its postings are.
+    _content_row("pair_postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
@@ -1654,6 +1666,7 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
             "content.vector_codes",
             "content.chunk_terms",
             "content.postings",
+            "content.pair_postings",
             "content.embed_queue",
         ),
         _ENDED,

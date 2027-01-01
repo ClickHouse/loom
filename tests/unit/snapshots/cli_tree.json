@@ -82057,7 +82057,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt or citation credit landed after. Ten things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows, memory_event_refs and memory_folds rows whose memory has no live row and no row written since the census); the read receipts and citation credits that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier, the holder of their lock or who settled a conflict over them, or as the writer of a version of a memory not their own, from before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it; and for a saga whose steps name chunk_ivf.delete, the clustered document copies that erasure may have left computed from erased vectors. A build without those steps left them; --resume deletes them, rewrites to <erased> a user named on a memory or in a document, and re-centres each clustered copy from the rows left, one namespace at a time under its clusters lease, then deletes the scope's copy rows written before the census",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt or citation credit landed after. Eleven things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows, memory_event_refs and memory_folds rows whose memory has no live row and no row written since the census); the read receipts and citation credits that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier, the holder of their lock or who settled a conflict over them, or as the writer of a version of a memory not their own, from before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it; for a saga whose steps name chunk_ivf.delete, the clustered document copies that erasure may have left computed from erased vectors; and for a saga whose steps name no document_label_heads.delete, the scope's document_label_heads rows stamped before the census whose document holds no row at that version, for a saga whose steps name label_reached.erase the same rows among those it reached in other namespaces and its plan admits, and, at the addresses of every held document whose release finished since then (read from the hold waits), the rows whose document holds no row at that version. A build without those steps left them; --resume deletes them, rewrites to <erased> a user named on a memory or in a document, and re-centres each clustered copy from the rows left, one namespace at a time under its clusters lease, then deletes the scope's copy rows written before the census",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -90724,6 +90724,51 @@
       }
      ]
     },
+    "document-label-heads-fill": {
+     "prog": "loom document-label-heads-fill",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.ops:_cmd_document_label_heads_fill"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      }
+     ]
+    },
     "lexical-postings-status": {
      "prog": "loom lexical-postings-status",
      "usage": null,
@@ -92822,6 +92867,7 @@
     "rechunk": "loom rechunk",
     "export-actions": "loom export-actions",
     "lexical-stats-rebuild": "loom lexical-stats-rebuild",
+    "document-label-heads-fill": "loom document-label-heads-fill",
     "lexical-postings-status": "loom lexical-postings-status",
     "lexical-postings-reset": "loom lexical-postings-reset",
     "version": "loom version",
@@ -93428,6 +93474,11 @@
      "dest": "lexical-stats-rebuild",
      "help": "Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
+    },
+    {
+     "dest": "document-label-heads-fill",
+     "help": "Copy the rows of loom.documents into loom.document_label_heads, small namespaces together and a large one a month at a time, then write the mark the document_label_heads_copy migration reads, where that migration refused to copy them at boot. A row already copied is left out, so a stopped run resumes where it stopped.",
+     "metavar": "document-label-heads-fill"
     },
     {
      "dest": "lexical-postings-status",

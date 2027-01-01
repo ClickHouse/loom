@@ -10,8 +10,10 @@ holds back because the statements read past the hidden rows (`documents.judged_s
 That holds where the hidden rows fill five pages of the list, and where they sit between
 the readable values of a full page and the cursor it issues. A document is judged by its
 newest row, a deleted one included, wherever its versions are stored, and a held value
-whose document has no row keeps none. A scope that leaves no row of the namespace out
-sends the statements it sent before, with no read of `loom.documents`."""
+whose document has no row keeps none. The statements read the label heads of the held
+addresses alone, whatever months the documents' versions were written in, under no rows
+budget. A scope that leaves no row of the namespace out sends the statements it sent
+before, with no read of a document's row."""
 
 from __future__ import annotations
 
@@ -25,7 +27,6 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch, label_scope, pg, request_work
-from server.core.errors import ScopeTooLargeError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_held import HELD_LIST_MAX, KnowledgeSourceHeldInput
 from server.knowledge.app import copy_freshness, source_access, source_documents, sources
@@ -35,11 +36,9 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items as store
 from server.knowledge.store import pg_documents
-from server.observability import degradations
 from server.observability.event_args import request_work_columns
-from server.settings import settings
 from server.transport.http import server_timing_header
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run, view
 from tests.unit.held_items_world import MIRROR, World, source
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -93,9 +92,19 @@ def _held(home: str, uri: str, rows: int, first: int, name: str = "wiki") -> str
     )
 
 
+# The tables and the view a world's inserts write: each insert into `loom.documents` also
+# writes the document's label head.
+_TABLES = (
+    ddl("knowledge_held_items"),
+    ddl("documents"),
+    ddl("document_label_heads"),
+    view("document_label_heads_mv"),
+)
+
+
 def _built(path: Path, *rows: str) -> Path:
     """A database under `path` that holds `rows`, each insert its own part."""
-    run([ddl("knowledge_held_items"), ddl("documents"), *rows], "SELECT 1", path=path)
+    run([*_TABLES, *rows], "SELECT 1", path=path)
     return path
 
 
@@ -181,24 +190,74 @@ def paged(tmp_path_factory: pytest.TempPathFactory) -> dict[bool, Path]:
     }
 
 
+# The world of spread versions: SPREAD documents of `docs`, each written again in each of
+# MONTHS months, so its versions sit in as many partitions of `loom.documents`. Every
+# HELD_EVERY-th from the OFFSET-th holds three values of the source `wiki`, and the newest
+# row of every HIDDEN_EVERY-th from there carries REMOVED. OFFSET keeps each held address
+# off a granule's first row, which a read by key also reads the granule before for. The
+# label heads are merged, as a running server's merges leave them.
+SPREAD = 8192
+MONTHS = 12
+HELD_EVERY = 512
+HIDDEN_EVERY = 2048
+OFFSET = 37
+GRANULE = 256  # the rows of a granule of `loom.document_label_heads`
+
+
+def _spread_uri(number: str) -> str:
+    return f"concat('kb://acme/d', leftPad(toString({number}), 5, '0'), '.md')"
+
+
+@pytest.fixture(scope="module")
+def spread(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    if CLICKHOUSE is None:
+        return None
+    rows = [
+        "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags, "
+        "version, superseded_at, ingested_at, revision, reach_removed) "
+        f"SELECT 'acme', 'docs', {_spread_uri('number')}, 'Runbook', 'text', [], {100 + m}, "
+        f"NULL, toDateTime('{HELD_AT}') + toIntervalMonth({m}), 2, "
+        f"if({m} = {MONTHS - 1} AND number % {HIDDEN_EVERY} = {OFFSET}, ['{REMOVED}'], []) "
+        f"FROM numbers({SPREAD})"
+        for m in range(MONTHS)
+    ]
+    rows.append(
+        "INSERT INTO loom.knowledge_held_items (org, namespace, source_uri, match_hmac, "
+        "item_id, placeholder_ref, kind, source_name, revision, preview, sealed_span, state, "
+        f"held_at, version) SELECT 'acme', 'docs', "
+        f"{_spread_uri(f'intDiv(number, 3) * {HELD_EVERY} + {OFFSET}')}, "
+        "leftPad(hex(number), 64, '0'), "
+        "leftPad(hex(number), 24, '0'), '0a1b2c3d', 'github_token', 'wiki', 2, "
+        f"'deploy with [secret held]', 'sealed', 'held', toDateTime64('{HELD_AT}', 3), 10 "
+        f"FROM numbers({3 * SPREAD // HELD_EVERY})"
+    )
+    rows.append("OPTIMIZE TABLE loom.document_label_heads FINAL")
+    return _built(tmp_path_factory.mktemp("spread"), *rows)
+
+
 class _Local:
     """The store's client over a world's database: each statement's rows, under the
     settings it is sent with, its rows read noted on the bound work with 100 bytes a row,
-    as the server's client notes a statement's summary, and the statement kept. A
-    statement ClickHouse refuses raises the driver's error with ClickHouse's text."""
+    as the server's client notes a statement's summary, and the statement, its settings
+    and its rows read kept. A statement ClickHouse refuses raises the driver's error with
+    ClickHouse's text."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.sent: list[str] = []
+        self.settings: list[Any] = []
+        self.read: list[int] = []
 
     async def query_all(
         self, sql: str, params: Any = None, settings: Any = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        self.settings.append(settings)
         try:
             rows, read = rows_read(sql, params, path=self.path, settings=settings)
         except AssertionError as e:
             raise DatabaseError(str(e)) from None
+        self.read.append(read)
         request_work.note_ch_summary(
             {"read_rows": read, "read_bytes": 100 * read, "elapsed_ns": 1_000_000}
         )
@@ -416,6 +475,43 @@ async def test_a_document_is_judged_by_its_newest_row_a_deleted_one_included(
     assert [r["source_uri"] for r in rows] == [NEWEST_READ, DELETED_READ]
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("scope", ["leaves a removal out", "removals unread"])
+async def test_the_label_term_reads_a_granule_a_held_document_under_no_rows_budget(
+    spread: Path, scope: str
+) -> None:
+    """Fails when the term reads a held document's label in every month its versions were
+    written in, as a read of `loom.documents` by address does (a granule of each of 12
+    partitions), or when a statement carries a rows budget: the page and the count keep
+    the values of the readable held documents, each reads at most the held rows three
+    times (twice, and the page's lazily read columns once more) and one granule of label
+    heads a held document, and both are sent with no settings."""
+    client = _Local(spread)
+    hiding = _scopes("docs")[scope]
+    counts = await store.held_counts(
+        "acme",
+        "docs",
+        ["wiki"],
+        cap=201,
+        scope=hiding,
+        ch=client,  # type: ignore[arg-type]
+    )
+    rows = await store.listed(
+        "acme",
+        "docs",
+        "wiki",
+        ("", ""),
+        limit=201,
+        scope=hiding,
+        ch=client,  # type: ignore[arg-type]
+    )
+    held = SPREAD // HELD_EVERY
+    readable = 3 * (held - SPREAD // HIDDEN_EVERY)
+    assert counts == {"wiki": readable} and len(rows) == readable
+    assert client.read and all(n <= 3 * 3 * held + GRANULE * held for n in client.read)
+    assert client.settings == [None, None]
+
+
 async def _admin() -> bool:
     return True
 
@@ -453,46 +549,6 @@ async def test_held_now_counts_no_value_of_a_document_the_callers_labels_hide(
     assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
 
 
-@needs_clickhouse
-@pytest.mark.parametrize("scope", ["leaves a removal out", "removals unread"])
-async def test_a_read_past_its_rows_budget_refuses_the_list_and_leaves_held_now_null(
-    worlds: dict[tuple[str, bool], Path], monkeypatch: pytest.MonkeyPatch, scope: str
-) -> None:
-    """Fails when a statement that judges the held rows' documents runs past its rows
-    budget or answers from part of its rows: ClickHouse refuses it past
-    `knowledge_source_held_max_rows_to_read`, the list answers 422 `held_list_too_large`
-    and lists nothing, and `held_now` is null and noted."""
-    monkeypatch.setattr(settings, "knowledge_source_held_max_rows_to_read", 1)
-    held = _Held(monkeypatch, home="docs", scope=_scopes("docs")[scope], postgres=False)
-    with pytest.raises(ScopeTooLargeError) as refused:
-        await _listed(held, worlds[("docs", False)], _documents(False))
-    assert refused.value.extra == {"reason": "held_list_too_large"}
-    held.at(worlds[("docs", False)], _documents(False))
-    entries = [_Entry()]
-    degradations.begin()
-    await sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
-    assert entries[0].sync.held_now is None
-    assert degradations.current() == [
-        "knowledge.source.list: held_counts_unread (HeldScanTooLarge)"
-    ]
-
-
-@needs_clickhouse
-async def test_a_scope_that_leaves_nothing_out_reads_under_no_rows_budget(
-    worlds: dict[tuple[str, bool], Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The budget bounds the statements that judge the documents' labels alone: under a
-    scope that leaves no row of the namespace out, the list and the count answer past it."""
-    monkeypatch.setattr(settings, "knowledge_source_held_max_rows_to_read", 1)
-    held = _Held(monkeypatch, home="docs", scope=LabelScope(targets=("docs",)), postgres=False)
-    items, at, *_ = await _listed(held, worlds[("docs", False)], _documents(False))
-    assert [i["source_uri"] for i in items] == [OPEN] and at == ""
-    held.at(worlds[("docs", False)], _documents(False))
-    entries = [_Entry()]
-    await sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
-    assert entries[0].sync.held_now == 1
-
-
 class _Sent:
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -519,10 +575,10 @@ async def test_a_scope_that_hides_no_row_of_the_namespace_reads_no_document(
     scope: LabelScope,
 ) -> None:
     """A scope that leaves no row of the namespace out admits every document there: the
-    list's page and the count read the held rows alone, as they did before, with no rows
-    budget."""
+    list's page and the count read the held rows alone, as they did before."""
     client = _Sent()
     await store.listed("acme", "docs", "wiki", ("", ""), limit=201, scope=scope, ch=client)  # type: ignore[arg-type]
     await store.held_counts("acme", "docs", ["wiki"], cap=201, scope=scope, ch=client)  # type: ignore[arg-type]
-    assert len(client.sent) == 2 and not any("loom.documents" in s for s in client.sent)
+    assert len(client.sent) == 2
+    assert not any("loom.document" in s for s in client.sent)
     assert client.settings == [None, None]
