@@ -18,6 +18,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.python_bindings import identity_check
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
@@ -166,15 +167,35 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
     return cls.body
 
 
+@dataclass(frozen=True)
+class _Related:
+    public: str
+    marker: str
+    helpers: tuple[CodeUnit, ...]
+
+    def names(self) -> frozenset[str]:
+        # A package or its public module can replace a helper through an alias.
+        return frozenset(
+            {
+                self.public.partition("::")[2],
+                self.marker,
+                *(u.symbol.partition("::")[2] for u in self.helpers),
+            }
+        )
+
+    def accepts_prefix(self, unit: CodeUnit, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        # A binding after the visible check can make the marker local in the whole function.
+        return unit.symbol == self.public or bool(self.marker and identity_check(node, self.marker))
+
+
 def _definition(
     row: CodeUnit,
     text: str,
     name: str,
     method: str = "",
     *,
-    allow_prefix: bool = False,
     companions: tuple[CodeUnit, ...] = (),
-    related: frozenset[str] = frozenset(),
+    related: _Related | None = None,
 ) -> bool:
     # The defining module can be much larger than the package initializer. Check
     # the extent and bindings on one tree without resolving its outgoing calls.
@@ -194,7 +215,8 @@ def _definition(
     definitions = py_member_reads._definitions(statements, module, children)
     if name not in definitions:
         return False
-    if not method and _changes_export(tree, {name, *related}, bindings=statements):
+    names = {name, *related.names()} if related else {name}
+    if not method and _changes_export(tree, names, bindings=statements):
         return False
     body = _class_body(tree, module, name, method) if method else tree.body
     for unit in (row, *companions):
@@ -208,7 +230,11 @@ def _definition(
             and node.lineno == unit.start_line
             and (
                 node.end_lineno == unit.end_line
-                or (allow_prefix and unit.end_line < (node.end_lineno or 0))
+                or (
+                    related is not None
+                    and unit.end_line < (node.end_lineno or 0)
+                    and related.accepts_prefix(unit, node)
+                )
             )
             for node in body
         ):
@@ -258,14 +284,14 @@ class _Plan:
 
     # A related helper can have a marker imported through the same package.
     # The public function itself can span several search results.
-    related: tuple[str, tuple[CodeUnit, ...]] | None = None
+    related: _Related | None = None
 
 
 def _plan(
     spelling: tuple[str, str],
     rows: list[CodeUnit],
     *,
-    related: tuple[str, tuple[CodeUnit, ...]] | None = None,
+    related: _Related | None = None,
 ) -> _Plan | None:
     package, target = spelling
     name, _, method = target.partition(".")
@@ -311,7 +337,7 @@ def _plan(
     # Importing a submodule can replace a package attribute without an assignment.
     shadows |= {f"{root}{p}/{name}{ext}" for p in directories for ext in (".py", "/__init__.py")}
     if related:
-        marker, helpers = related
+        marker, helpers = related.marker, related.helpers
         if len(helpers) not in (1, 2) or len({u.path for u in helpers}) != 1:
             return None
         source = helpers[0].path
@@ -326,7 +352,7 @@ def _plan(
 
 
 def _matches_source(
-    units: list[CodeUnit], text: str, loc: int, method: str, related: frozenset[str]
+    units: list[CodeUnit], text: str, loc: int, method: str, related: _Related | None
 ) -> bool:
     lines = text.split("\n")
     for unit in units:
@@ -340,7 +366,6 @@ def _matches_source(
         text,
         units[0].symbol.split("::")[1],
         method,
-        allow_prefix=bool(related),
         companions=tuple(units[1:]),
         related=related,
     )
@@ -356,12 +381,9 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
     ):
         return None
     paths = plan.packages | plan.modules.keys()
-    related: frozenset[str] = frozenset()
+    related = plan.related.names() if plan.related else frozenset()
     if plan.related:
-        marker, helpers = plan.related
-        paths.add(helpers[0].path)
-        # A package or its public module can replace a helper through an alias.
-        related = frozenset({plan.name, marker, *(u.symbol.partition("::")[2] for u in helpers)})
+        paths.add(plan.related.helpers[0].path)
     files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
     if files.keys() != paths or any(
         not row.get("indexed_commit") or row.get("index_error") != "" or not row.get("blob_sha")
@@ -392,7 +414,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         # Verify every selected span against that head, once per module.
         modules = {target: [plan.modules[target]]}
         if plan.related:
-            marker, helpers = plan.related
+            marker, helpers = plan.related.marker, plan.related.helpers
             source = helpers[0].path
             if (
                 marker
@@ -413,7 +435,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
                 body.decode(),
                 files[path]["loc"],
                 plan.method,
-                related,
+                plan.related,
             ):
                 return None
     return plan.modules[target].symbol
@@ -550,7 +572,7 @@ async def binds_helper(
     plan = _plan(
         (owner, unit.symbol.partition("::")[2]),
         [_without_repeated_context(unit)],
-        related=(marker, tuple(_without_repeated_context(u) for u in helpers)),
+        related=_Related(unit.symbol, marker, tuple(_without_repeated_context(u) for u in helpers)),
     )
     return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
 

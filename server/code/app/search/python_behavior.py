@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import ast
 import re
-from collections import Counter
 
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.public_import import binds_helper
+from server.code.app.search.python_bindings import function_bindings, identity_check
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name
-from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_layouts import is_vendored
@@ -88,48 +87,12 @@ def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit
     return None
 
 
-def _bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str]:
-    """Count possible rebindings, including local captures and comprehension targets."""
-    counts: Counter[str] = Counter()
-    for node in ast.walk(fn):
-        match node:
-            case ast.Name(id=bound, ctx=ast.Store() | ast.Del()):
-                counts[bound] += 1
-            case ast.arg(arg=arg):
-                counts[arg] += 1
-            case ast.TypeVar() | ast.ParamSpec() | ast.TypeVarTuple():
-                counts[node.name] += 1
-            case ast.alias():
-                counts[node.asname or node.name.partition(".")[0]] += 1
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                counts[node.name] += 1
-            case ast.ExceptHandler() | ast.MatchAs() | ast.MatchStar() if node.name:
-                counts[node.name] += 1
-            case ast.MatchMapping(rest=rest) if rest:
-                counts[rest] += 1
-    return counts
-
-
-def _identity_check(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
-    """Ignore comments, prose and checks inside a different function."""
-    if _bindings(fn)[name]:
-        return False
-    nodes = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
-    return any(
-        isinstance(n, ast.Compare)
-        and len(n.ops) == 1
-        and isinstance(n.ops[0], ast.Is | ast.IsNot)
-        and any(isinstance(side, ast.Name) and side.id == name for side in (n.left, *n.comparators))
-        for n in nodes
-    )
-
-
 def _method_part(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
     """A factory returns a generated definition or the nested function it wraps."""
     last = fn.body[-1]
     if not isinstance(last, ast.Return):
         return ""
-    bindings = _bindings(fn)
+    bindings = function_bindings(fn)
     value = last.value
     if isinstance(value, ast.Name) and value.id == name:
         if bindings[name] == 1 and any(
@@ -162,7 +125,34 @@ def _method_part(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
     return ""
 
 
-def _sources(ranked: list[CodeUnit], name: str, method: str, package: str) -> list[int]:
+def _local_source(unit: CodeUnit, duplicates: list[CodeUnit]) -> str:
+    """A later chunk can change how the first chunk binds a name."""
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines:
+        return ""
+    end = unit.end_line
+    source = "".join(lines)
+    others = [u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol]
+    for part in sorted(others, key=lambda u: u.start_line):
+        if (
+            part.start_line != end + 1
+            or not part.body.startswith(continuation_prefixes())
+            or len(part.body) + len(source) > MAX_BODY_CHARS
+        ):
+            return ""
+        tail = part.body.partition("\n")[2]
+        if len(tail.splitlines()) != part.end_line - end:
+            return ""
+        source = source.rstrip("\n") + "\n" + tail
+        end = part.end_line
+    return source
+
+
+def _sources(
+    ranked: list[CodeUnit], name: str, method: str, package: str, duplicates: list[CodeUnit]
+) -> list[int]:
     # File saturation can push both helpers past the cursor cutoff. Bound
     # the candidates by their original retrieval ranks, before that decay.
     paths = {
@@ -199,10 +189,7 @@ def _sources(ranked: list[CodeUnit], name: str, method: str, package: str) -> li
         parsed += 1
         if parsed > _MAX_FUNCTIONS:
             return []
-        lines = retained_source_lines(
-            dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
-        )
-        fn = python_function("".join(lines or ()))
+        fn = python_function(_local_source(u, duplicates))
         if (
             not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
             or fn.name != bare_name(u.symbol)
@@ -212,7 +199,7 @@ def _sources(ranked: list[CodeUnit], name: str, method: str, package: str) -> li
         if method:
             role = _method_part(fn, name)
         else:
-            role = "check" if _identity_check(fn, name) else ""
+            role = "check" if identity_check(fn, name) else ""
         if role:
             if role in found:
                 return []
@@ -261,7 +248,9 @@ async def place_python_behavior(
         return ranked
     name, method, owner, public = target
     package = public.path.rpartition("/")[0]
-    selected = _sources(ranked, name, method, package)
+    # For a sibling import, binds_helper reads the entire defining module.
+    sibling = package.removeprefix("src/") != owner
+    selected = _sources(ranked, name, method, package, [] if sibling else duplicates)
     if not selected or 0 in selected:
         return ranked
     # A later definition can replace the first one even if the page shows only one.
@@ -300,7 +289,7 @@ async def place_python_behavior(
         if any(bare_name(ranked[i].symbol).casefold() in mentioned for i in displaced):
             return ranked
         reason = "generated_method"
-    if package.removeprefix("src/") != owner and not await binds_helper(
+    if sibling and not await binds_helper(
         repo, org, ns, st, owner, public, "" if method else name, [ranked[i] for i in selected]
     ):
         return ranked

@@ -420,6 +420,7 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
         "entry_write",
         "module_write",
         "replaced_api",
+        "hidden_tail",
     ],
 )
 async def test_a_sibling_package_must_bind_the_public_function(
@@ -462,6 +463,8 @@ async def test_a_sibling_package_must_bind_the_public_function(
         )
     if case == "replaced_api":
         sources[_BUILDER] += b"from . import api\napi.field = other\n"
+    if case == "hidden_tail":
+        sources[_BUILDER] += b"    NO_VALUE = other\n    return other\n"
     if case == "other":
         sources[entry] = b"from other import field, NO_VALUE\n"
     if case == "unrelated":
@@ -534,6 +537,25 @@ async def test_async_functions_can_supply_the_same_source(part: str) -> None:
     target.body = target.body.replace(f"def {name}(", f"async def {name}(")
     after = await _window(_state(), rows, query)
     assert [u.unit_id for u in after] == [u.unit_id for u in original]
+
+
+async def test_a_later_piece_can_bind_the_marker_in_the_whole_function() -> None:
+    rows = _pool()
+    target = rows[5]
+    rows.extend(_unit(f"more_{i}", 10 + i) for i in range(100))
+    rows.append(
+        target.model_copy(
+            update={
+                "unit_id": "binding",
+                "start_line": target.end_line + 1,
+                "end_line": target.end_line + 1,
+                "body": "# … continued from def resolve(value):\n    NO_VALUE = value\n",
+            }
+        )
+    )
+    assert await _window(_state(), rows, _MARKER) == await _window(
+        _state(), rows, _MARKER, allow=False
+    )
 
 
 @pytest.mark.parametrize("which", [0, 5])
