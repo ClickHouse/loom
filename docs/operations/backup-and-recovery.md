@@ -1337,10 +1337,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   every step to run) less those its census reopened, or the Postgres steps the ledger
   row records in the transaction each committed in (a step a process of the previous
   build ran is not recorded, and runs again), which run again would delete what the user
-  wrote after them. A replay after a ClickHouse restore runs a user erasure's rewrite of
-  the user's name on other writers' documents (`document_people.scrub`) whatever that
-  checkpoint lists, and rewrites only a name set up to the second the erasure completed
-  in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
+  wrote after them. After a ClickHouse restore, a replay that would leave such a step
+  out first counts the erasure's scope in the restored ClickHouse tables, as [the
+  erasure's own census](../features/memory/retention-and-erasure.md#the-residue-census)
+  counts those tables, and for a `namespace` or `namespace_list` erasure the rows of
+  other namespaces its label names reach that its plan admits. It runs again each of
+  those steps that owns a table the count finds a row in, as it runs a step the
+  checkpoint does not list; a speaker erasure's replay counts nothing. A replay after a
+  ClickHouse restore runs a user erasure's rewrite of the user's name on other writers'
+  documents (`document_people.scrub`) whatever that checkpoint lists, and rewrites only
+  a name set up to the second the erasure completed in, in Postgres's heads and owed
+  rows and on ClickHouse's versions: a name set after
   that second is a write the erasure did not cover. It runs a user erasure's
   `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
   cached model responses alone, which the next call stores again, so run again it

@@ -31275,15 +31275,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1188. **A replay of a `user_id` erasure after a ClickHouse restore runs
       `llm_response_cache.delete`, and one of a `namespace` or `namespace_list` erasure
       `ask_precedents.delete` and `llm_response_cache.delete`, whatever the restored
-      checkpoint names** (no migration, no wire field, no stored form;
-      `server.erasure.app.replay`): a replay on N (`loom reconcile`) runs these steps
-      whatever the restored checkpoint names, whichever build wrote it, and a replay on
-      N-1 runs each where the restored checkpoint does not name it. Both builds run each
-      step with the same statements. The pending row a replay writes first lists the steps
-      it leaves out, and N's never lists these, so a replay one build left pending and the
-      other runs again runs them. No operator step is needed. A rollback restores N-1's
-      replay, and nothing is left behind. `tests/unit/test_restore_reconcile.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      checkpoint names, and a replay of every scope but `speaker` counts its scope in the
+      restored ClickHouse tables for the steps it would leave out** (no migration, no wire
+      field, no stored form; `server.erasure.app.replay`): a replay on N
+      (`loom reconcile`) runs these steps whatever the restored checkpoint names,
+      whichever build wrote it, and a replay on N-1 runs each where the restored
+      checkpoint does not name it. Both builds run each step with the same statements. A
+      replay on N of every scope but `speaker` that would leave out a step the restored
+      checkpoint names first counts the erasure's scope in the restored ClickHouse tables,
+      and runs again each such step that owns a table the count finds a row in; a replay
+      on N-1 makes no count, and of the steps that checkpoint names it runs only those it
+      runs whatever the checkpoint names. The pending row a replay writes first lists the
+      steps the restored checkpoint names less those the replay runs whatever it names, in
+      the same form on both builds, and N's never lists the steps of this rule, so a
+      replay one build left pending and the other runs again runs them, and N counts again
+      over a pending row of either build. No operator step is needed. A rollback restores
+      N-1's replay, and nothing is left behind. `tests/unit/test_restore_reconcile.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1189. **A whole-namespace search refused past the scope ceiling names its count only to a
       caller whose labels hide no row of the namespace** (no migration, no setting, no

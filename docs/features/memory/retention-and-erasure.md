@@ -1452,7 +1452,11 @@ table the read paths touch. Any row it counts fails the saga; the terminal row c
 A resumed saga re-runs the step that owns any table the last census found rows in, even
 if its checkpoint says it finished, and always counts again; a resumed user erasure also
 always runs `document_people.scrub` again, its rewrite of the user's name on other
-writers' documents.
+writers' documents. A replay of the erasure after a ClickHouse restore that would leave
+out a step the restored checkpoint names counts the scope's ClickHouse tables this way
+before its steps, and runs that step again where it owns a table the count finds a row
+in ([restoring one store](../../operations/backup-and-recovery.md#restoring-one-store));
+a speaker erasure's replay counts nothing.
 
 The record of what runs read in a namespace, in a session, or as or for a user
 (`loom.run_reads`, and `loom.run_read_items` under the Postgres authority) is counted up to

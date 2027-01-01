@@ -111,6 +111,7 @@ from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
     org_delete,
+    replay,
     saga_steps,
     speaker_added,
     speaker_derived,
@@ -841,6 +842,36 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
     # The recorder keeps a statement's first 120 characters, which end before the state
     # read's table: it is the one statement that selects a slot.
     assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
+
+
+async def _restored_erasure_count(client: _SettingsRecorder) -> None:
+    """The count a replay of a user erasure makes of its scope in the restored ClickHouse
+    tables before its steps: the census of those tables, with the reads of the user's
+    spellings, contact keys and mirrors stood in."""
+
+    async def spellings(org: str, scope_type: str, scope: object) -> list[str]:
+        return ["ada"]
+
+    async def contact_keys(org: str, scope_type: str, scope: object) -> list[str]:
+        return []
+
+    @asynccontextmanager
+    async def erased_scope(org: str, scope_type: str, scope: Any) -> AsyncIterator[Any]:
+        yield scope
+
+    entry = {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "org": "acme",
+        "scope_type": "user_id",
+        "scope_value": "ada",
+        "requested_at": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replay, "census_spellings", spellings)
+        patch.setattr(replay, "census_contact_keys", contact_keys)
+        patch.setattr(replay, "erased_scope", erased_scope)
+        await replay.restored_residue(*replay._request(entry))
+    assert any(sql.startswith("SELECT count() AS n FROM loom.") for sql, _ in client.sent)
 
 
 async def _entry_list(client: _SettingsRecorder) -> None:
@@ -4162,6 +4193,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         contact_keys=[],
         spellings=["ada"],
     ),
+    "restored erasure count": _restored_erasure_count,
     # Whether a person already presents to an observed source, and how many others do: a
     # present is admitted, or refused at the cap, on these.
     "presenter rows": lambda c: presenter_store.own_rows("acme", ["src-1"], ["ada"], ch=c),  # type: ignore[arg-type]

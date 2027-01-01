@@ -9,12 +9,14 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   the user's later writes. A step the restored copy shows ran before the point (the
   saga was still running then) is not run again, for the same reason: the restored
   checkpoint's `steps_completed`, or the `pg_steps` the Postgres ledger row records in
-  each Postgres step's own transaction. After a ClickHouse restore the steps are every
-  one but the Postgres authority's own (they hold, and running them again would delete
-  what the user wrote after the erasure), `memory.refusals.delivered`, which
-  rolling-upgrade rule 153 explains, `worker_credentials.revoke`, which would ask a
-  worker about accounts written after the erasure, and `authority_copy.forget`, which
-  reaches a pre-copy, something only a ClickHouse-authority deployment has. A user
+  each Postgres step's own transaction. After a ClickHouse restore such a step runs
+  again where the count described below finds a row in a table it owns. After a
+  ClickHouse restore the steps are every one but the Postgres authority's own (they
+  hold, and running them again would delete what the user wrote after the erasure),
+  `memory.refusals.delivered`, which rolling-upgrade rule 153 explains,
+  `worker_credentials.revoke`, which would ask a worker about accounts written after
+  the erasure, and `authority_copy.forget`, which reaches a pre-copy, something only a
+  ClickHouse-authority deployment has. A user
   erasure's rewrite of the user's name on other writers' documents runs whatever the
   restored checkpoint names, as in every run of the saga: no count reopens it. It
   rewrites a name set up to the second the erasure completed in, in Postgres's heads
@@ -22,10 +24,20 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   Postgres was not restored, so it may hold a name the erasure did not cover. A user
   erasure's `llm_response_cache.delete` runs whatever the restored checkpoint names too:
   it deletes cached model responses of the org alone, which the next call stores again,
-  and a replay runs no census whose count would open it again. So do a namespace
-  erasure's `ask_precedents.delete` and `llm_response_cache.delete`: they delete
-  `memory.ask` precedents and cached model responses alone, which the next ask or call
-  stores again. A user
+  and a replay runs it without asking its count. So do a namespace erasure's
+  `ask_precedents.delete` and `llm_response_cache.delete`: they delete `memory.ask`
+  precedents and cached model responses alone, which the next ask or call stores again.
+  After a ClickHouse restore, where the restored checkpoint of a user, namespace or
+  session erasure names a step the replay would otherwise run, the replay first counts
+  the erasure's scope (`restored_residue`): the restored ClickHouse tables as the saga's
+  census counts its ClickHouse tables, and for a namespace scope the rows of other
+  namespaces its label names reach that its plan admits. Each step the checkpoint names
+  that owns a table the count finds a row in runs again, in saga order and as a step the
+  checkpoint does not name runs (`_reopened`, by `census.steps_to_reopen`); every other
+  step it names stays left out. The pending row is written before the count and lists
+  the steps the checkpoint names less those a replay runs whatever it names, so a count
+  that fails leaves the erasure pending with no step run, and a run again counts again.
+  A replay that leaves no step out and a speaker erasure's replay count nothing. A user
   erasure's steps key the person hashes of the user's verified emails that its saga
   pinned in the Postgres ledger row (`saga_steps.pin_person_hashes`), since the directory
   no longer ties those emails once `pg_personal.retire` ran. The erasure's ClickHouse row
@@ -194,12 +206,13 @@ saga's own are (`_run_steps`).
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
 from server.core import governance_journal, pg, pg_lease, pg_registry
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
@@ -529,8 +542,7 @@ _HELD_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
 # loom.llm_response_cache, a namespace erasure's over loom.memory_ask_precedents and
 # loom.llm_response_cache. Each deletes `memory.ask` precedents or cached model
 # responses alone, which the next ask or model call stores again, so run again it
-# deletes nothing a writer wrote, and a replay runs no census whose count would open
-# it again.
+# deletes nothing a writer wrote, and a replay runs it without asking its count.
 _NAMESPACE_ANSWER_STEPS = frozenset({"ask_precedents.delete", "llm_response_cache.delete"})
 _STORED_ANSWER_STEPS: Mapping[str, frozenset[str]] = {
     "user_id": frozenset({"llm_response_cache.delete"}),
@@ -669,8 +681,9 @@ async def replay(
     # steps it names as done do not run again (the saga was running at the point),
     # except the name rewrite, which runs whatever the checkpoint names (and only for a
     # name set up to the second the erasure completed in), the steps over the erasure's
-    # stored answers (`_STORED_ANSWER_STEPS`), and the record of held documents. The
-    # pending row keeps that list for a run again.
+    # stored answers (`_STORED_ANSWER_STEPS`), the record of held documents, and the
+    # steps the count opens (`_reopened`). The pending row keeps that list for a run
+    # again, and a run again counts again.
     trusted = await erasure_ledger.trusted_row(
         input.org, erasure_id, before=point, actor=REPLAY_ACTOR
     )
@@ -692,6 +705,8 @@ async def replay(
         current_step=len(done),
         failure_reason=REPLAY_PENDING_REASON,
     )
+    replayed = _replayed(input.scope_type, restored)
+    done -= await _reopened(input, row, {n for n, _ in replayed if n in done})
     steps = [
         (
             n,
@@ -704,7 +719,7 @@ async def replay(
                 in_force_from=in_force_from,
             ),
         )
-        for n, step in _replayed(input.scope_type, restored)
+        for n, step in replayed
         if n not in done
     ]
     names = [n for n, _ in steps_for(input.scope_type)]
@@ -793,19 +808,63 @@ async def census(entry: Mapping[str, Any], point: datetime) -> dict[str, int] | 
                 input.org, str(entry["id"]), input.scope_value, row, replay=True
             )
             return await speaker_saga.speaker_residue(run)
-        scope: str | list[str] = input.scope_value
-        if input.scope_type == "namespace_list":
-            scope = parse_namespace_list(input.scope_value)
-        spellings = await census_spellings(input.org, scope_type, scope)
-        with pinning_in(row) if scope_type == "user_id" else contextlib.nullcontext():
-            contact_keys = await census_contact_keys(input.org, scope_type, scope)
-        async with erased_scope(input.org, scope_type, scope) as expanded:
-            out = await erasure_census.residue_census(
-                input.org, scope_type, expanded, spellings=spellings, contact_keys=contact_keys
-            )
-            if scope_type == "namespace":
-                out.update(await label_reach.residue(input.org, expanded, row))
-            return out
+        return await _scope_counts(input, row, erasure_census.residue_census)
+
+
+async def _scope_counts(
+    input: ErasureRequestInput, row: RequestRow, count: Callable[..., Awaitable[dict[str, int]]]
+) -> dict[str, int]:
+    """`count`, a census of `erasure.store.census`, over the scope of a user, namespace
+    or session erasure as its saga reads that scope: a user's spellings and the person
+    hashes its saga pinned, a namespace scope with its mirrors, and beside the counts of
+    a namespace scope the rows of other namespaces its names reach that its plan admits
+    (`label_reach.residue`). The caller names the second the erasure was recorded in."""
+    scope_type = census_scope_type(input.scope_type)
+    scope: str | list[str] = input.scope_value
+    if input.scope_type == "namespace_list":
+        scope = parse_namespace_list(input.scope_value)
+    spellings = await census_spellings(input.org, scope_type, scope)
+    with pinning_in(row) if scope_type == "user_id" else contextlib.nullcontext():
+        contact_keys = await census_contact_keys(input.org, scope_type, scope)
+    async with erased_scope(input.org, scope_type, scope) as expanded:
+        out = await count(
+            input.org, scope_type, expanded, spellings=spellings, contact_keys=contact_keys
+        )
+        if scope_type == "namespace":
+            out.update(await label_reach.residue(input.org, expanded, row))
+        return out
+
+
+async def restored_residue(input: ErasureRequestInput, row: RequestRow) -> dict[str, int]:
+    """The rows of the scope of a user, namespace or session erasure in the restored
+    ClickHouse, per table, as its replay counts them before its steps. The ClickHouse
+    tables as the saga's census counts them (`census.table_residue`): the same
+    predicates, a user under each spelling and the person hashes its saga pinned, a
+    namespace scope with its mirrors, the counts bounded in time stopping at the second
+    the erasure was recorded in, the rows a legal hold keeps left out. For a namespace
+    scope also, under `REACHED_RESIDUE` keys, the rows of other namespaces its names
+    reach that its plan admits (`label_reach.residue`): in each table the step erases
+    from, the document versions at an address no hold covers, in a derived shadow the
+    turns a capture stored apart that the reached rows still name, for which it reads
+    the links held for retry, and under the Postgres authority the heads the step erases
+    or blanks and, for those turns, the memory heads that stay. It counts no other row
+    of the Postgres authority and no object of the document bucket: neither was
+    restored, and each holds what the scope stored after the erasure. Decision
+    statements: a short count leaves a step out."""
+    with erasure_mutations.recorded_scope(row["requested_at"]), decision_reads():
+        return await _scope_counts(input, row, erasure_census.table_residue)
+
+
+async def _reopened(input: ErasureRequestInput, row: RequestRow, left_out: set[str]) -> set[str]:
+    """Those of the steps `left_out`, the ones a replay after a ClickHouse restore would
+    leave out because the restored checkpoint names them, that it runs again: the owners
+    of each table its count finds a row in (`restored_residue`), by the rule a resumed
+    saga opens its checkpointed steps by (`census.steps_to_reopen`). None, and no count,
+    where it leaves no step out, and for a speaker erasure."""
+    if not left_out or input.scope_type == "speaker":
+        return set()
+    counts = await restored_residue(input, row)
+    return erasure_census.steps_to_reopen(counts, census_scope_type(input.scope_type)) & left_out
 
 
 async def _run_postgres_steps(
