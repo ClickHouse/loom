@@ -232,16 +232,16 @@ async def revoke_in_org(
 ) -> list[tuple[str, Revoked]]:
     """`revoke_subject` in `org` for `subject`, every spelling `org`'s directory
     pairs with it, its email verified or not (`aliases.spellings`), and each stored
-    handle that is the subject in another case, with or without an address
-    (`aliases.account_handles`, a second directory read): an email (and its lower
-    case) reaches the login handle of the account naming it, a handle its email, and
-    a token carries its handle as stored, which the token check reads by exact
-    subject. Raises, revoking nothing, when the directory cannot be read. A subject
-    that more pairs name than that read takes is revoked as written, an email under
-    its lower case too, under each spelling, as stored, of the accounts that hold it
-    as their handle or verified email (the same read of the verified pairs alone;
-    past its bound too, under none of them) and under those handles, and under no
-    other spelling the directory pairs with it; a subject that more stored handles
+    handle that is the subject in another case, both folded as `lowerUTF8` folds them,
+    with or without an address (`aliases.account_handles`, a second directory read): an
+    email (and its lower case) reaches the login handle of the account naming it, a
+    handle its email, and a token carries its handle as stored, which the token check
+    reads by exact subject. Raises, revoking nothing, when the directory cannot be
+    read. A subject that more pairs name than that read takes is revoked as written,
+    an email under its lower case too, under each spelling, as stored, of the accounts
+    that hold it as their handle or verified email (the same read of the verified pairs
+    alone; past its bound too, under none of them) and under those handles, and under
+    no other spelling the directory pairs with it; a subject that more stored handles
     than `aliases.WHOLE_TIE_ROWS` are in another case is revoked under its spellings
     and the first of those handles in order. Either call then raises
     `aliases.TooManySpellings`, which names what it revoked."""

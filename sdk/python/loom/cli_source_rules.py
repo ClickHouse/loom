@@ -400,6 +400,8 @@ def _unchecked_words(count: int, reason: str, one: str, many: str) -> str:
 
 
 def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) -> list[str]:
+    if would.get("counts_withheld") is True:
+        return []  # the rule's preview says so
     held = int(would.get("documents_on_hold") or 0)
     documents = int(would.get("documents") or 0)
     lines: list[str] = []
@@ -432,9 +434,12 @@ def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) 
 
 
 def deletes(answer: Mapping[str, Any]) -> bool:
-    """Whether a dry run's rules delete or rewrite a stored item: the confirm needs the
+    """Whether a dry run's rules delete or rewrite a stored item, or its counts are
+    withheld, which the server confirms whatever the rules match: the confirm needs the
     name and the hash."""
     would = answer.get("would_delete") or {}
+    if would.get("counts_withheld") is True:
+        return True
     found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     partial = sum(int(p.get("partial") or 0) for p in answer.get("previews") or [])
     return bool(found or partial)
@@ -452,10 +457,16 @@ def add_preview_lines(
     one, many = _nouns(kind)
     lines = [f"Exclusion rule for {_line(name)}: {rule_label(rule)}"]
     preview: Mapping[str, Any] = next(iter(answer.get("previews") or []), {})
+    withheld = preview.get("counts_withheld") is True
     if preview.get("rule_id") and not preview.get("matches"):
         lines.append(f"  Rule {_line(preview['rule_id'])} already says this; nothing is added.")
     matches = int(preview.get("matches") or 0)
-    if matches:
+    if withheld:
+        lines.append(
+            "  Counts withheld: your labels may hide stored items of this namespace, and the "
+            f"rule deletes every {one} it matches."
+        )
+    elif matches:
         lines.append(f"  Matches {_plural(matches, one, many)}:")
         lines += _sample_lines(preview)
     elif not preview.get("rule_id"):
@@ -514,6 +525,11 @@ def add_answer_lines(
     if rule.get("kind") == "document":
         title = _first_title(preview)
         would = answer.get("would_delete") or {}
+        if would.get("counts_withheld") is True:
+            return [
+                f"Added rule {rule_id}. Its document is deleted for good, once no legal hold "
+                "covers it."
+            ]
         if int(would.get("documents_on_hold") or 0):
             return [
                 f"Added rule {rule_id}. '{title}' is on legal hold and is deleted for good when "
@@ -523,7 +539,13 @@ def add_answer_lines(
     changes = [c for c in answer.get("pending_changes") or [] if isinstance(c, Mapping)]
     if changes:
         change = changes[0]
-        noun = _plural(int(change.get("documents") or 0), *_item_nouns(kind))
+        # Counts the server withholds: the caller's labels may hide an item it matches.
+        documents = change.get("documents")
+        noun = (
+            "What it matches"
+            if documents is None and change.get("by_type") is None
+            else _plural(int(documents or 0), *_item_nouns(kind))
+        )
         cancel = rules_command(
             "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
         )
@@ -552,8 +574,12 @@ BACKFILL_DAYS: Final = 30
 
 
 def returns_line(answer: Mapping[str, Any], kind: str, backfill_days: int = BACKFILL_DAYS) -> str:
-    n = int(answer.get("returns_now") or 0)
+    """What a removal reads again at the next sync; with no count when the server withholds
+    it (null): the caller's labels may hide an item the rule kept out."""
     store = STORE_STILL.get(kind, "that the store still has").format(days=backfill_days)
+    if answer.get("returns_now", 0) is None:
+        return f"what it excluded {store} comes back at the next sync."
+    n = int(answer.get("returns_now") or 0)
     least = "at least " if answer.get("returns_now_exact") is False else ""
     come = "comes" if n == 1 else "come"
     return f"{least}{n} {store} {come} back at the next sync."
@@ -603,7 +629,8 @@ def list_lines(answer: Mapping[str, Any]) -> list[str]:
             if not isinstance(r, Mapping):
                 continue
             line = f"{_line(r.get('rule_id'))}  {_line(r.get('kind'))}  {rule_label(r)}"
-            line += f"  removed {int(r.get('removed') or 0)}"
+            if isinstance(removed := r.get("removed"), int):  # null when withheld
+                line += f"  removed {removed}"
             if r.get("pending_change"):
                 line += f"  pending {_line(r['pending_change'])}"
             out.append(line)
@@ -645,9 +672,11 @@ def excluded_lines(
             if not isinstance(r, Mapping):
                 continue
             rule_id = str(r.get("rule_id") or "")
-            removed = int(r.get("removed") or 0)
+            removed = r.get("removed")
             gone = (
-                "deleted for good" if r.get("kind") == "document" else f"{removed} deleted for good"
+                f"{removed} deleted for good"
+                if r.get("kind") != "document" and isinstance(removed, int)
+                else "deleted for good"
             )
             rows += [
                 f"  Rule {_line(rule_id)} · {rule_label(r)} · {gone}",

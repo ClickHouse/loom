@@ -3,7 +3,8 @@ knows that the row there is the one it serves: the marks read takes the parse re
 open marks at the address whatever label columns the document carries. What that read
 notes on the request reaches it only once the row at the address is served: a check that
 could not verify, its `degraded` entries, the namespaces a platform grant admitted the
-caller on, the namespaces the request's audience cut and the mark of a read of a mirror.
+caller on, the namespaces the request's audience cut, the mark of a read of a mirror,
+and what it notes for the run's record of the reply's reads.
 So a document there that the caller is not served, whose record names a decision in a
 namespace whose grant cannot be read, a platform grant admits, the audience cuts or whose
 check reads a mirror, or whose decision read fails, leaves the ledger status, the audit
@@ -95,7 +96,9 @@ class _Seen(NamedTuple):
     its `degraded` entries, the (org, namespace) pairs a platform grant admitted the caller
     on, the namespaces the request's audience cut, whether it was marked as one that
     read a mirror, what each ask of `COPY`'s source got, each a leg that files a
-    `live.leg` audit row, and how many marks reads of the address ran."""
+    `live.leg` audit row, how many marks reads of the address ran, and what the run's
+    record of the reply's reads takes (`request_work.collect_served`), which the transport
+    also names the reply's shadows by (`label_scope.present_answer`)."""
 
     out: KnowledgeGetOutput
     unverified: bool
@@ -105,6 +108,7 @@ class _Seen(NamedTuple):
     mirrored: bool
     asked: list[str]
     reads: int
+    served: request_work.Served
 
 
 def _row(namespace: str) -> documents.DocumentRow:
@@ -137,11 +141,17 @@ def _record() -> dict[str, Any]:
 
 
 def _install(
-    monkeypatch: pytest.MonkeyPatch, failing: Failing, up: asyncio.Event, asked: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    failing: Failing,
+    up: asyncio.Event,
+    asked: list[str],
+    *,
+    shadows: bool = False,
 ) -> None:
     """The vault's check and the decision and marks reads as `failing` has them; the
     directory answers a login handle, the registry the collection's limits and the
-    source a recheck once `up` is set. Each ask of the source goes to `asked`."""
+    source a recheck once `up` is set. Each ask of the source goes to `asked`. With
+    `shadows`, each label scope reads one label set of each of its targets' shadows."""
 
     async def grant(_org: str, namespace: str, _role: Role = Role.VIEWER) -> bool | None:
         if namespace != VAULT or failing == "scope":
@@ -209,7 +219,11 @@ def _install(
         return LabelScope(targets=targets)
 
     async def as_built(_org: str, scope: LabelScope, **_k: Any) -> LabelScope:
-        return scope
+        if not shadows:
+            return scope
+        return LabelScope(
+            targets=scope.targets, shadows={naming.shadow_of(t): (5,) for t in scope.targets or ()}
+        )
 
     async def labelled(_org: str) -> bool:
         return True
@@ -241,6 +255,42 @@ def _install(
         )
 
 
+# Two live documents in the shadow that replace the address, each by a replaces edge naming
+# it, with the label set the caller reads each in and the edge's version: the newer edge's
+# document is the replacer a get of the address names.
+REPLACERS = {(SHADOW, "runbooks/deploy-2.md"): (9, 2), (SHADOW, "runbooks/deploy-3.md"): (11, 1)}
+
+
+def _replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The address's links as `REPLACERS` has them: the marks read's links read and a get's
+    reverse read find both edges, and the label check of the replacers keeps both with
+    their label sets, which the links are served under (`links_read.serve`)."""
+    links = marks_read.links_read
+    edges = [
+        {
+            "edge_id": f"edge-{version}",
+            "kind": "replaces",
+            "namespace": ns,
+            "source_uri": uri,
+            "target_namespace": NS,
+            "target_uri": URI,
+            "target_key": "",
+            "version": version,
+            "tombstoned_at": None,
+        }
+        for (ns, uri), (_, version) in REPLACERS.items()
+    ]
+    judged = links._Replacers(
+        hidden=frozenset(),
+        readable=frozenset(REPLACERS),
+        live={at: "Deploy" for at in REPLACERS},
+        labels={at: {"label_set_id": s, "reach_removed": None} for at, (s, _) in REPLACERS.items()},
+    )
+    monkeypatch.setattr(links, "page_links", AsyncMock(return_value=PageLinks({}, edges)))
+    monkeypatch.setattr(links, "_naming", AsyncMock(return_value=edges))
+    monkeypatch.setattr(links, "_replacers", AsyncMock(return_value=judged))
+
+
 async def _get(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -248,14 +298,18 @@ async def _get(
     served: documents.DocumentRow | None,
     failing: Failing = "grant",
     shadow_recorded: bool = False,
+    shadows: bool = False,
+    replaced: bool = False,
 ) -> _Seen:
     """What a get of the address left: `recorded`, a live parse record is at the address;
     `served`, the row the read serves; `failing`, what goes wrong or is noted in the marks
     read of the address (`_install`); `shadow_recorded`, the shadow's document at the
-    same address has a live parse record that names `DECISION` too. The row's read waits
+    same address has a live parse record that names `DECISION` too; `shadows`, each label
+    scope reads a set of each target's shadow (`_install`); `replaced`, documents in the
+    shadow replace the address (`_replaced`), else the address has no links. The row's read waits
     for the marks read of the address to end, so the reads it starts have run whatever the
-    answer serves, and the directory answers once it ended. A caller is bound for `scope`,
-    so the request's memos are live."""
+    answer serves, and the directory answers once it ended. A caller is bound for `scope`
+    and with `shadows`, so the request's memos are live and its label scopes are noted."""
     ended = asyncio.Event()
     reads: list[None] = []
     real = marks_read.marks_for
@@ -279,12 +333,17 @@ async def _get(
         return found
 
     asked: list[str] = []
-    _install(monkeypatch, failing, ended, asked)
+    _install(monkeypatch, failing, ended, asked, shadows=shadows)
     monkeypatch.setattr(marks_read, "marks_for", marks_for)
     monkeypatch.setattr(document_reads, "_ordinary_get_row", own_row)
     monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
-    monkeypatch.setattr(marks_read.links_read, "page_links", AsyncMock(return_value=PageLinks({})))
-    monkeypatch.setattr(marks_read.links_read, "serve", AsyncMock(return_value=NO_LINKS))
+    if replaced:
+        _replaced(monkeypatch)
+    else:
+        monkeypatch.setattr(
+            marks_read.links_read, "page_links", AsyncMock(return_value=PageLinks({}))
+        )
+        monkeypatch.setattr(marks_read.links_read, "serve", AsyncMock(return_value=NO_LINKS))
     monkeypatch.setattr(
         source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
     )
@@ -294,9 +353,12 @@ async def _get(
     if failing == "limits":
         # A bound scope: the request's plans share each read of a collection's limits.
         per_item_scope.bind(per_item_scope.UNBOUND)
-    set_current_auth(_READER if failing == "scope" else None)
+    set_current_auth(_READER if failing == "scope" or shadows else None)
     try:
-        with reach.bound(reach.Reach(org=ORG), metered=False):
+        with (
+            reach.bound(reach.Reach(org=ORG), metered=False),
+            request_work.collect_served() as record,
+        ):
             out = await document_reads.handle_knowledge_get(
                 KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI)
             )
@@ -312,6 +374,7 @@ async def _get(
         bag.mirror_marked,
         asked,
         len(reads),
+        record,
     )
 
 
@@ -343,6 +406,58 @@ async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
     assert _answer(hidden.out) == _answer(empty.out)
     assert hidden.asked == empty.asked == []
     assert hidden.out.found is (served is not None)
+
+
+@pytest.mark.parametrize("served", [_row(SHADOW), None], ids=["shadow_served", "none_served"])
+async def test_a_record_at_an_address_whose_row_is_not_served_records_none_of_its_shadows(
+    monkeypatch: pytest.MonkeyPatch, served: documents.DocumentRow | None
+) -> None:
+    """Fails while the marks read started beside the row's read notes on the run's record
+    of the reply's reads the shadows its label scopes let in (`Served.admitted`), though
+    the answer serves the shadow's document or none: only the decision a record at the
+    address names makes it build the vault's scope, and the vault's shadow would then be
+    one whose sets a reply that noted no row of its own records for its run, and one whose
+    name the reply is rewritten by (`label_scope.present_answer`). The record and the
+    reply are those of an address that holds no such document."""
+    hidden = await _get(monkeypatch, recorded=True, served=served, failing="platform", shadows=True)
+    empty = await _get(monkeypatch, recorded=False, served=served, failing="platform", shadows=True)
+    assert hidden.served == empty.served
+    assert naming.shadow_of(VAULT) not in hidden.served.admitted
+    shown = [label_scope.present_answer(s.out, s.served.admitted) for s in (hidden, empty)]
+    assert shown[0] == shown[1]
+
+
+@pytest.mark.document_anchors  # a get of a deleted address reads its replacer
+async def test_a_get_that_serves_no_row_records_the_replacer_it_names_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails while the marks read started beside the row's read notes on the run's record
+    of the reply's reads every replacer of every edge naming the address that the caller
+    reads (`links_read.serve`, `_Replacers.note_served`), though the answer serves no row
+    and names one replacer alone (`links_read.replacers`): the record would take the other
+    replacer's label set, which also decides whether the ledger row keeps its arguments
+    (`request_work.touched_labelled`). With or without a hidden document at the address,
+    the record takes the named replacer's set."""
+    seen = [
+        await _get(monkeypatch, recorded=r, served=None, failing="platform", replaced=True)
+        for r in (True, False)
+    ]
+    named = (SHADOW, REPLACERS[(SHADOW, "runbooks/deploy-2.md")][0])
+    for s in seen:
+        assert s.out.replaced_by is not None
+        assert s.out.replaced_by.source_uri == "runbooks/deploy-2.md"
+        assert (s.served.aside, s.served.label_sets) == ({NS}, {named})
+    assert seen[0].served == seen[1].served
+
+
+async def test_the_served_row_s_marks_read_records_the_shadows_its_scopes_let_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row at the address is the one served: the vault's shadow, which its marks read's
+    label scope of the decision's namespace lets in, reaches the run's record of the
+    reply's reads with the target's own, as for any read the answer serves."""
+    seen = await _get(monkeypatch, recorded=True, served=_row(NS), failing="platform", shadows=True)
+    assert seen.served.admitted == {SHADOW: {5}, naming.shadow_of(VAULT): {5}}
 
 
 @pytest.mark.parametrize(

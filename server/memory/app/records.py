@@ -62,6 +62,7 @@ from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -2052,10 +2053,10 @@ async def _records_by_ids(
     record_ids: list[str],
     *,
     schema_name: str = "",
-    memory_keys: Sequence[str] = (),
 ) -> list[MemoryRecordRow]:
-    """The active records of `record_ids` the request reads: their Postgres heads under
-    that authority (`_heads_by_ids`), else their rows in ClickHouse (`_record_rows`)."""
+    """The active records of `record_ids`, a memory.record.query page, whose statement
+    served only records the request reads: their Postgres heads under that authority
+    (`_heads_by_ids`), else their rows in ClickHouse (`_record_rows`)."""
     if not record_ids:
         return []
     if pg.enabled():
@@ -2065,7 +2066,6 @@ async def _records_by_ids(
         namespace,
         record_ids,
         history=False,
-        memory_keys=memory_keys,
         schema_name=schema_name,
     )
     return [_record_out(row, states) for row in rows]
@@ -2078,19 +2078,18 @@ async def _record_rows(
     *,
     history: bool,
     schema_name: str = "",
-    memory_keys: Sequence[str] = (),
     shared: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """The rows of `record_ids` the request reads, from ClickHouse, and their field states
     by record id: each record's active row, or with `history` every version, which then
     names its writer (`identity_agent`, `user_id`, `session_id`)."""
-    # No version of the key's active record whose writer's row the request may not read.
-    hidden = await record_query.hidden_records(
-        org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
-    )
-    record_ids = [r for r in record_ids if r not in hidden]
-    if not record_ids:
-        return [], {}
+    if history:
+        # No version of the key's active record whose writer's row the request may not
+        # read. A query's page left those records out in its statement.
+        hidden = await record_query.hidden_records(org, namespace, record_ids)
+        record_ids = [r for r in record_ids if r not in hidden]
+        if not record_ids:
+            return [], {}
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -2250,7 +2249,8 @@ async def handle_memory_record_query(
         return await query_at(input, instants)
     if reach.narrowed():
         return await _query_for_audience(input)
-    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    label = await label_scope.scope(input.org, [input.namespace])
+    rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
         rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
@@ -2286,20 +2286,25 @@ async def _matching(
     input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
 ) -> list[dict[str, Any]]:
     """The records the query matches under `label`, `input.limit` + 1 at most
-    (`_build_record_query`)."""
+    (`_build_record_query`): a decision statement while it judges the records by their
+    writers' memory rows (`record_query.judges_writers`). The read is admitted
+    (`admit_record_read`) once the statement is built, so a malformed query answers its
+    400 before any wait."""
     sql, params = _build_record_query(input, label, shared=shared)
+    await admit_record_read(input.org, input.namespace, label)
+    judged = record_query.judges_writers(label, input.namespace)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with caller_shaped():
+    with caller_shaped(), decision_reads() if judged else nullcontext():
         return await get_client().query_all(sql, params=params)
 
 
 async def _served_page(
     input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
 ) -> list[MemoryRecordRow]:
-    """The records of the first `input.limit` of `rows` the request reads, whole, in the
-    order of `rows`, which bounded the page (`_build_record_query`): records updated in one
-    second come back from their read by id in any order, and a cut reply's replay serves
-    from a position in this one."""
+    """The records of the first `input.limit` of `rows`, whole, in the order of `rows`,
+    which bounded the page (`_build_record_query`) and holds only records the request
+    reads: records updated in one second come back from their read by id in any order, and
+    a cut reply's replay serves from a position in this one."""
     page = rows[: input.limit]
     at = {str(r["record_id"]): n for n, r in enumerate(page)}
     served = await _records_by_ids(
@@ -2307,7 +2312,6 @@ async def _served_page(
         input.namespace,
         list(at),
         schema_name=input.schema_name,
-        memory_keys=[str(r["memory_key"]) for r in page],
     )
     return sorted(served, key=lambda r: at[r.record_id])
 
@@ -2410,27 +2414,13 @@ async def handle_memory_record_conflicts(
     input: MemoryRecordConflictsInput,
 ) -> MemoryRecordConflictsOutput:
     """The namespace's record conflicts the request reads both records of
-    (`record_query.record_conflicts`), under the erasure fence (`_unfenced_conflicts`).
-    Under a label scope that leaves out rows of the namespace the read judges the conflict
-    rows' records in its statement, reading records and writers' rows the request is not
-    served, so the scope holds the request's store figures back before the first
-    statement. Any other read takes the namespace's conflict rows alone, unless the
-    erasure ledger names a user or holds the decision extractor's records, when it judges
-    the records too, and keeps its figures: a conflict row carries no label and none is
-    stored in a derived shadow, since a record write that carries a label, or folds over a
-    record that does, records none, so every viewer of the namespace reads every row the
-    read takes, and the records it judges then are records its scope admits. A scope that
-    judges records by their writers' rows reads ClickHouse's copy of those rows, which
-    under the Postgres authority trails their commits: the request first waits at the
-    namespace's delivery barrier, as where a record history starts is read."""
+    (`record_query.record_conflicts`), under the erasure fence (`_unfenced_conflicts`), the
+    read admitted under the request's label scope before its statement
+    (`admit_conflicts_read`: whether the store figures are held back, and under the
+    Postgres authority the wait at the namespace's delivery barrier)."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
-    if label.narrows:
-        request_work.withhold_store_parts()
-    if pg.enabled() and record_query.judges_writers(label, input.namespace):
-        from server.memory.app.search import pg_validation
-
-        await pg_validation.admit_review_rows(input.org, [input.namespace])
+    await admit_conflicts_read(input.org, input.namespace, label)
     rows = await _unfenced_conflicts(input, label, started_s)
 
     def _val(raw: Any) -> Any:

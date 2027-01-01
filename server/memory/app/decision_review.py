@@ -50,11 +50,10 @@ from fastapi import HTTPException
 
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, private_answer
 from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -1107,7 +1106,7 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
         collection, ns = found
-    with private_work() if collection else nullcontext():
+    with private_answer(bool(collection)):
         row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
     if row is None or (collection and not await _admitted(collection, row)):
         raise _not_found(memory_id)

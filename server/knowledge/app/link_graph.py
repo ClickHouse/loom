@@ -8,7 +8,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 
 from server.auth.context import current_auth
-from server.auth.fail_closed import keeping_unverified
+from server.auth.fail_closed import keeping_unverified, private_answer
 from server.core import ifc, request_work
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -442,7 +442,7 @@ async def expand(
 ) -> KnowledgeSearchOutput:
     try:
         async with asyncio.timeout(request_time_left_s("knowledge.search")):
-            with private_work() if request_work.mirror_marked() else nullcontext():
+            with private_answer(request_work.mirror_marked()):
                 return await _expand(input, output)
     except Exception as e:  # noqa: BLE001 — an unavailable graph leaves the ordinary results intact
         with private_work() if request_work.mirror_marked() else nullcontext():
