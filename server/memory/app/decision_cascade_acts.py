@@ -172,9 +172,13 @@ class Batch:
         reason: str,
         cause: str,
         ref: DocRef,
+        *,
+        row: MemoryRow | None = None,
         **counts: int,
     ) -> None:
-        head = self.heads.get(memory_key)
+        """An audit subject about the decision `memory_key`: its head's, or `row`'s for an
+        act on another of its rows (`labelled`)."""
+        head = row or self.heads.get(memory_key)
         edges = self.edges[memory_key]
         subject = {
             "memory_id": head.memory_id if head is not None else edges[0].memory_id,
@@ -192,7 +196,8 @@ class Batch:
     def labelled(self, memory_key: str, subject: dict[str, Any]) -> dict[str, Any]:
         """`subject`, an audit subject about the decision `memory_key` and one of its
         documents, carrying the label of the decision's head as the batch read it, and of
-        the row beside it (`beside`), if any (`audit_label.with_labels`), whether or not
+        the row beside it (`beside`) or the row under its other name no verdict judges
+        (`unjudged_there`), if any (`audit_label.with_labels`), whether or not
         the act wrote a row a note reaches: a decision carries the removal entries of the
         documents it is mined from, so only a reader of the decision, who reads or reached
         the document, is served the row. For a key whose head the batch did not read (a
@@ -203,7 +208,8 @@ class Batch:
         head = self.heads.get(memory_key)
         if head is None:
             return {k: v for k, v in subject.items() if k not in DOCUMENT_FIELDS}
-        rows = [head, *([b] if (b := self.beside.get(memory_key)) is not None else [])]
+        there = self.beside.get(memory_key) or self.unjudged_there.get(memory_key)
+        rows = [head, *([there] if there is not None else [])]
         labels = [audit_label.label_of(r) for r in rows]
         return audit_label.with_labels(self.org, self.namespace, subject, labels)
 
@@ -773,63 +779,90 @@ async def _take_beside(
 ) -> bool:
     """What `plan` takes under the key's other name, unless a person or a process stands
     behind the served row beside the key's head there and no provider's terms took a source
-    (`_keeps_beside`). A privacy plan that purges, strips or scrubs takes the texts of the
-    versions it purges or strips, each in both its stage forms
-    (`VersionRead.statement_hashes`), and not those of the versions that stay. It takes a
-    served row beside that states one of them: tombstoned with the cascade's privacy trace
-    for the plan's cause (`cascade_privacy_trace`), so it leaves every read with the head's
-    settle. Such a plan, or a cascade tombstone under a privacy cause there (an earlier
-    pass's), then purges the key under the other name alone on every pass until nothing of
-    it is left there, whether or not a row there was read: a purge deletes the row at once
-    and may leave the delete of its history for a later call, and a name with nothing left
-    reads clean at once. Where that name holds a row no verdict judges
-    (`Batch.unjudged_there`), only the memory versions there that state a text the plan
-    takes, or that of a memory version under the namespace's name the plan scrubs
-    (`VersionPlan.scrub`, which outlives a strip that emptied a version's statement), are
-    redacted (`decision_purge.redact_other_name`), and the row and the rest of its history
-    stay. A live row there, in a status the cascade does not judge, is one no one stands
-    behind: when it states a text the plan takes, it is tombstoned first, since a redaction
-    refuses a live head's version, with the cascade's retire trace (`cascade_trace`), under
-    which it stays a row no verdict judges. Otherwise the key's rows there go
-    (`decision_purge.purge_other_name`). A served row there that states a version the plan
-    keeps stays, and nothing there is purged. Answers whether that purge or redaction waits
-    (the mutation tables behind, `behind`, or something left there), for which the plan's
-    purge and edges wait too (`_apply`'s `hold`), so the key is selected again until nothing
-    is left there. A redaction refused as the row's live head (a head written since the
-    read) ends the wait, the shadow's version left, counted `other_name_refused` and noted a
-    failure of the pass."""
+    (`_keeps_beside`). A privacy plan that purges, strips or scrubs takes there the texts of
+    the versions it purges or strips, each in both its stage forms
+    (`VersionRead.statement_hashes`), and those of the memory versions it scrubs under the
+    namespace's name (`VersionPlan.scrub`, which outlives a strip that emptied a version's
+    statement), and none of the versions that stay: the set the redaction there matches,
+    read once (`decision_purge.stating_under_other_name`) where that name holds a row, and
+    each take of a row is judged against it. A served row beside that states one of those
+    texts is tombstoned with the cascade's privacy trace for the plan's cause
+    (`cascade_privacy_trace`), so it leaves every read with the head's settle. Such a plan,
+    or a cascade tombstone under a privacy cause there (an earlier pass's), whatever the
+    plan, then purges the key under the other name alone on every pass until nothing of it
+    is left there, whether or not a row there was read: a purge deletes the row at once and
+    may leave the delete of its history for a later call, and a name with nothing left
+    reads clean at once (`decision_purge.purge_other_name`). Where that name holds a served
+    row that states another text, or a row no verdict judges (`Batch.unjudged_there`), only
+    the memory versions there that state a text the plan takes are redacted
+    (`decision_purge.redact_other_name`), and the row and the rest of its history stay. A
+    live row no verdict judges, in a status the cascade does not judge, is one no one
+    stands behind: when it states a text the plan takes, it is tombstoned first, since a
+    redaction refuses a live head's version, with the cascade's retire trace
+    (`cascade_trace`), under which it stays a row no verdict judges, counted `retired` with
+    a `retired` audit subject. Answers whether that purge or redaction waits (the mutation
+    tables behind, `behind`, or something left there), for which the plan's purge and
+    edges wait too (`_apply`'s `hold`), so the key is selected again until nothing is left
+    there. A redaction refused as the row's live head, which only a head written there
+    since the read can be, ends the wait, the shadow's version left, counted
+    `other_name_refused`, logged and noted a failure of the pass."""
     if _keeps_beside(batch, memory_key, plan.cause):
         return False
     beside = batch.beside.get(memory_key)
-    there = batch.unjudged_there.get(memory_key)
+    served = beside is not None and decision_lineage.served(beside)
     takes = plan.cause in PRIVACY_CAUSES and bool(plan.purged or plan.rederived or plan.scrub)
-    going = {*plan.purged, *(s.record_id for s in plan.rederived)}
-    stays = {h for v in versions if v.version_id not in going for h in v.statement_hashes}
-    goes = {h for v in versions if v.version_id in going for h in v.statement_hashes} - stays
-    if beside is not None and decision_lineage.served(beside):
-        if not takes or row_content_sha256(beside) not in goes:
-            return False
-        await _tombstone(beside, cascade_privacy_trace(plan.cause))
-        batch.taken.add(memory_key)
-    elif not takes:
+    if not takes and (beside is None or served):
         return False
-    elif there is not None and there.tombstoned_at is None and row_content_sha256(there) in goes:
-        await _tombstone(there, cascade_trace(plan.cause))
+    key = batch.key(memory_key)
+    row = beside if served else batch.unjudged_there.get(memory_key)
+    if takes and row is not None:
+        going = {*plan.purged, *(s.record_id for s in plan.rederived)}
+        stays = {h for v in versions if v.version_id not in going for h in v.statement_hashes}
+        goes = {h for v in versions if v.version_id in going for h in v.statement_hashes} - stays
+        found = await decision_purge.stating_under_other_name(
+            batch.org, key, goes, scrubbed=plan.scrub, keeping=stays
+        )
+        states = row_content_sha256(row) in goes | set(found.values())
+        if served and states:
+            await _tombstone(row, cascade_privacy_trace(plan.cause))
+            batch.taken.add(memory_key)
+        else:
+            if row.tombstoned_at is None and states:
+                version = await _retire_there(batch, memory_key, row, plan)
+                found = {**found, version: row_content_sha256(row)}
+            if behind:
+                return bool(found)
+            out = await decision_purge.redact_other_name(
+                batch.org, key, goes, scrubbed=plan.scrub, keeping=stays, found=found
+            )
+            if out.refused:
+                batch.counts["other_name_refused"] += out.refused
+                log.warning(
+                    "decision_cascade: %d version(s) of %s in %s/%s refused under the other name",
+                    out.refused,
+                    memory_key,
+                    batch.org,
+                    batch.namespace,
+                )
+                pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
+                return False
+            return out.left
     if behind:
         return True
-    key = batch.key(memory_key)
-    if there is not None:
-        out = await decision_purge.redact_other_name(
-            batch.org, key, goes, held=plan.scrub, keeping=stays
-        )
-        if out.refused:
-            batch.counts["other_name_refused"] += out.refused
-            pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
-            return False
-        return out.left
     due = due_by(batch, [memory_key], now)
     done = await decision_purge.purge_other_name(batch.org, [key], vectors="window", due_by=due)
     return not done
+
+
+async def _retire_there(batch: Batch, memory_key: str, row: MemoryRow, plan: VersionPlan) -> int:
+    """The cascade's tombstone of the live row under the key's other name that no verdict
+    judges, under the retire trace for the plan's cause, counted and audited as a retire
+    of that row. Answers its version, which holds the row's text."""
+    version = await _tombstone(row, cascade_trace(plan.cause))
+    batch.counts["retired"] += 1
+    ref = next(at for at, c in _removals(batch, memory_key).items() if c == plan.cause)
+    batch.audit(memory_key, "retired", f"source_removed:{plan.cause}", plan.cause, ref, row=row)
+    return version
 
 
 async def _pinned(batch: Batch, memory_key: str, active: str | None) -> bool:

@@ -639,41 +639,49 @@ lists no decision version for the row kept in the shadow. That purge also writes
 edge of the key `deleted`, so the row kept in the shadow leaves the cascade for good: no
 later removal of a document it cites reaches it. With no one behind the row beside, or
 under a provider's terms, a delete tombstones both rows and its purge takes both names
-([the decision purge](#the-decision-purge)), and a version plan that takes the version
-that row states (purged, or stripped for its remaining sources to state again; the row's
-content hash is that of the version's statement as decided or as proposed, since the
-stage rides the row's tag and not the record: `VersionRead.statement_hashes`) tombstones
-the row before the plan's settle. A served row beside that states a version the plan keeps stays served, and nothing
-under the shadow's name is purged. Otherwise a privacy plan that purges or strips a
-version then purges the key under the shadow's name alone before its own purge, on every
-pass until the residue check there reads clean, whether or not a row there was read
-(`decision_cascade_acts._take_beside`, `decision_purge.purge_other_name`): that purge
-deletes the row at once, but the delete of its history can wait for a later call (while
-entity rows remain, or while a writer's mutation runs), and the next pass reads no row
-there. Until the residue check reads clean, the plan's purge and edges wait, so the key is
-selected again, as the whole decision's purge holds a key whose history is left. A shadow
-with nothing of the key reads clean at once.
+([the decision purge](#the-decision-purge)).
+
+A privacy plan that purges, strips or scrubs takes under the shadow's name the texts of
+the versions it purges or strips (stripped for their remaining sources to state again),
+each as decided and as proposed, since the stage rides the row's tag and not the record
+(`VersionRead.statement_hashes`), and those of the memory versions it scrubs under the
+namespace's name (`VersionPlan.scrub`, which keeps the versions an earlier pass read as
+holding a stripped version's words, so a strip that emptied the version's statement on a
+pass that found the mutation tables behind does not hide them), and none that a version
+that stays states. Where the shadow holds a row of the key, the versions there stating
+those texts are read once (`decision_purge.stating_under_other_name`), and each take of a
+row is judged against the same texts the redaction there matches. The row beside, when it
+states one of them, is tombstoned before the plan's settle, and the plan then purges the
+key under the shadow's name alone before its own purge, on every pass until the residue
+check there reads clean, whether or not a row there was read
+(`decision_cascade_acts._take_beside`, `decision_purge.purge_other_name`), as it does
+where the shadow holds only history; a cascade tombstone under a privacy cause there, an
+earlier pass's, owes that purge whatever the plan. That purge deletes the row at once, but
+the delete of its history can wait for a later call (while entity rows remain, or while a
+writer's mutation runs), and the next pass reads no row there. Until the residue check
+reads clean, the plan's purge and edges wait, so the key is selected again, as the whole
+decision's purge holds a key whose history is left. A shadow with nothing of the key reads
+clean at once. A served row beside that states another text, a version the plan keeps,
+stays served, and only the memory versions of its history that state a text the plan takes
+are redacted, as below.
 
 Where the shadow's newest row of the key is neither the head nor beside it, the tombstone
 a move back to the namespace's name left, another hand's (a person's `memory.delete` of
 the copy they kept there), or a live row in a status the cascade does not judge
 (`rejected`, `superseded`, `duplicate`), no verdict judged it, and its history holds the
 versions of the time the decision lived there, a person's edits among them
-(`Batch.unjudged_there`). A privacy plan that purges or strips a version then redacts
-there only the memory versions whose text is, in either stage form, that of a version
-that goes and of none that stays, or that of a memory version the plan scrubs under the
-namespace's name (`VersionPlan.scrub`, which keeps the versions an earlier pass read as
-holding a stripped version's words, so a strip that emptied the version's statement on a
-pass that found the mutation tables behind does not hide them), as its own purge redacts
-them under the namespace's name (`decision_purge.redact_other_name`), and the row and the
-rest of its history stay. A live such row that states a text the plan takes is one no one
-stands behind: it is tombstoned first with the cascade's retire trace, since a redaction
-refuses a live head's version, and under that trace it stays a row no verdict judges. The
-redaction's mutations finish before its call returns, and a read after them tells whether
-any such version is left unredacted; while one is (a mutation that ran past its call),
-the plan's purge and edges wait. A version the redaction refuses as the row's live head
-(a head written there since the read) ends the wait: the plan completes, the version stays
-in the shadow, and the pass counts it `other_name_refused` and notes a failure.
+(`Batch.unjudged_there`). A privacy plan that takes a text there redacts only the memory
+versions there that state one, as its own purge redacts them under the namespace's name
+(`decision_purge.redact_other_name`), and the row and the rest of its history stay. A live
+such row that states a text the plan takes is one no one stands behind: it is tombstoned
+first with the cascade's retire trace, since a redaction refuses a live head's version,
+counted `retired` with a `retired` audit subject that carries that row's label, and under
+that trace it stays a row no verdict judges. The redaction's mutations finish before its
+call returns, and a read after them tells whether any such version is left unredacted;
+while one is (a mutation that ran past its call), the plan's purge and edges wait. A
+version the redaction refuses as the row's live head, which only a head written there
+since the read can be, ends the wait: the plan completes, the version stays in the shadow,
+and the pass counts it `other_name_refused`, logs the key and notes a failure.
 
 The candidates statement reads the head under the namespace's name, which for a decision
 kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
@@ -1343,8 +1351,8 @@ namespace, in groups of at most 500 keys:
 
 A decision a labelled write stored in the namespace's derived shadow keeps its identity,
 key and id there, and the write left a plain tombstone under the namespace's name
-(`labels.SUPERSEDED_TRACE`), where the decision's edges stay. So a key whose rows under the
-namespace's name read clean then takes the same steps under its other name
+(`labels.SUPERSEDED_TRACE`), where the decision's edges stay. So a key whose rows under
+the namespace's name read clean then takes the same steps under its other name
 (`decision_purge._purge_other_name`), where the residue check there finds a row of the
 key's identity in `loom.memory` or its history, or under Postgres a memory or record head;
 a key with nothing there takes no fence and sends no delete there. Those steps record no
@@ -1359,10 +1367,13 @@ record under the name that holds it. The purge of what a privacy removal's versi
 takes under the other name (`decision_purge.purge_other_name`: the row beside the head, or
 the history the cascade's own purge left there) takes that name alone, with no lineage:
 the key's rows, records, edges and links under the namespace's name stay the decision's.
-Where that name holds a row no verdict judged, the plan redacts there only the memory
-versions that state a text it purges or strips (`decision_purge.redact_other_name`). A
-speaker
-erasure's census of the decisions it purged counts their rows and heads under both names.
+Before its steps there it deletes the org's cached answers and precedents that cite a key
+with rows there, as a redaction does (`decision_purge._drop_cited`): an ask of the
+namespace was served the row there and may quote it. Where that name holds a row no
+verdict judged, or a served row stating a text the plan keeps, the plan redacts there only
+the memory versions that state a text it purges, strips or scrubs
+(`decision_purge.redact_other_name`). A speaker erasure's census of the decisions it
+purged counts their rows and heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
@@ -3377,13 +3388,13 @@ with no version named and never pinned, which supports whichever version is acti
 that edge is first pinned to the active version, as a placement pins it, and the key is
 planned again at the next pass: a replay after the settle would read it as a source of
 the new one. Under the key's other name, unless a person or a process stands behind the
-row served beside the head there and no provider's terms took a source, or that row states
-a version the plan keeps: the row beside, when it states a version the plan takes, goes
-first, tombstoned, and a privacy plan that purges or strips a version then purges that
-name alone on every pass until nothing of the key is left there, or, where that name holds
-a row no verdict judged, redacts there only the memory versions that state a text it
-purges or strips, tombstoning such a row first while it is live; its own purge and edges
-wait meanwhile ([deciding](#deciding)).
+row served beside the head there and no provider's terms took a source: the row beside,
+when it states a text the plan takes, goes first, tombstoned, and a privacy plan that
+purges, strips or scrubs then purges that name alone on every pass until nothing of the
+key is left there, or, where that name holds a row no verdict judged or a served row
+stating a version the plan keeps, redacts there only the memory versions that state a text
+it takes, tombstoning first a row no verdict judges while it is live; its own purge and
+edges wait meanwhile ([deciding](#deciding)).
 Then:
 
 1. The records of the versions that stay and change are restamped

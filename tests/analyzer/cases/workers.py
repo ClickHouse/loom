@@ -909,8 +909,8 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG,
         (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
         ["ab" * 32],
-        held=[2],
-        held_in=NS,
+        scrubbed=[2],
+        scrubbed_in=NS,
         keeping=["cd" * 32],
         ch=ch,
     )
