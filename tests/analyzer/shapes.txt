@@ -2,6 +2,7 @@
 # <shape12>\t<first 200 chars, literals masked>; sorted. Regenerate with
 #   LOOM_ENV_FILE= python -m tests.analyzer.corpus --write
 # and review the diff: a new line is a new statement shape.
+000350d6b5ac	SELECT org, namespace FROM loom.derived_facts WHERE org > {org:String} OR (org = {org:String} AND namespace > {ns:String}) ORDER BY org, namespace LIMIT ?
 000b676f25ec	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 000e4dd9f835	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 0011da8e976d	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
@@ -5791,6 +5792,7 @@
 9f8f24625155	INSERT INTO loom.conversation_embeddings SELECT * REPLACE (false AS is_saved, NULL AS saved_at) FROM ( SELECT * FROM loom.conversation_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:Str
 9f95a886e013	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 9f9d09d593e0	SELECT DISTINCT namespace, embedding_model FROM loom.chunk_ivf WHERE org = {org:String} AND (user_id = {uid:String}) ORDER BY namespace, embedding_model
+9f9e4467d128	SELECT f.agent AS agent, f.user_id AS user_id, f.session_id AS session_id, f.memory_key AS memory_key, any(v.stamped) AS stamped FROM loom.derived_facts AS f INNER JOIN ( SELECT agent, user_id, sessio
 9fa3cec60f1c	SELECT count() AS n FROM loom.legal_holds WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (namespace, hold_no) IN {nos:Array(Tuple(String, UInt32))} AND version < {v:UInt64}
 9fa961bfa87f	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 9fa9e64f960d	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
@@ -7197,6 +7199,7 @@ c5c83aa1238d	INSERT INTO loom.document_marks SELECT * REPLACE (transform(toStrin
 c5cd53d1004e	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND user_id = {uid:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOIN arrayFi
 c5f2a81cdd02	SELECT count() AS n FROM loom.consolidation_runs WHERE org = {org:String} AND user_id = {uid:String}
 c5f2fda2df33	SELECT namespace, memory_key, value, version, memory_type, superseded_by, tombstoned_at, promoted_from FROM loom.shared FINAL PREWHERE org = {org:String} AND (namespace, memory_key) IN {keys:Array(Tup
+c5f3c80a8f80	SELECT count() AS n FROM loom.derived_facts WHERE org = {org:String} AND namespace = {ns:String} AND (agent, user_id, session_id, memory_key, content_sha256) IN {operands:Array(Tuple(String, String, S
 c5f45418e20c	SELECT toString(decision_id) AS decision_id, toString(kind) AS kind, entity, other, keep, actor, decided_at FROM loom.entity_decisions FINAL WHERE org = {org:String} AND namespace = {ns:String} AND ki
 c5ffefc6478e	SELECT count() AS n FROM loom.qa_item_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt
 c6063de20179	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND status != ? AND tombstoned_at IS NULL AND memory_type = {mt:String} AND identity((namespace, ag
@@ -7333,6 +7336,7 @@ c98355856ac9	SELECT count() AS n FROM loom.item_link_ends WHERE org = {org:Strin
 c9845727ee07	INSERT INTO loom.memory_chunk_vectors_staging (org, namespace, agent, user_id, session_id, embedding_model, chunk_index, content_sha256, created_at, embedding) SELECT org, namespace, agent, user_id, s
 c9935525c06b	SELECT count() AS unmarked FROM loom.read_receipts_private WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} AND ts < {verified_at:DateTime})) AND ts >= {marker_from:DateTime} AND ts < {m
 c9a601470bdf	SELECT countIf(kind = ?) AS missing, countIf(kind = ?) AS incorrect, countIf(kind = ?) AS outdated, countIf(kind = ?) AS remove, minOrNull(created_at) AS oldest_at FROM loom.knowledge_reports FINAL WH
+c9c5beecb4ea	DELETE FROM loom.derived_facts WHERE org = {org:String} AND namespace = {ns:String} AND (agent, user_id, session_id, memory_key, content_sha256) IN {operands:Array(Tuple(String, String, String, String
 c9ce8db4b497	SELECT count() AS n FROM loom.memory_evidence FINAL WHERE org = {org:String} AND namespace IN ({ns:String}, concat({ns:String}, ?)) AND session_id = {sid:String}
 c9d2a565e370	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 c9d7d01e9817	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
