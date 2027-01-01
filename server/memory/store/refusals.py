@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import re
 from collections.abc import (
     AsyncIterator,
+    Awaitable,
     Callable,
     Iterable,
     Iterator,
@@ -31,13 +33,18 @@ from server.core import (
     governance_journal,
     lease_writes,
     leases,
-    naming,
     pg,
     request_work,
     retention_stamps,
     rmt_carry,
 )
-from server.core.ch import decision_reads, sequential_reads, set_query_tag, write_limit_s
+from server.core.ch import (
+    decision_reads,
+    sequential_reads,
+    set_query_tag,
+    uncounted_in_request,
+    write_limit_s,
+)
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
@@ -54,7 +61,7 @@ from server.core.hashing import (
     served_row_value,
     sha256_value,
 )
-from server.core.naming import target_of
+from server.core.naming import key_names, target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.erasure.domain import stored_hold
@@ -123,10 +130,29 @@ class RefusalLocked(pg.PostgresUnavailableError):
     the answer stays the retryable 503 of a Postgres outage."""
 
 
+def _uncounted[**P, R](read: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """`read` as uncounted work of its request (`ch.uncounted_in_request`). What a refusal
+    read reads, and how many statements follow its first, depend on the refusals of both
+    names of a key (`naming.key_names`), the derived shadow's among them, which its
+    caller may not read. So the request's counted work (`Server-Timing`, its ledger row,
+    its pool waits) leaves it out, whatever the scopes hold, and `system.query_log` still
+    names its op. A record logged inside, such as a statement's deadline or retry warning,
+    is logged once the read returns."""
+
+    @functools.wraps(read)
+    async def uncounted(*args: P.args, **kwargs: P.kwargs) -> R:
+        with uncounted_in_request():
+            return await read(*args, **kwargs)
+
+    return uncounted
+
+
+# A row's refusal scopes: its user's own under each name its key is held under (`names`,
+# `naming.key_names`), each of those names' own, and its user's everywhere.
 _CH_SCOPE = (
-    "((scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
+    "((scope_kind IN ('identity','erased_identity') AND scope_value IN {names:Array(String)} "
     "AND user_id={uid:String}) "
-    "OR (scope_kind='namespace' AND scope_value={ns:String}) "
+    "OR (scope_kind='namespace' AND scope_value IN {names:Array(String)}) "
     "OR (scope_kind='user_id' AND scope_value={uid:String}))"
 )
 
@@ -166,21 +192,34 @@ def _group(scope: str) -> leases.SlotGroup:
     return leases.SlotGroup(gate=_gate(scope), slots=_stripes(scope))
 
 
-def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
-    """The organization, namespace and user scopes of a row."""
+def _namespace_scopes(org: str, namespace: str) -> list[str]:
+    """The namespace scope of each name the keys of `namespace` are held under
+    (`naming.key_names`): its target's and the target's derived shadow's. A row stored
+    under either is checked against the refusals of both (`_CH_SCOPE`), so it is in both."""
+    return [_scope("namespace", org, name) for name in key_names(namespace)]
+
+
+def _row_scopes(row: Mapping[str, Any]) -> tuple[str, list[str], str]:
+    """The organization scope of a row, its namespace scopes (`_namespace_scopes`) and
+    its user scope."""
     org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
-    return _scope("org", org, ""), _scope("namespace", org, ns), _scope("user_id", org, uid)
+    return _scope("org", org, ""), _namespace_scopes(org, ns), _scope("user_id", org, uid)
 
 
 def fence_slots(rows: Sequence[Mapping[str, Any]]) -> list[leases.SlotGroup]:
     """A publication's refusal fence: one stripe of each scope its rows are in, any free
     one, while no deletion holds the scope's gate. Its row count does not matter: a
-    deletion takes every stripe of its scope, so any one excludes it. ClickHouse-only:
-    under Postgres the erasure's refusal step drains no fence, so a send that takes one
-    raises here, before any lock or insert."""
+    deletion takes every stripe of its scope, so any one excludes it. A row is in the
+    namespace scope of both names its key is held under, so a forget or an erasure's
+    capture under either excludes it. ClickHouse-only: under Postgres the erasure's
+    refusal step drains no fence, so a send that takes one raises here, before any lock
+    or insert."""
     if pg.enabled():
         raise RuntimeError("under Postgres no send takes a refusal fence")
-    scopes = {scope for row in rows for scope in _row_scopes(row)}
+    scopes: set[str] = set()
+    for row in rows:
+        org, namespaces, user = _row_scopes(row)
+        scopes.update((org, *namespaces, user))
     return [_group(scope) for scope in sorted(scopes)]
 
 
@@ -193,13 +232,15 @@ def forget_fence(rows: Sequence[Mapping[str, Any]]) -> lease_writes.Exclusive:
     holds a stripe of both scopes. User id '-' is the default agents share across
     namespaces, so a '-' forget takes its namespace: narrower when an org's '-' writes
     span namespaces, wider in one that also has named-user writes, which then wait for the
-    forget though its refusal binds none."""
+    forget though its refusal binds none. That is the namespace its row is stored under:
+    a write of either name of the row's key holds a stripe of it (`fence_slots`)."""
     whole: set[str] = set()
     other: set[str] = set()
     for row in rows:
-        org, ns, user = _row_scopes(row)
+        org, namespaces, user = _row_scopes(row)
+        ns = _scope("namespace", str(row["org"]), str(row["namespace"]))
         whole.add(ns if str(row.get("user_id") or "-") == "-" else user)
-        other.update((org, ns, user))
+        other.update((org, *namespaces, user))
     other -= whole
     return lease_writes.Exclusive(
         gates=tuple(sorted(_gate(scope) for scope in whole)),
@@ -534,7 +575,11 @@ _Key = tuple[str, str, str]
 
 
 def _group_key(row: Mapping[str, Any]) -> _Key:
-    return (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
+    """The (org, namespace, user_id) a row's values are checked under: the target of the
+    name the row is stored under, whose refusals are read under both names its keys are
+    held under (`_probe_params`), so one user's rows of a namespace and of its derived
+    shadow are one group."""
+    return (str(row["org"]), target_of(str(row["namespace"])), str(row.get("user_id") or "-"))
 
 
 def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, list[Any]]:
@@ -635,9 +680,11 @@ def _in_scope(scope: str) -> str:
 
 
 def _probe_params(key: tuple[str, str, str], inspected: list[Any]) -> dict[str, Any]:
+    """What a check of `key` binds: the names its namespace's keys are held under
+    (`naming.key_names`), whose refusals each bind a row stored under either."""
     return {
         "org": key[0],
-        "ns": key[1],
+        "names": key_names(key[1]),
         "uid": key[2],
         "max": _max_units(inspected),
         "anchor": refusals.ANCHOR,
@@ -723,6 +770,7 @@ def _refuse_erased_since(rows: Sequence[Mapping[str, Any]], namespace: str) -> N
         )
 
 
+@_uncounted
 async def _matches_clickhouse(
     ch: _CHClient,
     key: _Key,
@@ -881,8 +929,9 @@ async def lock_postgres(
     """A writer's refusal locks, before its generation rows, including empty or new
     namespaces.
 
-    It tries each row's namespace lock and `user_erasure` lock shared, in one statement,
-    and does not queue for them: only an erasure page takes them exclusively
+    It tries shared, in one statement, each row's `user_erasure` lock and the namespace
+    lock of both names its key is held under (`_namespace_scopes`), whose refusals its
+    check reads, and does not queue for them: only an erasure page takes them exclusively
     (`lock_erasure`, `lock_namespaces`), and a try-lock fails while one holds or waits for
     them, so the writer answers `RefusalLocked` rather than holding a pooled connection
     for the page. Its user locks, which a forget takes exclusively, and every later lock
@@ -891,7 +940,7 @@ async def lock_postgres(
     users: dict[str, bool] = {}
     for row in rows:
         org, user = str(row["org"]), str(row.get("user_id") or "-")
-        tried.add(_scope("namespace", org, str(row["namespace"])))
+        tried.update(_namespace_scopes(org, str(row["namespace"])))
         tried.add(_scope("user_erasure", org, user))
         users[_scope("user_id", org, user)] = forgetting
     if tried and not await conn.fetchval(_TRY_SHARED, sorted(tried)):
@@ -948,6 +997,7 @@ async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
     await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
 
 
+@_uncounted
 async def _matches_postgres(
     conn: Any,
     key: _Key,
@@ -963,7 +1013,14 @@ async def _matches_postgres(
     org, ns, user = key
     longest = _max_units(inspected)
     rows = await conn.fetch(
-        _PG_POLICY, org, ns, [user], longest, refusals.ANCHOR, _ERASURE_ROWS, target_of(ns)
+        _PG_POLICY,
+        org,
+        key_names(ns),
+        [user],
+        longest,
+        refusals.ANCHOR,
+        _ERASURE_ROWS,
+        target_of(ns),
     )
     if wait:
         _wait_for_erasures(rows, ns, user, sessions)
@@ -1016,7 +1073,7 @@ async def _probe_postgres(
         rows = await conn.fetch(
             _PG_PROBE,
             org,
-            ns,
+            key_names(ns),
             *_legs(pairs, fingerprints[start:end], held, width=3),
             longest,
             *_legs(pairs, digests[start:end], held, width=1),
@@ -1151,6 +1208,7 @@ async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> N
     await check_rows(ch, [content_policy_row(row, value) for value in values])
 
 
+@_uncounted
 async def refused_values(
     ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
 ) -> bool:
@@ -1189,14 +1247,15 @@ def read_probe(
     return ReadProbe(key, erasure_only, tuple(refusals.inspect(v) for v in values))
 
 
-# The refusal scopes of the users `{uids}` of one namespace: each user's own rows, the
-# rows of a deletion of the user everywhere, and the namespace's own scope, which reaches
-# every user. One range of the table for any number of users.
+# The refusal scopes of the users `{uids}` of one namespace, under both names its keys
+# are held under (`{names}`, `naming.key_names`): each user's own rows, the rows of a
+# deletion of the user everywhere, and the namespace's own scope, which reaches every
+# user. One range of the table for each name, for any number of users.
 _IN_SCOPES = (
     "FROM loom.memory_refusals WHERE org={org:String} AND ("
-    "(scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
+    "(scope_kind IN ('identity','erased_identity') AND scope_value IN {names:Array(String)} "
     "AND user_id IN {uids:Array(String)}) "
-    "OR (scope_kind='namespace' AND scope_value={ns:String}) "
+    "OR (scope_kind='namespace' AND scope_value IN {names:Array(String)}) "
     "OR (scope_kind='user_id' AND scope_value IN {uids:Array(String)}))"
 )
 # Whose scope a row lies in: '' for the namespace's own, else the user. Named apart from
@@ -1223,13 +1282,21 @@ def _reached(probes: Sequence[ReadProbe], held_kind: str, holder: str) -> Iterat
 
 
 def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str, Any]:
-    """What `_IN_SCOPES` binds for `probes`, all of one namespace, under the users `uids`."""
-    scopes = {probe.key[:2] for probe in probes}
+    """What `_IN_SCOPES` binds for `probes`, all of one namespace or of its derived shadow,
+    under the users `uids`: the names its keys are held under, the same for both, as one
+    check group is keyed by the target (`_group_key`)."""
+    scopes = {(probe.key[0], target_of(probe.key[1])) for probe in probes}
     if len(scopes) != 1:
         raise ValueError("a read's refusal probes are of the namespace it reads")
     org, ns = next(iter(scopes))
     longest = max(_max_units(list(probe.inspected)) for probe in probes)
-    return {"org": org, "ns": ns, "uids": list(uids), "max": longest, "anchor": refusals.ANCHOR}
+    return {
+        "org": org,
+        "names": key_names(ns),
+        "uids": list(uids),
+        "max": longest,
+        "anchor": refusals.ANCHOR,
+    }
 
 
 def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
@@ -1273,12 +1340,13 @@ def sizes_of(
     return [sorted(own) for own in sizes]
 
 
+@_uncounted
 async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[int]]:
-    """The sizes each of `probes`, all of one namespace, finds in its own scope
-    (`sizes_of`): `read_sizes_leg` as a statement of its own, for a caller with no
-    statement to add the leg to. User ids past one parameter's size take a statement
-    for each batch. Decision statements: a size left out skips the lookup that would
-    match."""
+    """The sizes each of `probes`, all of one namespace under either of its names, finds
+    in its own scope (`sizes_of`): `read_sizes_leg` as a statement of its own, for a
+    caller with no statement to add the leg to. User ids past one parameter's size take a
+    statement for each batch. Decision statements: a size left out skips the lookup that
+    would match."""
     held: list[tuple[str, str, str, int]] = []
     with decision_reads():
         for uids in chunks(sorted({probe.key[2] for probe in probes})):
@@ -1348,6 +1416,7 @@ async def _matched_in_scopes(
     )
 
 
+@_uncounted
 async def refused_sized(
     ch: _CHClient, reads: Sequence[tuple[ReadProbe, Sequence[int]]]
 ) -> list[bool]:
@@ -1411,24 +1480,27 @@ async def refused_each(
 # under the whole key. An EXISTS or a LIMIT 1 under a prefix lets the planner read a
 # scope's whole range instead.
 
-# Each refusal scope of the users $3 that holds a row, its literal lengths and its
-# shortest anchor no longer than the longest text $4, as `sizes_of` reads them. A length
-# costs one index descent: any up to ANCHOR ($5), and a longer one only where an
-# 'unmarked' hint says the scope holds such a literal without its mark
-# (docs/architecture/memory-consent.md).
+# Each refusal scope of the users $3 that holds a row under one of the names $2 a
+# namespace's keys are held under (`naming.key_names`), its literal lengths and its
+# shortest anchor no longer than the longest text $4, as `sizes_of` reads them, a scope
+# held under both names once for each. A length costs one index descent: any up to ANCHOR
+# ($5), and a longer one only where an 'unmarked' hint says the scope holds such a
+# literal without its mark (docs/architecture/memory-consent.md).
 _PG_SIZES = """
 WITH RECURSIVE
 own AS MATERIALIZED (
-    SELECT k AS scope_kind, u AS holder
-    FROM unnest($3::text[]) AS u CROSS JOIN unnest(ARRAY['identity', 'erased_identity']) AS k
+    SELECT k AS scope_kind, v AS scope_value, u AS holder
+    FROM unnest($2::text[]) AS v CROSS JOIN unnest($3::text[]) AS u
+        CROSS JOIN unnest(ARRAY['identity', 'erased_identity']) AS k
     WHERE (SELECT min(r.kind) FROM loom.memory_refusals r
-        WHERE r.org = $1 AND r.scope_kind = k AND r.scope_value = $2
+        WHERE r.org = $1 AND r.scope_kind = k AND r.scope_value = v
         AND r.user_id = u) IS NOT NULL
 ),
 wide AS MATERIALIZED (
     SELECT s.scope_kind, s.scope_value, s.holder
     FROM (SELECT 'user_id'::text, u, u FROM unnest($3::text[]) AS u
-        UNION ALL SELECT 'namespace', $2::text, '') AS s(scope_kind, scope_value, holder)
+        UNION ALL SELECT 'namespace', v, '' FROM unnest($2::text[]) AS v)
+        AS s(scope_kind, scope_value, holder)
     WHERE (SELECT min(r.kind COLLATE "C") FROM loom.memory_refusals r
         WHERE r.org = $1 AND r.scope_kind COLLATE "C" = s.scope_kind
         AND r.scope_value COLLATE "C" = s.scope_value) IS NOT NULL
@@ -1437,16 +1509,16 @@ bands(kind, after, upto) AS (
     VALUES ('literal'::text, 0, least($4::integer, $5::integer)),
         ('unmarked', $5::integer, $4::integer)
 ),
-own_lengths(scope_kind, holder, kind, upto, units) AS (
-    SELECT o.scope_kind, o.holder, b.kind, b.upto, (SELECT min(r.units)
+own_lengths(scope_kind, scope_value, holder, kind, upto, units) AS (
+    SELECT o.scope_kind, o.scope_value, o.holder, b.kind, b.upto, (SELECT min(r.units)
         FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind = o.scope_kind
-        AND r.scope_value = $2 AND r.user_id = o.holder AND r.kind = b.kind
+        AND r.scope_value = o.scope_value AND r.user_id = o.holder AND r.kind = b.kind
         AND r.units > b.after AND r.units <= b.upto)
     FROM own o CROSS JOIN bands b
     UNION ALL
-    SELECT l.scope_kind, l.holder, l.kind, l.upto, (SELECT min(r.units)
+    SELECT l.scope_kind, l.scope_value, l.holder, l.kind, l.upto, (SELECT min(r.units)
         FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind = l.scope_kind
-        AND r.scope_value = $2 AND r.user_id = l.holder AND r.kind = l.kind
+        AND r.scope_value = l.scope_value AND r.user_id = l.holder AND r.kind = l.kind
         AND r.units > l.units AND r.units <= l.upto)
     FROM own_lengths l WHERE l.units IS NOT NULL
 ),
@@ -1471,7 +1543,7 @@ UNION ALL SELECT scope_kind, holder, 'literal', units FROM own_lengths WHERE uni
 UNION ALL SELECT scope_kind, holder, 'literal', units FROM wide_lengths WHERE units IS NOT NULL
 UNION ALL SELECT o.scope_kind, o.holder, 'anchor', a.units FROM own o
     CROSS JOIN LATERAL (SELECT min(r.units) AS units FROM loom.memory_refusals r
-        WHERE r.org = $1 AND r.scope_kind = o.scope_kind AND r.scope_value = $2
+        WHERE r.org = $1 AND r.scope_kind = o.scope_kind AND r.scope_value = o.scope_value
         AND r.user_id = o.holder AND r.kind = 'anchor' AND r.units <= $4) AS a
     WHERE a.units IS NOT NULL
 UNION ALL SELECT w.scope_kind, w.holder, 'anchor', a.units FROM wide w
@@ -1485,13 +1557,15 @@ UNION ALL SELECT w.scope_kind, w.holder, 'anchor', a.units FROM wide w
 # The fingerprints a scope holds, each lookup stopping at its first entry: per (scope,
 # user, fingerprint) in a user's own scopes, by the whole primary key; per (user,
 # fingerprint) in the scope of a deletion of that user everywhere; per fingerprint in
-# the namespace's own scope.
+# the namespace's own scope. A user's own scopes and the namespace's are looked up under
+# each of the names $2 (`naming.key_names`).
 _PG_CANDIDATES = """
 SELECT t.scope_kind AS held_kind, t.user_id AS holder, t.kind, t.units, t.digest
 FROM unnest($3::text[], $4::text[], $5::text[], $6::integer[], $7::text[])
     AS t(scope_kind, user_id, kind, units, digest)
+CROSS JOIN unnest($2::text[]) AS v
 CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
-    WHERE r.org = $1 AND r.scope_kind = t.scope_kind AND r.scope_value = $2
+    WHERE r.org = $1 AND r.scope_kind = t.scope_kind AND r.scope_value = v
     AND r.user_id = t.user_id AND r.kind = t.kind AND r.units = t.units
     AND r.digest = t.digest
     LIMIT 1) AS hit
@@ -1507,9 +1581,10 @@ CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
 UNION ALL
 SELECT 'namespace', '', t.kind, t.units, t.digest
 FROM unnest($12::text[], $13::integer[], $14::text[]) AS t(kind, units, digest)
+CROSS JOIN unnest($2::text[]) AS v
 CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
     WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
-    AND r.scope_value COLLATE "C" = $2 AND r.kind COLLATE "C" = t.kind
+    AND r.scope_value COLLATE "C" = v AND r.kind COLLATE "C" = t.kind
     AND r.units = t.units AND r.digest COLLATE "C" = t.digest
     LIMIT 1) AS hit
 """
@@ -1524,9 +1599,10 @@ CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
 _PG_ANCHORS = """
 SELECT t.scope_kind AS held_kind, t.user_id AS holder, t.digest, a.units
 FROM unnest($4::text[], $5::text[], $6::text[]) AS t(scope_kind, user_id, digest)
+CROSS JOIN unnest($2::text[]) AS v
 CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
     WHERE r.org = $1 AND r.scope_kind COLLATE "C" = t.scope_kind
-    AND r.scope_value COLLATE "C" = $2 AND r.digest COLLATE "C" = t.digest
+    AND r.scope_value COLLATE "C" = v AND r.digest COLLATE "C" = t.digest
     AND r.user_id = t.user_id AND r.kind = 'anchor' AND r.units <= $3) AS a
 WHERE a.units IS NOT NULL
 UNION ALL
@@ -1540,19 +1616,20 @@ WHERE a.units IS NOT NULL
 UNION ALL
 SELECT 'namespace', '', t.digest, a.units
 FROM unnest($9::text[]) AS t(digest)
+CROSS JOIN unnest($2::text[]) AS v
 CROSS JOIN LATERAL (SELECT array_agg(r.units) FILTER (WHERE r.units <= $3) AS units
     FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
-    AND r.scope_value COLLATE "C" = $2 AND r.digest COLLATE "C" = t.digest
+    AND r.scope_value COLLATE "C" = v AND r.digest COLLATE "C" = t.digest
     AND r.kind = 'anchor') AS a
 WHERE a.units IS NOT NULL
 """
 
 
 # The policy read of one key (`_matches_postgres`, which a write runs inside the commit's
-# locks): `_PG_SIZES` for its one user, and the unfinished erasures that may reach its
-# namespace, at most $6 of them, each with units `_OPEN_ERASURE` (`_wait_for_erasures`).
-# The ledger leg reads the namespace's target ($7, `naming.target_of`), as
-# `_CH_OPEN_ERASURES` does.
+# locks): `_PG_SIZES` for its one user under the names its namespace's keys are held
+# under ($2), and the unfinished erasures that may reach its namespace, at most $6 of
+# them, each with units `_OPEN_ERASURE` (`_wait_for_erasures`). The ledger leg reads the
+# namespace's target ($7, `naming.target_of`), as `_CH_OPEN_ERASURES` does.
 _PG_POLICY = (
     "SELECT held_kind, holder, kind, units, NULL::text AS erasure_type, "
     "NULL::text AS erasure_value FROM ("
@@ -1569,15 +1646,15 @@ _PG_POLICY = (
 
 
 def _shifted(sql: str, *, by: int) -> str:
-    """`sql` with each parameter after the org and namespace ($1, $2) numbered `by` later."""
+    """`sql` with each parameter after the org and the names ($1, $2) numbered `by` later."""
     return re.sub(r"\$(\d+)", lambda m: m[0] if int(m[1]) <= 2 else f"${int(m[1]) + by}", sql)
 
 
 # A write's probe of one key (`_probe_postgres`), in one statement so that its anchors
 # take no round trip of their own inside the commit's locks: whether a scope holds one
 # of its fingerprints, by `_PG_CANDIDATES`' lookups, and the anchors the scopes hold, by
-# `_PG_ANCHORS`'. The anchors' parameters after the org and namespace follow the
-# candidates' twelve arrays ($3-$14): their $3, the longest text, becomes $15.
+# `_PG_ANCHORS`'. The anchors' parameters after the org and the names ($1, $2) follow
+# the candidates' twelve arrays ($3-$14): their $3, the longest text, becomes $15.
 _PG_PROBE = (
     "SELECT true AS found, NULL::integer[] AS units, NULL::text AS digest WHERE EXISTS ("
     + _PG_CANDIDATES
@@ -1647,7 +1724,7 @@ def _legs(
 async def _found_many_postgres(
     conn: Any,
     probes: Sequence[ReadProbe],
-    org_ns: tuple[str, str],
+    org_names: tuple[str, list[str]],
     held: set[tuple[str, str]],
     candidates: Sequence[Sequence[refusals.Fingerprint]],
 ) -> set[int]:
@@ -1659,7 +1736,7 @@ async def _found_many_postgres(
     found: set[int] = set()
     for chunk in _chunked(pairs):
         legs = _legs(pairs, chunk, held, width=3)
-        for r in await conn.fetch(_PG_CANDIDATES, *org_ns, *legs):
+        for r in await conn.fetch(_PG_CANDIDATES, *org_names, *legs):
             fingerprint = (str(r["kind"]), int(r["units"]), str(r["digest"]))
             found.update(
                 at
@@ -1669,6 +1746,7 @@ async def _found_many_postgres(
     return found
 
 
+@_uncounted
 async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
     one statement reads the sizes of every probe's scopes, then, for the probes whose
@@ -1676,8 +1754,8 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
     passages the anchors found, `_matched_in_scopes` on Postgres. Each lookup goes only
     to the scopes the sizes statement found holding a row."""
     params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
-    org_ns = (params["org"], params["ns"])
-    rows = await conn.fetch(_PG_SIZES, *org_ns, params["uids"], params["max"], refusals.ANCHOR)
+    org_names = (params["org"], params["names"])
+    rows = await conn.fetch(_PG_SIZES, *org_names, params["uids"], params["max"], refusals.ANCHOR)
     held = {(str(r["held_kind"]), str(r["holder"])) for r in rows}
     sizes = sizes_of(probes, [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows])
     scans = [
@@ -1685,25 +1763,27 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
         for probe, own in zip(probes, sizes, strict=True)
     ]
     candidates = [_candidates(own) for own in scans]
-    found = await _found_many_postgres(conn, probes, org_ns, held, candidates)
+    found = await _found_many_postgres(conn, probes, org_names, held, candidates)
     unmatched = [[] if at in found else own for at, own in enumerate(scans)]
     anchors = _pairs(probes, [[(digest,) for digest in _anchors(own)] for own in unmatched])
     hits: list[set[tuple[int, str]]] = [set() for _ in probes]
     for chunk in _chunked(anchors):
         legs = _legs(anchors, chunk, held, width=1)
-        for r in await conn.fetch(_PG_ANCHORS, *org_ns, params["max"], *legs):
+        for r in await conn.fetch(_PG_ANCHORS, *org_names, params["max"], *legs):
             for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
                 hits[at].update((int(units), str(r["digest"])) for units in r["units"])
     passages = [_passages(own, hits[at]) for at, own in enumerate(unmatched)]
-    found |= await _found_many_postgres(conn, probes, org_ns, held, passages)
+    found |= await _found_many_postgres(conn, probes, org_names, held, passages)
     return [at in found for at in range(len(probes))]
 
 
+@_uncounted
 async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
-    """For each of `probes`, all of one namespace, whether the Postgres refusal policy of
-    its key matches any of its values: `refused_values` for many keys on one connection,
-    in a number of statements bounded by the pairs of user and fingerprint, not by the
-    users. No connection is taken when no probe has a value."""
+    """For each of `probes`, all of one namespace under either of its names, whether the
+    Postgres refusal policy of its key matches any of its values: `refused_values` for
+    many keys on one connection, in a number of statements bounded by the pairs of user
+    and fingerprint, not by the users. No connection is taken when no probe has a
+    value."""
     if not any(probe.inspected for probe in probes):
         return [False] * len(probes)
     async with pg.connection() as conn:
@@ -1717,21 +1797,21 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
 _HASHED_AT_ONCE = 100
 
 
+@_uncounted
 async def refused_whole_texts(
     ch: _CHClient, org: str, ns: str, texts: Sequence[tuple[str, str]]
 ) -> list[bool]:
-    """For each `(user_id, text)`, whether the refusal scopes of that user in `ns` hold
-    `text` as a whole deleted value: the `value` fingerprint a deletion records a row
-    under, in the scopes `_IN_SCOPES` reads, a point deletion's among them. An exact
-    lookup, for a read: no run of a text is hashed and no size or anchor is read, so a
-    text that respells or only contains a deleted one is not held here, though the
-    write fence refuses it. Each text is hashed once, the event loop yielded every
-    `_HASHED_AT_ONCE` of them. One ClickHouse statement for every text, and one more
-    for each further 64 KB of fingerprints or of user ids; under Postgres one
-    connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
-    It takes no lease, lock or transaction and does not wait on an unfinished
-    erasure. The ClickHouse statements are decision statements, read with sequential
-    consistency."""
+    """For each `(user_id, text)`, whether the refusal scopes of that user in `ns`, under
+    both names its keys are held under, hold `text` as a whole deleted value: the `value`
+    fingerprint a deletion records a row under, in the scopes `_IN_SCOPES` reads, a point
+    deletion's among them. An exact lookup, for a read: no run of a text is hashed and no
+    size or anchor is read, so a text that respells or only contains a deleted one is not
+    held here, though the write fence refuses it. Each text is hashed once, the event
+    loop yielded every `_HASHED_AT_ONCE` of them. One ClickHouse statement for every text,
+    and one more for each further 64 KB of fingerprints or of user ids; under Postgres one
+    connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint. It
+    takes no lease, lock or transaction and does not wait on an unfinished erasure. The
+    ClickHouse statements are decision statements, read with sequential consistency."""
     if not texts:
         return []
     # Where each digest stands in `texts`: under its user, and under any user.
@@ -1754,7 +1834,7 @@ async def refused_whole_texts(
         async with pg.connection() as conn:
             for chunk in _chunked(pairs):
                 legs = _legs(pairs, chunk, every, width=3)
-                for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
+                for r in await conn.fetch(_PG_CANDIDATES, org, key_names(ns), *legs):
                     held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
     else:
         with sequential_reads(), decision_reads():
@@ -1766,7 +1846,12 @@ async def refused_whole_texts(
                         f"SELECT DISTINCT {_HOLDER}, toString(digest) AS hash {_IN_SCOPES} "
                         "AND (kind, memory_refusals.units, digest) IN "
                         "{candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
-                        params={"org": org, "ns": ns, "uids": uids, "candidates": batch},
+                        params={
+                            "org": org,
+                            "names": key_names(ns),
+                            "uids": uids,
+                            "candidates": batch,
+                        },
                     )
                     held += [(str(r["held_kind"]), str(r["holder"]), str(r["hash"])) for r in rows]
     refused = [False] * len(texts)
@@ -1826,31 +1911,15 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return content_policy_row(row, _raw_content_values(row))
 
 
-def raw_content_policy_rows(
-    row: Mapping[str, Any], *, under_target: bool = False
-) -> list[dict[str, Any]]:
-    """`raw_content_policy_row`, and with `under_target`, for a `row` stored in a derived
-    shadow, the same policy row under the shadow's target: a deletion recorded in the
-    target refuses the text written into its shadow as it would the text written into the
-    target. The shadow row's own erasure hold already reads the target."""
-    own = raw_content_policy_row(row)
-    if not (under_target and naming.is_shadow(own["namespace"])):
-        return [own]
-    return [own, {**own, "namespace": naming.target_of(own["namespace"])}]
-
-
-async def insert_content_rows(
-    ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]], *, under_target: bool = False
-) -> None:
-    """Refuse raw content under the same policy checks as canonical memory, with
-    `under_target` under the policy of a shadow row's target too (`raw_content_policy_rows`).
-    Under Postgres the send commits a content delivery row (`content_deliveries`) and takes
-    no fence; under ClickHouse alone it holds the refusal fence. Memory chunks send their
-    copies in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a
-    write whose copies cannot be sent fails before its chunks are findable."""
+async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse raw content under the same policy checks as canonical memory. Under Postgres
+    the send commits a content delivery row (`content_deliveries`) and takes no fence;
+    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
+    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
+    whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [p for row in rows for p in raw_content_policy_rows(row, under_target=under_target)]
+    policy = [raw_content_policy_row(row) for row in rows]
     if policy and table == "loom.memory_chunks":
         # Warms each org's cached state before the publication takes its locks.
         await chunk_vector_index.read_targets(rows)

@@ -263,37 +263,45 @@ async def test_a_send_over_two_orgs_opens_and_closes_a_row_per_pair_in_one_state
     assert world.rows == {}
 
 
-@pytest.mark.parametrize("under_target", [True, False], ids=["under_target", "own_name"])
-async def test_a_shadow_chunk_sent_under_its_target_opens_and_locks_the_target_too(
-    world: _World, monkeypatch: pytest.MonkeyPatch, under_target: bool
+async def test_a_shadow_chunk_send_opens_its_row_in_the_shadow_and_tries_both_names_locks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chunk stored in a derived shadow and sent `under_target`, as an evidence import
-    sends a labelled chunk, commits a delivery row for the shadow and for its target and
-    tries the refusal locks of both, so an erasure of the target waits for the send as it
-    waits for one into the target. Sent without it, the chunk names its shadow alone."""
+    """A chunk stored in a derived shadow, as an evidence import stores a labelled chunk,
+    commits its delivery row under the shadow, which a namespace erasure of the target reads
+    since the scope it erases lists the shadow (`saga_steps.erased_scope`), and tries the
+    refusal locks of both names its key is held under, as every write does, so an erasure
+    page that holds either refuses it."""
+    from server.erasure.app import saga_steps
+
     opened: list[set[tuple[str, str]]] = []
-    locked: list[set[tuple[str, str]]] = []
+    tried: list[set[str]] = []
     real_insert = _CH.insert
-    real_lock = refusals.lock_postgres
+    real_fetchval = _Conn.fetchval
 
     async def insert(self: _CH, table: str, rows: Any, **kw: Any) -> None:
         opened.append({(org, ns) for org, ns, _ in world.rows})
         await real_insert(self, table, rows, **kw)
 
-    async def lock(conn: _Conn, rows: Any, **kwargs: Any) -> None:
-        locked.append({(str(r["org"]), str(r["namespace"])) for r in rows})
-        await real_lock(conn, rows, **kwargs)
+    async def fetchval(self: _Conn, sql: str, *args: Any) -> Any:
+        if sql == refusals._TRY_SHARED:
+            tried.append(set(args[0]))
+        return await real_fetchval(self, sql, *args)
+
+    async def no_mirrors(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
 
     monkeypatch.setattr(_CH, "insert", insert)
-    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    monkeypatch.setattr(_Conn, "fetchval", fetchval)
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
     shadow = naming.shadow_of("ns")
     row = _row("loom.memory_chunks", namespace=shadow)
-    await refusals.insert_content_rows(
-        _CH(world), "loom.memory_chunks", [row], under_target=under_target
-    )
-    pairs = {("o", shadow), ("o", "ns")} if under_target else {("o", shadow)}
-    assert opened == [pairs] and locked == [pairs]
+    await refusals.insert_content_rows(_CH(world), "loom.memory_chunks", [row])
+    assert opened == [{("o", shadow)}]
+    (names,) = tried
+    assert {refusals._scope("namespace", "o", n) for n in ("ns", shadow)} <= names
     assert world.rows == {} and world.landed[0]["namespace"] == shadow
+    async with saga_steps.erased_scope("o", "namespace", "ns") as erased:
+        assert shadow in erased
 
 
 @pytest.mark.parametrize(

@@ -496,15 +496,14 @@ async def handle_governance_declassify(
     where the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     refuse_bots()
     org, target = input.org, input.namespace
+    # The selection reads the target's and its shadow's rows whatever the caller is served,
+    # and the rows it passes over count in its figures: decide by the org before any read.
     await request_work.withhold_store_parts_in(org)
     if input.reviewed:
         return await _reviewed(input)
     if input.filter is not None and names_people(input.filter.tags):
         # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
-    # The selection reads the target's and its shadow's rows whatever the caller is served,
-    # and the rows it passes over count in its figures: decide by the org first.
-    await request_work.withhold_store_parts_in(org)
     drop, lapsed = await _drop_set(input)
     if not drop:
         # A lapsed filter with no role to drop on answers as an empty selection: the answer
