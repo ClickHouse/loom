@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- erasure of a label namespace takes the turns a capture stored apart in a derived shadow
+-- beside the facts it takes, and whose census counts those still stored
+-- (LABEL_REACH_TURNS_MIGRATION in server/core/label_scope.py). Their evidence rows carry no
+-- label column, so an older build's step takes the facts and leaves the turns, and once the
+-- facts are gone no census finds them. A namespace erasure whose plan reaches a row starts
+-- only once every live process runs this version (instances.fleet_at_cached), so no older
+-- process resumes such a saga.

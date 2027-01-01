@@ -4,8 +4,9 @@ session and branch rows. Each reads one (org, namespace) prefix of its table, is
 bounded by its `LIMIT` and carries the request's read scope: under a narrowed one the
 runs read counts only the runs of the scope's user, and under `own_session` only those
 in its session. The memory rows take the request's whole label condition after FINAL
-(`label_scope`). Whether a branch merged is read through the code plane
-(`memory_links.branch_states`)."""
+(`label_scope`), and both scans of them hold the request's store figures back by the
+scope and the org (`request_work.withhold_store_parts_under`). Whether a branch merged is
+read through the code plane (`memory_links.branch_states`)."""
 
 from __future__ import annotations
 
@@ -184,12 +185,14 @@ async def own_scoped_rows(
     ch: _CHClient | None = None,
 ) -> list[OwnScopedRow]:
     """The newest 200 live session and branch rows `actors` wrote inside `scope`, of the
-    repository `repo` (10 hex digits; '' = any)."""
+    repository `repo` (10 hex digits; '' = any). The writer is no part of the sort key, so
+    the scan reads every row at the names, as `scoped_lines` does, and holds the request's
+    store figures back by the same rule (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "actors": list(actors), "repo_tag": f"repo:{repo}"}
     sql = _OWN_SCOPED_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(sql, label, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         OwnScopedRow(

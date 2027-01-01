@@ -83883,6 +83883,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_inspect_output_contract")]
@@ -84328,6 +84330,8 @@ pub struct KnowledgeSourceEntry {
     pub rules: Option<Vec<RuleOut>>,
     #[serde(default = "default_knowledge_source_entry_cascade")]
     pub cascade: Option<CascadeCounts>,
+    #[serde(default = "default_knowledge_source_entry_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_entry_contract")]
@@ -106897,6 +106901,12 @@ pub struct MemoryBacklinksInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependents_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106917,6 +106927,7 @@ impl MemoryBacklinksInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            dependents_only: None,
             include_per_item: None,
         }
     }
@@ -106986,6 +106997,10 @@ impl MemoryBacklinksInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn dependents_only(mut self, dependents_only: bool) -> Self {
+        self.dependents_only = Some(dependents_only);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

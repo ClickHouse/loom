@@ -146,7 +146,9 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     session of successful reads alone has nothing to extract. Raises LLMDisabledError when
     the extract step skipped extraction for LOOM_LLM_PROVIDER=none (`skips_watched`): read
     from what the step did, since the setting may have changed either way by the time the
-    replay returns. A queued replay runs no step, so it records no skip."""
+    replay returns. A queued replay runs no step, so it records no skip. The observe
+    worker calls it inside its binding of the label scope of no principal
+    (`observe_extract._distill_session`)."""
     if not msgs:
         return 0
     from server.memory.app.chunk_projection import suppress_chunk_layer

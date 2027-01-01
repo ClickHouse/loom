@@ -17,6 +17,7 @@ from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
@@ -32,8 +33,11 @@ COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
 OBSERVATION_PREFIX: Final = "observation:"
 # An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
-# The hits one read of a run's trace rows takes (`run_keys_served`).
-TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
+# The hits one read of a run's trace rows takes (`run_keys_served`), judged together between
+# awaits: the judgment's longest stall of the event loop was about 45 ms at 5,000 hits on a
+# loaded machine, and 100 ms at 10,000. It sets how many pages a run takes, never which keys
+# are served.
+TRACE_KEYS_PAGE: Final = 5_000  # not a setting: a scale bound
 
 
 def names_memory_row(key: str) -> bool:
@@ -239,7 +243,9 @@ async def trace_hits_read(
     # A computed hit's key is judged by the rows a key of its name holds.
     judged_keys = named | (COMPUTED_KEYS & keys)
     pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
-    live = {h.memory_key for h in ours}.intersection(live_only)
+    # Only a hit that may be served is read for a live row: a scope that may hide a row
+    # reads none for the hits that name no row.
+    live = {h.memory_key for h in by_row | by_name}.intersection(live_only)
     with private_work(logs_after=True), op_named():
         async with pg_validation.published_reads(org, [namespace, shadow]):
             if not ours:
@@ -263,20 +269,12 @@ async def trace_hits_read(
             read_rows: set[tuple[str, str, str]]
             held: set[str]
             parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
-            if by_name:
-                # A set is stored before its rows: every live set of a row the reads above
-                # found is listed now, whatever the scope's cached copy of the sets holds. A
-                # row of a set no longer stored, which a user's erasure leaves, is read by
-                # no one: the shadow's rows in the tables these hits are judged by tell.
-                live_sets = await namespace_labels.live_set_ids(org, shadow)
-                if (
-                    live_sets is None
-                    or not label_scope.keeps_every_row(label, namespace, live_sets)
-                    or await memory_repo.shadow_holds_other_sets(
-                        org, shadow, live_sets, _judged_tables(keys, chunk_at, entity_of)
-                    )
-                ):
-                    by_name = set()
+            # A set is stored before its rows: every live set of a row the reads above
+            # found is listed now, whatever the scope's cached copy of the sets holds.
+            if by_name and not await _reads_every_set(
+                org, namespace, label, _judged_tables(keys, chunk_at, entity_of)
+            ):
+                by_name = set()
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
         at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)
@@ -299,6 +297,52 @@ async def trace_hits_read(
         if ok:
             served.add(h)
     return {h for h in served if h.memory_key not in live - held}
+
+
+async def names_served(org: str, namespace: str) -> bool:
+    """Whether the request may be served any memory key that names no row, such as one a
+    run's row stores, by `trace_hits_read`'s rule before any key's rows are read: its label
+    scope hides no row of `namespace` and its shadow (`label_scope.keeps_every_row`), reads
+    each of the shadow's live label sets, read now past the scope's cached copy, and the
+    shadow holds no memory row (`SHADOW_ROW_TABLES["key"]`) of any other set
+    (`_reads_every_set`). The answer is the same for every such key of the namespace.
+
+    The scope is taken first, where its notes reach the request. For a scope that hides no
+    row the reads follow as private work, with the op in each statement's `log_comment`
+    (`ch.op_named`), once ClickHouse holds every revision committed in the namespace and
+    its shadow under the Postgres authority (`published_reads`, which a caller that waited
+    for them already does not repeat). Whether the reads run follows the scope, and
+    whether the second runs the shadow's live sets too. Raises what the wait or a read
+    raises (`pg_validation.UNPUBLISHED_ERRORS` among them, a busy pool's on the live-set
+    read too): the caller decides what a failure answers."""
+    label = await label_scope.scope(org, [namespace])
+    if not label_scope.keeps_every_row(label, namespace):
+        return False
+    shadow = naming.shadow_of(namespace)
+    tables = {SHADOW_ROW_TABLES["key"]}
+    with private_work(logs_after=True), op_named():
+        async with pg_validation.published_reads(org, [namespace, shadow]):
+            return await _reads_every_set(org, namespace, label, tables)
+
+
+async def _reads_every_set(
+    org: str, namespace: str, label: LabelScope, tables: Collection[str]
+) -> bool:
+    """Whether `label` reads each live label set of `namespace`'s shadow, read now past
+    its cached copy (`namespace_labels.live_set_ids`; a shadow with more sets than one read
+    lists reads as one it does not), and the shadow holds no row of any other set in
+    `tables`, values of `SHADOW_ROW_TABLES` (`reads.shadow_holds_other_sets`): a user's
+    erasure takes the sets that hold the user's person entry and leaves the rows that
+    carry them, which no request reads. The second read runs only once the first finds
+    every set read, so whether it runs follows the scope and the shadow's live sets, never
+    the rows."""
+    shadow = naming.shadow_of(namespace)
+    live_sets = await namespace_labels.live_set_ids(org, shadow)
+    return (
+        live_sets is not None
+        and label_scope.keeps_every_row(label, namespace, live_sets)
+        and not await memory_repo.shadow_holds_other_sets(org, shadow, live_sets, tables)
+    )
 
 
 def _judged_tables(

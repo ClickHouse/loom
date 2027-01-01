@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
+from server.core.numbers import WireFloat
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
@@ -366,7 +367,7 @@ class MemoryLinkInput(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     # The run that asserted the edge (run.begin); joins the edge to its ledger.
     run_id: str = "-"
-    weight: float = 1.0  # edge strength; higher = stronger preference at graph-mode rank time
+    weight: WireFloat = 1.0  # edge strength; higher = stronger preference at graph-mode rank time
     # Rescind the caller's own row of the edge (writes a tombstone row); another
     # author's row of it stays live (`other_authors`).
     tombstone: bool = False
