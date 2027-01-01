@@ -1119,8 +1119,8 @@ def _bfloat16_bytes(column: Sequence[Any]) -> bytes | None:
 
 
 def _numpy_bfloat16(write: Callable[..., None]) -> Callable[..., None]:
-    """The driver's BFloat16 column writer `write`, with `_bfloat16_bytes` in its place for
-    a column of finite floats, the bytes `write` would send. Any other column (nullable,
+    """The driver's BFloat16 column writer `write`, with `_bfloat16_bytes` writing a column
+    of finite floats in its place: the bytes `write` would send. Any other column (nullable,
     empty, or one `_bfloat16_bytes` refuses) goes to `write`, which stores or refuses it as
     the driver does."""
 
