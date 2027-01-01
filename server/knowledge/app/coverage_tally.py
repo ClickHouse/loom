@@ -351,6 +351,18 @@ def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:
     return fresh
 
 
+def no_room(provider: str | None, slots: int) -> bool:
+    """Whether the ClickHouse pool lacks a free slot for each of the `slots` statements a
+    count sends at once (`pool_has_room`), so the count is not sent: named then for
+    `provider` (`audience_count_failed`), or with no `provider`, a count of the answer's
+    cut, named nowhere."""
+    if pool_has_room(slots):
+        return False
+    if provider is not None:
+        audience_count_failed(provider, f"no {slots} free ClickHouse pool slots")
+    return True
+
+
 async def count_beside[P, T](
     page: Awaitable[P],
     count: Callable[[], Awaitable[T]],
@@ -361,15 +373,13 @@ async def count_beside[P, T](
     """`page`, read with `count()`, a count of what the request's audience withheld,
     beside it, and what that count returned: None when it was not sent, failed or ran past
     the wait. It is sent only when the ClickHouse pool has a free slot for each of the
-    `slots` statements it sends at once (`pool_has_room`); with `slots` None, `count()`
-    asks the pool itself once it knows what it sends, and notes a statement it does not
-    send. The page waits for it `COUNT_WAIT_S` at most once it is read, then stops it. A count
-    not sent, failed or stopped leaves the page served and is named for `provider`
-    (`audience_count_failed`); with no `provider`, a count of the answer's cut, it is named
-    nowhere and marks nothing. A page that raises stops the count."""
-    if slots is not None and not pool_has_room(slots):
-        if provider is not None:
-            audience_count_failed(provider, f"no {slots} free ClickHouse pool slots")
+    `slots` statements it sends at once (`no_room`); with `slots` None, `count()` asks the
+    pool itself once it knows what it sends (`no_room` too). The page waits for it
+    `COUNT_WAIT_S` at most once it is read, then stops it. A count not sent, failed or
+    stopped leaves the page served and is named for `provider` (`audience_count_failed`);
+    with no `provider`, a count of the answer's cut, it is named nowhere and marks
+    nothing. A page that raises stops the count."""
+    if slots is not None and no_room(provider, slots):
         return await page, None
     counting = asyncio.ensure_future(count())
     try:

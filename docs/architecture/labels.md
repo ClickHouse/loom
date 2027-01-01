@@ -5943,13 +5943,13 @@ notes the shadow on the count open around it (`reach.note_label_withheld`), and 
 reads partial for the audience until a count of that shadow ran
 (`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
 section, a search of one memory namespace, and a count that fails, runs past its wait or
-finds no free pool slot leave the leg partial, never a zero; a count loads the label scope
-first, so where no set is withheld it sends nothing and asks the pool for no slot. A
-withheld set that carries items, whose lists were checked for no one, a shadow with more
-withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
-(`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
-count counts none of the withheld rows, and the summary of a narrowed read states no
-`label` count, as it states no `audience` count.
+finds no free pool slot leave the leg partial, never a zero; a search's count loads the
+label scope first, so where no set is withheld it sends nothing and asks the pool for no
+slot. A withheld set that carries items, whose lists were checked for no one, a shadow
+with more withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no
+count reads (`LabelScope.uncounted`), so every leg whose read takes the scope reads
+partial. A facet count counts none of the withheld rows, and the summary of a narrowed
+read states no `label` count, as it states no `audience` count.
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as

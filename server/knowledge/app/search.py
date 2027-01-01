@@ -771,7 +771,7 @@ async def _label_withheld(
     the caller holds and the audience does not (`LabelScope.withhold`), so none the caller
     could not read. No statement when no shadow is withheld, and none when the ClickHouse
     pool then has no free slot for it: None, which is noted `knowledge: audience_uncounted`
-    and marks the tally (`coverage_tally.audience_count_failed`). It runs as
+    and marks the tally (`coverage_tally.no_room`). It runs as
     `_cut_nearest` runs: under the request's query tag with a step of its own, in a run of
     the leg `run`, its statements stopped when its task is cancelled and its notes kept to
     itself; it serves none of its rows."""
@@ -779,8 +779,7 @@ async def _label_withheld(
     shadows = frozenset((await label_scope.scope(q.org, q.namespaces)).withhold)
     if not shadows:
         return shadows, []
-    if not pool_has_room(1):
-        coverage_tally.audience_count_failed("knowledge", "no 1 free ClickHouse pool slots")
+    if coverage_tally.no_room("knowledge", 1):
         return None
     with (
         query_step_tag("audience_count"),

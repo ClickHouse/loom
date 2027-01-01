@@ -504,6 +504,52 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     assert stopped.is_set()
 
 
+async def test_a_count_that_asks_the_pool_itself_is_started_on_a_full_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `slots` None the count asks the pool itself, once it knows what it sends
+    (`coverage_tally.no_room`): `count_beside` asks for nothing and starts it on a full
+    pool. A count that finds nothing to send answers with no note; one refused by the pool
+    is named once, marks the tally and leaves the page served. Fails when `count_beside`
+    asks the pool for a count that asks it itself, or names a refusal twice."""
+    rooms: list[int] = []
+
+    def no_room(slots: int) -> bool:
+        rooms.append(slots)
+        return False
+
+    async def page() -> str:
+        return "page"
+
+    async def nothing() -> int:
+        return 0
+
+    async def refused() -> int | None:
+        return None if coverage_tally.no_room("knowledge", 1) else 1
+
+    monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        counted = await coverage_tally.count_beside(
+            page(), nothing, provider="knowledge", slots=None
+        )
+    assert counted == ("page", 0) and rooms == []
+    assert not tally.audience_uncounted and degradations.current() == []
+    with coverage_tally.collect() as tally:
+        counted = await coverage_tally.count_beside(
+            page(), refused, provider="knowledge", slots=None
+        )
+    assert counted == ("page", None) and rooms == [1] and tally.audience_uncounted
+    assert degradations.current() == [
+        "knowledge: audience_uncounted (no 1 free ClickHouse pool slots)"
+    ]
+    # With no provider, a count of the answer's cut, a refusal is named nowhere.
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        assert coverage_tally.no_room(None, 2)
+    assert rooms == [1, 2] and not tally.audience_uncounted and degradations.current() == []
+
+
 @pytest.mark.parametrize(
     ("unheld", "over", "slots"),
     [
@@ -999,7 +1045,6 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
     monkeypatch.setattr(search, "_cut_nearest", cut_nearest)
     monkeypatch.setattr(search, "_cut_slots", cut_slots)
     monkeypatch.setattr(coverage_tally, "pool_has_room", room)
-    monkeypatch.setattr(search, "pool_has_room", room)
     ch = _Labelled(shadow="s~derived")
     with coverage_tally.collect() as tally:
         tally.labels_taken.add("s~derived")
@@ -1453,6 +1498,7 @@ async def _replied(
     read: list[list[str]] | None = None,
     bound: list[Any] | None = None,
     store: Any = None,
+    tags: list[str] | None = None,
     mirrors: bool = True,
     **sent: Any,
 ) -> tuple[Any, ...]:
@@ -1462,9 +1508,10 @@ async def _replied(
     transport adds to it, and what the request noted beside: whether its answer is
     verified, the label sets its reads let in, the namespaces its audience cut, and the
     item rows its memo loaded, and whether it read a mirror. `read`: the namespaces each
-    vector statement binds, appended; `bound`: the parameters of every statement; `store`:
-    the statements' answers in place of the vector leg's rows here; `mirrors`: whether it
-    asks, beside the search, if its namespaces hold mirrored copies the audience cost."""
+    vector statement binds, appended; `bound`: the parameters of every statement; `tags`:
+    the query tag of every statement; `store`: the statements' answers in place of the
+    vector leg's rows here; `mirrors`: whether it asks, beside the search, if its
+    namespaces hold mirrored copies the audience cost."""
     from server.core import ch as ch_mod
 
     class Embedder:
@@ -1483,6 +1530,8 @@ async def _replied(
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
             if bound is not None:
                 bound.append(params)
+            if tags is not None:
+                tags.append(current_query_tag())
             if params and "nss" in params and ("n" in params or "keys" in params):
                 if read is not None:
                     read.append(sorted(params["nss"]))
@@ -2444,10 +2493,10 @@ async def test_a_label_count_of_a_word_or_date_search_not_sent_or_not_finished_l
     reads as counted."""
     _by_words(monkeypatch)
     _WithheldSets(monkeypatch)
-    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "pool_has_room", lambda slots: broken != "no_room")
     monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
     store = _CountsFail(_Worded(*WORDED, *SHADOW_WORDED), slow=broken == "slow")
-    reply = (await _replied(monkeypatch, None, store=store, **sent))[0]
+    reply = (await _replied(monkeypatch, None, store=store, mirrors=False, **sent))[0]
     assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
     [leg] = reply["coverage"]["legs"]
     assert (leg["state"], leg["reason"]) == ("partial", "audience")
@@ -2473,9 +2522,10 @@ async def test_a_label_count_with_no_set_withheld_asks_the_pool_for_no_slot(
 ) -> None:
     """A search by words, by date or by vector whose audience withholds no label set the
     caller holds loads the label scope beside its page and, finding no set withheld,
-    settles nothing, sends no statement and asks the pool for no slot: a full pool leaves
-    its leg searched, as a search that counts nothing reads. Fails when the count asks for
-    a slot before it knows a set is withheld, sends a statement for none, or does not run."""
+    settles nothing, sends no statement under the `audience_count` step and asks the pool
+    for no slot: on a full pool, with no other count beside it, its leg reads searched, as
+    a search that counts nothing reads. Fails when the count asks for a slot before it
+    knows a set is withheld, sends a statement for none, or does not run."""
     _by_words(monkeypatch)
     _WithheldSets(monkeypatch, withheld=False)
     rooms: list[int] = []
@@ -2494,16 +2544,17 @@ async def test_a_label_count_with_no_set_withheld_asks_the_pool_for_no_slot(
         labels_counted(shadows)
 
     monkeypatch.setattr(coverage_tally, "labels_counted", noted)
-    bound: list[Any] = []
+    tags: list[str] = []
     semantic = sent.get("search_mode") == "semantic"
     store = None if semantic else _Worded(*WORDED, *SHADOW_WORDED)
-    reply = (await _replied(monkeypatch, None, bound=bound, store=store, mirrors=False, **sent))[0]
+    reply = (await _replied(monkeypatch, None, tags=tags, store=store, mirrors=False, **sent))[0]
     assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
     [leg] = reply["coverage"]["legs"]
     assert leg["state"] == "searched" and reply["coverage"]["withheld"] == {}
     assert settled == [frozenset()], "the count ran"
-    sent_params = bound if store is None else [params for _, params in store.sent]
-    assert not any(k.startswith("ls_l") for params in sent_params for k in params or {})
+    sent_tags = tags if store is None else store.tags
+    assert sent_tags, "the page's statements are recorded"
+    assert not any("audience_count" in tag.split() for tag in sent_tags)
     assert rooms == [] and degradations.current() == []
 
 
