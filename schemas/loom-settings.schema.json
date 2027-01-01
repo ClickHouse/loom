@@ -3886,13 +3886,6 @@
           "type": "integer",
           "description": "How many ports from content_writer_port the processes of one pod may bind: at least its web processes."
         },
-        "content_writer_replicas": {
-          "default": 1,
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Replicas each content warehouse's writer service runs. Above 1, the compaction pass starts no rewrite on a shard while fewer of them of the `ch_cluster` cluster answer, until one interval past the shard's bound (docs/architecture/content-shards.md#with-a-writer-replica-down). Read at each statement."
-        },
         "content_writer_start_wait_seconds": {
           "default": 5.0,
           "maximum": 60,

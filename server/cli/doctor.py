@@ -2320,8 +2320,9 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
 
 def _content_compaction_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_compaction` line: a WARN for each content
-    shard whose rewrite waits for a writer replica past its compaction bound, read from the
-    compaction worker's cursor; nothing under ClickHouse-only."""
+    shard whose rewrite waits for a writer replica past its compaction bound, and one for
+    the shards the cursor had no room to name, read from the compaction worker's cursor;
+    nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import pg
@@ -2332,24 +2333,34 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
     from server.erasure.workers import content_compaction
 
     purpose = "loom doctor reads the content compaction's cursor"
-    read = _doctor_client_read(purpose, content_compaction.deferred_past_bound)
+    read = _doctor_client_read(purpose, content_compaction.waiting_past_bound)
     try:
-        late = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
+        late, left = asyncio.run(asyncio.wait_for(read, timeout=_CONTENT_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("content_compaction", WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
-    if not late:
-        return [("content_compaction", PASS, "no content shard's rewrite waits past its bound")]
+    if not late and not left:
+        passed = "no content shard's rewrite waits for a writer replica past its bound"
+        return [("content_compaction", PASS, passed)]
     interval = settings.content_compaction_interval_hours
-    return [
+    lines = [
         (
             "content_compaction",
             WARN,
             f"content shard {shard}'s rewrite has waited for a writer replica {hours:.1f} h "
             f"past its compaction bound; it runs on the replicas that answer once {interval} h "
-            "past the bound: bring the warehouse's writer replicas back",
+            "past the bound: bring the warehouse's writer replicas back, or record how many "
+            "it runs (`loom content warehouse set --writer-replicas`)",
         )
         for shard, hours in sorted(late.items())
     ]
+    if left:
+        text = (
+            f"the compaction's cursor had no room to name {left} more content shards whose "
+            "run failed or whose rewrite waits for a writer replica: the next pass over "
+            "every shard runs them, and this line checks none of them"
+        )
+        lines.append(("content_compaction", WARN, text))
+    return lines
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

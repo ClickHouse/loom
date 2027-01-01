@@ -17,12 +17,6 @@
 # shards, and a read-only search service, which takes every search statement and merges
 # nothing (docs/operations/cell-administration.md#size-a-content-warehouses-services).
 
-settingsFileWithPostgres:
-  # The writer service's two replicas: while one of them does not answer, the compaction
-  # pass starts no rewrite on its shards, up to one interval past each shard's bound
-  # (docs/architecture/content-shards.md#with-a-writer-replica-down).
-  content_writer_replicas: 2
-
 # One web Deployment serves every op and /mcp, two processes a pod. The HPA's 30% of the
 # pod's 1-CPU request is 0.15 of each process's CPU, and a process's main thread at most 15%
 # busy keeps a get from waiting long behind a search's loop work. maxReplicas holds the

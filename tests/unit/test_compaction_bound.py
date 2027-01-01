@@ -93,5 +93,5 @@ def test_a_rewrite_is_overdue_one_interval_past_the_bound(
 ) -> None:
     """Past it the rewrite runs with a writer replica down: at the default interval a bound
     of one interval would otherwise let a down replica hold no rewrite back at all."""
-    last = NOW - timedelta(hours=since_h)
-    assert bound.overdue(last, NOW, bound_h, 24) is overdue
+    ends = NOW - timedelta(hours=since_h) + timedelta(hours=bound_h)
+    assert bound.overdue(ends, NOW, 24) is overdue

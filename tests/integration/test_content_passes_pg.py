@@ -791,6 +791,15 @@ async def test_the_space_pass_takes_the_masked_segments_out_of_a_partition_past_
     assert again.partitions == 0
 
 
+async def _writer_replicas(shard_id: int, replicas: int) -> None:
+    """Record `replicas` for the writer service of shard `shard_id`'s warehouse, as `loom
+    content warehouse set` does, and drop this process's registry for the new count."""
+    warehouse = (await content_directory.get_shard(shard_id)).warehouse
+    async with content_directory.writing() as w:
+        await content_directory.set_writer_replicas(w, warehouse, replicas)
+    content_directory._registry.clear()
+
+
 async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_the_bound(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -806,7 +815,7 @@ async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_t
         kept = await _heads(c, entry, MINE)
         assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
         monkeypatch.setattr(settings, "ch_cluster", REPLICA_DOWN)
-        monkeypatch.setattr(settings, "content_writer_replicas", 2)
+        await _writer_replicas(shard_id, 2)
         # The replica that does not answer is left out of the count, not a failed read.
         assert await store.replicas_answering(c) == 1
         now = await store.now(c)
@@ -815,15 +824,23 @@ async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_t
         held = content_compaction.Result()
         await content_compaction.compact_shard(shard_id, held, 24)
         assert list(held.deferred) == [shard_id] and held.statements == 0
+        # A look that retries it runs its rewrite alone, and waits again.
+        retried = await content_compaction.retry([], held.deferred)
+        assert retried.deferred == held.deferred and retried.statements == 0
         assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
     finally:
         await c.execute("SYSTEM START MERGES heads")
+        await _writer_replicas(shard_id, 1)
 
     # One interval past the bound the rewrite runs on the replica that answers.
-    overdue = store.shard_mark_row(store.REWRITE, now - timedelta(hours=48))
-    await store.write_marks(c, [overdue])
-    done = content_compaction.Result()
-    await content_compaction.compact_shard(shard_id, done, 24)
+    await _writer_replicas(shard_id, 2)
+    try:
+        overdue = store.shard_mark_row(store.REWRITE, now - timedelta(hours=48))
+        await store.write_marks(c, [overdue])
+        done = content_compaction.Result()
+        await content_compaction.compact_shard(shard_id, done, 24)
+    finally:
+        await _writer_replicas(shard_id, 1)
     assert done.deferred == {} and done.statements > 0
     assert await _heads(c, entry, MINE, apply_patch_parts=0) == kept
 

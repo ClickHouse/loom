@@ -2098,10 +2098,11 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed and those whose rewrite waits
-for a writer replica, which each look runs again until their run goes through. A pass runs
-within `content_compaction_pass_seconds`, and a run of a shard works on the namespaces the
-masking pass does:
+pass's start in its cursor, with the shards whose run failed, which each look runs again
+whole, and those whose rewrite waits for a writer replica, whose rewrite each look runs
+again alone, until it goes through ([with a writer replica
+down](#with-a-writer-replica-down)). A pass runs within `content_compaction_pass_seconds`,
+and a run of a shard works on the namespaces the masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
    head time a masking run can still stage from (its `masking` watermark, or a training's
@@ -2142,13 +2143,13 @@ masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace. It rewrites every mask alike: an erasure's, a supersession's and the
-   [retired-version purge](#the-retired-version-purge)'s. With `content_writer_replicas`
-   above 1, before each statement the step reads how many of the writer service's
-   replicas answer, through `clusterAllReplicas` over `system.one` on `ch_cluster` with
-   `skip_unavailable_shards = 1`: fewer than the setting, or a read that fails, is a
+   [retired-version purge](#the-retired-version-purge)'s. Where the content directory
+   records more than one replica for the warehouse's writer service, before each statement
+   the step reads how many of them answer, through `clusterAllReplicas` over `system.one`
+   on `ch_cluster` with `skip_unavailable_shards = 1`: fewer, or a read that fails, is a
    replica down ([with a writer replica down](#with-a-writer-replica-down)).
 7. Once `content_space_pass_days` have passed since the last, [the space
-   pass](#the-space-pass).
+   pass](#the-space-pass), which waits for a writer replica down as step 6 does.
 8. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
@@ -2184,22 +2185,35 @@ the hour.
 
 ### With a writer replica down
 
-A warehouse's writer service runs `content_writer_replicas` replicas (1 by default, 2 on a
-cell under the Postgres authority: `values-cell-postgres.yaml`). While one of them is down,
-the one left carries the hourly masking pass and the inserts, and step 6 waits: once a
-replica read finds one down, the run starts no further statement on the shard, and a
-statement already sent finishes. The shard keeps its `rewrite` mark and counts as waiting,
-and the worker keeps it on its cursor, so each 10-minute look runs it again and the rewrite
-starts within one look of every replica answering. Steps 1 to 5, 7 and 8 run as usual.
+The content directory records how many replicas each warehouse's writer service runs
+(`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
+content warehouse set` changes it), so each warehouse, a single-service one too, is judged
+by its own count. While one of a warehouse's writer replicas is down, the one left carries
+the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
+down, the run starts no further statement on the shard, and a statement already sent
+finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
+on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
+other step and no bound read, and the rewrite starts within one look of every replica
+answering. Steps 1 to 5 and 8 ran at the pass; the space pass (step 7) waits for the replica
+too, with no deadline: a replica down keeps the shard's `space` mark, and the next pass runs
+it.
 
 The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
 plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
 no replica read. At the defaults a shard of orgs under 12 PB has a bound of one interval,
 and its rewrite is due at every pass, so a wait that ended at the bound would hold nothing
 back; one interval covers an outage of about 5 hours at the load a cell is sized for.
-Masked rows stay unreadable throughout. The pass's worker status names each waiting shard
-with its bound's end (`deferred`, Unix seconds), and the `content_compaction` line of
-`loom doctor` warns of each one past its bound, with the hours past it.
+Masked rows stay unreadable throughout.
+
+The worker's cursor names at most 100 shards, the failed ones first, then the waiting ones
+nearest their bound's end, and counts the others (`left`): the status row keeps 4,096
+characters, and a longer cursor would be cut to text no look reads. A shard it has no room
+for runs at the next pass over every shard, whole, and may wait up to one interval more. The
+`content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
+past its bound, with the hours past it, and of the shards the cursor had no room for. A
+waiting shard whose rewrite then fails moves to the failed shards, which the line does not
+check. The pass's worker status lists the waiting shards too (`deferred`), but the status
+row cuts that field at 200 characters, so it names only the first few.
 
 ### The space pass
 
@@ -2227,7 +2241,8 @@ tables, then `heads` last, through which a run cut short finds the versions agai
 deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the
 run's partition is dropped and the watermarks advance. The deletes run under the
 housekeeping path `content.retired_purge` of the governance journal, and the compaction pass
-rewrites their masks within the bound. Versions of other classes stay, as in the cell.
+rewrites their masks within the bound, or up to one interval past it [with a writer replica
+down](#with-a-writer-replica-down). Versions of other classes stay, as in the cell.
 
 ## Deleting an org
 

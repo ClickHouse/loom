@@ -196,7 +196,6 @@
  "content_training_check_seconds",
  "content_training_sample_rows",
  "content_writer_batch_seconds",
- "content_writer_replicas",
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
  "conversation_search_max_candidates",

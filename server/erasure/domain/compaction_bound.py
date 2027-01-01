@@ -49,8 +49,9 @@ def due(last: datetime, now: datetime, bound_hours: int, interval_hours: int) ->
     return now - last >= timedelta(hours=bound_hours - interval_hours)
 
 
-def overdue(last: datetime, now: datetime, bound_hours: int, interval_hours: int) -> bool:
-    """Whether the rewrite of a shard last rewritten at `last` runs at `now` even with a
-    writer replica down: one interval past its bound. At the default interval most shards'
-    bound is one interval, so a wait that ended at the bound would hold nothing."""
-    return now - last >= timedelta(hours=bound_hours + interval_hours)
+def overdue(ends: datetime, now: datetime, interval_hours: int) -> bool:
+    """Whether the rewrite of a shard whose bound ends at `ends` (its last rewrite plus its
+    bound) runs at `now` even with a writer replica down: one interval past the bound. At
+    the default interval most shards' bound is one interval, so a wait that ended at the
+    bound would hold nothing."""
+    return now - ends >= timedelta(hours=interval_hours)

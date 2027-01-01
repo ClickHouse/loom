@@ -192,13 +192,16 @@ class Warehouse:
     process reads. A single-service warehouse names one endpoint in both: that service
     merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
     backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
-    (docs/architecture/content-shards.md#backups)."""
+    (docs/architecture/content-shards.md#backups). `writer_replicas` is how many replicas
+    the writer service runs, which the compaction pass waits for
+    (docs/architecture/content-shards.md#with-a-writer-replica-down)."""
 
     name: str
     writer: str
     search: str
     search_replicas: tuple[int, int] = (1, 1)
     cloud_service: str = ""
+    writer_replicas: int = 1
 
 
 @dataclass(frozen=True)
@@ -516,6 +519,22 @@ async def register_warehouse(
     return Warehouse(name, writer, search, (least, most), cloud_service)
 
 
+async def set_writer_replicas(w: Writing, name: str, replicas: int) -> None:
+    """Record that registered warehouse `name`'s writer service runs `replicas` replicas.
+    ShardRefused for fewer than 1 or a warehouse not registered."""
+    if replicas < 1:
+        raise ShardRefused("a writer service runs at least 1 replica")
+    found = await w.conn.fetchval(
+        "UPDATE loom.content_warehouses SET writer_replicas = $2 WHERE warehouse = $1 "
+        "RETURNING warehouse",
+        name,
+        replicas,
+    )
+    if found is None:
+        raise ShardRefused(f"warehouse {name} is not registered")
+    await w.bump("", REGISTRY_KIND)
+
+
 def check_shard(
     kind: str,
     org: str,
@@ -607,7 +626,9 @@ async def register_shard(
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
-_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max, cloud_service"
+_WAREHOUSE_COLUMNS = (
+    "warehouse, services, search_replicas_min, search_replicas_max, cloud_service, writer_replicas"
+)
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -1779,7 +1800,12 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     writer, search = row["services"]
     replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
     return Warehouse(
-        str(row["warehouse"]), str(writer), str(search), replicas, str(row["cloud_service"])
+        str(row["warehouse"]),
+        str(writer),
+        str(search),
+        replicas,
+        str(row["cloud_service"]),
+        int(row["writer_replicas"]),
     )
 
 
