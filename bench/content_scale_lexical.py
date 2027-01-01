@@ -355,8 +355,8 @@ async def lexical_recall(
         if want:
             for out, legs in zip(found, (with_pairs, without), strict=True):
                 out.append(len(want.intersection(top_keys(legs.lexical, rig.TOP))) / len(want))
-    with_pairs, without = (float(np.mean(f)) if f else None for f in found)
-    return Recall(with_pairs, without, failed)
+    recall_with, recall_without = (float(np.mean(f)) if f else None for f in found)
+    return Recall(recall_with, recall_without, failed)
 
 
 # The active parts of each posting table's partition that holds a namespace.
@@ -542,7 +542,7 @@ async def write_labelled(
             ids[doc.index] = d["source_uri"].removeprefix(beir.URI_PREFIX)
             passages[doc_address(doc.uri)[:8]] = ids[doc.index]
         dealt = [
-            (target, [d for d in written if (d.index - LABELLED_FROM) % len(beside) == i])
+            (target, [doc for doc in written if (doc.index - LABELLED_FROM) % len(beside) == i])
             for i, target in enumerate(beside)
         ]
         for target, share in ((entry, written), *dealt):
@@ -554,9 +554,9 @@ async def write_labelled(
                 )
             if target is entry:
                 run.rows[fixed] += got.chunks
-            for d in share:
-                if ids[d.index] in judged:
-                    homes.setdefault(ids[d.index], set()).add(target.ns_id)
+            for doc in share:
+                if ids[doc.index] in judged:
+                    homes.setdefault(ids[doc.index], set()).add(target.ns_id)
         run.count_rows(fixed, written)
 
     step = run.args.batch
@@ -592,23 +592,23 @@ async def placed_beside(run: hosted.Run) -> list[content_directory.Entry]:
     return [placed[name] for name in names]
 
 
-def _pairs(text: str) -> int:
-    """The pairs of query `text` a namespace whose read of a word is cut reads with no cap
-    on them (`content_postings.plan`)."""
+def _pair_count(text: str) -> int:
+    """How many pairs of query `text` a namespace whose read of a word is cut reads with no
+    cap on them (`content_postings.plan`)."""
     return len({p.term for p in content_bm25.query_pairs(text)})
 
 
 def pair_reads_needed(legs: Legs, text: str) -> int:
     """The pair reads a search of `text` needs with no cap on them: each of the query's
     pairs in each namespace whose read of a word was cut."""
-    return len(legs.plan.cut) * _pairs(text)
+    return len(legs.plan.cut) * _pair_count(text)
 
 
 def capped(legs: Legs, text: str, holding: set[int]) -> bool:
     """Whether a namespace of `holding` read fewer pair reads in a search of `text` than it
     needed: each of the query's pairs where its read of a word was cut."""
     read = Counter(r.ns_id for r in legs.plan.pair_reads)
-    return any(read[ns] < _pairs(text) for ns in holding & legs.plan.cut)
+    return any(read[ns] < _pair_count(text) for ns in holding & legs.plan.cut)
 
 
 def labelled_summary(by_question: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:
@@ -645,14 +645,15 @@ async def labelled_arm(
     entries: Sequence[content_directory.Entry],
     name: str,
 ) -> None:
-    """Each labelled question searched of `entries`' namespaces by a reader of every group
-    of the first, with pairs and without: each fused result's nDCG@10, the fused result's
-    with the exact lexical top in the leg's place, as deep as the search fuses the leg, the
-    pair reads the search with pairs needed (`pair_reads_needed`) beside those it read
-    under the cap, and whether the cap bound on a namespace that holds a relevant passage
-    (`capped`). Each question's figures are kept in the lexical section's `name` and
-    summed up (`labelled_summary`) and saved every `SAVE_EVERY` questions and at the end; a
-    question that failed is counted and left out."""
+    """Each labelled question searched of `entries`' namespaces, with pairs and without, by
+    a reader of every group of the first namespace's layout, which the placed namespaces
+    are written with: each fused result's nDCG@10, the fused result's with the exact
+    lexical top in the leg's place, as deep as the search fuses the leg, the pair reads the
+    search with pairs needed (`pair_reads_needed`) beside those it read under the cap, and
+    whether the cap bound on a namespace that holds a relevant passage (`capped`). Each
+    question's figures are kept in the lexical section's `name` and summed up
+    (`labelled_summary`) and saved every `SAVE_EVERY` questions and at the end; a question
+    that failed is counted and left out."""
     namespaces = [e.namespace for e in entries]
     caller = load.reader(range(run.layouts[hosted.FIXED].groups))
     arm: dict[str, Any] = {

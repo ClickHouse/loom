@@ -40,17 +40,17 @@ read: each query's lexical top 10, with the pair reads at their setting and at 0
 namespace alone and beside the two namespaces placed on its shard that its documents are
 dealt over, the exact BM25 top 10 the harness reads of what the reader reads, each score
 alike; each arm's candidate statements read back from the query log, and the rows of a
-word's read cut at a level; with the reads cut in both placed namespaces, the cap on pair
-reads binding on the one that holds a relevant passage, recorded question by question; and
-with the commonest words capped, the exact top read from the chunk versions holding a drawn
-word the same as that of every posting. And
-a directory layout's documents, each in its directory's group, which a reader granted it
-reads with the namespace-wide documents alone. A resumed load after the last sections ended
-a search's page: the masking pass taking what is left of each ended version's code rows,
-postings and chunk terms, a pass cut short included, and the load writing their documents
-again, the search reading by key what it read before in as many rescoring rounds. Rung H1's
-own legs on one pooled shard, each writing the section its gate line reads with every check
-measured but the cache's."""
+word's read cut at a level; with the reads cut in both placed namespaces, each holding a
+relevant passage, the cap on pair reads binding on a question that needs more than the
+statement holds, recorded question by question; and with the commonest words capped, the
+exact top read from the chunk versions holding a drawn word the same as that of every
+posting. And a directory layout's documents, each in its directory's group, which a reader
+granted it reads with the namespace-wide documents alone. A resumed load after the last
+sections ended a search's page: the masking pass taking what is left of each ended
+version's code rows, postings and chunk terms, a pass cut short included, and the load
+writing their documents again, the search reading by key what it read before in as many
+rescoring rounds. Rung H1's own legs on one pooled shard, each writing the section its gate
+line reads with every check measured but the cache's."""
 
 from __future__ import annotations
 
@@ -968,11 +968,11 @@ async def test_h2s_lexical_leg_meets_the_exact_bm25_top_of_what_its_reader_reads
     [rows] = cost["rows_a_term"]
     assert rows["parts"] == parts["postings"] and rows["words"] > 0 and rows["rows"] > 0
 
-    # With that budget a word's read is cut in both placed namespaces, so a question of two
-    # pairs or more needs more pair reads than the two a statement holds: the namespace
-    # served first reads them, the other one none, and the cap binds on the relevant
-    # passages it holds. The labelled arm records each question's pair reads needed and
-    # read, and the questions the cap bound on.
+    # With that budget a word's read is cut in both placed namespaces, each holding one of
+    # the relevant passages, so a question of two pairs or more needs more pair reads than
+    # the two a statement holds: the namespace served first reads them, the other one none,
+    # and the cap binds on the relevant passage that one holds. The labelled arm records
+    # each question's pair reads needed and read, and the questions the cap bound on.
     questions = {f"q{i}": q.text for i, q in enumerate(queries)}
     passages = {doc_address(d.uri)[:8]: f"d{i}" for i, d in enumerate(docs[:2])}
     homes = {f"d{i}": frozenset({placed.ns_id}) for i, placed in enumerate(beside)}
