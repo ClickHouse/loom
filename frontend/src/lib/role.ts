@@ -247,7 +247,7 @@ export function readsEveryNamespace(whoami: WhoAmI | null): boolean {
 
 /** `readsEveryNamespace` in `org`, the org a page acts in (`readsOrgOf`). */
 export function readsEveryNamespaceOf(whoami: WhoAmI | null, org: string): boolean {
-  return readsOrgOf(whoami, org) && hasOrgAdminClaim(whoami);
+  return readsEveryNamespace(whoami) && whoami?.org === org;
 }
 
 /** A platform admin on a server with auth on: the org ops (`org.*`) refuse every caller

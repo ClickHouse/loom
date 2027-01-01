@@ -1212,7 +1212,7 @@ describe("tokenChangedElsewhere", () => {
     ["in an org it opened", "other", false],
     ["in its own org", null, true],
   ])(
-    "reads the page's namespace and the org picker after verifying a platform admin who administers its own org only there (%s)",
+    "reads the page's namespace and the org picker for a platform admin only in its own org (%s)",
     async (_where, opened, reaches) => {
       const saved = useStore.getState();
       const admin = {
