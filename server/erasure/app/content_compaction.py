@@ -64,11 +64,16 @@ works on:
    shard's `space` mark, and the next pass runs it.
 8. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
-A run cut short leaves its watermarks: the next one repeats what it had not finished.
+A run cut short leaves its watermarks: the next one repeats what it had not finished. A
+pass takes the shards in id order from the first past the last shard the pass before it
+finished, round to that one, so passes cut short each time still reach every shard in turn.
+A look that runs a failed shard again takes the bound the pass took for it, which the
+worker's cursor keeps, and reads no stored bytes.
 """
 
 from __future__ import annotations
 
+import bisect
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -146,8 +151,9 @@ class Result:
     # `segments` partitions the space pass rewrote.
     waiting: int = 0
     partitions: int = 0
-    # The shards whose run failed, which the worker runs again at its next look.
-    failed: list[int] = field(default_factory=list)
+    # The shards whose run failed, each with the compaction bound it ran with, in hours:
+    # the worker's next look runs them again with that bound.
+    failed: dict[int, int] = field(default_factory=dict)
     # The shards whose rewrite waits for a writer replica, each with when its compaction
     # bound ends, Unix seconds: the worker's next look runs their rewrite again.
     deferred: dict[int, int] = field(default_factory=dict)
@@ -156,46 +162,57 @@ class Result:
         return asdict(self)
 
 
-async def run(only: Collection[int] | None = None, *, since: datetime | None = None) -> Result:
-    """One pass over every content shard no restore replaced, or over those of `only`; with
-    `since`, a look's run again of failed shards, a shard runs the daily step and step 6
-    only if the last of each went through before `since`."""
+async def run(*, after: int | None = None, finished: Callable[[int], None] | None = None) -> Result:
+    """One pass over every content shard no restore replaced, in id order from the first
+    past shard `after` round to it, with `finished` called on each shard whose run returned,
+    failed or not."""
+    result = Result()
+    shards = sorted(set(await content_directory.serving_shards()))
+    bounds = await _bounds(shards)
+    # A pass cut short every time still reaches each shard: the next starts where it left.
+    cut = 0 if after is None else bisect.bisect_right(shards, after)
+    for shard_id in shards[cut:] + shards[:cut]:
+        work = partial(compact_shard, shard_id, result, bounds[shard_id])
+        if not await _guarded(shard_id, result, work):
+            result.failed[shard_id] = bounds[shard_id]
+        if finished is not None:
+            finished(shard_id)
+    return result
+
+
+async def retry(failed: Mapping[int, int], waiting: Mapping[int, int], started: datetime) -> Result:
+    """A look between two passes, the last of which started at `started`: each shard of
+    `failed` run again with the compaction bound the pass took for it (hours), its daily
+    step and step 6 only if none went through since `started`, and step 6 alone on each of
+    `waiting`, whose rewrite waits for a writer replica, with when its bound ends (Unix
+    seconds); one whose rewrite fails keeps waiting. The pass that left a shard waiting ran
+    its other steps. A look reads no stored bytes: a bound counts an org's bytes on every
+    shard, which a look that runs a few of them cannot."""
     result = Result()
     serving = set(await content_directory.serving_shards())
-    bounds = await _bounds(serving)
-    shards = serving if only is None else serving & set(only)
-    for shard_id in sorted(shards):
-        work = partial(compact_shard, shard_id, result, bounds[shard_id], since=since)
-        await _guarded(shard_id, result, work)
-    return result
-
-
-async def retry(failed: Collection[int], waiting: Mapping[int, int], started: datetime) -> Result:
-    """A look between two passes, the last of which started at `started`: each shard of
-    `failed` run again, its daily step and step 6 only if none went through since
-    `started`, and step 6 alone on each of `waiting`, whose rewrite waits for a writer
-    replica, with when its bound ends (Unix seconds). The pass that left a shard waiting
-    ran its other steps."""
-    result = await run(failed, since=started) if failed else Result()
-    if not waiting:
-        return result
-    serving = set(await content_directory.serving_shards())
-    for shard_id in sorted((waiting.keys() & serving) - set(failed)):
+    for shard_id in sorted(failed.keys() & serving):
+        work = partial(compact_shard, shard_id, result, failed[shard_id], since=started)
+        if not await _guarded(shard_id, result, work):
+            result.failed[shard_id] = failed[shard_id]
+    for shard_id in sorted((waiting.keys() & serving) - failed.keys()):
         ends = datetime.fromtimestamp(waiting[shard_id], UTC)
-        await _guarded(shard_id, result, partial(rewrite_shard, shard_id, result, ends))
+        if not await _guarded(shard_id, result, partial(rewrite_shard, shard_id, result, ends)):
+            result.deferred[shard_id] = waiting[shard_id]
     return result
 
 
-async def _guarded(shard_id: int, result: Result, work: Callable[[], Awaitable[None]]) -> None:
-    """`work` on shard `shard_id`; when it fails the shard is left to the next look."""
+async def _guarded(shard_id: int, result: Result, work: Callable[[], Awaitable[None]]) -> bool:
+    """`work` on shard `shard_id`: False when it failed, with its error logged and noted on
+    the worker's status, and the shard left to the next look."""
     pass_context.check_stop()
     try:
         await work()
-        result.shards += 1
     except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
         log.warning("content compaction: shard %d left for the next look: %s", shard_id, e)
         pass_context.note_failure(e, f"content shard {shard_id}")
-        result.failed.append(shard_id)
+        return False
+    result.shards += 1
+    return True
 
 
 async def compact_shard(

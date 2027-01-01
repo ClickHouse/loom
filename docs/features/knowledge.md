@@ -3200,6 +3200,10 @@ it to choose where to search.
   the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
   by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
   ([counts over every document](../architecture/labels.md#counts-over-every-document)).
+  The Catalogue shows such a card's documents as "Withheld: your labels may hide
+  documents of this namespace, or could not be read.", and `loom sources catalog` prints
+  `documents withheld`, in place of the dash of a source whose copies were not counted
+  yet.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
@@ -13209,7 +13213,9 @@ namespace it may read, and not left out by its label) and leaves the others reti
 whose row the caller is served that stay retired: `replaced` (a newer row or another
 writer's took the key, or a person deleted, blacklisted or redacted its text since) and
 `expired` (retired more than 14 days ago). A decision whose restore failed counts in
-neither, and the answer notes the degradation `decisions_deferred`. The
+neither, and the answer notes the degradation `decisions_deferred`. A decision a person
+already restored with `memory.restore` is left as it is and counts in neither; one a
+restore of another of its documents brought back counts as restored. The
 `decision_cascade` worker's next pass restores a decision the restore left retired, one
 the caller is not served or whose restore failed, only if the pass runs within 14 days
 of the decision's retirement and `decision_cascade_enabled` is on: a restore in the

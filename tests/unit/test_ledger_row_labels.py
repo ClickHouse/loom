@@ -349,7 +349,7 @@ def _view(name: str, source: str) -> str:
         return schema_view(name)
     (stmt,) = [
         s
-        for s in migration("561_sql_views_leave_out_labelled_calls.sql")
+        for s in migration("562_sql_views_leave_out_labelled_calls.sql")
         if f"VIEW loom.{name}\n" in s
     ]
     return stmt

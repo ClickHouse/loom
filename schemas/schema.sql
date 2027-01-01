@@ -5073,7 +5073,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `backfill_days` Nullable(UInt16) DEFAULT NULL,
     `unfurl_json` String DEFAULT '',
     `disclosure` LowCardinality(String) DEFAULT '',
-    `mining_json` String DEFAULT ''
+    `mining_json` String DEFAULT '',
+    `bot_threads_keep_channel_prefixes` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
