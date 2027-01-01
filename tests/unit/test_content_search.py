@@ -1121,6 +1121,23 @@ def test_words_of_mixed_reads_keep_what_a_build_a_word_keeps_in_two_builds() -> 
     assert 0 < first and any(w in kept for w in words[first:])
 
 
+def test_word_sizes_follow_a_live_change_to_the_range_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", 1)
+    sizes = store.WordSizes([NS, NS + 1], {ALPHA: 1.0}, None)
+    part = sizes.part([TermRead(NS, ALPHA, 2), TermRead(NS + 1, ALPHA, 6)])
+    counts = sizes.grown(sizes.bare(), part)
+    shared = sizes.sizes(counts)
+
+    # Each range binds the term once. The two reads can now have a range each.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", 2)
+    split = sizes.sizes(counts)
+    assert split.values["x_run_term"] == shared.values["x_run_term"] + ch_params.rendered_width(
+        ALPHA
+    )
+
+
 @pytest.mark.parametrize(("namespaces", "ranges"), [(1, 64), (60, 8), (WIDEST, 64), (WIDEST, 128)])
 def test_what_the_search_counts_a_word_adds_is_never_short_of_the_statement_built(
     monkeypatch: pytest.MonkeyPatch, namespaces: int, ranges: int
