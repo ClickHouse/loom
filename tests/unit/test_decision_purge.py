@@ -800,7 +800,13 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         ("memory_versions", [(*store.EXTRACTOR, k) for k in ("decision:a", "decision:b")])
     ]
     (written, kw) = world.edge_writes[0]
-    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1", "recorded_label": True}
+    assert kw == {
+        "state": "deleted",
+        "cause": "retention",
+        "kept_by": "",
+        "pass_id": "p1",
+        "recorded_label": True,
+    }
     assert len(written) == 3
     # The one head read records its label on its key's edges, inside the fence before any
     # delete.

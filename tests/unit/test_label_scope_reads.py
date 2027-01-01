@@ -1437,6 +1437,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "returns keys, memory ids, versions and edge causes, never text, and a key it left "
         "out would keep a purged decision's text in the shadow"
     ),
+    "server.memory.store.decision_sources:shadow_edges": (
+        "the lineage worker's read of the edges under a namespace of a page of the "
+        "extractor's keys under its derived shadow, whatever their labels: a worker's read "
+        "with no caller, which tells the rows a purge of the namespace's name alone left "
+        "there; it returns counts, memory ids and edge causes, never text, and an edge it "
+        "left out would keep a purged decision's text in the shadow or purge a kept one"
+    ),
     "server.memory.store.decision_purge:versions_stating": (
         "the decision cascade's read of the memory versions of an extractor's decision key "
         "under the namespace's derived shadow that state a text a privacy removal takes, "

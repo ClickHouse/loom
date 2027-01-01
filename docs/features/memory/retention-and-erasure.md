@@ -200,7 +200,8 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   ([decision lineage](../../architecture/decision-lineage.md#the-cascade)). That includes
   the copy a labelled write stored in the namespace's derived shadow; the decision
   cascade also finds and purges the copies a purge that took the namespace's name alone
-  left there
+  left there, except one a person stands behind, which stays and loses from its history
+  the texts the extractor wrote
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

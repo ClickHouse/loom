@@ -15,7 +15,7 @@ mark moved, its last run stopped at its row bound, or six hours went by, and swe
 cascade only when its write mark or the fingerprint of the documents its edges cite
 moved, its last sweep left work, or six hours went by, and its derived shadow is read for
 what a purge of the namespace's name alone left there (`decision_residue`) at a process's
-first turn, while the last read cut its page or left a purge, and every six hours: a
+first turn, while the last read cut its page or left a key, and every six hours: a
 quiet namespace costs no statement. One namespace's turn runs under its lease.
 `decision_cascade_enabled` off stops the cascade and the residue leg at the next pass; the
 backfill goes on.
@@ -548,8 +548,8 @@ def _cascade_due(seen: _Seen | None, mark: datetime | None, docs: Docs | None) -
 
 def _residue_due(namespace: str, seen: _Seen | None) -> bool:
     """A namespace's derived shadow never read here, its last read cut its page or left a
-    purge, or the forced interval went by; never for a shadow's own name, whose residue
-    its target's turn reads."""
+    key, or the forced interval went by; never for a shadow's own name, whose residue its
+    target's turn reads."""
     if is_shadow(namespace):
         return False
     return (

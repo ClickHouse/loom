@@ -2826,7 +2826,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed.
+    # tell whether it landed; and those stating a text the extractor wrote there, which
+    # the lineage worker's residue pass redacts from the history of a row it keeps.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2836,9 +2837,18 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         ch=c,
     )
-    # The page of the shadow's keys the lineage worker reads with their edges, whose
+    await decision_purge_store.versions_stating(
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        [],
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+        ch=c,
+    )
+    # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
+    await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

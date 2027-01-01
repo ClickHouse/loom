@@ -914,6 +914,14 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         keeping=["cd" * 32],
         ch=ch,
     )
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        [],
+        keeping=["cd" * 32],
+        written_by=["worker:knowledge-source-sync"],
+        ch=ch,
+    )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)

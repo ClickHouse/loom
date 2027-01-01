@@ -1748,7 +1748,8 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     """Both names serve the decision, and a person pinned the shadow's row, which an
     earlier build revised there from v1 to v2. A privacy removal took a.md and m.md, the
     sources of both versions, so no version stays and the decision is deleted whole: the
-    namespace's head is tombstoned and its name purged alone, under the pinned row. Before
+    namespace's head is tombstoned and its name purged alone, under the pinned row, whose
+    reason the purge writes to the key's `deleted` edges. Before
     that purge the row's history there loses v1's text, and keeps v2's, its own; while
     that redaction's mutation runs past its call, the purge waits and the key stays
     marked, and the next pass, which finds v1 redacted, purges it. Fails when the delete
@@ -1759,7 +1760,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     purges: list[Any] = []
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
-        purges.append((list(keys), kw["other_name"]))
+        purges.append((list(keys), kw["kept_there"]))
         return len(keys)
 
     monkeypatch.setattr(acts.decision_purge, "purge_decisions", purge_decisions)
@@ -1776,7 +1777,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
         assert shadow.redacted == [[3]] and batch.counts["other_name_refused"] == 0
         assert world.named("purge_versions") == []
         if lands:
-            assert shadow.left() == [9] and purges == [([MKEY], False)]
+            assert shadow.left() == [9] and purges == [([MKEY], "pinned")]
             (subject,) = batch.subjects
             assert subject["action"] == "deleted" and res.left == 0
             stored = audit_label.stored_subject("acme", NS, subject)
@@ -1786,4 +1787,4 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
 
     shadow.history[3][1] = True  # the mutation finished
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
-    assert shadow.redacted == [[3]] and purges == [([MKEY], False)]
+    assert shadow.redacted == [[3]] and purges == [([MKEY], "pinned")]

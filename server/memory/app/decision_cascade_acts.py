@@ -886,6 +886,7 @@ async def _redact_kept_there(
     plan: VersionPlan | None,
     *,
     behind: bool,
+    written_by: Collection[str] = (),
 ) -> bool:
     """A privacy removal's redaction of the history of a row a person or a process keeps
     under the key's other name (the served row beside the head, or the head stored
@@ -893,7 +894,10 @@ async def _redact_kept_there(
     own text in each stage form (`_own_forms`) is kept with the texts of the versions that
     stay, so its live version is never among them. `plan` None: a delete takes the whole
     decision, so every form of every version is taken, and the text of every memory
-    version that held one. Answers whether the redaction waits (`_redact_there`)."""
+    version that held one. `written_by`: the actors whose texts there go too, for a
+    caller that reads no version (the lineage worker's residue pass, once a purge took
+    the namespace's name, `decision_residue`). Answers whether the redaction waits
+    (`_redact_there`)."""
     if plan is None:
         goes, stays = {h for v in versions for h in v.statement_hashes}, set[str]()
         scrubbed: Collection[int] = sorted({n for v in versions for n in v.memory_versions})
@@ -901,9 +905,16 @@ async def _redact_kept_there(
         (goes, stays), scrubbed = _texts(plan, versions), plan.scrub
     keeping = stays | _own_forms(row, versions)
     found = await decision_purge.stating_under_other_name(
-        batch.org, batch.key(memory_key), goes, scrubbed=scrubbed, keeping=keeping
+        batch.org,
+        batch.key(memory_key),
+        goes,
+        scrubbed=scrubbed,
+        keeping=keeping,
+        written_by=written_by,
     )
-    return await _redact_there(batch, memory_key, scrubbed, goes, keeping, found, behind=behind)
+    return await _redact_there(
+        batch, memory_key, scrubbed, goes, keeping, found, behind=behind, written_by=written_by
+    )
 
 
 async def _redact_there(
@@ -915,10 +926,12 @@ async def _redact_there(
     found: Mapping[int, str],
     *,
     behind: bool,
+    written_by: Collection[str] = (),
 ) -> bool:
     """The redaction of the memory versions `found` under the key's other name
-    (`decision_purge.redact_other_name`, over the texts `goes` and the memory versions
-    `scrubbed`, less `keeping`), unless the mutation tables are behind. Answers
+    (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
+    `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
+    the mutation tables are behind. Answers
     whether it waits: behind with a version found, or a version left there after it,
     one whose write had not reached ClickHouse's history included. A version refused as
     the row's live head, which only a head written there since the read can be, ends the
@@ -926,7 +939,13 @@ async def _redact_there(
     if behind:
         return bool(found)
     out = await decision_purge.redact_other_name(
-        batch.org, batch.key(memory_key), goes, found=found, scrubbed=scrubbed, keeping=keeping
+        batch.org,
+        batch.key(memory_key),
+        goes,
+        found=found,
+        scrubbed=scrubbed,
+        keeping=keeping,
+        written_by=written_by,
     )
     if out.refused:
         batch.counts["other_name_refused"] += out.refused

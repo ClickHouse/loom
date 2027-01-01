@@ -1311,14 +1311,14 @@ async def test_an_expiry_whose_row_cannot_move_to_the_version_left_purges_it_who
 
 
 @pytest.mark.parametrize(
-    ("there", "author", "cause", "other_name"),
+    ("there", "author", "cause", "kept_there"),
     [
-        (dict(pinned=True), "worker:knowledge-source-sync", "privacy_request", False),
-        (dict(), "user:u-1", "privacy_request", False),
-        (dict(pinned=True), "worker:knowledge-source-sync", "rolling_expired", True),
-        (dict(), "worker:knowledge-source-sync", "privacy_request", True),
-        (dict(pinned=True, tombstoned_at=T0), "user:u-1", "privacy_request", True),
-        (None, "user:u-1", "privacy_request", True),
+        (dict(pinned=True), "worker:knowledge-source-sync", "privacy_request", "pinned"),
+        (dict(), "user:u-1", "privacy_request", "edited"),
+        (dict(pinned=True), "worker:knowledge-source-sync", "rolling_expired", ""),
+        (dict(), "worker:knowledge-source-sync", "privacy_request", ""),
+        (dict(pinned=True, tombstoned_at=T0), "user:u-1", "privacy_request", ""),
+        (None, "user:u-1", "privacy_request", ""),
         (dict(), None, "privacy_request", None),
     ],
     ids=[
@@ -1337,16 +1337,17 @@ async def test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_beh
     there: dict[str, Any] | None,
     author: str | None,
     cause: str,
-    other_name: bool | None,
+    kept_there: str | None,
 ) -> None:
     """The decision is served under both names of its key (a supersede that failed), and
     the expiry leaves it no version, from rows a plan queued that read the namespace's row
     alone. A pin on the row under the other name, or a text a person wrote there, keeps
-    that row from the whole purge, which takes the namespace's name alone; a provider's
-    terms, a row no one stands behind, a tombstone or no row there take both. With the
-    author of the row there not read, nothing is purged and a later pass tries again.
-    Fails when the purge takes a row a person stood behind, or reads no row under the
-    other name."""
+    that row from the whole purge, which takes the namespace's name alone and writes why
+    to the key's `deleted` edges; a provider's terms, a row no one stands behind, a
+    tombstone or no row there take both. With the author of the row there not read,
+    nothing is purged and a later pass tries again. Fails when the purge takes a row a
+    person stood behind, reads no row under the other name, or writes no reason the
+    lineage worker's residue pass reads (it would take the row the expiry kept)."""
     head = SimpleNamespace(memory_id=MID, value="", tags=[])
     purges: list[dict[str, Any]] = []
     rows: dict[Any, Any] = {}
@@ -1383,8 +1384,8 @@ async def test_an_expiry_leaves_the_row_under_the_other_name_a_person_stands_beh
     monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
     late = [_row(cause=cause)]
     written["stored"] = late
-    assert await app._expire_key(ORG, KEY, late) == (0 if other_name is None else 1)
-    assert [kw["other_name"] for kw in purges] == ([] if other_name is None else [other_name])
+    assert await app._expire_key(ORG, KEY, late) == (0 if kept_there is None else 1)
+    assert [kw["kept_there"] for kw in purges] == ([] if kept_there is None else [kept_there])
 
 
 async def test_an_expiry_of_a_decision_deleted_meanwhile_ends_its_rows_gone(

@@ -18,6 +18,7 @@ from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,13 +29,25 @@ from server.core import ch as ch_mod
 from server.core.naming import shadow_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_cascade as dc
-from server.memory.app import decision_lineage, decision_purge, decision_residue
-from server.memory.domain.lineage import EXTRACTOR_AGENT, MOVED_CAUSE, ORPHANED_CAUSE
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_lineage,
+    decision_purge,
+    decision_residue,
+)
+from server.memory.domain.lineage import (
+    CASCADE_ACTOR,
+    EXTRACTOR_AGENT,
+    MOVED_CAUSE,
+    ORPHANED_CAUSE,
+    RESTORED,
+    LineageEdge,
+)
 from server.memory.store import decision_sources
 from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -45,12 +58,23 @@ M1, M2, M3, M4, M5, M6, M7, M9 = (f"00000000-0000-0000-0000-0000000000a{i}" for 
 OLD = 1_700_000_000_000_000_000
 
 
-def _version(key: str, memory_id: str, *, namespace: str = SHADOW, version: int = OLD) -> str:
+def _version(
+    key: str,
+    memory_id: str,
+    *,
+    namespace: str = SHADOW,
+    version: int = OLD,
+    actor: str = "",
+    sha: str = "",
+) -> str:
+    """A memory version of `key`, not redacted (its statement ends in `NULL)`, which a
+    fake redaction turns into `now())`)."""
     return (
         "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
-        " memory_key, memory_type, value, version, memory_id, source_trace) VALUES"
-        f" ('{ORG}', '{namespace}', '{EXTRACTOR_AGENT}', '-', '-', '{key}', 'decision',"
-        f" 'Decided.', {version}, '{memory_id}', '')"
+        " memory_key, memory_type, value, version, memory_id, source_trace, actor,"
+        f" content_sha256, redacted_at) VALUES ('{ORG}', '{namespace}', '{EXTRACTOR_AGENT}',"
+        f" '-', '-', '{key}', 'decision', 'Decided.', {version}, '{memory_id}', '', '{actor}',"
+        f" '{sha}', NULL)"
     )
 
 
@@ -62,14 +86,16 @@ def _edge(
     cause: str = "retention",
     uri: str = "",
     docs: str = "docs",
+    kept_by: str = "",
 ) -> str:
     """An edge of `key` under NS: by default the address-less row a purge's confirm
     writes."""
     return (
         "INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id,"
         " memory_key, doc_namespace, source_uri, memory_id, origin, item_type, state, cause,"
-        f" version) VALUES ('{ORG}', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{key}', '{docs}',"
-        f" '{uri}', '{memory_id}', 'meeting', 'meeting_notes', '{state}', '{cause}', 4)"
+        f" kept_by, version) VALUES ('{ORG}', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{key}',"
+        f" '{docs}', '{uri}', '{memory_id}', 'meeting', 'meeting_notes', '{state}', '{cause}',"
+        f" '{kept_by}', 4)"
     )
 
 
@@ -122,9 +148,13 @@ class _Clock:
 class _Pass:
     """One namespace's turn of the lineage worker over the shadow's history and the
     key's edges on clickhouse-local, the backfill and the cascade's candidates standing
-    in for none, and fakes of what the pass reads of the heads and authors and of the
-    purge under the key's other name and the audit it writes. `moved`: the keys whose head
-    a write moved since the pass read it, which the purge answers with HeadsMoved."""
+    in for none, and fakes of what the pass reads of the heads and authors, of the purge
+    under the key's other name, of the derived purge, of the redaction of a version and
+    of the audit it writes. `moved`: the keys whose head a write moved since the pass read
+    it, which the purge answers with HeadsMoved; `stuck`: those whose rows the purge
+    leaves (a busy fence), unconfirmed; `raising`: those whose purge raises once their
+    rows are gone; `derived_rows`: those with rows derived from them, which the derived
+    purge takes and audits, unless they are of `derived_left`, which it leaves."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
         self.local = LocalCH(ddl("memory_versions"), ddl("decision_sources"), *rows)
@@ -137,6 +167,14 @@ class _Pass:
         self.audited: list[dict[str, Any]] = []
         self.pages: list[str] = []  # the `after` of each page read
         self.moved: set[str] = set()
+        self.stuck: set[str] = set()
+        self.raising: set[str] = set()
+        self.derived: list[tuple[list[str], str, list[str], set[str]]] = []
+        self.derived_rows: set[str] = set()
+        self.derived_left: set[str] = set()
+        self.redacted: list[tuple[tuple[str, ...], list[int]]] = []
+        self.failures: list[str] = []
+        self.stop_at_authors = False
         self.behind = False
         page_read = decision_sources.shadow_keys
 
@@ -159,6 +197,10 @@ class _Pass:
 
         async def content_authors_of(org: str, ns: str, rows: Any) -> dict[str, str]:
             self.author_reads.append([r.memory_key for r in rows])
+            if self.stop_at_authors:
+                ctx = pass_context.current()
+                assert ctx is not None
+                ctx.stopped.set()
             return {
                 r.memory_key: self.authors[r.memory_key]
                 for r in rows
@@ -171,7 +213,8 @@ class _Pass:
                 raise decision_purge.HeadsMoved(moved)
             self.purged.append(names)
             self.held.append(dict(kw.get("held_at") or {}))
-            for name in names:
+            gone = [name for name in names if name not in self.stuck]
+            for name in gone:
                 self.heads.pop(name, None)
             # the rows there go; the key's `deleted` edges stay
             self.local.setup = [
@@ -179,10 +222,34 @@ class _Pass:
                 for st in self.local.setup
                 if not (
                     st.startswith("INSERT INTO loom.memory_versions")
-                    and any(f"'{name}'" in st for name in names)
+                    and any(f"'{name}'" in st for name in gone)
                 )
             ]
-            return list(keys)
+            if self.raising & set(names):
+                raise RuntimeError("the purge's last step failed")
+            return [k for k in keys if k[4] in gone]
+
+        async def purge_derived_of(batch: Any, keys: Any, **kw: Any) -> set[str]:
+            heads = [k for k in keys if k in batch.heads]
+            self.derived.append((list(keys), kw["cause"], heads, set(kw["purging"])))
+            batch.subjects += [
+                {"action": "deleted", "reason": f"derived_from:{kw['cause']}", "of": k}
+                for k in heads
+                if k in self.derived_rows and k not in self.derived_left
+            ]
+            return set(keys) - self.derived_left
+
+        async def redact_versions(org: str, key: Any, versions: Any, **kw: Any) -> Any:
+            assert kw["redacted_by"] == CASCADE_ACTOR
+            self.redacted.append((tuple(key), sorted(versions)))
+            self.local.setup = [
+                st.removesuffix("NULL)") + "now())"
+                if st.startswith("INSERT INTO loom.memory_versions")
+                and any(f", {v}, '" in st for v in versions)
+                else st
+                for st in self.local.setup
+            ]
+            return decision_purge._Redacted(0, 0)
 
         async def emit_many(event_type: str, **kw: Any) -> None:
             self.audited += [{"event": event_type, **s} for s in kw["subjects"]]
@@ -202,6 +269,8 @@ class _Pass:
         monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
         monkeypatch.setattr(decision_purge, "purge_other_name", purge_other_name)
         monkeypatch.setattr(decision_purge, "mutations_behind", mutations_behind)
+        monkeypatch.setattr(decision_purge, "_redact_versions", redact_versions)
+        monkeypatch.setattr(decision_cascade_acts, "purge_derived_of", purge_derived_of)
         monkeypatch.setattr(decision_lineage, "content_authors_of", content_authors_of)
         monkeypatch.setattr(audit, "emit_many", emit_many)
 
@@ -212,10 +281,11 @@ class _Pass:
 
     async def run(self, namespace: str = NS) -> Counter[str]:
         counts: Counter[str] = Counter()
-        pass_context.begin(dc.WORKER)
+        ctx = pass_context.begin(dc.WORKER)
         try:
             await dc.sweep_namespace(ORG, namespace, ("docs",), counts, [])
         finally:
+            self.failures += [what for what, _cls, _line in ctx.failures]
             pass_context.clear()
         return counts
 
@@ -252,13 +322,17 @@ async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() 
     its newest version and its edges under the namespace. Fails when a key with an edge
     still standing (the cascade judges its row there), one a decision move wrote
     `deleted` (the decision lives on where it moved), one whose `deleted` edges name
-    another incarnation, one with no edge, or one written in the last hour (its edges may
-    be on their way) reads as residue, or when rows of the namespace's own name or of
-    another org join the page."""
+    another incarnation, one with no edge, one whose purge kept its row there for a person
+    (`kept_by`: the cascade's keep beside a purge of the namespace's name), or one written
+    in the last hour (its edges may be on their way) reads as residue, or when rows of the
+    namespace's own name or of another org join the page."""
     recent = decision_residue.time.time_ns()
     local = LocalCH(
         ddl("memory_versions"),
         ddl("decision_sources"),
+        _version("decision:k0", M1),
+        _edge("decision:k0", M1, kept_by="restored"),
+        _edge("decision:k0", M1, docs="chat"),
         *_residue("decision:k1", M1),
         *_residue("decision:k2", M2),
         _edge("decision:k2", M2, state="live", cause="", uri="b.md"),
@@ -276,14 +350,22 @@ async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() 
         _version("decision:k9", M1).replace(f"'{ORG}'", "'other'"),
     )
     page = await decision_sources.shadow_keys(ORG, NS, 10, ch=local)
-    assert [k.memory_key for k in page] == [f"decision:k{i}" for i in range(1, 8)]
+    assert [k.memory_key for k in page] == [f"decision:k{i}" for i in range(8)]
     by_key = {k.memory_key: k for k in page}
     assert by_key["decision:k7"].memory_id == M7 and by_key["decision:k7"].version == OLD
     assert by_key["decision:k2"].standing_edges == 1
-    assert sorted(by_key["decision:k7"].purges) == [(M7, "retention"), (M7, "rolling_expired")]
+    assert sorted(by_key["decision:k7"].purges) == [
+        (M7, "retention", ""),
+        (M7, "rolling_expired", ""),
+    ]
+    assert sorted(by_key["decision:k0"].purges) == [
+        (M1, "retention", ""),
+        (M1, "retention", "restored"),
+    ]
     settled = recent - decision_residue.SETTLE_NS
     causes = {k.memory_key: decision_residue.residue_cause(k, settled) for k in page}
     assert causes == {
+        "decision:k0": None,
         "decision:k1": "retention",
         "decision:k2": None,
         "decision:k3": None,
@@ -293,7 +375,7 @@ async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() 
         "decision:k7": "rolling_expired",
     }
     cut = await decision_sources.shadow_keys(ORG, NS, 2, ch=local)
-    assert [k.memory_key for k in cut] == ["decision:k1", "decision:k2"]
+    assert [k.memory_key for k in cut] == ["decision:k0", "decision:k1"]
     rest = await decision_sources.shadow_keys(ORG, NS, 10, after="decision:k5", ch=local)
     assert [k.memory_key for k in rest] == ["decision:k6", "decision:k7"]
 
@@ -324,6 +406,10 @@ async def test_a_row_a_person_stands_behind_stays_unless_the_terms_took_the_deci
     gone = world.head("decision:k5", M5, tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC))
     world.authors.pop("decision:k5")
     counts = await world.run()
+    assert [(keys, cause) for keys, cause, _, _ in world.derived] == [
+        (["decision:k2"], "rolling_expired")
+    ]
+    assert world.redacted == []  # the pinned row's history holds no text the extractor wrote
     assert world.purged == [["decision:k2", "decision:k3", "decision:k5", "decision:k6"]]
     assert world.held == [{"decision:k2": OLD, "decision:k3": OLD, "decision:k5": OLD}]
     assert world.author_reads == [["decision:k1", "decision:k2", "decision:k3", "decision:k4"]]
@@ -398,9 +484,10 @@ async def test_the_leg_reads_a_page_a_turn_and_takes_no_shadow_s_own_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a page cut at its bound does not continue from its last key at the next
-    pass, when a read that finished reads again before the forced interval, when a
-    shadow's own name (a discovery may list it) reads a page, or when the leg runs with
-    the cascade off."""
+    pass or does not mark the pass behind (`page_cut`, so the walk goes on at the
+    worker's behind interval), when a read that finished reads again before the forced
+    interval, when a shadow's own name (a discovery may list it) reads a page, or when the
+    leg runs with the cascade off."""
     monkeypatch.setattr(decision_residue, "PAGE_KEYS", 2)
     world = _Pass(
         monkeypatch,
@@ -408,9 +495,10 @@ async def test_the_leg_reads_a_page_a_turn_and_takes_no_shadow_s_own_name(
         *_residue("decision:k2", M2),
         *_residue("decision:k3", M3),
     )
-    await world.run()
-    await world.run()
+    cut = await world.run()
+    last = await world.run()
     await world.run()  # the last page was not cut: the read finished
+    assert (cut["page_cut"], last["page_cut"]) == (1, 0)
     assert world.pages == ["", "decision:k2"]
     assert world.purged == [["decision:k1", "decision:k2"], ["decision:k3"]]
     await world.run(SHADOW)
@@ -419,3 +507,222 @@ async def test_the_leg_reads_a_page_a_turn_and_takes_no_shadow_s_own_name(
     world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
     await world.run()
     assert world.pages == ["", "decision:k2"]
+
+
+async def test_a_head_at_another_version_than_the_page_read_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The head read after the page stands at a version the history did not hold (an
+    extractor re-mine before its edge lands, or under the Postgres authority a version not
+    yet published to ClickHouse). Fails when the pass judges and purges that head over its
+    own version (`held_at` would let the purge through), or when it does not come back to
+    the key at the next pass."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.head("decision:k1", M1, version=OLD + 5)
+    await world.run()
+    assert world.purged == [] and world.audited == [] and world.author_reads == []
+    world.heads["decision:k1"].version = OLD
+    await world.run()  # behind: no clock moved
+    assert world.pages == ["", ""] and world.purged == [["decision:k1"]]
+    assert world.held == [{"decision:k1": OLD}]
+
+
+async def test_under_a_provider_s_terms_the_rows_derived_from_the_decision_go_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider's terms took the decision, whose row in the shadow a row of another
+    writer was derived from. Fails when the pass purges the decision before the rows
+    derived from it are confirmed gone (once its head is gone, the derived purge answers
+    without reading any edge, and the derived row keeps the text the terms ended), when
+    the derived purge does not judge the row in the shadow, when a key under another cause
+    waits for it, or when the derived rows' audit subjects are not written."""
+    world = _Pass(
+        monkeypatch,
+        *_residue("decision:k1", M1, cause="rolling_expired"),
+        *_residue("decision:k2", M2),
+    )
+    world.head("decision:k1", M1)
+    world.head("decision:k2", M2)
+    world.derived_rows = world.derived_left = {"decision:k1"}
+    await world.run()
+    assert world.derived == [(["decision:k1"], "rolling_expired", ["decision:k1"], {"decision:k1"})]
+    assert world.purged == [["decision:k2"]]
+    assert [s["memory_id"] for s in world.audited] == [M2]
+    world.derived_left = set()
+    await world.run()  # behind: no clock moved
+    assert world.pages == ["", ""] and world.purged[-1] == ["decision:k1"]
+    assert [(s["reason"], s.get("of", s.get("memory_id"))) for s in world.audited[1:]] == [
+        ("derived_from:rolling_expired", "decision:k1"),
+        ("source_removed:rolling_expired", M1),
+    ]
+
+
+MINED, WRITTEN, KEPT = ("b" * 64, "c" * 64, "a" * 64)
+
+
+async def test_a_row_kept_under_a_privacy_cause_loses_the_texts_the_extractor_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person pinned the decision's row in the shadow, and the purge of the namespace's
+    name took the whole decision under a privacy cause. The row stays, as the cascade keeps
+    it, and its history loses what the extractor wrote there, as the cascade's keep
+    redacts it. Fails when a version stating a text the extractor wrote stays served by
+    the shadow's history, when the row's own text or a text a person wrote is redacted, or
+    when the leg stays behind once the redaction landed."""
+    world = _Pass(
+        monkeypatch,
+        _version("decision:k1", M1, version=OLD - 2, actor=SYNC_WORKER_ACTOR, sha=MINED),
+        _version("decision:k1", M1, version=OLD - 1, actor="user:u-1", sha=WRITTEN),
+        _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR, sha=KEPT),
+        _edge("decision:k1", M1, cause="optout"),
+    )
+    world.head("decision:k1", M1, pinned=True, content_sha256=KEPT)
+    counts = await world.run()
+    assert world.purged == [] and world.audited == []
+    assert world.redacted == [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2])]
+    assert counts["other_name_refused"] == 0
+    await world.run()  # nothing left there: the next turn waits for the forced interval
+    assert world.pages == [""] and len(world.redacted) == 1
+
+
+async def test_a_head_the_purge_leaves_is_neither_audited_nor_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The purge ran and left the key's head there (a busy fence deletes nothing), and
+    confirms no key. Fails when the key is audited `deleted` or counted while its row is
+    still served, or when the next pass does not read the page again."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.head("decision:k1", M1)
+    world.stuck = {"decision:k1"}
+    counts = await world.run()
+    assert world.purged == [["decision:k1"]]
+    assert world.audited == [] and counts["deleted"] == 0
+    world.stuck = set()
+    counts = await world.run()  # behind: no clock moved
+    assert world.pages == ["", ""] and world.purged[-1] == ["decision:k1"]
+    assert [s["memory_id"] for s in world.audited] == [M1] and counts["deleted"] == 1
+
+
+async def test_a_purge_that_fails_audits_what_it_took_and_the_leg_keeps_its_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The purge of the second page's group took the key's rows, then raised. Fails when
+    the head it took goes unaudited (no later pass finds more than its history, whose turn
+    audits nothing), when the failure is not noted, or when the next pass does not read the
+    failed turn's page again from its cursor."""
+    monkeypatch.setattr(decision_residue, "PAGE_KEYS", 2)
+    world = _Pass(
+        monkeypatch,
+        *_residue("decision:k1", M1),
+        *_residue("decision:k2", M2),
+        *_residue("decision:k3", M3),
+    )
+    world.head("decision:k3", M3)
+    world.raising = {"decision:k3"}
+    await world.run()
+    counts = await world.run()
+    assert world.purged == [["decision:k1", "decision:k2"], ["decision:k3"]]
+    assert [s["memory_id"] for s in world.audited] == [M3] and counts["deleted"] == 1
+    assert world.failures == ["residue"]
+    world.raising = set()
+    await world.run()
+    assert world.pages == ["", "decision:k2", "decision:k2"] and len(world.purged) == 2
+
+
+async def test_a_stop_before_a_group_purges_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The supervisor asked the pass to stop while the turn judged its page. Fails when a
+    group is purged after the stop, or when the stop is caught as a failure of the leg."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.head("decision:k1", M1)
+    world.stop_at_authors = True
+    with pytest.raises(pass_context.PassStopped):
+        await world.run()
+    assert world.purged == [] and world.audited == [] and world.failures == []
+
+
+@pytest.mark.parametrize("kept", ["restored", "pinned"], ids=["restored", "pinned then unpinned"])
+async def test_a_row_the_cascade_kept_beside_its_purge_stays_at_the_residue_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kept: str
+) -> None:
+    """The decision is served under both names of its key (a supersede that failed), and a
+    privacy removal deletes it while a person stands behind its row in the shadow: a
+    restore the cascade wrote on its edge, or a pin. The cascade keeps that row and purges
+    the namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
+    `deleted`, on clickhouse-local. Then the lineage worker's residue turn reads the
+    shadow, where the row, pinned no longer, holds no reason of its own the pass can see.
+    Fails when that turn purges the row: the restore lived on the edge the purge wrote
+    `deleted`, and no writer asked for a delete when the person unpinned it."""
+    ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    edge = LineageEdge(
+        org=ORG,
+        key=key,
+        doc_namespace="docs",
+        source_uri="a.md",
+        memory_id=M1,
+        section="",
+        doc_revision=1,
+        origin="meeting",
+        item_type="meeting_notes",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="kept" if kept == RESTORED else "live",
+        cause="retention",
+        kept_by=RESTORED if kept == RESTORED else "",
+        pass_id="",
+        doc_user_id="u",
+        version=4,
+    )
+    await ch.insert(decision_sources.TABLE, [decision_sources._row(edge, edge.version)])
+    await ch.execute(_version("decision:k1", M1))
+    batch = decision_cascade_acts.Batch(
+        org=ORG,
+        namespace=NS,
+        pass_id="p1",
+        heads={"decision:k1": _row("decision:k1", M1, namespace=NS)},
+        edges={"decision:k1": [edge]},
+        live=lambda _ref: False,
+        causes={("decision:k1", "docs", "a.md"): ("retention", None)},
+        counts=Counter(),
+        beside={"decision:k1": _row("decision:k1", M1, pinned=kept == "pinned")},
+        beside_authors={"decision:k1": SYNC_WORKER_ACTOR},
+    )
+    there: list[Any] = []
+
+    async def no_versions(*args: Any, **kw: Any) -> dict[Any, Any]:
+        return {}
+
+    async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
+        return list(group)
+
+    async def erase_purged(org: str, ns: str, keys: Any, *args: Any, **kw: Any) -> list[str]:
+        return list(keys)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def under_other_name(org: str, keys: Any, **kw: Any) -> list[Any]:
+        there.append(keys)
+        return list(keys)
+
+    monkeypatch.setattr(decision_cascade_acts.decision_versions_read, "versions", no_versions)
+    monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
+    monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
+    monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
+    monkeypatch.setattr(decision_purge, "_purge_other_name", under_other_name)
+    now = datetime.fromtimestamp(OLD / 10**9 + 86400, UTC)
+    ready = [("decision:k1", decision_cascade_acts.Verdict("delete", "retention"))]
+    assert await decision_cascade_acts.act_deletes(batch, ready, now) == []
+    assert there == [] and batch.counts["deleted"] == 1
+    [found] = await decision_sources.shadow_keys(ORG, NS, 10)
+    assert (found.standing_edges, found.purges) == (0, ((M1, "retention", kept),))
+
+    world = _Pass(monkeypatch)
+    world.local = ch  # type: ignore[assignment]
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    world.head("decision:k1", M1)  # pinned no longer
+    await world.run()
+    assert world.pages == [""] and world.purged == [] and world.audited == []
