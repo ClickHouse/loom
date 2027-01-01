@@ -2299,8 +2299,8 @@ growth and judges every gate of a rung against its pass and fail line. The hoste
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
 services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
 of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3`
-([below](#rung-h3)), whose legs come with the build that moves namespaces and deletes orgs
-on content shards.
+([below](#rung-h3)), whose legs are not in the harness yet and which waits for searches
+served from content shards.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2612,6 +2612,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
   were kept to the results' spend, and a service it leaves standing stays kept for the
   next `drop`.
+- No leg writes the `permissions`, `erasure_passes` or `migration` sections yet, so the
+  judge fails those gates as not measured.
 
 #### Rung H2
 
@@ -2675,8 +2677,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
-- The restore and backup gates have their lines; their legs come with the content shards'
-  backup and restore, and until then the judge holds them.
+- The restore and backup gates have their lines; their legs are not in this harness yet, so
+  the judge fails them as not measured.
 
 #### Rung H3
 
@@ -2709,9 +2711,10 @@ the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; 
 generator points of another spec than the rig's, so the bytes and the slope are of that spec
 too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
 the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
-passes at the same spec. Its legs drive namespace moves and org deletion on content shards,
-so they come with the build that has them; until then the run refuses, and `plan --rung H3`
-names what the build lacks.
+passes at the same spec. Its legs, which drive namespace moves and org deletion on content
+shards, are not in this harness yet, so the run refuses; the rung also waits for the content
+tier serving searches, which no op routes to the content shards yet, and `plan --rung H3`
+names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
@@ -2740,9 +2743,8 @@ The judge holds rung `H3` to these lines:
   beside the model's estimates (`control_cell_ms`).
 - The leakage suite and the fault gate, from their own suites, and the spend beside its
   line.
-- The `moves` and `org_deletion` gates have their lines; the judge holds them until the
-  build has dedicated shards and namespace moves, and for `org_deletion` erasure at
-  petabyte scale too.
+- Until the rung's legs write the `moves` and `org_deletion` sections, the judge fails them
+  as not measured.
 
 ### Documents class run
 
