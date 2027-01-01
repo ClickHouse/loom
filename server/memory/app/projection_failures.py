@@ -1234,9 +1234,6 @@ async def _retry_apart_links(
         return "version_unrecorded"
     # The key each id was stored under, for a row that left the shadow: no head names it.
     recorded = dict(_named_rows(failure))
-    # The heads are read whatever the caller is served: the org decides the request's store
-    # figures before the read, as for the capture's own rows.
-    await request_work.withhold_store_parts_in(failure.org)
     with sequential_reads(), decision_reads():
         heads = await memory_repo.heads_by_ids_for_write(
             failure.org, failure.namespace, sorted(stored), ch=ch, strong=True

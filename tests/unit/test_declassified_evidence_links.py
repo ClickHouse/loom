@@ -1276,9 +1276,9 @@ async def test_a_link_written_again_after_its_tombstone_is_live_and_retired_agai
     linking the row once it stands), is live by its latest version: `memory.evidence` and
     the deep pass serve it, the source passage dates it by that version, so the namespace
     turn's older link is the passage, and the next retirement takes it, before and after a
-    merge. Fails when liveness skips the NULL `tombstoned_at` of the latest version: the
-    link reads as gone to `memory.evidence` and every retirement, while the deep pass
-    serves it."""
+    merge. Fails when the retirement's read of live links (`apart_turns._LIVE_LINKS`) skips
+    the NULL `tombstoned_at` of the latest version: it reads the link as gone and leaves it
+    served."""
     ch = _world(tmp_path, monkeypatch)
     _reads(monkeypatch, CAPTURED)
     before = await _served(monkeypatch, ch)
