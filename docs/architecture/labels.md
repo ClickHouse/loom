@@ -8214,7 +8214,8 @@ tombstoned one included.
   served at each read, so its audit row carries that document's label.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
-  caller is not served as none. `knowledge.restore` reads the newest row at the address
+  caller is not served as none.
+- **Document restore.** `knowledge.restore` reads the newest row at the address
   under the target and under its shadow, whatever label columns each carries, and judges the
   address as `documents.label_split` does, before any answer names a row and again under the
   claim: by the live rows under either name, else by the newest deleted one, leaving out
@@ -8359,7 +8360,8 @@ tombstoned one included.
   that notes no row of its own, as the structured check and `memory.proposals`, still
   records every set its label scopes admit. A head the request is not served there answers
   as an address that holds nothing and counts, as in `knowledge.get`, the statements such
-  an address counts. A document write's prior and compare read the head under the name
+  an address counts.
+- **Document writes.** A document write's prior and compare read the head under the name
   the write lands in, under the claim: that head also carries the document's sticky
   columns, original, marks and reusable chunks, which a write under the other name does
   not inherit. A head there the caller is not served is written
@@ -8444,9 +8446,9 @@ tombstoned one included.
   readers, and a row beside the other name's would leave the address two current
   documents. A removal is not undone, though: a write over hidden documents under both
   names whose second removal is refused (a hold placed since, holds the store cannot read,
-  a head moved there), or whose row then fails to store, leaves the first removed. - A
-  legal hold that covers the hidden document, by its address or its source tags, refuses
-  the write 422 `row_key_held`. So does a hold on a source tag the write drops from a head
+  a head moved there), or whose row then fails to store, leaves the first removed.
+- **Legal holds.** A hold on the hidden document's address or source tags refuses the
+  write with 422 `row_key_held`. So does a hold on a source tag the write drops from a head
   under the name it lands in that the caller is not served, live or deleted, and a hidden
   kept version at the address: one answer for every version at the address the caller does
   not read and the write may not land on or remove, so the answer never says which, nor
@@ -8584,12 +8586,14 @@ tombstoned one included.
   `system.query_log` by the request id. `cost.summary` still counts the compute of their
   counted statements, which it joins by request id (`insights.store.usage_measures`), so
   that compute still follows those documents.
-  A `knowledge.bulk_add` entry written by the batch path is written over a head under the
-  target it is not served as a single write is, from one split of every entry's head, and
-  its conflict, `unchanged` under `replace`, refusal and inherited columns name no such
-  head. The batch needs no `labels.over_other_side` check under its claims: it writes
-  plain entries into the target alone, which holds no kept version, since a kept label
-  stores apart. A batch call whose label scope leaves out rows of the target
+- **Batch writes.** When the caller cannot read a head in the target, the batch path of
+  `knowledge.bulk_add` treats that head as a single write does. The batch checks the
+  visibility of the initial heads together and checks again under the claims
+  (`writes._seen_all`). An entry's conflict, `unchanged` under `replace`, refusal and
+  inherited columns name no such head. The batch needs no `labels.over_other_side` check
+  under its claims. It writes plain entries into the target alone, which holds no kept
+  version, since a kept label stores apart.
+  A batch call whose label scope leaves out rows of the target
   (`LabelScope.leaves_out`), so that a head there may be hidden from its caller, reads the
   target's holds before its checks (`writes._target_holds`, once per request with the
   entries written alone) and again under its claims (`writes._holds_under_claim`), one
