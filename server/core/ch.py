@@ -3508,9 +3508,8 @@ SHARD_SCAN_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
     "max_streams_for_merge_tree_reading": 0,
 }
-# Sent with each `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse holds the whole copy,
-# which goes on after the statement returns, to the statement's time limit, and the client
-# would send its read deadline. The sender polls `system.backups` for the end.
+# For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
+# copy, not to the statement, so the client's read deadline would fail a long one.
 UNTIMED: Final = {"max_execution_time": 0}
 
 

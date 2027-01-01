@@ -2295,10 +2295,10 @@ the shard's lease (`content-backup:<shard>`):
    ClickHouse would count over the whole backup. It starts none while
    `content_backup_concurrency` backups of other shards run on the service, so a
    warehouse's shards spread over the hours rather than all back up beside its inserts and
-   merges at once. A backup that hangs holds back the later ones of its shard, and counts
-   toward that limit, until an operator ends it on the service
-   (`KILL QUERY WHERE query_kind = 'Backup'`, with `query_id` from `system.backups` where
-   several run).
+   merges at once. A backup that hangs holds back the later ones of its shard and the
+   deletion of an organization whose dedicated shard it is, and counts toward that limit,
+   until an operator ends it on the replica that takes it
+   (`KILL QUERY WHERE query_id = '<query_id>'`, the id from `system.backups` there).
 3. It deletes the backups no restore in the window needs: one not running and not complete,
    and every one started before the newest full backup that is a window old, whose chain
    restores any time in the window. A chain is so kept up to two windows, 14 days by
