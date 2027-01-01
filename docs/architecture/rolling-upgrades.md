@@ -30747,25 +30747,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drain (`instances.read_below`). Until then each pass answers `waiting`. The walk
       reads the namespaces that hold operands in order, 200 keys a page, each key once,
       and judges a page's keys by the heads it read before the page's delete. Under the
-      Postgres memory authority it reads the stamps ClickHouse holds. N's `memory.redact`
-      of a version deletes its operands whenever the version was redacted. On a cell the
-      walk holds where it is while the cell gate is shut or a move lists the org it
-      reached `moving`, `sealed` or `incoming`, and passes by an org listed `moved`, which
-      this cell no longer serves or changes. It keeps the time it started and its cursor
-      on `loom.worker_status` under either authority. The cursor names an org, a namespace
-      and an agent, never a user or a memory key, so a process that resumes from it reads
-      that agent's keys again, and a page read twice deletes nothing; a walk that has
-      passed names no place. A page that fails in a way a retry may pass is sent once more
-      while the pass has room for a page, and the next pass reads a page that failed
-      again. A pass that finds a beat of a process below 543 after that time, after a
-      rollback or from a replica that started late, drops the cursor, a passed walk's
-      included, and the walk starts again from the first namespace once no such process
-      can still write. N-1 has no such worker and leaves the worker lease to a live N
-      (rule 6). `tests/unit/test_redact_derived_facts.py`,
-      `tests/unit/test_redacted_operand_sweep.py` and
-      `tests/unit/test_derived_facts_plane.py` check N's side, and
-      `tests/integration/test_memory_history_redact.py` the redaction against a running
-      server; the mixed-version gate does not check this rule ([scrubbing
+      Postgres memory authority it reads the stamps ClickHouse holds, and it starts once
+      ClickHouse holds the row of every version redacted while a process below 543 could
+      still write (`pg_memory.redacted_owed`): a row whose version and stamp are no later
+      than the newest beat of such a process plus the live window, the drain and the
+      60-second clock margin between servers. While the delivery of such a version is
+      still to be sent, a parked one included, each pass answers `waiting` and logs the
+      org and namespace of one. N's `memory.redact` of a version deletes its operands
+      whenever the version was redacted. On a cell the walk holds where it is while the
+      cell gate is shut or a move lists the org it reached `moving`, `sealed` or
+      `incoming`, and passes by an org listed `moved`, which this cell no longer serves or
+      changes. It keeps the time it started and its cursor on `loom.worker_status` under
+      either authority. The cursor names an org, a namespace and an agent, never a user or
+      a memory key, so a process that resumes from it reads that agent's keys again, and a
+      page read twice deletes nothing; a walk that has passed names no place. A page that
+      fails in a way a retry may pass is sent once more while the pass has room for a
+      page, and the next pass reads a page that failed again. A pass that finds a beat of
+      a process below 543 after that time, after a rollback or from a replica that started
+      late, drops the cursor, a passed walk's included, and the walk starts again from the
+      first namespace once no such process can still write. N-1 has no such worker and
+      leaves the worker lease to a live N (rule 6).
+      `tests/unit/test_redact_derived_facts.py`,
+      `tests/unit/test_redacted_operand_sweep.py`,
+      `tests/unit/test_derived_facts_plane.py` and `tests/unit/test_pg_memory_reads.py`
+      check N's side, `tests/integration/test_memory_history_redact.py` the redaction
+      against a running server and `tests/integration/test_pg_delivery_barrier.py` the
+      read of the owed deliveries on a Postgres; the mixed-version gate does not check
+      this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 1171. **The state of a decision that left is read over the rows its reader reads** (no
@@ -39103,6 +39111,107 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       flag of a pass. A rollback needs no step.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
+
+1451. **A read of memory at a past time counts only the versions its caller may read
+      toward the 256 versions of a key it walks under each name** (no migration, no
+      setting, no wire field; `past_time.versions_at`, `past_time.versions_naming`,
+      `past_time.judge`, `past_time.read_versions`). Under each name a key is held under,
+      N reads the key's versions at or below the record time newest first until 256 the
+      caller's labels admit or 512 rows are taken, every hidden version among them with
+      its value and the other columns drawn from its content empty, and judges a name's
+      answer `cut` when its list holds 256 readable versions or 512 rows, none of which
+      decides. N-1 reads each name's newest 256 versions whatever their labels; both leave
+      another person's kept versions out first. Where a name holds hidden versions among
+      its newest 256, the builds answer differently on a read by key, on `memory.list` and
+      `memory.search` with a time field, and on the reads of a run's served versions:
+      about a world time N can serve a readable version that N-1 leaves unread, where N-1
+      answers with no version and a `cut` gap, N answers `cut` only where N-1 does too,
+      and N dates a status N-1 leaves undated, but for the one case below. `complete`, the
+      gap counts and the coverage sentence can differ between builds with them. N's 512
+      rows hold N-1's 256, so N reads every version N-1 finds deciding, and finds it
+      deciding too but where a readable bounded correction below N-1's 256 rows, whose
+      span lies after the world time, lifts the start of the version above it past that
+      time, as the rule gives: N reads the correction and N-1 does not. Where that version
+      is readable N can answer `cut` where N-1 serves it with an undated status, and where
+      it is hidden N can serve a version below it where N-1 answers as for a key that
+      never existed. A read of named versions on N returns each version of a key once,
+      however many of the versions asked it lies under, where N-1's statement returns it
+      once for each; both send one statement for each slice of the versions asked. Under a
+      scope whose labels read label columns, N's statements count the readable versions
+      above each version with a window function and return up to 512 rows of a key under a
+      name where N-1 returns 256: a read of a page of 4,096 keys reads the same rows and
+      bytes as on N-1 and took a fifth to a quarter more time. N's erasure fence under a
+      user erasure, and the guards of N's search where they test a key for a version a
+      consolidation wrote, judge a key's hidden versions among each name's newest 256, as
+      N-1 does, and the readable ones it reads below them, so under the fence N can drop a
+      key for a consolidated version the caller reads that N-1 never reads; the set each
+      build's search ranks leaves such a key out at any depth. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
+1452. **The decision purge deletes the conflict rows that name a record it deletes** (no
+      migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
+      N's decision purge, of extractor decisions and of derived rows alike, sends one more
+      lightweight `DELETE` for each part of a group that holds a record: the rows of
+      `loom.memory_record_conflicts` at the part's keys that name one of its records as
+      their prior or incoming record, by the record ids the purge read. N sends it after
+      the delete of the part's rows of `loom.memory_records` and before that of
+      `loom.memory_record_versions`, which N-1 sends first of the two. A row that pairs
+      such a record with another writer's record goes too, and one between two other
+      writers' records at the key stays. Then N sends the statement both builds send,
+      which deletes the conflict rows that name one of the keys' memory ids. N-1's purge
+      deletes a decision's conflict rows by memory id only. N's purge reads its record ids
+      from `loom.memory_record_versions`, so it does not reach a conflict row whose record
+      a purge of N-1 already deleted; such a row goes with its namespace's erasure. N
+      stores nothing N-1 does not and both builds send the same statements otherwise, so
+      an upgrade and a rollback need no step.
+      `tests/unit/test_decision_purge_record_conflicts.py` and
+      `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1453. **Under the Postgres memory authority the memory heads that a code link, an
+      out-of-date mark and a code answer's path hint are judged by are the authority's, and
+      the code link reports of `namespace.validate` and `curator.status` list a memory only
+      while the authority serves it at the version read** (no migration, no setting, no
+      stored form, no wire field; `code_links.heads_by_identity` reads the heads at the
+      identities its links and marks are stored at that hold the id named there with
+      `pg_memory.heads_holding_at`, under the request's label scope and the read scope, and
+      `code_links.path_hint_heads` the served heads a file listing shows at the identities
+      its candidates are stored at that hold the id named there with
+      `pg_memory.listed_heads_holding_at`, under that label scope, each in place of a FINAL
+      read of `loom.memory` in ClickHouse; `code_links.stale_of_served` and
+      `linkable_of_namespace` send ClickHouse the statement N-1 sends and keep a row only
+      while `pg_memory.served_versions_at` answers the version ClickHouse read for its
+      key). Both builds read N's schema and write the same rows. N-1 reads the heads from
+      ClickHouse's copy, which follows the authority's, so the two builds can answer a
+      lesson, an out-of-date mark or a path hint differently until ClickHouse has applied
+      the memory's last write. N-1 lists every row the reports' statements answer. On both
+      builds the two ops wait for publication before they read, so in `namespace.validate`
+      N leaves out a stale link, a rename edit or an unlinked memory N-1 lists for a write
+      made while the request runs or for an earlier one its wait does not cover: a parked
+      delivery among them, and any write not yet published when its wait runs out.
+      `curator.status` lists a fact only with its live revision on both builds: a stale
+      link of such a memory takes one of the section's places under `limit` on N-1 and none
+      on N. The stale links' `total` is ClickHouse's count on both builds. Where every row
+      ClickHouse listed for one of the reports has left, N names the checks that report
+      feeds (`code_links_stale`, `code_rename_edits` or the unlinked-memory checks) in
+      `skipped` of `namespace.validate`, where N-1 counts and lists ClickHouse's. N reads
+      the text of a memory the authority holds redacted as the redaction leaves it, where
+      N-1 judges an unlinked memory by the text ClickHouse holds until its scrub lands.
+      While the authority does not answer, N names `code_links_stale`, `code_rename_edits`
+      and the unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse
+      answered their read a row, where N-1 lists ClickHouse's rows unless a Postgres read
+      of its own fails. The statements and bytes N reports for ClickHouse in
+      `Server-Timing`, and the ledger row's ClickHouse figures (`out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`), hold neither heads read, where N-1's hold
+      both; N's Postgres figures (`out_pg_statements`) hold one statement for each heads
+      read and one for each report whose ClickHouse statement answered a row. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
+      `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_namespace_validate.py`,
+      `tests/unit/test_pg_memory_reads.py`,
+      `tests/unit/test_code_link_heads_store_figures.py` and
+      `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -12,6 +12,27 @@ clock first (`since`), and any later pass that finds a beat of such a process af
 time, a walk that has passed included, drops the cursor, so the walk starts again from
 the first namespace once no such process can still write.
 
+Under the Postgres memory authority a version can reach ClickHouse with its stamp on it:
+a redaction scrubs the journal row of a version ClickHouse does not hold yet, and the
+delivery's later send publishes the scrubbed row (`pg_memory.redact`). There a walk
+starts only once no revision still owes ClickHouse a memory row that a process below the
+migration could have stamped, a parked delivery's included (`pg_memory.redacted_owed`):
+until then the pass answers `waiting`, logs the org and namespace of one such revision
+and leaves no cursor, and the next pass asks again. Such a process stamps no row after
+the margin past its newest beat, and a redaction's time is read on its process's clock,
+which may run ahead of the store's by the tolerance between two servers
+(`past_time.CLOCK_MARGIN_S`): a row whose version and stamp are no later counts,
+whichever process stamped it. A version is a writer's clock at a write, or just above a
+head that ran ahead of it (`rows.version_over`), so a row of a later version is not
+counted, whatever stamp it stores. A row stamped later is one of a process at or above
+the migration, which deletes the operands its redaction names before it stamps
+(`curation.purge_operands`), so a redaction made after that time holds no walk. The read
+counts a delivery until its memory row is cleared, with or without an unconfirmed
+marker: ClickHouse has then acknowledged the stamped row, and the walk's pages read with
+sequential consistency, which sees every acknowledged insert on one server and on
+SharedMergeTree. On self-managed replicas a page reads what the replica that answers it
+holds. A walk dropped for a later beat asks again before it starts.
+
 The walk reads the namespaces that hold operands in order, and in each, pages of
 `redaction.OPERAND_PAGE` keys that hold both a redacted version and an operand such a
 version names (`redaction.redacted_operand_keys`). For each key it reads the live head as
@@ -59,9 +80,10 @@ from server.core import ch_errors, governance_journal, instances, org_move, org_
 from server.core.ch import decision_reads, get_client, set_query_tag, statement_timeout
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
+from server.core.past_time import CLOCK_MARGIN_S
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.redaction_lineage import OperandKey, operands_gone
-from server.memory.store import entity_repair, reads, records_copy, redaction
+from server.memory.store import entity_repair, pg_memory, reads, records_copy, redaction
 from server.memory.store.rows import Identity
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -89,6 +111,10 @@ _NO_WALK: Final = "{}"
 # Where a namespace's keys start: no version has an empty key.
 _FIRST_KEY: Final[OperandKey] = ("", "", "", "")
 _WAITING: Final = "a process that stores operands with no content hash may still write"
+_OWED: Final = (
+    "a version redacted while a process that stores operands with no content hash could "
+    "write still owes ClickHouse its row"
+)
 _MOVING: Final = "the org the walk reached is moving between cells"
 
 
@@ -178,8 +204,9 @@ async def run_pass() -> dict[str, Any]:
 async def _pass(cursor: Cursor | None) -> dict[str, Any]:
     """The walk from `cursor`, None with no walk begun. A walk whose start a process
     below the migration beat after is dropped; one not begun starts once no such process
-    can still write (`instances.older_build_margin_s` after its newest beat); one that
-    has passed reads no more."""
+    can still write (`instances.older_build_margin_s` after its newest beat) and, under
+    the Postgres authority, no version such a process could have redacted still owes
+    ClickHouse its row (`pg_memory.redacted_owed`); one that has passed reads no more."""
     if cursor is not None and await _beat_after(cursor.since):
         pass_context.set_cursor(_NO_WALK)
         log.warning(
@@ -192,8 +219,21 @@ async def _pass(cursor: Cursor | None) -> dict[str, Any]:
         # Before the beat is read: a beat between the two reads then counts as a later one.
         since = await _clock_ms()
         age_ms, live = await instances.read_below(get_client(), OPERAND_HASH_MIGRATION)
-        if live or age_ms / 1000 <= instances.older_build_margin_s():
+        margin_s = instances.older_build_margin_s()
+        if live or age_ms / 1000 <= margin_s:
             return {"waiting": _WAITING}
+        # The walk reads the stamps ClickHouse holds: a row still owed that such a process
+        # could have stamped holds it. It stamped none after its margin, on a clock up to
+        # the tolerance ahead of the store's.
+        if pg.enabled() and (
+            holder := await pg_memory.redacted_owed(age_ms / 1000 - margin_s - CLOCK_MARGIN_S)
+        ):
+            log.info(
+                "redacted operand sweep: the walk waits for a delivery of %s/%s to send its "
+                "redacted row",
+                *map(log_value, holder),
+            )
+            return {"waiting": _OWED}
         cursor = _leave(Cursor(since))
     if cursor.passed:
         return {"passed": 1}

@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from server.core.background import register_deferred_task
+from server.core.background import eager_gather, register_deferred_task
 from server.core.logging_config import log_value
 from server.settings import settings
 
@@ -2158,8 +2158,8 @@ _CLOSE_S = 2.0
 async def leave_deployment(ch: Any, *, budget_s: float) -> None:
     """The last of a shutdown, under one deadline: retire the provider participant
     (settling cut-off writes while it retries), withdraw the carry acknowledgement,
-    close the client. Past the deadline the acknowledgement and the participant row
-    are left to expire, never waited on."""
+    close the ClickHouse clients. Past the deadline the acknowledgement and the
+    participant row are left to expire, never waited on."""
     from server.core import rmt_carry
     from server.insights.app.provider_barrier import retire_at_shutdown
 
@@ -2174,11 +2174,13 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
+    """Close the serving, analyst and content shard clients at once (`eager_gather`),
+    within what the shutdown's deadline leaves."""
     from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
-    await ch.disconnect()
-    await disconnect_analyst_client()
-    await disconnect_content_shard_clients()
+    await eager_gather(
+        [ch.disconnect(), disconnect_analyst_client(), disconnect_content_shard_clients()]
+    )
 
 
 def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:

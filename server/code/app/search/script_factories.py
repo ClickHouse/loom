@@ -1,4 +1,4 @@
-"""Find the functions a JavaScript or TypeScript factory puts on its result."""
+"""Find JavaScript or TypeScript functions that supply a result or its methods."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from server.code.app.search.script_evidence import (
     _CALL,
     _LOOKUP,
     _MAX_BODY,
+    _MAX_READS,
     _MAX_UNITS,
     _children,
     _code,
@@ -20,7 +21,7 @@ from server.code.app.search.script_evidence import (
     _production_path,
     parse_script,
 )
-from server.code.app.search.script_options import option_fields, select_options
+from server.code.app.search.script_options import _parse, option_fields, select_options
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -271,6 +272,104 @@ def _callbacks(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -
     return (0, matches[0])
 
 
+def _local_calls(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> tuple[int, ...]:
+    """Shortlist local calls in one named function before starting the parser."""
+    from server.code.app.answer_excerpts import called_names
+    from server.code.app.search.function_question import (
+        asks_for_behavior_source,
+        group_subject,
+        named_function,
+    )
+
+    root = ranked[0]
+    if not _production(root) or root.symbol.count("::") != 1 or len(root.body) > _MAX_BODY:
+        return ()
+    target = bare_name(root.symbol)
+    # Constructors can supply arguments to several invocations of the same function.
+    prose = re.sub(r"(?<=[(,])\s*new\s+\w+\s*\(", "(", query)
+    if (
+        not target.isidentifier()
+        or called_names(prose) != {target}
+        or re.search(rf"(?:[.$:#]|->|\bnew\s)\s*{target}\s*\(", query)
+        or named_function([u.symbol for u in ranked[:_FIRST_PAGE]], query) != 0
+        or not asks_for_behavior_source(query)
+        or not group_subject(query, ranked[:_FIRST_PAGE], (root.unit_id,))
+        or any(u.namespace for u in duplicates)
+    ):
+        return ()
+    code = _code(root)
+    if not re.search(r"(?:\breturn\s+|=>\s*)\w+\s*\(", code):
+        return ()
+    pool = [*ranked[1:], *duplicates]
+    if any(bare_name(unnumbered(u.symbol)) == target and _production(u) for u in pool):
+        return ()
+    module = root.symbol.partition("::")[0]
+    siblings = [u for u in pool if u.path == root.path]
+    if any(_may_replace(u, target) for u in siblings):
+        return ()
+    names = called_names(code)
+    selected = [0]
+    for i, unit in enumerate(ranked[1:], 1):
+        name = bare_name(unnumbered(unit.symbol))
+        if unit.path != root.path or name not in names:
+            continue
+        if (
+            unit.symbol != f"{module}::{name}"
+            or unit.via != "both"
+            or not _production(unit)
+            or any(
+                not (unit.end_line < ranked[j].start_line or unit.start_line > ranked[j].end_line)
+                for j in selected
+            )
+            or any(u is not unit and bare_name(unnumbered(u.symbol)) == name for u in siblings)
+        ):
+            return ()
+        selected.append(i)
+        if len(selected) > _MAX_READS:
+            return ()
+    return tuple(selected) if len(selected) > 1 else ()
+
+
+def _returns(
+    st: _SearchState, ranked: list[CodeUnit], candidates: tuple[int, ...]
+) -> tuple[int, ...]:
+    deadline = st.result.budget
+    if not (caller := _parse(ranked[0], deadline, entry=True)):
+        return ()
+    # arguments() excludes shadowed names and calls inside nested functions.
+    calls = {
+        i: [arg.parent for arg in caller.arguments(bare_name(ranked[i].symbol))]
+        for i in candidates[1:]
+    }
+    direct: set[int] = set()
+    conditions = set()
+    for i, sites in calls.items():
+        for node in sites:
+            if node != caller.body and node.parent.type != "return_statement":
+                continue
+            direct.add(i)
+            while node != caller.body:
+                node = node.parent
+                if node.type == "if_statement":
+                    conditions.add(node.child_by_field_name("condition"))
+    if not direct or len(direct) >= _FIRST_PAGE:
+        return ()
+    # The direct results come first on short pages. Include predicates only
+    # when the branch they control returns one of those results.
+    guards = [
+        i
+        for i, sites in calls.items()
+        if i not in direct
+        and any(
+            condition.start_byte <= call.start_byte < condition.end_byte
+            for call in sites
+            for condition in conditions
+        )
+    ]
+    selected = (0, *sorted(direct), *guards)[:_FIRST_PAGE]
+    return selected if all(_parse(ranked[i], deadline) for i in selected[1:]) else ()
+
+
 def _nested(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> tuple[str, str] | None:
@@ -350,6 +449,11 @@ async def select_factory(
         if str(st.definition_rows[0]["chunk_id"]) != ranked[0].unit_id:
             return ()
         selected = _callbacks(ranked, query, duplicates)
+        if not selected and "called_helpers_ms" not in st.work:
+            candidates = _local_calls(ranked, query, duplicates)
+            if not candidates:
+                return ()
+            return await _checked(st, lambda: _returns(st, ranked, candidates), "script return")
         # A pair can supply the answer only if both functions are served whole.
         if any(
             u.path == ranked[i].path and unnumbered(u.symbol) == ranked[i].symbol
