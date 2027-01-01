@@ -35776,7 +35776,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1351. **`run.get` and `run.list` serve a curator pass row's figures only to a caller whose
+1353. **`run.get` and `run.list` serve a curator pass row's figures only to a caller whose
       labels hide no row of the namespace** (no migration, no setting, no stored form; one
       wire field added, `counts_withheld` on a run row, absent unless true;
       `run_privacy.decide_pass_figures`, `run_privacy.withhold_pass_figures`,
