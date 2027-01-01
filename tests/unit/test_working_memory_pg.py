@@ -646,9 +646,13 @@ def _carrying_items(monkeypatch: pytest.MonkeyPatch, store: Store, moves: bool) 
     async def record_items(org: str, settled: LabelSet) -> None:
         store.statements.append("INSERT item set")
 
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
     monkeypatch.setattr(labels, "_resolve", resolve)
     monkeypatch.setattr(labels, "item_set_for", item_set_for)
     monkeypatch.setattr(labels, "record_items", record_items)
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         shadows = {"n~derived": (carried,)}
@@ -742,7 +746,8 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
         return None
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
-        return {n: NamespaceLabelFacts() for n in names}
+        # The removal names the namespace at the incarnation it holds.
+        return {n: NamespaceLabelFacts(incarnation=3 if n == "wm-settled" else 0) for n in names}
 
     async def live_removals(org: str, target: str) -> frozenset[Any]:
         return frozenset()
@@ -768,6 +773,33 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
     assert store.sets == [("o", "n~derived", pg_int64(carried), ["r1#0"], "", pg_int64(9), 1)]
     assert store.rows[SHADOW_KEY]["reach_removed"] == [removal]
     assert noted == ["n"]
+
+
+async def test_a_settled_label_an_erasure_made_stale_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write whose own per-item reads settled a label computed before an
+    erasure of a namespace it names stores its item set or opens the transaction that
+    stores its label set with the row: the erasure's step may have read what the name
+    reaches already, and the row would stay after it."""
+    _labelled(monkeypatch)
+    item = ItemRef("acl-0123456789abcdef01234567", "doc://acme/a")
+    label = dataclasses.replace(
+        _label("r1#0"), items=(item,), item_set_id=9, resolved=Resolved("labelled", (item,))
+    )
+
+    async def record_items(org: str, settled: LabelSet) -> None:
+        store.statements.append("INSERT item set")
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts(incarnation=7 if n == "r1" else 0) for n in names}
+
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(labels, "record_items", record_items)
+    with pytest.raises(DerivationPendingError) as e:
+        await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="x"), label=label)
+    assert str(e.value) == labels.LABEL_ERASED_TEXT
+    assert store.statements == [] and store.sets == [] and SHADOW_KEY not in store.rows
 
 
 async def test_an_unlabelled_set_moves_the_block_back_to_its_namespace(

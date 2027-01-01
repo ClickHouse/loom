@@ -32,7 +32,8 @@ operator's first request.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
 LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
-is 0.
+is 0. `replica_down_since` skips a case on a ClickHouse that does not list `REPLICA_DOWN`, a
+cluster with a replica that never answers, and gives the time to count its statements from.
 """
 
 from __future__ import annotations
@@ -307,6 +308,25 @@ def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
     left = worker_history_orgs(client, named)
     if left:
         raise AssertionError(f"worker-marked source rows survived their removal: {left}")
+
+
+# A cluster of this server and a replica that never answers, which CI's ClickHouse lists.
+REPLICA_DOWN: typing.Final = "loom_replica_down"
+
+
+async def replica_down_since(client: Any) -> datetime:
+    """The server's time now, for a count of the statements a case sends to `REPLICA_DOWN`
+    from then on; skips the case on a ClickHouse that does not list that cluster."""
+    [found] = await client.query_all(
+        "SELECT count() AS n, now64(3) AS at FROM system.clusters WHERE cluster = {c:String}",
+        {"c": REPLICA_DOWN},
+    )
+    if not found["n"]:
+        pytest.skip(
+            f"this ClickHouse has no {REPLICA_DOWN} cluster "
+            "(dev/clickhouse-ci/replica_down_cluster.xml)"
+        )
+    return found["at"]
 
 
 NO_CH_TARGET = (

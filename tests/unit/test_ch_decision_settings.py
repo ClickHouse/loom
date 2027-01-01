@@ -722,6 +722,24 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
     assert any("FROM loom.document_open_marks" in sql for sql, _ in client.sent)
 
 
+async def _label_reached_residue(client: _SettingsRecorder) -> None:
+    """A namespace erasure's census of what its step left in one derived shadow a label of
+    the erased name reaches: the rows of each table the step erases from, and the reached
+    documents and the holds on their addresses."""
+    from server.erasure.store.mutations import recorded_scope
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        return {"team~derived": labels.Reached((), ("ops#5:everyone",))}
+
+    row: Any = {"detail": json.dumps({"label_reach": {"team~derived": [0]}})}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(labels, "label_reached_rows", reached)
+        patch.setattr(label_reach.pg, "enabled", lambda: False)
+        with recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+            await label_reach.residue("acme", "ops", row)
+    assert any("AS t, count() AS n FROM loom." in sql for sql, _ in client.sent)
+
+
 async def _link_check(client: _SettingsRecorder) -> None:
     """An admin's check of where a link and an address stand: the namespace's sources, their
     sync states and mirror, the documents that store the link, the heads at the address,
@@ -4326,6 +4344,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # may erase, then what its step erases and counts.
     "label reach plan": lambda c: label_reach.plan_detail("acme", ["ops"]),
     "label reached step": _label_reached_step,
+    "label reached residue": _label_reached_residue,
     "label reached release runner": _label_reached_release,
     # The removal entries a reconcile stores in the restored summary, which decide whether
     # the rows carrying them read as written.
