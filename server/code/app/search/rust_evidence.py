@@ -815,6 +815,10 @@ def _adapters(
 ) -> RustSelection | None:
     from server.code.app.answer_excerpts import called_names
 
+    # A relative path can lose its qualifier when scanned. An inner
+    # call supplies an argument, not a method on the returned adapter.
+    if re.search(r"\b(?:self|Self|super)\s*::|\([^()]*\(", prose):
+        return None
     names, _ = spelled_names(prose, _FIRST_PAGE + 1)
     if (
         not 2 <= len(names) <= _FIRST_PAGE

@@ -149,6 +149,10 @@ async def test_return_type_binds_the_method_beside_the_other_calls(
     [
         _DIAL.replace("beacons", "elsewhere"),
         _DIAL.replace("beacons", "crate::private"),
+        _DIAL.replace("dial() on the pair", "super::dial()"),
+        _DIAL.replace("dial() on the pair", "self::dial()"),
+        _DIAL.replace("dial() on the pair", "Self::dial()"),
+        _DIAL.replace("pair and call dial() on the pair", "pair(clock, dial())"),
         _DIAL.replace("Inspect::level", "other.level()"),
         _DIAL.replace("Record::tick", "Display::tick"),
         _DIAL.replace("dial()", "dial(other())"),
