@@ -170,18 +170,7 @@ async def _rules_call(
     state = await read_state(src)
     if not state.changes_readable:
         raise source_controls._change_unreadable(state)
-    parsed = await _resolve_documents(
-        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
-    )
-    if not input.dry_run:
-        await source_rules.require_rules_fleet(parsed)
-        if any(r.reason or r.requester for r in parsed):
-            await source_rules.require_privacy_fleet()
-    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
-    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
-    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
-        raise BadConfigError(_LIMIT, reason="rule_limit")
-    await _require_rule_credentials(src, added)
+    added, removed, duplicates = await _asked(src, input, ruleset, rows, bad, scope)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
     scanned = [a for a in added if a.kind != "document"]
@@ -272,6 +261,33 @@ async def _rules_call(
         removed=_removal_sentence(removed),
         changed=True,
     )
+
+
+async def _asked(
+    src: KnowledgeSource,
+    input: KnowledgeSourceSetRulesInput,
+    ruleset: RuleSet,
+    rows: Sequence[Mapping[str, Any]],
+    bad: Sequence[str],
+    scope: LabelScope | None,
+) -> tuple[list[Rule], list[RemovedRule], dict[int, str]]:
+    """The rules the call adds, less those a kept rule already says, the stored rules it
+    removes, and {index: the id that says it} of the repeated ones, each checked: a
+    `document` rule resolved under `scope` (`_resolve_documents`), a write that waits for
+    the fleet, the rule limit, and the credential an added rule reads with."""
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
+    if not input.dry_run:
+        await source_rules.require_rules_fleet(parsed)
+        if any(r.reason or r.requester for r in parsed):
+            await source_rules.require_privacy_fleet()
+    removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
+    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
+    if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
+        raise BadConfigError(_LIMIT, reason="rule_limit")
+    await _require_rule_credentials(src, added)
+    return added, removed, duplicates
 
 
 async def _require_rule_credentials(src: KnowledgeSource, added: Sequence[Rule]) -> None:

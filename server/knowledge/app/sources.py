@@ -7665,14 +7665,7 @@ async def handle_knowledge_source_remove(
 
             await retire(src)
             await _write_removed(retired, queued)
-            await _mark_removed(src, stamp)
-            await _drop_presenters(src)
-            await _drop_exclusions(src)
-            await _drop_audits(src.org, src.namespace, [src])
-            await catalog_admin.blank_card(src)
-            unsettled = await _drop_governance(src.org, src.namespace, [src])
-            if src.kind in ARCHIVE_KINDS:
-                await _end_import_jobs(src)
+            unsettled = await _drop_removed_state(src, stamp)
             await _retract_late_links(src)  # last: a slow pass costs no other step
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
@@ -7700,6 +7693,23 @@ async def handle_knowledge_source_remove(
         documents_withheld=not counted,
         change_id=change.change_id if change is not None else "",
     )
+
+
+async def _drop_removed_state(src: KnowledgeSource, at: datetime) -> dict[str, list[str]]:
+    """Under the sources lease, once the registry row of `src` is retired: the removal's
+    mark at `at` (`_mark_removed`), then what the source leaves goes with it, in order:
+    its presenters, its exclusion list, its extractor audits, its catalog card, its
+    governance (`_drop_governance`, whose unsettled check ids it answers) and a chat
+    archive's open import jobs."""
+    await _mark_removed(src, at)
+    await _drop_presenters(src)
+    await _drop_exclusions(src)
+    await _drop_audits(src.org, src.namespace, [src])
+    await catalog_admin.blank_card(src)
+    unsettled = await _drop_governance(src.org, src.namespace, [src])
+    if src.kind in ARCHIVE_KINDS:
+        await _end_import_jobs(src)
+    return unsettled
 
 
 # `copies` of a removal that queued the purge of a rolling source's copies.
