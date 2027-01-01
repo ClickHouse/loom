@@ -41,7 +41,12 @@ _PREDICATE = re.compile(
     re.I,
 )
 _OPTION = re.compile(r"(?<![\w-])--?\w")
-_DEFAULT = re.compile(r"the default `{0,2}--[\w-]+`{0,2} is\b", re.I)
+_DEFAULT = re.compile(
+    r"the default `{0,2}--(?:out(?:put)?(?:-?(?:dir(?:ectory)?|file|path))?|"
+    r"dest(?:ination)?)`{0,2} is\b",
+    re.I,
+)
+_USAGE = re.compile(r"^[ \t]*(?:usage|:prog|:title):[ \t]+(.+)$", re.I | re.M)
 _DESTINATION = re.compile(
     r"\bwhere(?= (?:is|are|will) (?:\w+ ){1,4}(?:written|saved|created)\b)", re.I
 )
@@ -158,19 +163,19 @@ def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest)
             rf"(?<![\w./-]){re.escape(executable)} [\w./-]+{re.escape(request.argument)}(?![\w./-])"
         )
         return _example(unit.body, example, other)
-    # Bind a general input rule to a neighboring usage heading. A command
-    # line with additional options can have different output.
-    heading = re.compile(
-        rf"(?m)^[ \t]*(?i:usage|:prog|:title):[ \t]+{re.escape(request.command)}"
-        r"(?:[ \t]+(?:INPUT|FILE|ARCHIVE))?[ \t]*$"
-    )
+    # A paragraph between different usage headings has no clear owner.
+    heading = re.compile(rf"{re.escape(request.command)}(?:[ \t]+(?:INPUT|FILE|ARCHIVE))?")
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
         if other.search(p) or not argument.search(p):
             continue
-        if _input_rule(p, argument):
-            if any(heading.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
-                return True
+        commands = _USAGE.findall("\n".join(paragraphs[max(0, i - 1) : i + 2]))
+        if (
+            commands
+            and all(heading.fullmatch(c.strip()) for c in commands)
+            and _input_rule(p, argument)
+        ):
+            return True
     return False
 
 

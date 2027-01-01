@@ -200,6 +200,10 @@ async def test_a_bare_command_needs_an_example_with_the_input_type() -> None:
         "Usage: ship -p data INPUT\n\nAccepts .pack.zip as input. With -n the report is written first.",
         "Usage: ship -p data INPUT\n\nAccepts .pack.zip as input. The default for .tar is a table.",
         "Usage: ship -p data INPUT\n\nReads .pack.zip or .tar and writes reports for .tar only.",
+        "Usage: ship -p data INPUT\n\nAccepts .pack.zip inputs. The default --retries is 3.",
+        "Usage: ship -p data INPUT\n\nAccepts .pack.zip inputs. The default --output-retries is 3.",
+        f"Usage: ship verify INPUT\n\n{_RULE}\n\nUsage: ship -p data INPUT\n\nFiles are uploaded.",
+        f":prog: ship -p data\n\n{_RULE}\n\n:prog: ship verify",
         "Usage: ship -p data INPUT\n\nship -p data --dry-run prints a summary for .pack.zip archives.",
     ],
 )
@@ -208,10 +212,11 @@ async def test_a_neighboring_rule_cannot_describe_a_different_invocation(guide: 
     assert "command_reference" not in result.score_explanation
 
 
-async def test_a_default_for_the_input_can_name_the_output_setting() -> None:
+@pytest.mark.parametrize("option", ["destination", "output-dir", "outdir"])
+async def test_a_default_for_the_input_can_name_the_output_setting(option: str) -> None:
     guide = (
         "A .pack.zip input contains the data. The command reads the archive. "
-        "The default ``--destination`` is the directory of the archive. "
+        f"The default ``--{option}`` is the directory of the archive. "
         "``--verify`` checks the archive first.\n\n:prog: ship -p data"
     )
     result = await _find(_Commands(text=guide), _ARCHIVE)
