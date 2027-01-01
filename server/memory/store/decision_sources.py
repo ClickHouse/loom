@@ -1298,7 +1298,7 @@ FROM
            toUInt8(d.live = 1 OR pr_description) AS live,
            d.superseded_at AS superseded_at, d.doc_id AS doc_id,
            m.row_live AS row_live, m.row_decidable AS row_decidable,
-           m.row_version AS row_version, m.served AS served,
+           m.row_version AS row_version,
            -- an earlier incarnation's edge: the head stands or is tombstoned under another
            -- memory_id; with no head every edge is own (row_memory_id '')
            (m.row_memory_id != '' AND e.memory_id != m.row_memory_id) AS earlier,
@@ -1333,22 +1333,23 @@ FROM
         -- the head of every extractor key under either name of the namespace, whatever
         -- its status: the sort key's prefix reads them, where a key set would be checked
         -- against the memory_key bloom filter granule by granule. The row_ columns are
-        -- the namespace's head's; `served` whether the head a verdict judges is served:
-        -- the namespace's, or where that is missing or a move's tombstone, the one the
-        -- move stored under the key's other name (`decision_cascade._where_stored`)
+        -- the head a verdict judges (`decision_cascade._where_stored`): the namespace's
+        -- row, or where that is missing or a move's tombstone, the row under the key's
+        -- other name unless that is a move's tombstone too (`there`)
         SELECT memory_key,
-               maxIf(toUInt8(tombstoned_at IS NULL), own) AS row_live,
-               maxIf(toUInt8(status IN {{decidable:Array(String)}}), own) AS row_decidable,
-               maxIf(version, own) AS row_version,
-               anyIf(toString(memory_id), own) AS row_memory_id,
-               if(countIf(own AND NOT moved) > 0, maxIf(serving, own),
-                  maxIf(serving, NOT own)) AS served
+               (countIf(own AND NOT moved) = 0 AND countIf(NOT own AND NOT moved) > 0)
+                   AS there,
+               if(there, maxIf(is_live, NOT own), maxIf(is_live, own)) AS row_live,
+               if(there, maxIf(is_decidable, NOT own), maxIf(is_decidable, own))
+                   AS row_decidable,
+               if(there, maxIf(version, NOT own), maxIf(version, own)) AS row_version,
+               if(there, anyIf(id, NOT own), anyIf(id, own)) AS row_memory_id
         FROM
         (
-            SELECT memory_key, memory_id, version, status, tombstoned_at,
+            SELECT memory_key, version, toString(memory_id) AS id,
                    namespace = {{ns:String}} AS own,
-                   toUInt8(tombstoned_at IS NULL
-                           AND status IN {{decidable:Array(String)}}) AS serving,
+                   toUInt8(tombstoned_at IS NULL) AS is_live,
+                   toUInt8(status IN {{decidable:Array(String)}}) AS is_decidable,
                    ({_MOVE_TOMBSTONE}) AS moved
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace IN {{key_names:Array(String)}}
@@ -1374,13 +1375,13 @@ HAVING
        -- fresh (own edges)
        countIf(state = 'live' AND live = 0 AND NOT settled AND NOT earlier) > 0
        -- privacy: own refused, retired, kept edges and live edges of a standing unserved
-       -- row, and an earlier edge in any state (M); a kept edge already carrying a
-       -- privacy cause is left out while either name serves the decision (R8 wrote it,
-       -- for a decision stored apart once its versions settled)
+       -- row, and an earlier edge in any state (M); a kept edge of a served row already
+       -- carrying a privacy cause is left out (R8 wrote it, for a decision stored apart
+       -- once its versions settled)
     OR countIf(privacy
                AND (earlier OR state IN ('refused', 'retired', 'kept')
                     OR (state = 'live' AND row_live = 1 AND row_decidable = 0))
-               AND NOT (state = 'kept' AND served = 1
+               AND NOT (state = 'kept' AND row_live = 1 AND row_decidable = 1
                         AND has({{privacy:Array(String)}}, cause))) > 0
        -- marked (M), own or earlier
     OR countIf(state IN ('live', 'retired', 'refused')

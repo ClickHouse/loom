@@ -19,7 +19,7 @@ from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import place_related
-from server.code.app.search.state import _POOL_KEEP, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
 from server.code.domain.idents import embedded_idents
@@ -124,38 +124,17 @@ async def _order_window(
         allow_forwarded=allow_forwarded,
     )
 
-    # ---- per-file saturation (code_search_file_saturation; 0 = off): the 2nd, 3rd...
-    # unit from one path decays by decay^excess so a single file cannot fill the window
-    # (10.6% of hybrid searches returned every hit from one file). The file's BEST unit
-    # is never touched — coherence above lifted it, saturation only spreads the slots
-    # behind it — so the top slot cannot move. Counted before the cut whether or not it
-    # runs, so an off arm still reports how often the window was saturable. Every unit
-    # up to the last one a reranker ordered keeps the place the stages above gave it:
-    # the units after it are spread, and with none after it saturation is skipped.
-    work["same_path_in_topk"] = _same_path_in_window(ranked, top_k)
-    decay = float(settings.code_search_file_saturation)
-    saturation_explain = ""
-    if 0.0 < decay < 1.0:
-        # A refill can expose a later named symbol or a high-scoring repeat.
-        # Decide locality on the whole distinct prefix and keep repeats behind it.
-        skip = _saturation_skip_reason(
-            route=result.route,
-            path_prefix=path_prefix,
-            query=query,
-            head=distinct if refillable else ranked[:top_k],
-        )
-        # A reranked repeat fixes every distinct hit even before a later page includes it.
-        fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
-        if not skip and fixed and fixed >= len(ranked):
-            skip = "reranked"
-        if skip:
-            saturation_explain = f"saturation=skipped({skip})"
-        else:
-            ranked, moved = _saturate_files(
-                ranked, decay, top_k, fixed, distinct_count=len(distinct) if refillable else None
-            )
-            work["saturation_moved"] = moved
-            saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
+    ranked, saturation_explain, resolved = _spread_files(
+        st,
+        ranked,
+        distinct,
+        duplicates,
+        top_k=top_k,
+        path_prefix=path_prefix,
+        query=query,
+        refillable=refillable,
+        allow_forwarded=allow_forwarded,
+    )
 
     # The listwise pick's word is of the ranking it handed in, its first pick first: a
     # window that serves another unit first (an anchor, the seen-set, the fan-in floor or
@@ -176,6 +155,7 @@ async def _order_window(
         min_fan_in,
         allow_forwarded=allow_forwarded,
         refillable=refillable,
+        resolved=resolved,
         distinct=distinct,
         duplicates=duplicates,
     )
@@ -184,6 +164,87 @@ async def _order_window(
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain
     return ranked
+
+
+def _spread_files(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    distinct: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    *,
+    top_k: int,
+    path_prefix: str,
+    query: str,
+    refillable: bool,
+    allow_forwarded: bool,
+) -> tuple[list[CodeUnit], str, list[CodeUnit]]:
+    work, result = st.work, st.result
+    # ---- per-file saturation (code_search_file_saturation; 0 = off): the 2nd, 3rd...
+    # unit from one path decays by decay^excess so a single file cannot fill the window
+    # (10.6% of hybrid searches returned every hit from one file). The file's BEST unit
+    # is never touched — coherence above lifted it, saturation only spreads the slots
+    # behind it — so the top slot cannot move. Counted before the cut whether or not it
+    # runs, so an off arm still reports how often the window was saturable. Every unit
+    # up to the last one a reranker ordered keeps the place the stages above gave it:
+    # the units after it are spread, and with none after it saturation is skipped.
+    work["same_path_in_topk"] = _same_path_in_window(ranked, top_k)
+    decay = float(settings.code_search_file_saturation)
+    saturation_explain = ""
+    resolved: list[CodeUnit] = []
+    if 0.0 < decay < 1.0:
+        if allow_forwarded and not refillable:
+            resolved = _resolved_units(st, distinct, query)
+        # A refill can expose a later named symbol or a high-scoring repeat.
+        # Decide locality on the whole distinct prefix and keep repeats behind it.
+        skip = _saturation_skip_reason(
+            route=result.route,
+            path_prefix=path_prefix,
+            query=query,
+            head=distinct if refillable else ranked[:top_k] + resolved,
+        )
+        # A reranked repeat fixes every distinct hit even before a later page includes it.
+        fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
+        if not skip and fixed and fixed >= len(ranked):
+            skip = "reranked"
+        if skip:
+            saturation_explain = f"saturation=skipped({skip})"
+        else:
+            ranked, moved = _saturate_files(
+                ranked, decay, top_k, fixed, distinct_count=len(distinct) if refillable else None
+            )
+            work["saturation_moved"] = moved
+            saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
+    return ranked, saturation_explain, resolved
+
+
+def _resolved_units(st: _SearchState, distinct: list[CodeUnit], query: str) -> list[CodeUnit]:
+    """A short page can end just before the definition the query resolved."""
+    rows = st.definition_rows
+    if (
+        not rows
+        or len(rows) != st.work.get("named_definitions")
+        or st.result.route != "hybrid"
+        or st.result.abstain
+        or st.result.partial
+        or st.result.pick_confidence
+        or st.reranked
+        or st.constrained
+        or st.history_units
+        or st.history_section
+        or constructors.named_owner(distinct, query) is not None
+    ):
+        return []
+    # Check the distinct prefix before file decay. A coincidental name
+    # further down the ranking must not change the order on a short page.
+    ids = {
+        str(row["chunk_id"])
+        for row in rows
+        if row.get("chunk_id") and len(row.get("symbol_ids") or ()) == 1
+    }
+    resolved = [u for u in distinct[:_FIRST_PAGE] if u.unit_id in ids and not u.namespace]
+    if len(resolved) != len(rows) or len(ids) != len(rows) or {u.unit_id for u in resolved} != ids:
+        return []
+    return resolved
 
 
 async def _focus_window(
@@ -200,6 +261,7 @@ async def _focus_window(
     *,
     allow_forwarded: bool,
     refillable: bool,
+    resolved: list[CodeUnit],
     distinct: list[CodeUnit],
     duplicates: list[CodeUnit],
 ) -> list[CodeUnit]:
@@ -228,10 +290,13 @@ async def _focus_window(
             return ranked if related is distinct else related + ranked[len(distinct) :]
         ranked = await place_called(repo, org, ns, st, ranked, query)
         # A deeper cursor can find a name that turns file saturation off.
-        # Place helpers only if the first hit already settles that decision
+        # Place helpers only if the first hit or a resolved name settles that decision
         # or the remaining hits cannot change it.
         if 0.0 < settings.code_search_file_saturation < 1.0 and _saturation_skip_reason(
-            route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked[:1]
+            route=st.result.route,
+            path_prefix=st.result.path_prefix,
+            query=query,
+            head=ranked[:1] + resolved,
         ) != _saturation_skip_reason(
             route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
         ):

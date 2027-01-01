@@ -1186,7 +1186,7 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
 # test_a_delegated_read_labels_an_item_as_its_person_reads_it runs and is not listed.
 LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
     (
-        "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+        "test_a_held_shadow_document_is_counted_for_no_signed_in_caller",
         "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
         "test_finding_link_lapsed_removal_answers_as_missing",
         "test_finding_confirm_hidden_record_answers_as_missing",

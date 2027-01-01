@@ -12,6 +12,7 @@ run's model alone, or the run ended when another writer changed the row."""
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import uuid
@@ -34,6 +35,7 @@ from server.knowledge.domain import content_postings, segments
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.knowledge.store import content_cutover as cutover_store
 from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
@@ -113,6 +115,39 @@ def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
     assert [(s.window_start, s.window_end) for s in found] == [(0, 11), (11, 21), (21, 27)]
     # Chunks with no stored start are found in the text in order.
     assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
+
+
+def test_a_segment_keeps_its_chunks_heading_level_index_and_noise_label() -> None:
+    """Fails when the copy drops what main's outline and the stack's noise filter read
+    from a chunk's metadata: its heading's level and index, and its noise label."""
+    text = "## Setup\nfirst\n## Setup\nsecond\n"
+    chunks = [
+        cc.OldChunk(0, "first\n", start=9, path=("Setup",), depth=2),
+        cc.OldChunk(1, "second\n", start=24, path=("Setup",), depth=2, section_idx=1, noise=True),
+    ]
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        kept = [(s.path, s.depth, s.section_idx, s.noise) for s in found]
+        assert kept == [(("Setup",), 2, 0, False), (("Setup",), 2, 1, True)]
+
+
+def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
+    """Fails when the copy parses a chunk's metadata apart from `read_structure`: a bool or
+    negative level, index or start reads as none, an empty heading is no part of the path,
+    and metadata that does not parse reads empty."""
+    row = {"chunk_idx": 2, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
+           "hidden_passage": ""}  # fmt: skip
+    meta = {"section_path": ["Ops", ""], "section_depth": True, "section_idx": -1,
+            "char_start": True, "speakers": ["Ana"], "noise": True}  # fmt: skip
+    c = cutover_store._chunk({**row, "chunk_metadata": json.dumps(meta)})
+    assert (c.start, c.path, c.depth, c.section_idx, c.speakers, c.noise) == (
+        None,
+        ("Ops",),
+        0,
+        0,
+        ("Ana",),
+        True,
+    )
+    assert cutover_store._chunk({**row, "chunk_metadata": "not json"}) == cc.OldChunk(2, "x")
 
 
 def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:

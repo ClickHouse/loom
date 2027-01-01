@@ -210,9 +210,11 @@ class SweepResult:
     def wait_version_purge(self, row: Candidate) -> None:
         """`leave([row])` for a served decision whose versions' purge waits for the
         mutation tables, or for the purge under the key's other name, which leaves rows
-        there (`decision_cascade_acts._take_beside`), and lower `purge_waiting_since` to
-        when the oldest gone document behind it left (now with none): its head is not
-        tombstoned, so the removal of that document starts the wait."""
+        there (`decision_cascade_acts._take_beside`), or whose keep of its row stored apart
+        waits for the mutation tables or for that row's history
+        (`decision_cascade_acts._settle_apart`), and lower `purge_waiting_since` to when the
+        oldest gone document behind it left (now with none): its head is not tombstoned, so
+        the removal of that document starts the wait."""
         self.leave([row])
         now = time.time()
         gone = _gone_since(row, now)
@@ -934,10 +936,8 @@ async def _decide_batch(
                         behind=behind,
                         removed=_privately_removed(batch, row.memory_key, verdict),
                     )
-        if verdict is None and row.memory_key in batch.purge_waits:
-            res.wait_version_purge(row)
-        elif verdict is None:
-            res.leave([row])  # an author not read, or a version act left for the next pass
+        if verdict is None:
+            _left(batch, row, res)  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif verdict.action not in RELINKED:
@@ -945,17 +945,28 @@ async def _decide_batch(
                 res.leave([row])
         elif (removed := _privately_removed(batch, row.memory_key, verdict)) is not None:
             if not await _act_privately(batch, row.memory_key, verdict, removed):
-                res.leave([row])
+                _left(batch, row, res)
         elif await act(batch, row.memory_key, verdict):
             relink.append(row.memory_key)
         else:
-            res.leave([row])
+            _left(batch, row, res)
     await _relink(batch, relink)
     if not deletes:
         return
     # What is mined goes with a source its owner took away, whoever stands behind it.
     with protection.exempt("source_purge"):
         await _delete_batch(batch, deletes, now, res)
+
+
+def _left(batch: Batch, row: Candidate, res: SweepResult) -> None:
+    """Leave the key for the next pass, as one whose purge waits for the mutation tables
+    or for its rows under the other name (`SweepResult.wait_version_purge`) where its act
+    named it in `batch.purge_waits`: a version plan's, or the keep of a decision stored
+    apart (`decision_cascade_acts._settle_apart`)."""
+    if row.memory_key in batch.purge_waits:
+        res.wait_version_purge(row)
+    else:
+        res.leave([row])
 
 
 def _privately_removed(batch: Batch, memory_key: str, verdict: Verdict) -> set[str] | None:

@@ -2179,6 +2179,16 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         facts = R.derived_fact_scrub(key, sha)
         await R.run_scrubs([facts], apply=False, ch=ch)
         await ch.execute(facts.update_sql(), params=facts.params)
+    # The redacted operand sweep: the next namespace that holds operands, a page of its
+    # keys, then the count and the delete of the operands the page names.
+    await R.next_operand_namespace((ORG, NS), ch=ch)
+    await R.redacted_operand_keys(ORG, NS, (AGENT, "u1", "s1", "k1"), ch=ch)
+    page = R.operand_page_scrubs(
+        ORG, NS, [(AGENT, "u1", "s1", "k1", ""), (AGENT, "u1", "s1", "k1", "a" * 64)]
+    )
+    await R.run_scrubs(page, apply=False, ch=ch)
+    for s in page:
+        await ch.execute(s.update_sql(), params=s.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The
     # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)

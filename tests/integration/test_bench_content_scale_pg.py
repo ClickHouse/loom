@@ -490,7 +490,7 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
 
 
 async def test_table_bytes_weigh_each_part_by_the_slices_live_share_of_its_rows(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    shards: Shards,
 ) -> None:
     client = await content_directory.writer_client(shards.pooled[0])
     # No merge fits the table's size bound, which a delete's mutation does not read: the
@@ -523,9 +523,8 @@ async def test_table_bytes_weigh_each_part_by_the_slices_live_share_of_its_rows(
     live = (15, 25)
     want = sum(p["bytes"] * n / 50 for p, n in zip(parts, live, strict=True))
 
-    monkeypatch.setattr(gates, "BYTES_TABLES", ("ladder_bytes",))
     search = await content_directory.search_client(shards.pooled[0])
-    found = (await slices.table_bytes(search, 7, 9))["ladder_bytes"]
+    found = (await slices.table_bytes(search, 7, 9, ("ladder_bytes",)))["ladder_bytes"]
 
     assert found["rows"] == sum(live)
     assert abs(found["bytes"] - want) <= 1, (found, parts)
