@@ -2503,9 +2503,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 Four suites write a section each, which `judge` reads whole with `--section`:
 
 ```bash
+suite=tests/integration/test_cross_principal_leakage.py
+left_out=$(PYTHONPATH=$PWD .venv/bin/python -c \
+    'from bench.content_scale_gates import LEAKAGE_LEFT_OUT; print(*LEAKAGE_LEFT_OUT)')
 PYTHONPATH=$PWD .venv/bin/python -m pytest -p tests._leakage_section \
     --leakage-section bench/out/content_scale/leakage.json \
-    tests/integration/test_cross_principal_leakage.py
+    $(printf -- "--deselect=$suite::%s " $left_out) "$suite"
 PYTHONPATH=$PWD .venv/bin/python -m scripts.gates.fault_gate --profile content \
     --out bench/out/content_scale/fault_gate \
     --faults-section bench/out/content_scale/faults.json
@@ -2526,9 +2529,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   `tenant-isolation` job gives its server and the suite in a Postgres mode
   (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
   repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
-  variables (`python -m tests.end_user_issuer <dir>`). Deselect the cases that skip under
-  the Postgres authority, which `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists
-  with the reason; the gate fails any other case left out.
+  variables (`python -m tests.end_user_issuer <dir>`). The command deselects the cases that
+  skip under the Postgres authority, which `LEAKAGE_LEFT_OUT` in
+  `bench/content_scale_gates.py` lists by test function with the reason; the gate fails any
+  other case left out.
 - `faults`: the fault gate's `content` profile
   ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
   content case, held when it breached no invariant and the run reached its end with its

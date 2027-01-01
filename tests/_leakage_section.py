@@ -6,9 +6,9 @@ tests/integration/test_cross_principal_leakage.py on the ladder's stack:
 n is the number of the file's cases that failed or errored. A case fails on a response that
 holds another tenant's canary, or on a status the suite takes for a leak of another kind,
 and the suite cannot tell a case that never reached its check from one that leaked, so
-either counts. m is the number of its cases that ran, and `left_out` names those the run
-deselected (`--deselect`, `-k`, `-m`): each fails the gate unless the gate lists it with
-the reason the stack cannot serve it.
+either counts. m is the number of its cases that ran, and `left_out` names the test
+functions of those the run deselected (`--deselect`, `-k`, `-m`), as the gate's list does:
+each fails the gate unless the gate lists it with the reason the stack cannot serve it.
 
 A skipped case proved nothing, so every case must run: the file named is removed as the run
 starts and written only when the run finished, a case of the leakage file ran and none
@@ -29,9 +29,10 @@ SUITE = "test_cross_principal_leakage.py"
 
 
 def _case(nodeid: str) -> str | None:
-    """The case's name within the leakage file, or None for another file's case."""
+    """The case's name within the leakage file, without its parameter id, or None for
+    another file's case."""
     path, _, name = nodeid.partition("::")
-    return name if Path(path).name == SUITE else None
+    return name.partition("[")[0] if Path(path).name == SUITE else None
 
 
 class _Count:

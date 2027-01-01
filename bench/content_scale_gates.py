@@ -997,16 +997,19 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
     return outcome("clickhouse_only", checks, ["fix the change that moved them"])
 
 
-# The leakage suite's cases the ladder's stack cannot serve, by name within
-# tests/integration/test_cross_principal_leakage.py, each with the reason. A run may leave
-# these out; any other case left out fails the gate. The ladder runs under the Postgres
-# authority, where these skip (`_skip_under_postgres` in test_label_lapse_reads.py).
+# The leakage suite's cases the ladder's stack cannot serve, by test function within
+# tests/integration/test_cross_principal_leakage.py (a parametrized one with every
+# parameter), each with the reason. A run may leave these out; any other case left out fails
+# the gate. The ladder runs under the Postgres authority, where these skip
+# (`_skip_under_postgres` in test_label_lapse_reads.py, which the worlds of
+# test_label_lapse.py call).
 LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
     (
         "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
         "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
         "test_finding_link_lapsed_removal_answers_as_missing",
         "test_finding_confirm_hidden_record_answers_as_missing",
+        "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
     ),
     "its seed writes the label columns to ClickHouse alone",
 )

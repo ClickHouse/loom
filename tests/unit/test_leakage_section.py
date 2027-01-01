@@ -143,6 +143,32 @@ def test_a_case_left_out_is_named_and_fails_the_gate_unless_it_lists_the_case(
     assert "test_unseeded (needs the end-user issuer)" in judged.checks[1].detail
 
 
+def test_a_parametrized_case_left_out_is_named_by_its_function_as_the_gate_lists_it(
+    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite.makepyfile(
+        test_cross_principal_leakage="""
+        import pytest
+
+        def test_clean():
+            pass
+
+        @pytest.mark.parametrize("change", ["revoke", "detach"])
+        def test_lapsed(change):
+            pass
+        """
+    )
+    left_out = "--deselect=test_cross_principal_leakage.py::test_lapsed"
+    found = _section(suite, "test_cross_principal_leakage.py", left_out)
+    assert found == {"cross_org_reads": 0, "ran": 1, "left_out": ["test_lapsed"]}
+    assert gates.leakage({"leakage": found}, gates.Model()).verdict == "fail"
+    monkeypatch.setattr(gates, "LEAKAGE_LEFT_OUT", {"test_lapsed": "its seed skips"})
+    assert gates.leakage({"leakage": found}, gates.Model()).verdict == "pass"
+    # One parameter left out names the function too, which the list covers whole.
+    found = _section(suite, "test_cross_principal_leakage.py", "-k", "not detach")
+    assert found == {"cross_org_reads": 0, "ran": 2, "left_out": ["test_lapsed"]}
+
+
 def test_a_skipped_case_leaves_no_section_and_says_so(suite: pytest.Pytester) -> None:
     out = _earlier_run(suite)
     result, found = _run(suite, "test_cross_principal_leakage.py", "-k", "clean or skipped")
