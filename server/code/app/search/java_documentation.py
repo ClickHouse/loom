@@ -10,6 +10,7 @@ from server.code.app.search.java_context import (
     _CONSTANT,
     _LOCAL,
     _accepts,
+    _argument,
     _compatible,
     _Method,
     _method,
@@ -21,6 +22,7 @@ from server.code.app.search.java_wrapper import _assignment_types
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
+from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.chunker import _ELIDE_DEFAULT, continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.symbol_body import retained_source_lines
@@ -129,7 +131,52 @@ def _forwarded(
     return matches[0] if len(matches) == 1 else ()
 
 
-def _accepts_calls(method: _Method, text: str, flag: str = "", value: str = "") -> bool:
+def _competing_overload(
+    pool: list[CodeUnit], method: _Method, declarations: list[str], calls: list[list[str]]
+) -> bool:
+    # Compatibility alone cannot choose between widening, boxing and an
+    # exact overload. Check all retained methods and the owner's outlines.
+    pinned = pool[method.index]
+    owner = pinned.symbol.rpartition(".")[0]
+    kinds = [p.partition(" ")[0].removeprefix("java.lang.") for p in declarations]
+    opening = re.compile(rf"\b{method.name}\s*\(")
+    for u in pool:
+        if u is pinned or u.path != pinned.path:
+            continue
+        if u.kind == "function" and unnumbered(u.symbol) == pinned.symbol:
+            if not (other := _method(-1, u)):
+                return True
+            code = other.declaration
+        elif u.kind == "class_skeleton" and unnumbered(u.symbol) == owner:
+            if u.elided or len(u.body) > MAX_BODY_CHARS:
+                return True
+            code = _INERT.sub(" ", u.body)
+        else:
+            continue
+        for match in opening.finditer(code):
+            params, close, _ = code[match.end() :].partition(")")
+            if not close:
+                return True
+            types = []
+            for param in params.split(",") if params.strip() else []:
+                parsed = re.fullmatch(r"(?:final\s+)?(\w+(?:\.\w+)*)\s+\w+", param.strip())
+                if not parsed:
+                    return True
+                types.append(parsed[1].removeprefix("java.lang."))
+            # An outline repeats the method's own signature.
+            if u.kind == "class_skeleton" and types == kinds:
+                continue
+            if len(types) == len(kinds) and any(
+                all(_argument(kind, arg.strip()) for kind, arg in zip(types, args, strict=True))
+                for args in calls
+            ):
+                return True
+    return False
+
+
+def _accepts_calls(
+    method: _Method, text: str, pool: list[CodeUnit], flag: str = "", value: str = ""
+) -> bool:
     # A setup sentence can contradict the requested overload. Check every
     # explicit invocation, including calls with a receiver, before grouping.
     calls = []
@@ -137,13 +184,17 @@ def _accepts_calls(method: _Method, text: str, flag: str = "", value: str = "") 
         args, close, _ = text[call.end() :].partition(")")
         if not close or not _compatible(method, args):
             return False
-        calls.append(args.split(","))
+        calls.append(args.split(",") if args.strip() else [])
     if not calls:
         return True
     params = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
     if not params or sum(map(len, calls)) > _MAX_NAMES:
         return False
-    declarations = [p.strip().removeprefix("final ") for p in params[1].split(",")]
+    declarations = (
+        [p.strip().removeprefix("final ") for p in params[1].split(",")]
+        if params[1].strip()
+        else []
+    )
     if flag and declarations.count(f"boolean {flag}") != 1:
         return False
     for arguments in calls:
@@ -160,7 +211,7 @@ def _accepts_calls(method: _Method, text: str, flag: str = "", value: str = "") 
             implied = kind if policy or _receiver(arg, kind) else ""
             if _variable_type(text, arg, implied=implied) != kind:
                 return False
-    return True
+    return not _competing_overload(pool, method, declarations, calls)
 
 
 def _policy(
@@ -196,7 +247,8 @@ def _policy(
     source, constant = choices[0]
     if tuple(constant.split(".")) not in links:
         return ()
-    if not _accepts_calls(source, text, flag, value):
+    pool = ranked + duplicates
+    if not _accepts_calls(source, text, pool, flag, value):
         return ()
     local = set(_METHOD_LINK.findall(doc))
     targets = [
@@ -210,7 +262,7 @@ def _policy(
     if len(targets) != 1:
         return ()
     target = targets[0]
-    if not _accepts_calls(target, text):
+    if not _accepts_calls(target, text, pool):
         return ()
     unit = ranked[target.index]
     if any(u.path == unit.path and u.symbol == unit.symbol for u in duplicates):
@@ -359,6 +411,7 @@ def _group(
     owners = _owners(page, text)
     if root not in owners.values():
         return ()
+    pool = ranked + duplicates
     direct = [i for i in reserved if page[i].kind == "function"]
     names = {page[i].symbol.rpartition(".")[2] for i in direct}
     if calls <= names and not re.search(r"\.\w+ *\(", request):
@@ -368,7 +421,7 @@ def _group(
         if len(requested) != len(calls) or not all(
             (target := _method(i, page[i]))
             and _accepts(target, request, "")
-            and _accepts_calls(target, text)
+            and _accepts_calls(target, text, pool)
             for i in requested
         ):
             return ()
@@ -379,7 +432,7 @@ def _group(
                 and u.via == "both"
                 and (m := _method(i, u))
                 and re.search(rf"\b{m.owner}\.{m.name}\b(?! *\()", text)
-                and _accepts_calls(m, text)
+                and _accepts_calls(m, text, pool)
                 and (extra := _forwarded(ranked, duplicates, m, types))
             ):
                 return (*extra, *(j for j in requested if j != i))
@@ -391,7 +444,7 @@ def _group(
         if not (doc := _class_doc(u, ranked)):
             continue
         if u.path == root.path:
-            if peer := _linked_peer(ranked + duplicates, owners, text, request, calls, doc):
+            if peer := _linked_peer(pool, owners, text, request, calls, doc):
                 return (*peer, i)
             if (
                 len(calls) == 1

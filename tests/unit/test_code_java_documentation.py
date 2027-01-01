@@ -567,6 +567,75 @@ def test_declared_argument_matching_the_pin_keeps_the_verified_group() -> None:
 
 
 @pytest.mark.parametrize(
+    ("pinned", "alternative", "argument", "setup"),
+    [
+        ("long", "int", "1", ""),
+        ("Integer", "int", "1", ""),
+        ("Object", "boolean", "true", ""),
+        ("Object", "String", '"name"', ""),
+        ("String", "Object", "id", "String id = source. "),
+        ("int", "Number", "id", "int id = 1. "),
+        ("String", "Object", "id", ""),
+    ],
+)
+async def test_compatible_overloads_keep_the_original_page(
+    pinned: str, alternative: str, argument: str, setup: str
+) -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", f"String getText({pinned} id) {{ return text; }}", "Page")
+    signature = f"String getText({alternative} id)"
+    rows[4] = _unit(5, "Page")
+    rows[4].body = "class Page {\n    " + signature + " {\n}\n"
+    rows.append(_function(8, "getText", signature + " { return text; }", "Page"))
+    rows.extend(_unit(i, f"Peer{i}") for i in range(11, 11 + _POOL_KEEP))
+    query = setup + _TYPED.replace("getText()", f"getText({argument})")
+    st = _state(2, 3)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 807)
+    assert [u.unit_id for u in ordered[:5]] == list("12345")
+    assert not st.body_group
+    assert signature in st.result.units[4].body
+    assert st.result.tokens_returned <= 807
+
+
+@pytest.mark.parametrize("location", ["late", "duplicate", "outline", "split_outline"])
+def test_any_retained_overload_can_make_a_pin_ambiguous(location: str) -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(Object id) { return text; }", "Page")
+    other = _function(8, "getText", "String getText(boolean id) { return text; }", "Page")
+    duplicates = []
+    if location == "late":
+        rows.extend(_unit(i, f"Peer{i}") for i in range(11, 11 + _POOL_KEEP))
+        rows.append(other)
+    elif location == "duplicate":
+        duplicates.append(other)
+    else:
+        outline = _unit(5, "Page")
+        outline.body = "class Page {\n    String getText(\n        final boolean active) {\n}\n"
+        if location == "outline":
+            rows[4] = outline
+        else:
+            outline.body = continuation_prefix("//") + "class Page {\n" + outline.body
+            duplicates.append(outline)
+    query = _TYPED.replace("getText()", "getText(true)")
+    assert place_java_context(_state(2, 3), rows, query, duplicates) is rows
+
+
+def test_disjoint_literal_overload_and_same_outline_keep_a_verified_call() -> None:
+    rows = _typed()
+    rows[2] = _function(3, "getText", "String getText(String id) { return text; }", "Page")
+    rows[4] = _unit(5, "Page")
+    rows[4].body = (
+        "class Page {\n   String getText(final java.lang.String key) {\n"
+        "    /** See getText(Object id). */\n    String getText(int id) {\n}\n"
+    )
+    other = _function(8, "getText", "String getText(int id) { return text; }", "Page")
+    st = _state(2, 3)
+    place_java_context(st, rows, _TYPED.replace("getText()", 'getText("name")'), [other])
+    assert st.body_group == ("2", "3", "6", "7")
+
+
+@pytest.mark.parametrize(
     "query",
     [
         _LINKS.replace("batch.currentKey", "record.currentKey"),
