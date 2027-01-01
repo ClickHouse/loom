@@ -506,6 +506,29 @@ describe("counting what rests on a memory", () => {
     knownUpstreamEdges.mockReset();
   });
 
+  // Fails when a count asks for the whole answer of memory.backlinks: the versions, digests,
+  // links, evidence and related memories it never prints, a dozen statements per key.
+  it("asks memory.backlinks for the dependents count alone", async () => {
+    const { countDependents: count } = await vi.importActual<typeof import("../api/upstream")>("../api/upstream");
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ dependents_total: 7 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await count({ org: "o", namespace: "ns" }, "decisions/db")).toBe(7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const [[url, init]] = fetchMock.mock.calls;
+    expect(url.split("/v1/")[1]).toBe("memory.backlinks");
+    const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+    expect(body).toEqual({
+      org: "o",
+      namespace: "ns",
+      agent: "-",
+      memory_key: "decisions/db",
+      dependents_only: true,
+    });
+  });
+
   it("makes no call where the namespace holds no watched edge", async () => {
     knownUpstreamEdges.mockReturnValue(false);
     expect(await U.countRestingOn({ org: "o", namespace: "none" }, ["a", "b"])).toBeNull();

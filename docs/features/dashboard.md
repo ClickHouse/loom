@@ -1677,8 +1677,8 @@ Upstream changes section.
 **Upstream changed** badge, and the assistant's worklist card links each group to its view of the tab.
 
 **Before a change.** Where a memory has others resting on it, the surfaces that change it say
-how many, from `memory.backlinks` (`dependents_total`, at most 20 keys counted for a change
-over many rows):
+how many, from `memory.backlinks` with `dependents_only`, which reads `dependents_total`
+alone (at most 20 keys counted for a change over many rows):
 
 | Surface                                       | What it says                                                                                 |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------- |
