@@ -838,6 +838,11 @@ session whatever it carries, and hide from them one that scope leaves out, as fr
 request that cannot read it (`label_scope.judging`): such a row refuses the write whether
 it states the row's text or another, and the refusal names no row.
 
+The weekly stewardship reminder reads its counts in the same scope, though it writes no
+memory: the readers of the inbox it posts to are not known, so it counts only the rows
+every reader of the namespace reads, and a turn whose removal entries could not be read
+posts and cancels nothing ([reminders](stewardship.md#reminders)).
+
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
 they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
 check's candidates (the rows a write may merge into, be stored as a duplicate of, be
@@ -1424,6 +1429,11 @@ The curator's failed-run keys and its read of the read record (`curator.failed_k
 `receipt_reads.broad_readers`), once they find as many keys as they ask for, count a key
 only where the request's label scope admits a live row under it with a status the section
 lists, so no scan cap moves with a key that only a row the caller is not served holds.
+The `pin` section then counts the readers of each row it admits under the keys the read
+record returned, by the receipts of that row's versions, search documents and texts, each
+version and document judged by its own label columns (`receipt_reads.row_readers`), so a
+row the caller is not served adds none of its readers to a row under the same key unless
+it holds the same text.
 They hold the figures back by the same scope before their first statement.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
@@ -1515,7 +1525,7 @@ hidden decisions), a render of working-memory blocks (`working_memory._render_ro
 reads `curator.status` and `curator.opinions_request` make at keys, ids and stored revisions
 (`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`,
 `cited_evidence`, the lookups of `failed_keys`, `served_days` and
-`receipt_reads.broad_readers`, and the chosen proposals and their texts, `chosen_rows` and
+`receipt_reads.broad_readers` and `row_readers`, and the chosen proposals and their texts, `chosen_rows` and
 `opinion_texts`), the rows a
 `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
 recalled keys), the decision heads and the other documents a removal or a restore of
@@ -1762,11 +1772,12 @@ any entry whose holder it does not hold, takes no place of the count or the page
 scope through `request_work.decided_scope`, one statement per piece of the names one form field
 carries for the list's rows (`label_scope.pieces`), and label state that cannot be read fails the
 read: the worklist answers the kind as unavailable, and the list answers the row's counts as null. A
-stewardship item's `open_marks` (`document_marks.open_counts`) and the weekly reminder's
-`stale_sections` (`open_summary`) count the marks under the namespace's own name whole: the first
-counts only the addresses whose head there the caller is served, an item the scope hides being
-answered as no item before it, and the second serves no caller and counts as the reminder's items
-read the plain filter.
+stewardship item's `open_marks` (`document_marks.open_counts`) counts the marks under the
+namespace's own name whole, only at the addresses whose head there the caller is served, an item
+the scope hides being answered as no item before it. The weekly reminder's `stale_sections`
+(`open_summary`) keeps a mark under the namespace's own name only where the condition admits its
+document (`document_marks._admitted_documents`), read in the scope of no principal as the
+reminder's items are.
 
 A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
 org's open marks of every namespace, with no label condition and whatever namespace the caller

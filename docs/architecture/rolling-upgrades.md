@@ -38308,6 +38308,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1432. **`curator.status` counts a pin candidate's readers by the receipts of its own
+      versions, and the weekly reminder counts in the label scope of no principal** (no
+      migration, no setting, no stored form, no wire field; `receipt_reads.row_readers`,
+      `curator_status._broad_rows`, `reminders._counted`, `finding_counts.alert`,
+      `document_marks.open_summary`). On N the `readers` and `sessions` of a `pin`
+      candidate count only the receipts that name one of its versions or search documents,
+      or the content hash of one of its versions, each version and document judged by its
+      own label columns: a row the caller's labels hide under the same key adds none of its
+      readers unless it holds the same text, a key several facts hold counts for each by its
+      own receipts, and a receipt that names neither a version nor a hash counts for none.
+      N-1 counts every receipt of a key for the one row the caller reads under it, a hidden
+      row's and a version-less read's included, and for no fact under a key several rows
+      hold. So while both builds serve, one call can answer larger counts, or list a fact
+      for its readers, on N-1 where N does not, and N can list a fact under a key several
+      facts hold where N-1 does not. Where the breadth read returns keys, N reads the
+      receipts of those keys with the rows' versions and search documents, one statement
+      per slice of the keys, each bounded by `ROWS_MAX_ROWS`, where N-1 reads the rows under
+      the keys. On N the reminder reads the stewardship standing and every `waiting` count
+      in the scope of no principal (`namespace_labels.unattended_loader`): an item, an open
+      mark or a count of a row that carries a removal entry whose rule lapsed is left out,
+      `audit_critical` and `validate_errors` are absent while that scope may leave a row
+      out, and a turn whose removal entries cannot be read posts and cancels nothing. N-1
+      counts under the plain filter, so an N-1 pass can post a reminder, or keep one open,
+      on such rows, and a later N pass cancels it (reason `nothing waits`) when nothing
+      else waits. A namespace's turn runs under its lease on one replica, so one turn reads
+      one build's counts. Both builds write the same rows otherwise, and a rollback needs no
+      step. `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
+      `tests/unit/test_namespace_reminder_worker.py` and
+      `tests/unit/test_namespace_reminder_waiting.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1432. **Under the Postgres authority a `memory.search` under a narrowed read scope
       overlays and waits for its caller's user's or session's writes alone** (no
       migration, no setting, no wire field; no stored row changes shape). On N, below

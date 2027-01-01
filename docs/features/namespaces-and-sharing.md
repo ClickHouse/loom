@@ -3058,7 +3058,10 @@ findings and the validation errors of the newest stored day, and says so when th
 counts stopped being stored. One critical finding or one validation error causes the
 week's post. A warning, an info finding, a worklist kind and a count that rose cause
 none. The alert is weekly, and it needs the reminder inbox, the curator worker and the
-namespace's curator mode.
+namespace's curator mode. The stored counts cover every row of the namespace, so the
+alert leaves out both numbers while a row may carry a removal entry some reader of the
+inbox lacks: an entry whose rule lapsed, or any entry once the org holds more than
+`label_removals_max`. It still says when the counts stopped being stored.
 
 ## Inspecting one user, agent or session
 
