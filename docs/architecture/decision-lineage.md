@@ -1727,7 +1727,8 @@ namespace's name, one statement a page. A key whose newest row there holds the t
 memory id lives on under that name, where no edge that stands serves it, and the pass
 judges that row in place of the tombstone, by the rules below: a tombstoned one is not
 served and goes, and a row the cascade kept beside its purge that a move stored there goes
-once its pin is removed, as it would have in the shadow. The author of such a row's
+once its pin is removed, as it would have in the shadow (for a key an erasure's record
+finds, while that record lasts, below). The author of such a row's
 content is read from the shadow first, where its versions before the move are: the move's
 own version under the namespace's name names the last writer before the move, a pinner or
 a copier, and is read only for a text first written there. A key whose name holds no such
@@ -1757,23 +1758,27 @@ the version of the row the turn judged (`held_at`): a key written since is left 
 group, which runs again without it, and is judged again at the next turn. Nothing is sent
 while `decision_purge.mutations_behind()`, and a stop of the pass is honoured before each
 group. Every other purge of this build that writes `deleted` edges takes both names, so no
-residue key calls for a retire, and nothing is written to the edges but by a purge of both
-names under an erasure cause, which deletes them. After each group, whether or not its
-purge returned, each key whose row the turn judged and no longer finds under the name that
-held it, or for a row living on under either name, is audited `deleted`
-(`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first among the
-causes its edges recorded), carrying the label of the row as the turn read it, so only a
-reader of the row is served the subject, and counted in the pass's `deleted`; the subject
-names no document, since a `deleted` edge keeps no address. A head the purge left is
-neither audited nor counted, and a key whose history alone is left takes no subject: its
-head was audited when it went.
+residue key calls for a retire, and nothing is written to the edges but under an erasure
+cause: once the key's rows are gone from both names, the pass deletes every edge of the
+key (`decision_purge.erase_edges` after a purge under the shadow's name, or the confirm of
+a purge of both names), as an erasure that took both names leaves none. After each group,
+whether or not its purge returned, each key whose row the turn judged and no longer finds
+under the name that held it, or for a row living on under either name, is audited
+`deleted` (`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first
+among the causes its edges recorded), carrying the label of the row as the turn read it,
+so only a reader of the row is served the subject, and counted in the pass's `deleted`;
+the subject names no document, since a `deleted` edge keeps no address. A head the purge
+left is neither audited nor counted, and a key whose history alone is left takes no
+subject: its head was audited when it went.
 
 A purge under an erasure cause, the speaker saga's, a speaker erasure's release or mining
 of a held document, or the cascade's after an erasure removed a document, that takes both
 names deletes every edge of its keys rather than writing them `deleted`, and leaves
 nothing under either name. One that keeps the row in the shadow a person or a process
 stands behind writes them `deleted`, with the label and the mark a purge under any other
-cause writes, so the pass judges that row. One that took the namespace's name alone, on
+cause writes, so the pass judges that row; once it takes the row, under the shadow's name
+alone or with the row living on under the namespace's name, the pass deletes them too. One
+that took the namespace's name alone, on
 an earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule
 1453), deleted every edge too and left a key with no edge at all in the shadow, which its
 edges cannot tell from a decision whose edges the cascade dropped when its documents left
@@ -1832,17 +1837,23 @@ A key written since its record and one with no record are left. A key whose head
 shadow is a move's tombstone is judged as above, and its row living on under the
 namespace's name is judged as a privacy cause's, never taken whole: the saga's purge took
 every version under that name, so that row was written since. Where the pass keeps that
-row, its history redacted as above, a key the saga takes whole also loses its rows in the
-shadow alone (`purge_other_name` over the tombstone's version, with no audit subject,
-since the row judged stays): the move's tombstone keeps the decision's text, and the saga
-asked for every version there. The records have limits. A saga's lives as long as the
-erasure's ledger row, about 90 days after the request, a wait row 90 days after its
-release, and an audit write fails open and the audit's retention drops rows, so the pass
-finds no record of a purge past those. Under the Postgres authority a late extraction the
-saga purged is judged as a privacy cause's, so its copy stays while a person stands behind
-it, where under ClickHouse alone it goes whole. Each key taken is audited as any residue
-key, `reason: source_removed:erasure`. A speaker erasure of this build counts the rows of
-the keys it purged under both names in its census, and its purge takes both.
+row, its history redacted as above, the history in the shadow of a key the saga takes
+whole also loses every text the key holds but that row's own, a person's too
+(`decision_purge.key_texts`): the move's tombstone keeps the decision's text, and the saga
+asked for every version there. The redaction is in place and keeps each version's hash,
+and the rows stay: the shadow's history is what leads the pass back to the key, the row's
+author is read there first by that hash, and the redaction under the namespace's name
+matches the extractor's texts there. So the key is judged again at each walk, and once
+nothing keeps the row, it goes with the key's rows under both names. The records have
+limits. A saga's lives as long as the erasure's ledger row, about 90 days after the
+request, a wait row 90 days after its release, and an audit write fails open and the
+audit's retention drops rows, so the pass finds no record of a purge past those, and a row
+it kept stays from then on, with the key's redacted rows in the shadow. Under the Postgres
+authority a late extraction the saga purged is judged as a privacy cause's, so its copy
+stays while a person stands behind it, where under ClickHouse alone it goes whole. Each
+key taken is audited as any residue key, `reason: source_removed:erasure`. A speaker
+erasure of this build counts the rows of the keys it purged under both names in its
+census, and its purge takes both.
 
 ### Restore
 
