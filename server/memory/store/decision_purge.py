@@ -1061,9 +1061,9 @@ async def delete_key_derived(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Once a derived purge call, before its groups, under the namespace's name, where a
-    write records them whichever name holds its row: the learning candidates and
-    procedure runs at the keys of `whole`, where the call keeps no row under either name,
+    """Once a terms pass, before its derived purge calls, under the namespace's name,
+    where a write records them whichever name holds its row: the learning candidates and
+    procedure runs at the keys of `whole`, where the pass keeps no row under either name,
     and every version of each suggestion `suggestion_prints` finds, with its rejections,
     by fingerprint (a version names only the row of its own write, so deleting the
     matching versions alone would let FINAL serve an older one again). Each list is bound
