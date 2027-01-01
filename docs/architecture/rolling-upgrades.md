@@ -38037,7 +38037,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1422. **A turn read, a link retirement and a label erasure's kept turns each break a
+1424. **A turn read, a link retirement and a label erasure's kept turns each break a
       same-second tie of a key's rows in one set order** (no migration, no setting, no wire
       field; no stored row changes shape). `created_at`, the version of
       `memory_belief_sources` and `memory_evidence`, is whole seconds. N judges each turn by
