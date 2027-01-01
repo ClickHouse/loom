@@ -4,12 +4,13 @@ in the reader's scope at serve time. Marks and edges hold keys, kinds and versio
 scenarios, outcomes and who changed a decision come from here (`decision_targets`).
 
 `page_decisions` reads what the reader may know of every decision a page's decision
-marks name, with a get's Rests on keys and the state of those of them that left;
-`DecisionPage.served` words one part and runs no statement. A get's Rests on list is the
-`decisions` entries of its parse record (`rests_on_entries`, read with its sections) and
-its rests_on edges (read with its other links), and `rests_on_out` serves it. A failed
-decision read serves its parts and entries as unread: never as current, and never as
-decisions the reader may not read, which would send them to a steward.
+marks name, with a get's Rests on keys and the state of those of them that left, over the
+rows the reader reads; `DecisionPage.served` words one part and runs no statement. A
+get's Rests on list is the `decisions` entries of its parse record (`rests_on_entries`,
+read with its sections) and its rests_on edges (read with its other links), and
+`rests_on_out` serves it. A failed decision read serves its parts and entries as unread:
+never as current, and never as decisions the reader may not read, which would send them
+to a steward.
 """
 
 from __future__ import annotations
@@ -156,24 +157,21 @@ def _refs(page_marks: Iterable[Mark], extra: Iterable[Ref]) -> list[Ref]:
     return [r for r in dict.fromkeys([*named, *extra]) if r[0] and is_decision_key(r[1])]
 
 
-async def _key_states(org: str, refs: Sequence[Ref]) -> dict[Ref, KeyState]:
-    by_ns: dict[str, list[str]] = {}
-    for ns, key in refs:
-        by_ns.setdefault(ns, []).append(key)
-    found = await gather_or_cancel(
-        *(decision_targets.key_states(org, ns, keys) for ns, keys in by_ns.items())
-    )
-    return {(ns, k): s for ns, states in zip(by_ns, found, strict=True) for k, s in states.items()}
-
-
 async def page_decisions(
     org: str, page_marks: Iterable[Mark], extra: Iterable[Ref] = (), *, departed: Iterable[Ref] = ()
 ) -> DecisionPage:
     """What the reader may know of the decisions `page_marks`' decision parts name and of
     `extra` (a get's Rests on keys), one `decision_targets.reader_view`; beside it, the
-    state of each of `departed` (Rests on keys that left: how, and their successors,
-    whose views follow). A failed read is degraded (`decisions_unread`) and served as
-    unread."""
+    state of each of `departed` (Rests on keys that left: how, and their successors) over
+    the rows the reader reads (`decision_targets.reader_states`). The view of a departed
+    key's successor follows unless the key is also in `extra` and its view, read in the
+    same round, is unreadable: a get's Rests on entry serves the successor of a key the
+    reader may read alone, so a decision the reader cannot read puts no successor on the
+    run's record. A departed key not in `extra`, as a write's `not_live` warning its writer
+    was resolved on, reads its successor even when a part names it too. A failed read is
+    degraded (`decisions_unread`) and served as unread."""
+    extra = list(extra)
+    rests_on_keys = set(extra)
     refs = _refs(page_marks, extra)
     gone = list(dict.fromkeys(departed))
     if not refs and not gone:
@@ -181,9 +179,16 @@ async def page_decisions(
     try:
         views, states = cast(
             tuple[dict[Ref, ReaderView], dict[Ref, KeyState]],
-            await gather_or_cancel(decision_targets.reader_view(org, refs), _key_states(org, gone)),
+            await gather_or_cancel(
+                decision_targets.reader_view(org, refs), decision_targets.reader_states(org, gone)
+            ),
         )
-        later = {(ns, s.successor_key) for (ns, _), s in states.items() if s.successor_key}
+        readable = {r for r, v in views.items() if v.readable}
+        later = {
+            (ref[0], s.successor_key)
+            for ref, s in states.items()
+            if s.successor_key and (ref not in rests_on_keys or ref in readable)
+        }
         if later := later - views.keys():
             views |= await decision_targets.reader_view(org, sorted(later))
     except Exception as e:  # noqa: BLE001 — a failed decision read serves its parts unread, never fails the marks read
@@ -309,6 +314,8 @@ def _bare(declared: str) -> str:
 def reads_namespace(org: str) -> Callable[[str], Awaitable[bool]]:
     """Whether the request's caller may read a namespace (VIEWER), a grant that cannot be
     verified counting as no: the namespace hint's check."""
+    # Not kept through private work: a hint checks the namespaces found holding a key,
+    # which the caller may not read, and an unverified one is named as an unread one.
     return lambda ns: row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
 
 

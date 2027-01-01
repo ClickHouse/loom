@@ -719,6 +719,26 @@ def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------
+# loom document-label-heads-fill — copy the documents' rows into their label heads
+# ----------------------------------------------------------------------
+
+
+def _cmd_document_label_heads_fill(args: argparse.Namespace) -> int:
+    """Copy the rows of `loom.documents` into `loom.document_label_heads` where the copy
+    migration refused to at boot (`prechecks.label_heads_copy_fits`), a batch of
+    namespaces or a month of a large one at a time, and write the mark that migration
+    reads."""
+    from server.knowledge.store import document_label_heads
+
+    async def _fill(ch: Any) -> int:
+        n = await document_label_heads.fill(ch)
+        print(f"label heads: copied {n:,} document row(s); migrate again")
+        return 0
+
+    return run_connected(_fill, org_free=writes("label heads of every org's documents"))
+
+
+# ----------------------------------------------------------------------
 # loom lexical-postings-status / lexical-postings-reset — a namespace's postings
 # ----------------------------------------------------------------------
 
@@ -917,7 +937,8 @@ async def _sensitivity_sweep_run(ch: Any, args: argparse.Namespace) -> int:
 def _cmd_integrity_repair(args: argparse.Namespace) -> int:
     """Read the three row-level invariants and, with
     `--apply`, re-emit the dim-0-with-vector rows with their true dimension.
-    The drift and valid_to counts are listed, not repaired."""
+    The drift and valid_to counts and the links that end at a memory that is gone are
+    listed, not repaired; the links do not change the exit code."""
     return run_connected(
         lambda ch: _integrity_repair_run(ch, args),
         org_free=_repair_org_free(args),
@@ -948,6 +969,14 @@ async def _integrity_repair_run(ch: Any, args: argparse.Namespace) -> int:
             print(
                 f"  {d['org']}/{str(d['namespace']):<40} status={d['status']:<11} "
                 f"rows={int(d['n']):>6}"
+            )
+    links = await repo.dangling_links(limit=int(args.show), org=org, namespace=ns, ch=ch)
+    if links:
+        print("links that end at a memory that is gone, most first (listed, not repaired):")
+        for link in links:
+            print(
+                f"  {link['org']}/{str(link['namespace']):<40} "
+                f"relation={str(link['relation']):<14} links={int(link['n']):>6}"
             )
     rc = 0
     if rows and not args.dry_run:

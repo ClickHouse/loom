@@ -6,15 +6,15 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Mapping
-from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, get_args
 
 import pydantic
 
+from server.auth.fail_closed import private_answer
 from server.core import request_tail
+from server.core.background import gather_or_cancel
 from server.core.ch import query_tag, set_query_tag
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, ValidationError
 from server.core.field_classes import Cut
@@ -49,7 +49,7 @@ from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
-    from server.memory.domain.corpus_synthesis import CorpusChunk
+    from server.memory.domain.corpus_synthesis import CorpusChunk, ReadChunks
 
 _PLAN_TRIES = 2  # not a setting: one plan, and one more told why the first was refused
 
@@ -59,13 +59,18 @@ async def handle_knowledge_synthesize(
 ) -> KnowledgeSynthesizeOutput:
     """Map-reduce over every served chunk of the named documents: windows by section and
     size, one LLM note per window with chunk citations, notes folded into the answer
-    (hierarchically when they do not fit one call). With datasets, a calculation over
-    them (`_calculate`) is one more note the answer cites. Cost-cap gated like memory.ask;
-    abstains, never guesses, when no server-side LLM runs (LOOM_LLM_PROVIDER=none, before
-    any read), there is nothing to read, the namespace is capped, a
-    dataset's schema needs an answer, the model would need to ask first or proposes no
-    plan that holds, or the answer is empty as written or once citations of what it did
-    not read are removed."""
+    (hierarchically when they do not fit one call). Each chunk and each note is data in
+    its prompt (`corpus_synthesis.map_prompt`, `reduce_prompt`), where a citation names
+    a chunk by its document's address as the prompt printed it; the answer names it by
+    the address as stored (`_grounded`). With datasets, a calculation over them
+    (`_calculate`) is one more note the answer cites. Cost-cap gated like memory.ask;
+    abstains, never guesses, when no server-side LLM runs (LOOM_LLM_PROVIDER=none,
+    before any read), there is nothing to read, the namespace is capped, a dataset's
+    schema needs an answer, the model would need to ask first or proposes no plan that
+    holds, or the answer is empty as written or once citations of what it did not read
+    are removed, or still changes on the last pass that grounds it. A synthesis ends
+    within `corpus_synthesis.BUDGET_S`: what is still in flight then is cancelled and
+    the call abstains `timed_out`."""
     if any(d.kind == "documents" for d in input.datasets):
         raise ValidationError("count documents with knowledge.query", reason="documents_not_served")
     if any(d.kind == "facets" for d in input.datasets):  # before any read
@@ -80,8 +85,24 @@ async def handle_knowledge_synthesize(
 
     if settings.llm_disabled():
         return _abstain("llm_disabled")  # LOOM_LLM_PROVIDER=none: no model writes the answer
+    from server.memory.domain import corpus_synthesis as cs
+
+    try:
+        async with asyncio.timeout(cs.BUDGET_S) as budget:
+            return await _read_and_answer(input)
+    except TimeoutError:
+        if not budget.expired():  # a timeout raised inside is that call's own failure
+            raise
+        degradations.partial("knowledge.synthesize", "timed_out", f"{cs.BUDGET_S} s")
+        return _abstain("timed_out")
+
+
+async def _read_and_answer(input: KnowledgeSynthesizeInput) -> KnowledgeSynthesizeOutput:
+    """The synthesis under the caller's read plan. Its proofs are kept in a publication
+    group that is committed with the answer, so a synthesis cancelled at its bound serves
+    nothing of a copy."""
     plan = await source_access.prepare(input.org, [input.namespace])
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         try:
             with request_tail.publication_group() as publication:
                 result = await _synthesize(input, plan)
@@ -127,7 +148,7 @@ async def _synthesize(
         corpus = await source_corpus.load(
             plan,
             input.namespace,
-            input.source_uris,
+            _named(input),
             ordinary_chunks=functools.partial(served_chunks, include_hidden=input.include_hidden),
             model=get_embedder().model_name,
             include_hidden=input.include_hidden,
@@ -145,8 +166,15 @@ async def _synthesize(
     chunks, code_states = await _marked(
         input.org, input.namespace, await _unclassed(input.org, input.namespace, chunks)
     )
-    wins = cs.windows(chunks, window_chars=input.window_chars)
+    # The windows and the chunks a citation can name walk every chunk of the call, and
+    # grounding walks the answer, so each of the three runs in a thread, off the event
+    # loop.
+    wins = await asyncio.to_thread(cs.map_windows, chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
+    # Which chunks a citation can name is decided over every document of the call, as the
+    # windows were, so a read that `max_windows` cuts leaves it as it was.
+    every = [c for w in wins for c in w.chunks]
+    nameable_chunks = await asyncio.to_thread(cs.printed_chunks, every)
     wins = wins[: input.max_windows]
     note_tokens = max(256, min(2000, input.window_chars // 12))
 
@@ -159,26 +187,17 @@ async def _synthesize(
         answer, rounds = await _reduce(input, generation_llm, notes, note_tokens)
     if proofs is not None:
         await proofs.check()
-    # Grounded before the cut, so removed citations take no room; a kept citation the
-    # cut halves is no longer one, so `citations` is read again from what is returned.
+    # A citation is read against the addresses as the prompts printed them (`_grounded`).
     by_key = {(c.source_uri, c.idx): c for w in wins for c in w.chunks}
-    read = set(by_key) | ({(ap.CALCULATION_SOURCE, 1)} if calculation is not None else set())
-    answer, cited, unsupported = cs.ground_citations(answer, read)
-    if len(answer) > input.max_answer_chars:
-        answer = answer[: input.max_answer_chars].rstrip() + "…"
-        cited = cs.ground_citations(answer, read)[1]
-    # Punctuation or list markers left by the removed citations are no answer either.
-    if not any(ch.isalnum() for ch in answer):
-        answer = ""
-    located = await _discussed(
-        input,
-        _located(
-            input.namespace,
-            by_key,
-            [k for k in cs.cited_chunks(cited, read) if k in by_key],
-            code_states,
-        ),
+    read: dict[tuple[str, int], tuple[str, int] | None] = {
+        shown: at for shown, at in nameable_chunks.items() if at in by_key
+    }
+    if calculation is not None:
+        read[(ap.CALCULATION_SOURCE, 1)] = None
+    answer, cited, unsupported, named = await asyncio.to_thread(
+        _grounded, answer, read, _sources(input, every), input.max_answer_chars
     )
+    located = await _discussed(input, _located(input.namespace, by_key, named, code_states))
     from server.knowledge.app import source_publication
 
     source_publication.retain(proofs)
@@ -198,6 +217,50 @@ async def _synthesize(
         model=model,
         hidden_omitted=hidden_omitted,
     )
+
+
+def _named(input: KnowledgeSynthesizeInput) -> list[str]:
+    """The addresses the call names, each once, in the order first named: an address
+    named again is read once, so its chunks stand in one place of the windows and
+    `documents` and `chunks_read` count it once."""
+    return list(dict.fromkeys(input.source_uris))
+
+
+def _sources(input: KnowledgeSynthesizeInput, chunks: list[CorpusChunk]) -> set[str]:
+    """The sources a bracket of the answer can name a document of the call by, read by
+    the kept windows or not: each address the call names (`_named`), which is the stored
+    address of every chunk of `chunks` and of a document that served none, and each
+    chunk's address as its prompt printed it. The calculation's source too, run or not:
+    a bracket that reads as its citation is no more prose than one that reads as a
+    document's."""
+    return {ap.CALCULATION_SOURCE, *_named(input), *(c.printed for c in chunks)}
+
+
+def _grounded(
+    answer: str, read: ReadChunks, sources: set[str], max_chars: int
+) -> tuple[str, list[str], list[str], list[tuple[str, int]]]:
+    """`answer` grounded (`corpus_synthesis.ground_citations`, with the sources of the
+    call, `_sources`, beside those of `read`), each kept citation then written by its
+    document's address as stored (`corpus_synthesis.stored_citations`) and the answer
+    cut to `max_chars`. Returned with the citations it keeps, in that form; what was
+    removed, as the model wrote it; and the chunks the kept ones name. Grounded before
+    the cut, so what is removed takes no room, and written by the stored addresses
+    before it too, so the bound holds for what is returned; a kept citation the cut
+    halves is no longer one, so the kept ones are read again from what is returned.
+    That read takes no `sources`: the cut adds no bracket, and every bracket it leaves
+    was judged with them. Punctuation or list markers left by what was removed are no
+    answer, and neither is one that still changes on the last pass that grounds it
+    (`corpus_synthesis.ground_citations` returns it empty)."""
+    from server.memory.domain import corpus_synthesis as cs
+
+    answer, cited, unsupported = cs.ground_citations(answer, read, sources)
+    answer, cited, stored = cs.stored_citations(answer, cited, read)
+    if len(answer) > max_chars:
+        answer = answer[:max_chars].rstrip() + "…"
+        cited = cs.ground_citations(answer, stored)[1]
+    if not any(ch.isalnum() for ch in answer):
+        answer = ""
+    return answer, cited, unsupported, cs.cited_chunks(cited, stored)
 
 
 async def _map_notes(
@@ -228,8 +291,18 @@ async def _reduce(
     input: KnowledgeSynthesizeInput, llm: Any, notes: list[str], note_tokens: int
 ) -> tuple[str, int]:
     """The notes folded into the answer, in as many rounds as they need (at most
-    nine; past them the best notes so far are the answer), and the rounds."""
+    nine; past them the best notes so far are the answer), and the rounds. The batches
+    of a round are folded together, and their merged notes keep the batches' order."""
     from server.memory.domain import corpus_synthesis as cs
+
+    async def merge(batch: list[str]) -> str:
+        with llm_stage("knowledge_synthesize_reduce"):
+            res = await llm.complete(
+                cs.REDUCE_SYSTEM,
+                cs.reduce_prompt(input.task, batch, final=False),
+                max_tokens=note_tokens,
+            )
+        return (getattr(res, "text", "") or "").strip()
 
     rounds = 0
     answer_tokens = max(128, min(4000, input.max_answer_chars // 4 + 32))
@@ -245,15 +318,7 @@ async def _reduce(
                 )
             answer = (getattr(res, "text", "") or "").strip()
             break
-        merged: list[str] = []
-        for b in batches:
-            with llm_stage("knowledge_synthesize_reduce"):
-                res = await llm.complete(
-                    cs.REDUCE_SYSTEM,
-                    cs.reduce_prompt(input.task, b, final=False),
-                    max_tokens=note_tokens,
-                )
-            merged.append((getattr(res, "text", "") or "").strip())
+        merged = await gather_or_cancel(*(merge(b) for b in batches))
         notes = [n for n in merged if n] or [""]
         if rounds > 8:  # pathological: give the best we have
             answer = "\n\n".join(notes)
@@ -549,11 +614,11 @@ async def _marked(
 async def _corpus_chunks(
     input: KnowledgeSynthesizeInput,
 ) -> tuple[list[CorpusChunk], int, int]:
-    """Every served chunk of the named documents, in document order, how many of the
-    documents had any, and how many chunks the original hid were left out."""
+    """Every served chunk of the named documents (`_named`), in document order, how many
+    of the documents had any, and how many chunks the original hid were left out."""
     chunks: list[CorpusChunk] = []
     docs = omitted = 0
-    for uri in input.source_uris:
+    for uri in _named(input):
         doc_chunks, left_out = await served_chunks(
             input.org, input.namespace, uri, include_hidden=input.include_hidden
         )

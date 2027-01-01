@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from textwrap import indent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,6 +11,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.app.search import pipeline, preview
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.index.question_kind import question_kind
@@ -793,6 +795,148 @@ async def test_preview_keeps_two_source_files_for_two_location_questions(queue_p
     assert [u.path for u in result.units] == [units[i].path for i in (0, 1, 3)]
     single = await run(query=_QUEUE_QUESTION)
     assert [u.path for u in single.units] == [u.path for u in units[:3]]
+
+
+_QueuedPage = tuple[list[CodeUnit], Callable[..., Awaitable[CodeSearchResult]]]
+_TWO_ACTIONS = "Why do overdue jobs move first, and how do workers claim a job?"
+
+
+@pytest.mark.parametrize(
+    ("query", "low", "protected"),
+    [
+        ("Why do overdue jobs move first?", 0, 0),
+        (_QUEUE_QUESTION, 1, 1),
+        (_TWO_PLACES, 2, 2),
+        (_TWO_ACTIONS, 2, 0),
+        ("Where is the job enqueued and why is the receipt encrypted?", 2, 1),
+        ("Why do jobs move first? How are workers chosen? Why does priority change?", 0, 0),
+    ],
+)
+def test_preview_counts_only_the_explicit_questions(query: str, low: int, protected: int) -> None:
+    assert preview._location_questions(query, allow_operations=True) == low
+    assert preview._location_questions(query, allow_operations=False) == protected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _TWO_ACTIONS,
+        "Where is the job enqueued and why is the receipt encrypted?",
+        "How are jobs accepted? Where is the receipt saved?",
+        "Jobs run in batches and retain receipts. A retry only increases the delay. "
+        "How are jobs recovered, and why does ownership change?",
+    ],
+)
+async def test_two_operations_keep_the_leading_test_and_two_implementations(
+    queue_page: _QueuedPage, query: str
+) -> None:
+    units, run = queue_page
+    units[1].path = "src/receive.go"
+    units[3].via = "vector"
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 1, 4)]
+    assert [u.score for u in result.units] == [units[i].score for i in (0, 1, 4)]
+    assert "preview_delegates" not in result.retrieval_work
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Why do overdue jobs move first?",
+        "Some jobs arrive first but finish last. How does the queue produce these two orders?",
+        "Why do jobs move first and how do jobs move first?",
+        "Why do jobs move first and how do workers claim them and where is the receipt saved?",
+        "Why do jobs move first? How are workers chosen? Why does priority change?",
+        "Why do jobs move first or how do workers claim them?",
+        "Why do jobs move first, and how do workers claim or reject them?",
+        "Why do jobs move first, and how do workers claim them instead of rejecting them?",
+        "Why do jobs move first, and how do workers claim them without a retry?",
+        "Why do jobs move first, and where is the receipt not stored?",
+        "Why do jobs move first, and how do workers claim them only in the scheduler?",
+        "Only consider the scheduler. " + _TWO_ACTIONS,
+        "I want only the scheduler. " + _TWO_ACTIONS,
+        "I only want the scheduler. " + _TWO_ACTIONS,
+        "I only need the scheduler. " + _TWO_ACTIONS,
+        "I only care about the scheduler. " + _TWO_ACTIONS,
+        "The scheduler only. " + _TWO_ACTIONS,
+        "The scheduler is my only concern. " + _TWO_ACTIONS,
+        "Please look only in the scheduler. " + _TWO_ACTIONS,
+        "A worker hangs.  Only consider the scheduler. " + _TWO_ACTIONS,
+        "Look   in the scheduler. " + _TWO_ACTIONS,
+        "A worker hangs, only in the scheduler. " + _TWO_ACTIONS,
+        "Why do jobs move first, and how is the queue stubbed?",
+        "Why do jobs move first, and how is the order asserted?",
+        "Why do jobs move first, and where are they mocked?",
+        "Why do jobs move first, and how is the result verified?",
+        "Show only the scheduler. " + _TWO_ACTIONS,
+        "Focus on the scheduler. " + _TWO_ACTIONS,
+        "Ignore dispatch. " + _TWO_ACTIONS,
+        "Why do jobs move first, and how do workers claim them in one file?",
+        "Why do jobs move first, and how do the tests cover that order?",
+        "Why do jobs move first, and how is the order documented?",
+        "Why do jobs move first, and how does the harness simulate them?",
+        "Why do jobs move first, and how do we assert that order?",
+        "Why do jobs move first, and how does src/queue claim them?",
+        "Why do jobs move first, and how does queue.xyz claim them?",
+        "Why do jobs move first, and how do workers check the receipt?",
+        "Why do jobs move first?\nHow are workers chosen?",
+        "Why do jobs move first, and how do workers claim them",
+        "I sent " + "many " * 100 + "jobs. " + _TWO_ACTIONS,
+    ],
+)
+async def test_two_operations_preserve_the_ranking_for_other_intents(
+    queue_page: _QueuedPage, query: str
+) -> None:
+    units, run = queue_page
+    units[0].path = "src/receive.go"
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"report": "The job runs twice."},
+        {"path_prefix": "src/"},
+        {"kind_prior": "structural"},
+        {"connectivity": "support"},
+        {"focus_paths": ["src/"]},
+        {"legs": "lexical"},
+        {"page_offset": 1},
+        {"bodies": "paths"},
+    ],
+)
+async def test_two_operations_do_not_bypass_the_request_scope(
+    queue_page: _QueuedPage, args: dict[str, object]
+) -> None:
+    units, run = queue_page
+    units[0].path = "src/receive.go"
+    result = await run(query=_TWO_ACTIONS, **args)
+    assert [u.path for u in result.units[:3]] == [u.path for u in units[:3]]
+
+
+async def test_two_operations_respect_the_page_budget_and_risk(
+    queue_page: _QueuedPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    units, run = queue_page
+    units[0].path = "src/receive.go"
+    original = [u.path for u in units[:3]]
+    first = await run(query=_TWO_ACTIONS, top_k=3)
+    assert [u.path for u in first.units] == original
+    units[3].path = "src/" + "x" * 200 + ".go"
+    limited = await run(query=_TWO_ACTIONS, top_k=4, token_budget=first.tokens_returned)
+    assert [u.path for u in limited.units] == original
+    assert limited.tokens_returned == first.tokens_returned
+
+    async def rank(
+        repo: object, org: str, ns: str, state: _SearchState, *args: object, **kwargs: object
+    ) -> list[CodeUnit]:
+        state.result.retrieval_risk = "high"
+        return units
+
+    monkeypatch.setattr(pipeline, "_rank_units", rank)
+    risky = await run(query=_TWO_ACTIONS)
+    assert [u.path for u in risky.units] == original
 
 
 @pytest.mark.parametrize(

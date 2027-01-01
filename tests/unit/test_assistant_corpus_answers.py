@@ -345,10 +345,11 @@ def test_the_corpus_tools_with_facets_and_sql_fit_their_prompt_budget(
 
 def _titled(node: Any, names: bool = False) -> bool:
     """Whether a schema holds the `title` keyword at any depth; a key of a `properties`
-    mapping (`names`) is a field's name, never the keyword."""
+    mapping (`names`) is a field's name, never the keyword, and what it holds is a schema
+    again."""
     if isinstance(node, dict):
         return any(
-            (key == "title" and not names) or _titled(value, key == "properties")
+            (key == "title" and not names) or _titled(value, key == "properties" and not names)
             for key, value in node.items()
         )
     return isinstance(node, list) and any(_titled(value) for value in node)

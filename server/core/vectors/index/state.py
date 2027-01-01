@@ -35,6 +35,12 @@ index row of a graph asked for with no `hnsw` method row (`verified_states`), ke
 long. The beats are the deployment's, so one read of them serves every org. Fail closed
 here too: a search that cannot read them reads no index.
 
+A read of the org's state or of the beats, which a request makes when this process holds
+none or an expired one, reads past the request's scope: every namespace of the org, every
+process sharing the store. It is the request's private work (`ch.uncounted_in_request`),
+so what the request counts in its `Server-Timing` and its ledger row is the same whatever
+other namespaces hold and whether another request read first.
+
 `request_reset`, `request_reset_every_index` and `request_restore_reset` are the writers
 of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_within` of the
 `purge_due` slot. The index build writes the `build` slot, and the graph slot once, when
@@ -70,7 +76,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import instances, naming, pg
-from server.core.ch import decision_reads, own_write_reads
+from server.core.ch import decision_reads, own_write_reads, uncounted_in_request
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.listed_names import quoted_name
@@ -219,8 +225,10 @@ def write_layered_sql(t: str, slot: str) -> str:
     )
 
 
-# The narrower scope of a read of the slots of the bound (org, namespace) pairs alone.
-OF_PAIRS: Final = " AND (org, namespace) IN {pairs:Array(Tuple(String, String))}"
+# The bound (org, namespace) pairs alone, the narrower scope of a read of their slots or
+# their build states.
+_PAIRS: Final = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
+OF_PAIRS: Final = f" AND {_PAIRS}"
 
 
 def read_slots_sql(t: str, *, detail: bool = True) -> str:
@@ -324,11 +332,13 @@ class StateSql(NamedTuple):
     # One row per namespace that holds a state row: the newest row of each slot, the
     # graph table its graph slot names (`placed`), and every age the build decides on,
     # computed from ClickHouse's own clock. Of every
-    # namespace of the deployment (the build is one worker for every org), of one, and
-    # of every namespace of one org (what a search reads before it trusts an index).
+    # namespace of the deployment (the build is one worker for every org), of one, of
+    # every namespace of one org (what a search reads before it trusts an index), and of
+    # the bound (org, namespace) pairs (`_PAIRS`).
     build_states: str
     build_state: str
     org_build_states: str
+    pairs_build_states: str
     # `build_states` of the build a process below `IndexSpec.scopes_migration` runs, which
     # fills each namespace whole under the namespace-wide rows: one row of scope '' per
     # namespace of the deployment (`budget_states`).
@@ -707,6 +717,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
+        pairs_build_states=build_state.replace("<where>", f" WHERE {_PAIRS}"),
         whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
         copy_states=copied.replace("<where>", ""),
         copy_state=copied.replace(
@@ -934,13 +945,76 @@ async def read_fill_wait(
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
-async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
-    """What the state table holds for every build unit of the deployment. Postgres
-    gives no state for a namespace that holds only postings rows, where ClickHouse gives
-    one with every slot empty: nothing acts on such a state."""
+class FillWait(NamedTuple):
+    """A state slot whose rows record when each fill began, the limit a fill that began
+    is waited out for, and the statements of what is left of it in some namespaces of an
+    org and in every one (`slot_fill_wait_seconds`)."""
+
+    spec: IndexSpec
+    slot: str
+    limit_s: int
+    of_namespaces: str
+    of_org: str
+
+
+def slot_fill_wait(spec: IndexSpec, slot: str, limit_s: int = FILL_TIME_LIMIT_SECONDS) -> FillWait:
+    """The wait for the fills the spec's `slot` rows record, and no other row's."""
+    statement = fill_wait_sql(spec.state_table, slots=(slot,), limit_s=limit_s)
+    return FillWait(
+        spec,
+        slot,
+        limit_s,
+        statement.replace("<of>", " AND namespace IN {ns:Array(String)}"),
+        statement.replace("<of>", ""),
+    )
+
+
+async def slot_fill_wait_seconds(
+    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+) -> float:
+    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
+    of the org for None, can still write: what is left of its limit since the newest
+    fill start their rows hold, by the clock of the store that holds them (ClickHouse's
+    read with sequential consistency). 0.0 with no such row or none that began inside
+    the limit."""
+    if namespaces is not None and not namespaces:
+        return 0.0
+    if in_postgres(wait.spec):
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
+        )
+    params: dict[str, Any] = {"org": org}
+    statement = wait.of_org
+    if namespaces is not None:
+        statement, params["ns"] = wait.of_namespaces, list(namespaces)
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(statement, params=params)
+    return int((row or {}).get("wait_ms") or 0) / 1000
+
+
+async def build_states(
+    spec: IndexSpec,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    ch: _CHClient | None = None,
+) -> list[IndexState]:
+    """What the state table holds for every build unit of the deployment, or of the
+    (org, namespace) `pairs` alone, in one read: a pair that holds no row has no state.
+    Postgres gives no state for a namespace that holds only postings rows, where
+    ClickHouse gives one with every slot empty: nothing acts on such a state."""
+    if pairs is not None and not pairs:
+        return []
     if in_postgres(spec):
-        return await pg_state.build_states()
-    rows = await (ch or _default_client()).query_all(sql(spec).build_states)
+        states = await pg_state.build_states()
+        if pairs is None:
+            return states
+        asked = set(pairs)
+        return [s for s in states if (s.org, s.namespace) in asked]
+    client = ch or _default_client()
+    if pairs is None:
+        rows = await client.query_all(sql(spec).build_states)
+    else:
+        rows = await client.query_all(sql(spec).pairs_build_states, params={"pairs": list(pairs)})
     return [index_state(row) for row in rows]
 
 
@@ -1383,9 +1457,11 @@ async def write_report_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is never indexed or clustered, and its copy rows are its own: with
-    no state, no index or cluster holds one of its rows, so none mixes into its target's.
-    Its target holds what is kept of it (`methods.state_address`)."""
+    """A derived shadow keeps no state under its own name, and its copy rows are its own:
+    no index or cluster of its target's holds one of its rows, so none mixes into its
+    target's. Its target holds what is kept of it under the scope `derived`
+    (`methods.state_address`), its clusters' rows among them, which are trained within
+    its label sets (`server/knowledge/app/shadow_clusters.py`)."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 
@@ -1590,9 +1666,10 @@ class Verified(NamedTuple):
 
 
 _cache: dict[tuple[IndexSpec, str], tuple[float, _State]] = {}
-# How many times this process forgot each org's state. A read begun before a `forget`
-# keeps nothing, so it cannot cache rows from before a method set over newer ones.
-_forgets: dict[tuple[IndexSpec, str], int] = {}
+# How many times this process forgot each org's state, by its state table. A read begun
+# before a `forget` keeps nothing, so it cannot cache rows from before a method set over
+# newer ones.
+_forgets: dict[tuple[str, str], int] = {}
 # The fleet's newest beat below each spec's migration and below it or
 # `DEFAULT_GRAPH_MIGRATION` (`instances.Below`), with when this process read them, and
 # the state of each org read beside them.
@@ -1609,26 +1686,33 @@ def reset_cache() -> None:
 
 
 def forget(spec: IndexSpec, org: str) -> None:
-    """Drop what this process holds of the org's state: the process that changed a
-    namespace's method reads the change at its next write and search, every other one
-    within the cache period."""
-    _forgets[(spec, org)] = _forgets.get((spec, org), 0) + 1
-    _cache.pop((spec, org), None)
-    _verified.pop((spec, org), None)
+    """Drop what this process holds of the org's state, for every index whose rows the
+    spec's state table holds (memory's chunk index follows the memory scopes' rows): the
+    process that changed a namespace's method reads the change at its next write and
+    search, every other one within the cache period."""
+    table = (spec.state_table, org)
+    _forgets[table] = _forgets.get(table, 0) + 1
+    for key in {*_cache, *_verified}:
+        if (key[0].state_table, key[1]) == table:
+            _cache.pop(key, None)
+            _verified.pop(key, None)
 
 
 async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
     """One read of the org's state, kept for the cache period unless the process forgot
-    the org's state meanwhile; the store's error when it cannot be read."""
+    the org's state meanwhile; the store's error when it cannot be read. It reads every
+    namespace of the org, so it runs as the request's private work
+    (`ch.uncounted_in_request`)."""
     now = time.monotonic()
-    forgets = _forgets.get((spec, org))
-    # A fresh read is of rows another replica may just have written or deleted.
-    with own_write_reads() if fresh else nullcontext():
-        rows = await read_state(spec, org)
-    graphs = graphs_of(rows, spec)
-    width = await declared_width(spec) if graphs.indexed else 0
+    forgets = _forgets.get((spec.state_table, org))
+    with uncounted_in_request():
+        # A fresh read is of rows another replica may just have written or deleted.
+        with own_write_reads() if fresh else nullcontext():
+            rows = await read_state(spec, org)
+        graphs = graphs_of(rows, spec)
+        width = await declared_width(spec) if graphs.indexed else 0
     state = _State(spec, rows, graphs.indexed, width, graphs.asked)
-    if _forgets.get((spec, org)) == forgets:
+    if _forgets.get((spec.state_table, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
 
@@ -1764,7 +1848,9 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
     row's by the time between the two reads, so that time never makes a row look newer
     than a beat. Each read is timed from before it began, and the state is read with
     sequential consistency: a row written on another replica before the read is in it,
-    which is what a drop that waits `SEARCH_HOLD_SECONDS` after such a row relies on."""
+    which is what a drop that waits `SEARCH_HOLD_SECONDS` after such a row relies on.
+    Both reads are the request's private work (`ch.uncounted_in_request`): they read every
+    process sharing the store and every build unit of the org."""
     from server.core.ch import get_client
 
     try:
@@ -1772,15 +1858,16 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         fleet = _fleet.get(spec)
         if fleet is None or now - fleet[0] >= STATE_CACHE_SECONDS:
             later = max(spec.migration, DEFAULT_GRAPH_MIGRATION)
-            below = await instances.read_below_both(get_client(), spec.migration, later)
+            with uncounted_in_request():
+                below = await instances.read_below_both(get_client(), spec.migration, later)
             fleet = _fleet[spec] = (now, below)
             for key in [key for key in _verified if key[0] == spec]:
                 del _verified[key]
         hit = _verified.get((spec, org))
         if hit is not None:
             return hit
-        now, forgets = time.monotonic(), _forgets.get((spec, org))
-        with own_write_reads():
+        now, forgets = time.monotonic(), _forgets.get((spec.state_table, org))
+        with uncounted_in_request(), own_write_reads():
             states = await org_build_states(spec, org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
         log.warning(
@@ -1794,7 +1881,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         {(s.namespace, s.scope): s for s in states}, beats.age_ms, beats.later_age_ms, now
     )
     # A search that read the fleet again meanwhile keeps its own; a forget meanwhile, none.
-    if _fleet.get(spec) is fleet and _forgets.get((spec, org)) == forgets:
+    if _fleet.get(spec) is fleet and _forgets.get((spec.state_table, org)) == forgets:
         _verified[(spec, org)] = found
     return found
 
@@ -1921,11 +2008,35 @@ async def request_purge(
     namespace the org's state gives no `method` row and no graph asked for: no writer
     copies a row into it; nor, while the index is turned off for the deployment, for one
     whose method is not `ivf`: the build then drops every partition (`_has_method`). An
-    unreadable state writes the request. A failed write raises, so the caller's delete
-    is not answered as done."""
-    if not await _has_method(spec, org, namespace):
-        return
-    await _write_purge(spec, org, namespace, actor=actor, ch=ch)
+    unreadable state writes the request. A derived shadow's is its build unit's under its
+    target (`_purge_unit`). A failed write raises, so the caller's delete is not answered
+    as done."""
+    unit = await _purge_unit(spec, org, namespace)
+    if unit is not None:
+        await _write_purge(unit[0], org, unit[1], actor=actor, ch=ch)
+
+
+async def _purge_unit(spec: IndexSpec, org: str, namespace: str) -> tuple[IndexSpec, str] | None:
+    """The build unit and the namespace a purge request of the namespace is written
+    under: its own where `_has_method` writes one; for a derived shadow, which no row is
+    written under, its build unit under its target (`IndexSpec.shadow_unit`) where the
+    target's derived `method` row says `ivf`, whatever the budget, as for a namespace
+    whose method is `ivf`: no writer copies a shadow's rows under another method, and its
+    build deletes the copy once the row says another. None where no request is written:
+    no unit as above, or an index whose plane builds no shadow. An unreadable state
+    writes the request."""
+    if not naming.is_shadow(namespace):
+        return (spec, namespace) if await _has_method(spec, org, namespace) else None
+    if not spec.shadow_slots:
+        return None
+    target, method = naming.target_of(namespace), f"{METHOD}/{spec.shadow_slots}"
+    state = await _state(spec, org)
+    if state is not None and not any(
+        r.get("namespace") == target and r.get("slot") == method and r.get("value") == IVF
+        for r in state.rows
+    ):
+        return None
+    return spec.shadow_unit, target
 
 
 async def _write_purge(
@@ -1960,9 +2071,13 @@ async def request_purge_within(
     cannot be read writes a `purge` row, which the next audit answers: a window it could
     not read may have closed with its rebuild still owed. Of a spec with scopes, whose
     purge rows are the namespace's, nothing only when every scope that reads a `method`
-    row has such a request pending. A failed write raises."""
-    if not await _has_method(spec, org, namespace):
+    row has such a request pending. A derived shadow's window is its build unit's under
+    its target (`_purge_unit`), which its build answers once it closes. A failed write
+    raises."""
+    unit = await _purge_unit(spec, org, namespace)
+    if unit is None:
         return
+    spec, namespace = unit
     try:
         with own_write_reads():
             units = await namespace_units(spec, org, namespace, ch=ch)

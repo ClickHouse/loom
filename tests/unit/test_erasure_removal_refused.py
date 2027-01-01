@@ -1,18 +1,20 @@
-"""A person erasure whose document removal the privacy removal funnel refuses over a head
-ClickHouse does not hold at its version fails with `SpeakerHeadsUnpublished`: the three
-calls of `speaker_documents` into the funnel raise it, a step's ledger row and audit row
-name the step and that kind, and a release leaves its rows waiting."""
+"""A person erasure whose document removal the privacy removal funnel refuses fails with
+`SpeakerHeadsUnpublished` over a head ClickHouse does not hold at its version, and with
+`SpeakerDocumentsWrittenSince` for a document written after the removal read it: the
+three calls of `speaker_documents` into the funnel raise them, a step's ledger row and
+audit row name the step and the kind, and a release leaves its rows waiting."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
 
 import server.erasure.app.saga as saga
 from server.core import ch_params
+from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
@@ -30,6 +32,10 @@ ORG, NS, E1 = "org-a", "a", "e1"
 ONE, TWO = "doc://made-up/one", "doc://made-up/two"
 NO_HOLDS = HeldSet(sources={}, docs={})
 REFUSED = f"documents of {quoted_name(NS)} have a head ClickHouse does not hold"
+WRITTEN_SINCE = (
+    f"a document of {quoted_name(NS)} was written after its removal read it; "
+    "the removal is asked again and reads the address again"
+)
 
 
 class _Later(HeadMoved):
@@ -38,12 +44,14 @@ class _Later(HeadMoved):
 
 class _Reads:
     """The two head reads of a refused call. `kept` is the address the funnel's own read
-    (`writes.unpublished_head`) answers for a list that names it; `waiting` is what the
-    count read (`speaker_documents.unpublished_heads`) answers of the list it is asked,
-    which `asked` keeps."""
+    (`writes.unpublished_head`) answers for a list that names it, and `refusal` the class
+    of the refusal it then raises (`writes.head_refusal`); `waiting` is what the count
+    read (`speaker_documents.unpublished_heads`) answers of the list it is asked, which
+    `asked` keeps."""
 
     def __init__(self) -> None:
         self.kept: str | None = ONE
+        self.refusal: type[HeadMoved] = HeadUnpublished
         self.waiting: list[str] = []
         self.asked: list[tuple[str, str, list[str]]] = []
 
@@ -51,8 +59,9 @@ class _Reads:
         return self.kept if self.kept in read else None
 
     async def head_refusal(self, org: str, namespace: str, uri: str) -> HeadMoved:
-        """`writes.head_refusal` of a head the facts read leaves out."""
-        return HeadUnpublished(uri)
+        """`writes.head_refusal`: a head the facts read leaves out, or one a write
+        committed since that read."""
+        return self.refusal(uri)
 
     async def unpublished_heads(self, org: str, ns: str, uris: Sequence[str]) -> list[str]:
         self.asked.append((org, ns, list(uris)))
@@ -73,11 +82,14 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Reads:
     return r
 
 
-def _list_delete_refuses(monkeypatch: pytest.MonkeyPatch, error: HeadMoved) -> None:
-    """The funnel's list delete raises `error`, as it does for a head written between the
-    funnel's own head read and the delete's."""
+def _list_delete_refuses(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """The funnel's list delete raises `error`: a plain `HeadMoved` as for an address at
+    another version than the delete was handed (`over`), `HeadUnpublished` as for a head
+    ClickHouse does not hold, an error of another class as for any other refusal."""
 
-    async def bulk_delete(input: Any, *, review_route: str) -> None:
+    async def bulk_delete(
+        input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         raise error
 
     monkeypatch.setattr(document_removals.writes, "handle_knowledge_bulk_delete", bulk_delete)
@@ -89,11 +101,11 @@ def _nothing_written(w: _World) -> bool:
 
 def _is_the_sagas_refusal(e: BaseException, count: int) -> bool:
     """`e` is the saga's refusal of `count` documents of the namespace, raised from the
-    funnel's, and its text names no address."""
+    funnel's refusal over a head ClickHouse does not hold, and its text names no address."""
     text = str(e)
     return (
         text.startswith(f"{count} {REFUSED}; `loom reconcile --restored clickhouse")
-        and isinstance(e.__cause__, HeadMoved)
+        and isinstance(e.__cause__, HeadUnpublished)
         and "doc://" not in text
     )
 
@@ -135,21 +147,45 @@ async def test_the_count_read_is_asked_for_the_refused_group_alone(
     assert _nothing_written(world)
 
 
-# Fails when a tombstone the list delete refuses after the funnel's own head read raises
-# the funnel's refusal as it is, or when only `HeadMoved` itself is caught.
+# Fails when a tombstone the list delete refuses for an address written since is raised
+# as another kind than `SpeakerDocumentsWrittenSince`, when a count read is made for it,
+# or when its text names the address or a reconcile.
 @pytest.mark.parametrize("error", [HeadMoved, _Later], ids=["HeadMoved", "a subclass"])
-async def test_a_removal_whose_tombstone_is_refused_raises_the_sagas_refusal(
+async def test_a_removal_whose_tombstone_finds_a_document_written_since_raises_the_written_since_refusal(
     world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch, error: type[HeadMoved]
 ) -> None:
     world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
     reads.kept = None
-    _list_delete_refuses(monkeypatch, error(ONE))
+    cause = error(ONE)
+    _list_delete_refuses(monkeypatch, cause)
+    with pytest.raises(speaker_documents.SpeakerDocumentsWrittenSince) as refused:
+        await speaker_documents.erase_derived(
+            ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
+        )
+    text = str(refused.value)
+    assert text == WRITTEN_SINCE
+    assert "doc://" not in text and "reconcile" not in text
+    assert refused.value.__cause__ is cause
+    assert reads.asked == []
+    # The funnel records before it tombstones: the records of the call stay.
+    assert [r["state"] for u in (ONE, TWO) for r in world.records(u)] == ["removed", "removed"]
+    assert (world.tombstoned, world.audits) == ([], [])
+
+
+# Fails when a tombstone the list delete refuses over a head ClickHouse does not hold is
+# raised as another kind than `SpeakerHeadsUnpublished`, or with no count read.
+async def test_a_removal_whose_tombstone_is_refused_over_a_head_clickhouse_does_not_hold_raises_the_sagas_refusal(
+    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
+    reads.kept = None
+    _list_delete_refuses(monkeypatch, HeadUnpublished(ONE))
     with pytest.raises(speaker_saga.SpeakerHeadsUnpublished) as refused:
         await speaker_documents.erase_derived(
             ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
         )
     assert _is_the_sagas_refusal(refused.value, 1)
-    # The funnel records before it tombstones: the records of the call stay.
+    assert reads.asked == [(ORG, NS, [ONE, TWO])]
     assert [r["state"] for u in (ONE, TWO) for r in world.records(u)] == ["removed", "removed"]
     assert (world.tombstoned, world.audits) == ([], [])
 
@@ -166,10 +202,45 @@ async def test_a_refused_removal_of_a_deleted_document_raises_the_sagas_refusal(
     assert _nothing_written(world)
 
 
+# Fails when a removal the funnel's own head read refuses for a write committed since is
+# raised as another kind than `SpeakerDocumentsWrittenSince`, or when a count read is
+# made for it.
+async def test_a_removal_of_a_deleted_document_refused_for_a_write_since_raises_the_written_since_refusal(
+    world: _World, reads: _Reads
+) -> None:
+    world.heads = {ONE: _head(DOC_A, deleted=True)}
+    reads.refusal = HeadMoved
+    with pytest.raises(speaker_documents.SpeakerDocumentsWrittenSince) as refused:
+        await speaker_documents.remove_deleted(ORG, NS, {ONE: DOC_A}, erasure_id=E1, held=NO_HOLDS)
+    assert str(refused.value) == WRITTEN_SINCE
+    assert type(refused.value.__cause__) is HeadMoved
+    assert reads.asked == []
+    assert _nothing_written(world)
+
+
 # Fails when the repair of a purge's `unremoved` addresses raises the funnel's refusal as
-# it is.
+# it is, or when `purge_deleted` sends that repair outside `_funnel`.
+@pytest.mark.parametrize(
+    ("error", "raised", "starts", "asked"),
+    [
+        (HeadMoved, speaker_documents.SpeakerDocumentsWrittenSince, WRITTEN_SINCE, []),
+        (
+            HeadUnpublished,
+            speaker_documents.SpeakerHeadsUnpublished,
+            f"1 {REFUSED}; `loom reconcile --restored clickhouse",
+            [(ORG, NS, [ONE])],
+        ),
+    ],
+    ids=["a document written since", "a head ClickHouse does not hold"],
+)
 async def test_a_refused_tombstone_of_a_purge_raises_the_sagas_refusal(
-    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch
+    world: _World,
+    reads: _Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[HeadMoved],
+    raised: type[Exception],
+    starts: str,
+    asked: list[tuple[str, str, list[str]]],
 ) -> None:
     world.heads = {ONE: _head(DOC_A)}
     reads.kept = None
@@ -193,13 +264,16 @@ async def test_a_refused_tombstone_of_a_purge_raises_the_sagas_refusal(
         return PurgeResult(done=[], left=list(uris), statements=0, unremoved=list(uris))
 
     monkeypatch.setattr(speaker_documents.document_purge, "purge_documents", purge_documents)
-    _list_delete_refuses(monkeypatch, HeadMoved(ONE))
-    with pytest.raises(speaker_saga.SpeakerHeadsUnpublished) as refused:
+    cause = error(ONE)
+    _list_delete_refuses(monkeypatch, cause)
+    with pytest.raises(raised) as refused:
         await speaker_documents.purge_deleted(
             ORG, NS, {ONE: DOC_A}, erasure_id=E1, actor=SPEAKER_ERASURE_ACTOR
         )
-    assert _is_the_sagas_refusal(refused.value, 1)
-    assert reads.asked == [(ORG, NS, [ONE])]
+    assert refused.value.__cause__ is cause
+    text = str(refused.value)
+    assert text.startswith(starts) and "doc://" not in text
+    assert reads.asked == asked
     assert [r["state"] for r in world.records(ONE)] == ["removed"]
     assert (world.tombstoned, world.audits) == ([], [])
 
@@ -238,6 +312,26 @@ async def test_a_refused_removal_raises_the_error_of_a_count_read_that_fails(
     with pytest.raises(Unread):
         await speaker_documents.erase_derived(ORG, NS, {ONE: 3}, erasure_id=E1, held=NO_HOLDS)
     assert _nothing_written(world)
+
+
+# Fails when `_funnel` catches a refusal of the list delete that is no `HeadMoved`: the
+# call raises that error as it is, and no count read is made for it.
+@pytest.mark.parametrize(
+    "error", [RuntimeError, PreconditionFailedError], ids=["a plain error", "another 409"]
+)
+async def test_a_removal_refused_with_an_error_of_another_class_raises_that_error(
+    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
+    reads.kept = None
+    cause = error("made up")
+    _list_delete_refuses(monkeypatch, cause)
+    with pytest.raises(error) as refused:
+        await speaker_documents.erase_derived(
+            ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
+        )
+    assert refused.value is cause
+    assert reads.asked == []
 
 
 async def _erase_judged() -> int:
@@ -304,7 +398,7 @@ async def _run_one_step(
             scope_value='{"namespaces": ["a"]}',
             requester="ci",
         ),
-        row={"id": E1, "actor": "human:ci"},
+        row={"id": E1, "actor": "human:ci", "attempts": 1},
         erasure_id=E1,
         requested_at=saga.datetime.now(saga.UTC).replace(tzinfo=None),
         previously_completed=set(),
@@ -312,18 +406,32 @@ async def _run_one_step(
     return out, checkpoints, audits
 
 
+# What the funnel's own head read raises, the kind a person erasure fails with for it and
+# the start of the text that kind carries.
+_REFUSALS = [
+    (HeadUnpublished, "SpeakerHeadsUnpublished", f"1 {REFUSED}"),
+    (HeadMoved, "SpeakerDocumentsWrittenSince", WRITTEN_SINCE),
+]
+_REFUSAL_IDS = ["a head ClickHouse does not hold", "a document written since"]
+
+
+# Each arm is a call into the funnel that its step makes, run under the step's name as
+# the one step of a saga: no arm runs the step's own function.
 # Fails when the reason a step stores for a refused removal is not its name and the kind
-# `SpeakerHeadsUnpublished`, when the step is recorded completed, or when the refusal's
-# text, the count and the namespace, does not reach the saga's log.
+# of the refusal, when the step is recorded completed, when the failed run does not count
+# as an attempt, when an address reaches a row or the answer, or when the refusal's text,
+# which names the namespace, does not reach the saga's log.
 @pytest.mark.usefixtures("no_mirrors")
+@pytest.mark.parametrize(("refusal", "kind", "logged"), _REFUSALS, ids=_REFUSAL_IDS)
 @pytest.mark.parametrize(
     ("step", "step_fn", "deleted"),
     [
         ("speaker.derived", _erase_judged, False),
         ("speaker.added", _erase_added, False),
         ("speaker.purge_versions", _remove_deleted, True),
+        ("speaker.rewrite", _remove_deleted, True),
     ],
-    ids=["speaker.derived", "speaker.added", "speaker.purge_versions"],
+    ids=["speaker.derived", "speaker.added", "speaker.purge_versions", "speaker.rewrite"],
 )
 async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     world: _World,
@@ -333,12 +441,16 @@ async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     step: str,
     step_fn: Callable[[], Awaitable[int]],
     deleted: bool,
+    refusal: type[HeadMoved],
+    kind: str,
+    logged: str,
 ) -> None:
     world.heads = {ONE: _head(DOC_A, deleted=deleted), TWO: _head(DOC_B, deleted=deleted)}
+    reads.refusal = refusal
     with caplog.at_level(logging.ERROR, logger=saga.__name__):
         out, checkpoints, audits = await _run_one_step(monkeypatch, step, step_fn)
-    assert f"1 {REFUSED}" in caplog.text
-    reason = f"{step}: SpeakerHeadsUnpublished"
+    assert logged in caplog.text
+    reason = f"{step}: {kind}"
     terminal = checkpoints[-1]
     assert (out.status, terminal["status"]) == ("failed", "failed")
     assert terminal["failure_reason"] == out.failure_reason == shown_reason(reason) == reason
@@ -346,6 +458,8 @@ async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     assert failed["subject"]["error"] == reason
     assert terminal["steps_completed"] == out.steps_completed == []
     assert failed["subject"]["steps_completed"] == []
+    # The failed run counts as one attempt of the erasure.
+    assert terminal["row"]["attempts"] == 1
     assert "doc://" not in f"{terminal} {audits} {out}"
     # The recovery worker's terminal row keeps the same reason whole.
     abandoned = f"max_attempts (5) exceeded; last: {reason}"
@@ -353,8 +467,11 @@ async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     assert _nothing_written(world)
 
 
+# The runners of a derived and of an added document; that of a person erasure's own rows
+# has its case on the world of its saga, in `tests/unit/test_speaker_release_runner.py`.
 # Fails when a release whose removal is refused marks a row done, or its runner fails
 # with the funnel's refusal as it is.
+@pytest.mark.parametrize(("refusal", "kind"), [(r, k) for r, k, _ in _REFUSALS], ids=_REFUSAL_IDS)
 @pytest.mark.parametrize(
     "run",
     [speaker_derived.release_erase, speaker_added.release_erase],
@@ -366,17 +483,20 @@ async def test_a_release_whose_removal_is_refused_leaves_its_rows_waiting(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     run: Callable[..., Awaitable[None]],
+    refusal: type[HeadMoved],
+    kind: str,
 ) -> None:
     async def held_now(org: str, namespace: str, uris: Sequence[str]) -> tuple[HeldSet, dict]:
         return NO_HOLDS, {}
 
     monkeypatch.setattr(legal_holds, "held_now", held_now)
     world.heads = {ONE: _head(DOC_A)}
+    reads.refusal = refusal
     page = [{"source_uri": ONE, "decision_keys": [f"{speaker_derived.REVISION_KEY}3"]}]
     with caplog.at_level(logging.WARNING, logger=hold_waits.__name__):
         done = await hold_waits._attempt(ORG, NS, hold_waits.ReleaseRunner(run=run), E1, page)
     assert done is None  # every row of the call stays waiting
     (warning,) = [r for r in caplog.records if r.name == hold_waits.__name__]
-    assert isinstance(warning.args, tuple) and warning.args[-1] == "SpeakerHeadsUnpublished"
+    assert isinstance(warning.args, tuple) and warning.args[-1] == kind
     assert "doc://" not in warning.getMessage()
     assert _nothing_written(world)

@@ -15,14 +15,16 @@ without its mark is looked for at every position; the cases cover both.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC
 from typing import Any
 
 import pytest
 
-from server.core import pg
-from server.memory.domain.refusals import ANCHOR
+from server.core import naming, pg
+from server.core.errors import ErasureUnfinished
+from server.memory.domain.refusals import ANCHOR, inspect
 from server.memory.store import refusals
 from server.memory.store.refusals import ReadProbe, read_probe
 from tests.integration._pg_database import own_database
@@ -258,6 +260,10 @@ async def _plan(conn: Any, sql: str, *args: Any) -> list[dict[str, Any]]:
     return scans
 
 
+# The names the probed namespace's keys are held under, which every lookup binds as $2.
+_NAMES = naming.key_names("ns")
+
+
 def _probes() -> list[ReadProbe]:
     long = " ".join(f"word{n}" for n in range(ANCHOR + 4))
     return [
@@ -283,7 +289,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     await _populate(conn)
     probes = _probes()
     users = sorted({p.key[2] for p in probes})
-    sizes = await _plan(conn, refusals._PG_SIZES, "o", "ns", users, ANCHOR + 4, ANCHOR)
+    sizes = await _plan(conn, refusals._PG_SIZES, "o", _NAMES, users, ANCHOR + 4, ANCHOR)
     assert {n["Index Name"] for n in sizes} == {
         "memory_refusals_pkey",
         "memory_refusals_by_fingerprint",
@@ -299,7 +305,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     (chunk,) = refusals._chunked(pairs)
     held = _every_scope(probes)
     candidates = await _plan(
-        conn, refusals._PG_CANDIDATES, "o", "ns", *refusals._legs(pairs, chunk, held, width=3)
+        conn, refusals._PG_CANDIDATES, "o", _NAMES, *refusals._legs(pairs, chunk, held, width=3)
     )
     by_index = {n["Index Name"]: n for n in candidates}
     assert set(by_index) == {"memory_refusals_pkey", "memory_refusals_by_fingerprint"}
@@ -314,7 +320,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     anchor_pairs = refusals._pairs(probes, digests)
     (chunk,) = refusals._chunked(anchor_pairs)
     legs = refusals._legs(anchor_pairs, chunk, held, width=1)
-    anchors = await _plan(conn, refusals._PG_ANCHORS, "o", "ns", ANCHOR + 4, *legs)
+    anchors = await _plan(conn, refusals._PG_ANCHORS, "o", _NAMES, ANCHOR + 4, *legs)
     assert len(anchors) == 3
     for node in anchors:
         assert node["Index Name"] == "memory_refusals_by_anchor"
@@ -333,7 +339,15 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
     probe = _probes()[0]
     user = probe.key[2]
     policy = await _plan(
-        conn, refusals._PG_POLICY, "o", "ns", [user], ANCHOR + 4, ANCHOR, refusals._ERASURE_ROWS
+        conn,
+        refusals._PG_POLICY,
+        "o",
+        _NAMES,
+        [user],
+        ANCHOR + 4,
+        ANCHOR,
+        refusals._ERASURE_ROWS,
+        "ns",
     )
     assert {n["Index Name"] for n in policy} == {
         "memory_refusals_pkey",
@@ -348,7 +362,7 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
         conn,
         refusals._PG_PROBE,
         "o",
-        "ns",
+        _NAMES,
         *refusals._legs(pairs, fingerprints, held, width=3),
         ANCHOR + 4,
         *refusals._legs(pairs, digests, held, width=1),
@@ -360,3 +374,63 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
     ]
     for node in scans:
         assert "digest" in node["Index Cond"] and "scope_value" in node["Index Cond"], node
+
+
+async def test_a_write_stored_in_a_derived_shadow_waits_for_an_erasure_of_its_target(
+    conn: Any,
+) -> None:
+    """The ledger leg of a write's policy read (`_PG_POLICY`) reads the stored
+    namespace's target: a write keyed under `n`'s derived shadow waits while an erasure
+    of `n` is unfinished, and passes once it completed, though an erasure of another
+    namespace is still unfinished."""
+    erasure = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'namespace', 'n', now()), ($1, $3, 'namespace', 'other', now())",
+        "o",
+        erasure,
+        uuid.uuid4(),
+    )
+    key = ("o", naming.shadow_of("n"), "u")
+    inspected = [inspect("User drinks green tea.")]
+    with pytest.raises(ErasureUnfinished):
+        await refusals._matches_postgres(conn, key, inspected)
+    await conn.execute(
+        "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",
+        "o",
+        erasure,
+    )
+    assert not await refusals._matches_postgres(conn, key, inspected)
+
+
+@pytest.mark.parametrize("recorded", [NS, naming.shadow_of(NS)])
+async def test_a_refusal_under_one_name_of_a_key_refuses_its_text_under_the_other(
+    conn: Any, recorded: str
+) -> None:
+    """A point deletion, an erasure of the user and the namespace's own refusal recorded
+    under a namespace or its derived shadow each refuse their text under the other name,
+    in a write's check and in the batch, a long one through its anchor."""
+    written = naming.shadow_of(NS) if recorded == NS else NS
+    deleted = [
+        ("alice", _SHORT, "identity", "alice"),
+        ("bob", _LONG, "erased_identity", "bob"),
+        ("-", _ERIN_WIDE, "namespace", "erin"),
+    ]
+    for user, value, kind, _ in deleted:
+        identity = {"org": ORG, "namespace": recorded, "user_id": user}
+        await refusals.record_postgres(
+            conn, [refusals.content_policy_row(identity, value)], scope_kind=kind
+        )
+    probes = [
+        read_probe((ORG, namespace, reader), [value], erasure_only=False)
+        for namespace in (recorded, written)
+        for _, value, _, reader in deleted
+    ]
+    probes.append(
+        read_probe((ORG, written, "alice"), ["a text nobody deleted"], erasure_only=False)
+    )
+    own = [
+        await refusals._matches_postgres(conn, p.key, list(p.inspected), wait=False) for p in probes
+    ]
+    assert own == [True] * 6 + [False]
+    assert await refusals._matched_many_postgres(conn, probes) == own

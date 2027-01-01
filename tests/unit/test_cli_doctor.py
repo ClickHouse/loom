@@ -1623,6 +1623,292 @@ def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
     assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
 
 
+def stub_doctor_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The doctor's client as a stand-in whose connect does nothing. A test patches
+    `doctor.disconnect` itself."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+
+
+def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:
+    """The stand-in client of `stub_doctor_client`, whose close (`doctor.disconnect`) takes
+    `seconds`. The list answered gets 'closed' when the close ends, or 'cut' when it is
+    cancelled."""
+    from server.cli import doctor
+
+    stub_doctor_client(monkeypatch)
+    closes: list[str] = []
+
+    async def disconnect(_client: Any) -> None:
+        try:
+            await asyncio.sleep(seconds)
+        except asyncio.CancelledError:
+            closes.append("cut")
+            raise
+        closes.append("closed")
+
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    return closes
+
+
+def instant_pg_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pg.dedicated` as a session that opens and closes at once, and the doctor's Postgres
+    read bounded at 0.5 s for `statement_s=0.25`: the statement's 0.25 s and 0.25 s to open
+    the session."""
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from server.cli import doctor
+    from server.core import pg
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_k: Any) -> AsyncIterator[Any]:
+        yield object()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(doctor, "_DOCTOR_PG_READ_S", doctor._DOCTOR_PG_STATEMENT_S + 0.25)
+
+
+def test_the_sql_surface_line_is_its_reads_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres, the SQL surface answers at once under a 0.5 s bound and the client's
+    close takes a second: the line is the surface's answer and the close runs to its end.
+    Fails with 'not checked: TimeoutError' and the close cut."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    answered = [("sql_surface", doctor.PASS, "the surface answers")]
+
+    async def surface(_client: Any) -> list[tuple[str, str, str]]:
+        return answered
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", surface)
+    monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.5)
+    assert doctor._sql_surface_checks() == answered
+    assert closes == ["closed"]
+
+
+def test_the_session_search_line_is_its_reads_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse-only, session search answers at once under a 0.5 s bound and the client's
+    close takes a second: the line is the search's answer and the close runs to its end.
+    Fails with 'not checked: TimeoutError' and the close cut."""
+    from server.cli import doctor
+    from server.insights.api.models_ops import OpsHealthCheck
+    from server.insights.app import ops
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+
+    async def checks(_client: Any, **_k: Any) -> list[OpsHealthCheck]:
+        return [OpsHealthCheck(name="session_search", status="ok", detail="sessions search")]
+
+    monkeypatch.setattr(ops, "session_search_checks", checks)
+    monkeypatch.setattr(doctor, "_SESSION_SEARCH_READ_S", 0.5)
+    assert doctor._doctor_session_search_checks() == [
+        ("session_search", doctor.PASS, "sessions search")
+    ]
+    assert closes == ["closed"]
+
+
+def test_a_postgres_read_answers_when_the_close_runs_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres read answers at once under a 0.5 s bound and the client's close takes a
+    second: the read's answer, and the close runs to its end. Fails with TimeoutError and
+    the close cut."""
+    from server.cli import doctor
+
+    closes = slow_doctor_close(monkeypatch, 1.0)
+    instant_pg_session(monkeypatch)
+
+    async def read(_conn: Any) -> int:
+        return 7
+
+    assert doctor._doctor_pg_read(read, statement_s=0.25) == 7
+    assert closes == ["closed"]
+
+
+def test_a_read_past_its_bound_is_not_checked_and_its_close_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that never answers: the line is not checked, naming the bound, and the close
+    after it still runs to its end, as it always did."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+
+    closes = slow_doctor_close(monkeypatch, 0.1)
+
+    async def never(_client: Any) -> list[tuple[str, str, str]]:
+        await asyncio.Event().wait()
+        raise AssertionError("the event is never set")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", never)
+    monkeypatch.setattr(doctor, "_SQL_SURFACE_READ_S", 0.2)
+    assert doctor._sql_surface_checks() == [
+        ("sql_surface", doctor.WARN, "not checked: TimeoutError: no answer within 0.2 s")
+    ]
+    assert closes == ["closed"]
+
+
+def test_a_cancel_during_the_close_after_a_read_past_its_bound_goes_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres read past its 0.5 s bound, then a cancel of the running task while the
+    client's close runs, as Ctrl-C cancels `asyncio.run`'s task: the cancel goes through
+    and the doctor stops. A close handler that catches BaseException fails it with the
+    read's TimeoutError, which reads as a line not checked and lets the doctor go on."""
+    from server.cli import doctor
+
+    stub_doctor_client(monkeypatch)
+    instant_pg_session(monkeypatch)
+    closes: list[str] = []
+
+    async def never(_conn: Any) -> int:
+        await asyncio.Event().wait()
+        raise AssertionError("the event is never set")
+
+    async def disconnect(_client: Any) -> None:
+        # Ctrl-C as the close starts: it cancels `asyncio.run`'s task.
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        try:
+            await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            closes.append("cut")
+            raise
+        closes.append("closed")
+
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    with pytest.raises(asyncio.CancelledError):
+        doctor._doctor_pg_read(never, statement_s=0.25)
+    assert closes == ["cut"]
+
+
+def test_a_close_that_fails_after_a_failed_read_keeps_the_reads_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that fails, then a close that fails too: the line names the read's error. A
+    plain `finally` fails it with the close's RuntimeError."""
+    from server.cli import doctor
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+
+    stub_doctor_client(monkeypatch)
+
+    async def refused(_client: Any) -> list[tuple[str, str, str]]:
+        raise OSError("the surface refused")
+
+    async def broken(_client: Any) -> None:
+        raise RuntimeError("the close failed")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", refused)
+    monkeypatch.setattr(doctor, "disconnect", broken)
+    assert doctor._sql_surface_checks() == [
+        ("sql_surface", doctor.WARN, "not checked: OSError: the surface refused")
+    ]
+
+
+class _Pool:
+    """A Postgres pool whose close takes `seconds`: how many closes started and ended, and
+    how many times it was terminated."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.started = self.ended = self.terminations = 0
+
+    async def close(self) -> None:
+        self.started += 1
+        await asyncio.sleep(self.seconds)
+        self.ended += 1
+
+    def terminate(self) -> None:
+        self.terminations += 1
+
+
+def test_a_pool_close_past_the_reads_bound_ends_and_the_next_line_closes_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a read that opened its loop's pool, whose close takes a
+    second, under a 0.5 s bound; then another line's read on a loop of its own. The real
+    `disconnect` closes each pool to its end, terminating none, and forgets it. The second
+    read is there because a pool the first left on its closed loop would make its pool
+    close refuse with ProcessStopping ('Another event loop still owns Postgres state').
+    Fails with the first line's TimeoutError and its pool close cut."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import pg
+
+    class Client:
+        async def disconnect(self) -> None:
+            return None
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(ch_module, "get_client", Client)
+    instant_pg_session(monkeypatch)
+    pools = {1: _Pool(1.0), 2: _Pool(0.0)}
+
+    def opening(n: int) -> Callable[[Any], Any]:
+        async def read(_conn: Any) -> int:
+            pg._pools[asyncio.get_running_loop()] = pools[n]
+            return n
+
+        return read
+
+    assert [doctor._doctor_pg_read(opening(n), statement_s=0.25) for n in pools] == [1, 2]
+    closes = [(pool.started, pool.ended, pool.terminations) for pool in pools.values()]
+    assert closes == [(1, 1, 0), (1, 1, 0)]
+    assert not pg._pools and not pg._closing
+
+
+def test_no_doctor_line_runs_asyncio_run_over_wait_for() -> None:
+    """No doctor line runs `asyncio.run(asyncio.wait_for(...))`: that bound covers the close
+    in the read's `finally` too, and a close it cuts leaves the loop's Postgres pool behind
+    for every later line's close to refuse. A line bounds its connect and read
+    (`_doctor_client_read`, or `asyncio.timeout` inside its coroutine) and closes after.
+    Only that literal shape is refused. Fails naming each such call."""
+    import ast
+    from pathlib import Path
+
+    def named(node: ast.expr, attr: str) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == attr
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+        )
+
+    cli = Path(__file__).resolve().parents[2] / "server" / "cli"
+    found = [
+        f"{path.name}:{node.lineno}"
+        for path in sorted([cli / "doctor.py", *cli.glob("doctor_*.py")])
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and named(node.func, "run")
+        and node.args
+        and isinstance(node.args[0], ast.Call)
+        and named(node.args[0].func, "wait_for")
+    ]
+    assert found == []
+
+
 REQUIRED = "audit_reads_required"
 
 
@@ -1658,6 +1944,81 @@ def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
     assert doctor._doctor_settings_notices_check()[1] == doctor.PASS
     assert asked == ["off", "bots", "off"] and settings.audit_reads_required == "off"
     assert all(kw["check_authority"] is True for kw in capped_count["connected"])
+
+
+def test_sources_past_or_near_their_acknowledgement_deadline_are_a_warning(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source withheld past its acknowledgement deadline, or one due within
+    the stored alert window, passes unnoticed, when a deadline beyond the window warns,
+    when a source that takes no acknowledgement, or one of an org the registry refuses
+    work for, counts, when the line does not name the days it applied, or when a failed
+    read, or a registry that cannot be read, crashes the doctor or passes."""
+    from datetime import timedelta
+
+    from server.cli import doctor
+    from server.core import org_registry
+    from server.core.datetimes import utc_now
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import ACK_ALERT_DAYS_SETTING
+
+    now = utc_now()
+
+    def due(name: str, days: float, kind: str = "gdrive", org: str = "acme") -> KnowledgeSource:
+        return KnowledgeSource(
+            org=org,
+            namespace="docs",
+            name=name,
+            kind=kind,
+            source_id=name,
+            config={},
+            items=[{"type": "folder", "id": "f1"}],
+            credential_mode="shared",
+            ack_due_at=(now + timedelta(days=days)).isoformat(),
+        )
+
+    rows: list[Any] = []
+    refused: list[list[str] | None] = [["held"]]
+
+    async def page(*, stamped: bool, after: Any, limit: int, **_k: Any) -> list[Any]:
+        assert stamped
+        return list(rows) if after == ("", "", "") else []
+
+    async def work_refused() -> list[str] | None:
+        return refused[0]
+
+    monkeypatch.setattr(source_store, "collection_wide_page", page)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, out: org not in (out or ()))
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("far", 10), due("slack", -1, kind="slack"), due("paused", -1, org="held")]
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 3}
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("past", -1), due("near", 2), due("far", 10), due("paused", -1, org="held")]
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("1 source(s) read by every reader")
+    assert f"and 1 are due within 3 days ({ACK_ALERT_DAYS_SETTING})" in detail
+    assert "--kind acknowledgement_due" in detail
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 30}
+    assert "and 2 are due within 30 days" in doctor._doctor_collection_wide_ack_check()[2]
+
+    refused[0] = None
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("not checked: BackendUnavailableError"), detail
+
+    async def broken(**_k: Any) -> list[Any]:
+        raise ConnectionRefusedError("refused")
+
+    refused[0] = []
+    monkeypatch.setattr(source_store, "collection_wide_page", broken)
+    assert doctor._doctor_collection_wide_ack_check() == (
+        "collection_wide_ack",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
 
 
 def test_unread_notices_are_a_warning_naming_why(
@@ -2209,7 +2570,7 @@ def test_check_needs_capacity_and_runs_with_it(
     args = argparse.Namespace(check=True, capacity=False)
     assert doctor._cmd_doctor(args) == 1
     assert "--check requires --capacity" in capsys.readouterr().out
-    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns, *, check: [])
     vector_report["entries"] = [_entry("over")]
     args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
     assert doctor._cmd_doctor(args) == 1
@@ -2228,10 +2589,12 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     from server.cli import doctor, doctor_capacity
     from server.cli.doctor import FAIL
 
-    observed: list[tuple[str | None, str | None]] = []
+    observed: list[tuple[str | None, str | None, bool]] = []
 
-    def capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
-        observed.append((org, namespace))
+    def capacity(
+        org: str | None, namespace: str | None, *, check: bool
+    ) -> list[tuple[str, str, str]]:
+        observed.append((org, namespace, check))
         return []
 
     monkeypatch.setattr(doctor_capacity, "_capacity", capacity)
@@ -2242,14 +2605,15 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     )
     assert doctor._cmd_doctor(args) == 1
     assert "past the method threshold: support/memory/shared 105%" in capsys.readouterr().out
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    # The deployment's capacity is checked too: its class line fails past its bound.
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
     assert doctor_capacity.capacity_checks(" acme", None, check=True) == [
         ("capacity_scope", FAIL, "select one named org")
     ]
     assert doctor_capacity.capacity_checks("acme", None) == [
         ("capacity_scope", FAIL, "select exactly one named org and namespace")
     ]
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
 
 
 def test_check_is_an_option_of_doctor() -> None:

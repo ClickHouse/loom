@@ -720,13 +720,14 @@ def test_a_corpus_answer_to_a_question_with_no_word_completes(
     assert "".join(done.text) == "What would you like to know?"
 
 
+@pytest.mark.parametrize("sql", [True, False])
 def test_the_corpus_tools_fit_their_prompt_budget(
-    offline: Seam, monkeypatch: pytest.MonkeyPatch
+    offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
     """The corpus tools take no more of the prompt than the default ones, and the prefix
     they lead, with the system block after them, stays long enough for any provider's
-    model to cache it."""
-    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+    model to cache it, with the SQL tool and without it."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
@@ -735,7 +736,7 @@ def test_the_corpus_tools_fit_their_prompt_budget(
         return len(json.dumps(descriptors, separators=(",", ":")))
 
     offered = replay.offered[0]
-    assert "loom_insights_query" in _names(offered)
+    assert ("loom_insights_query" in _names(offered)) is sql
     assert chars(offered) // 4 <= CORPUS_TOOL_TOKENS
     assert chars(offered) <= chars(answer.descriptors(context.ROSTER))
     assert (chars(offered) + len(replay.system[0])) // 4 >= CACHED_PREFIX_MIN_TOKENS

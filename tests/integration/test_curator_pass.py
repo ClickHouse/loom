@@ -45,7 +45,6 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import math
 import time
@@ -110,10 +109,12 @@ NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "
 
 
 @pytest.fixture
-async def org(control_plane_url: str, mint_test_token: Any):
+async def org(control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch):
     """A fresh org over HTTP, with the in-process client the tick reads through."""
     from server.core.ch import get_client
 
+    # The in-process ticks exercise model work even when the HTTP server only runs findings.
+    monkeypatch.setattr(settings, "curator_enabled", True)
     ch = get_client()
     await ch.connect()
     try:
@@ -267,7 +268,7 @@ async def test_two_ticks_and_a_dead_pass_leave_one_pass(org: _Org, ch_client: An
     replicas then tick at once: without the lease and the read under it both would run
     the pass, and without the abandon rule the dead row would block the namespace."""
     team = await org.namespace("findings")
-    started = int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1
+    started = int(time.time()) - codes.PASS_DEAD_SECONDS - 1
     dead = _plant(ch_client, org, team, started, "active", '{"mode":"findings","outcome":""}')
     (planted,) = await org.passes(team)
     assert (planted["run_id"], planted["status"]) == (dead, "active")
@@ -325,6 +326,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -381,6 +383,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "mode": "findings",
         "counts": {},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -762,8 +765,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
         daily_cost_cap_usd=cap,
     )
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
-    for i in range(filed):
-        await _propose(org, team, f"rule-{i}", f"Rule {i} of the deploy checklist.")
+    await _proposed(org, team, "rule", filed)
 
     await get_emitter().start()
     try:
@@ -775,7 +777,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     # The share ends the model work and leaves the pass completed.
     assert (row["status"], meta["outcome"], meta["model"]) == ("completed", "ok", "over_cap")
     calls = meta["llm_calls"]
-    assert calls == len(model.prompts) == len(meta["opinions"]) < filed
+    assert calls == len(_sent(model, team)) == len(meta["opinions"]) < filed
     # The calls stop at the first read that finds the share spent: at most one call past it.
     assert share * cap <= calls * per_call < share * cap + per_call + 1e-9
     assert meta["spend_usd"] == pytest.approx(calls * per_call)
@@ -842,7 +844,7 @@ async def test_setup_says_why_no_opinion_was_given(
         True,
     )
     # The deployment's switch is the server's own: the entry and the state agree on it.
-    assert setup["deployment_on"]["met"] is await org.switch_on()
+    assert setup["deployment_on"]["met"] is await org.switch_on(assist=True)
     assert (served["state"] == "deployment_off") is not setup["deployment_on"]["met"]
     # Nothing was spent, and the curator's cap is its share of the namespace's.
     budget = served["budget"]
@@ -891,10 +893,13 @@ def _sent(model: _Model, namespace: str) -> list[str]:
 
 async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None = None) -> str:
     """Store a request for opinions on the proposals `ids`, as its filer writes it: each
-    id with the keyed prefix of the content hash the proposal holds now. Returns the
-    request's id."""
-    rows = await curator_store.opinion_rows(org.org, namespace, limit=len(ids), ids=ids)
-    prefix = {r["id"]: curator_opinions.hash_prefix(r["content_sha256"]) for r in rows}
+    id with the keyed prefix of the content hash the proposal holds now. The read answers
+    every copy of an id, newest first, so each id takes its newest copy's prefix, and it
+    reads at least as many rows as ids. Returns the request's id."""
+    limit = max(len(ids), int(settings.memory_proposals_scan_cap))
+    prefix: dict[str, str] = {}
+    for r in await curator_store.opinion_rows(org.org, namespace, limit=limit, ids=ids):
+        prefix.setdefault(r["id"], curator_opinions.hash_prefix(r["content_sha256"]))
     metadata = codes.request_open_metadata([(i, prefix[i]) for i in ids])
     row = await run.open_request(org.org, namespace, filed_s or int(time.time()), metadata)
     return str(row["run_id"])
@@ -940,6 +945,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "counts_withheld": False,
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])
@@ -1770,7 +1776,7 @@ async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
     tick of a later cadence would. Returns the questions its row holds."""
     newest = (await org.passes(namespace))[-1]
     started_s = pass_started_s(newest["run_id"]) + 1
-    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True, offset=0)
     row = (await org.passes(namespace))[-1]
     assert row["run_id"] == pass_run_id(started_s)
     return dict(row["metadata"]["questions"])
@@ -1966,8 +1972,8 @@ async def test_two_passes_at_once_draft_a_report_once(
     started_s = int(time.time())
 
     await asyncio.gather(
-        worker._recorded_pass(org.org, team, "assist", started_s, True),
-        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+        worker._recorded_pass(org.org, team, "assist", started_s, True, offset=0),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True, offset=0),
     )
 
     ((cid, status, *_),) = _report_drafts(ch_client, org, team)
@@ -1993,10 +1999,15 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
     for problem in problems:
         await _report(org, team, problem)
-    day = datetime.now(UTC).date()
-    monkeypatch.setattr(
-        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
-    )
+    # One day for both passes: a run that crosses midnight between them would read
+    # another day's window.
+    pinned = datetime.now(UTC).date()
+    walked = curator_questions.walk
+
+    def walk(org_id: str, namespace: str, began: float, **_: Any) -> Any:
+        return walked(org_id, namespace, began, day=pinned)
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
 
     def calls() -> int:
         return model.asked(case["problem"])

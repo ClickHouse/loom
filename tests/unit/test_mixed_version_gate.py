@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,59 @@ import pytest
 
 from scripts.gates import mixed_version
 from tests.unit.clock_fake import ManualClock
+
+
+@pytest.mark.parametrize(
+    "accepted", [None, ("N-1", "knowledge.source.list"), ("N", "knowledge.source.inspect")]
+)
+def test_private_channel_reads_require_a_namespace_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: tuple[str, str] | None
+) -> None:
+    """Both builds must refuse the operator even when neither answer names a channel."""
+    from server.knowledge.store import mirrors, sources
+
+    path = tmp_path / "server/knowledge/domain/sources.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("def private_slack(): ...\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    seen: set[tuple[str, str]] = set()
+
+    async def stored(*args: object, **kwargs: object) -> None:
+        pass
+
+    def shown(build: str, op: str, body: dict[str, Any], role: str) -> dict[str, Any]:
+        assert role in {"admin", "viewer"}
+        channels = [{"id": "C0MIXED01"}] if role == "admin" else []
+        source = {"name": "gate-private-chat", "channels": channels}
+        return {"sources": [source]} if op == "knowledge.source.list" else source
+
+    def answer(build: str, op: str, body: dict[str, Any], role: str) -> tuple[int, dict[str, Any]]:
+        assert role == "platform_admin"
+        seen.add((build, op))
+        if (build, op) == accepted:
+            return 200, {}
+        return 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+
+    for store, name in (
+        (sources, "insert_source"),
+        (sources, "write_state"),
+        (mirrors, "add_mirror"),
+        (mirrors, "record_listing"),
+        (mirrors, "forget_mirrors"),
+    ):
+        monkeypatch.setattr(store, name, stored)
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns, role="admin", *args, **kwargs: role)
+    monkeypatch.setattr(scenario, "call", shown)
+    monkeypatch.setattr(scenario, "post_as", answer)
+    scenario.private_channels_across()
+    assert seen == {
+        (build, op)
+        for build in scenario.builds
+        for op in ("knowledge.source.list", "knowledge.source.inspect")
+    }
+    assert len(scenario.failures) == int(accepted is not None)
 
 
 def test_without_docker_the_gate_skips_with_exit_0(
@@ -49,32 +103,43 @@ def test_the_next_tree_carries_one_migration_more(tmp_path) -> None:
     assert (migrations / "031_mixed_version_gate.sql").read_text().endswith("SELECT 1;\n")
 
 
+DOCKER_SAYS = (
+    "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+)
+
+
+def _docker(
+    calls: list[list[str]], failing: str = "", stderr: str | None = DOCKER_SAYS + "\n"
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """A `subprocess.run` that keeps every command and fails `docker <failing>` as docker does."""
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=stderr)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    return run
+
+
 @pytest.mark.parametrize("failing", ["", "create", "start"])
 def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    import subprocess
-    from types import SimpleNamespace
-
-    calls = []
+    calls: list[list[str]] = []
     monkeypatch.setenv("LOOM_CH_CONTAINER", "test-mixed-isolated")
     monkeypatch.setattr(mixed_version, "_free_port", lambda: 18123)
     monkeypatch.setattr(
         mixed_version.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200)
     )
-
-    def run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(mixed_version.subprocess, "run", run)
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, failing))
     remove = ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     if failing:
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(subprocess.CalledProcessError) as raised:
             with mixed_version.clickhouse(False):
                 pytest.fail("a failed container start must not yield a store")
+        # `CalledProcessError` names the command and its status alone; the note carries why.
+        assert raised.value.__notes__ == [DOCKER_SAYS]
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
@@ -82,11 +147,46 @@ def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
     if failing == "create":
         # The name is another container's: it is left alone.
-        assert calls == [calls[0]]
+        assert len(calls) == 1
     else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with it. `-v`: the image keeps its data in an anonymous volume.
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once. `-v`: the image keeps its data in an anonymous volume.
         assert calls[1:] == [["docker", "start", "test-mixed-isolated"], remove]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_container_goes_by_its_name_however_its_body_ends(
+    monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls))
+    with mixed_version.container("c", ["--name", "c", "img"], keep):
+        pass
+    failed = ValueError("the body's own error")
+    with pytest.raises(ValueError) as raised, mixed_version.container("c", ["--name", "c"], keep):
+        raise failed
+    assert raised.value is failed and not hasattr(failed, "__notes__")
+    removed = [] if keep else [["docker", "rm", "-f", "-v", "c"]]
+    assert calls == [
+        ["docker", "create", "--name", "c", "img"],
+        ["docker", "start", "c"],
+        *removed,
+        ["docker", "create", "--name", "c"],
+        ["docker", "start", "c"],
+        *removed,
+    ]
+
+
+@pytest.mark.parametrize("stderr", [None, ""])
+def test_a_docker_failure_that_says_nothing_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch, stderr: str | None
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, "start", stderr))
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        mixed_version.run_docker("start", "c")
+    assert not hasattr(raised.value, "__notes__")
+    assert calls == [["docker", "start", "c"]]
 
 
 class _Build:
@@ -5949,6 +6049,7 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     `everyone` on the collection it was written from, withholds it from a reader of the
     collection, or N stored the row without a removal of the collection."""
     revoked: list[bool] = []
+    made: list[str] = []
 
     def mint(org: str, ns: object, role: object = "admin", subject: str = "", **_: object) -> str:
         return subject
@@ -5960,6 +6061,10 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
         def call(self, token: str, op: str, body: dict) -> dict:
             if op == "grants.revoke":
                 revoked.append(True)
+            if op == "collection.create":
+                made.append(body["namespace"])
+            if op == "collection.list":
+                return {"collections": [{"namespace": name} for name in made]}
             if op != "memory.list":
                 return {}
             reader = token.startswith("gate-reader-")
@@ -5981,6 +6086,71 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     scenario.removal_lapse_across()
     assert revoked == [True]
     assert len(scenario.failures) == failures, scenario.failures
+
+
+@pytest.mark.parametrize(
+    ("listed_after", "failures"),
+    [
+        pytest.param(3, 0, id="lists-it-late"),
+        pytest.param(None, 1, id="never-lists-it"),
+    ],
+)
+def test_the_base_build_is_asked_for_a_removal_once_it_lists_the_collection_to_everyone(
+    monkeypatch: pytest.MonkeyPatch, listed_after: int | None, failures: int
+) -> None:
+    """Fails when the gate asks the base build for the row before the base build lists
+    the collection to a reader whose only grant on it is the one to everyone: until its
+    next watermark poll it judges the removal by the collection tree and the grant maps
+    it cached, which hold no grant of the new collection, and withholds the row from a
+    reader of the place alone. Fails too when the base build never lists it."""
+    made: list[str] = []
+    minted: dict[str, tuple[object, object, object]] = {}
+    lists: list[str] = []
+    revoked: list[bool] = []
+
+    def mint(org: str, ns: object, role: object = "admin", subject: str = "", **kw: object) -> str:
+        minted[subject] = (ns, role, kw.get("also", ()))
+        return subject
+
+    def sees() -> bool:
+        return listed_after is not None and len(lists) > listed_after
+
+    class Build:
+        def __init__(self, base: bool) -> None:
+            self.base = base
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "grants.revoke":
+                revoked.append(True)
+            if op == "collection.create":
+                made.append(body["namespace"])
+            if op == "collection.list":
+                assert self.base and minted[token] == (made[0], "viewer", ())
+                lists.append(token)
+                return {"collections": [{"namespace": made[0]}] if sees() else []}
+            if op != "memory.list":
+                return {}
+            reader = token.startswith("gate-reader-")
+            shown = (not revoked and (sees() or not self.base)) or (revoked and not reader)
+            return {"entries": [{"memory_key": "lapse_plan"}] if shown else []}
+
+    def sql(port: int, query: str, params: dict[str, str] | None = None, **_: object) -> str:
+        assert params is not None
+        return f"{made[0]}#0:everyone"
+
+    clock = ManualClock()
+    now = SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    monkeypatch.setattr(mixed_version, "time", now)
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build(True), "N": Build(False)}  # type: ignore[dict-item]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.removal_lapse_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert revoked == ([True] if listed_after is not None else [])
+    waited = listed_after if listed_after is not None else int(mixed_version.GRANT_WAIT_S)
+    assert clock.sleeps == [1] * waited
 
 
 _AUDIENCE_GATE = "325_audience_gate.sql"
@@ -6155,13 +6325,19 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
             self.url, self.tree = url, tmp_path
 
         def call(self, _token: str, op: str, body: dict) -> dict:
+            if op == "collection.list":
+                assert self.url == "http://base"
+                return {"collections": [{"namespace": name} for name in made]}
             assert self.url == "http://head"
+            if op == "collection.create":
+                made.append(body["namespace"])
             if op == "grants.create":
                 if body.get("dry_run"):
                     return dict(_PREVIEW[1])
                 confirms.append(body)
             return {}
 
+    made: list[str] = []
     monkeypatch.setattr(mixed_version.httpx, "post", post)
     monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
@@ -6171,6 +6347,73 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
     scenario.public_grant_across()
     assert len(scenario.failures) == failures, scenario.failures
     assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])
+
+
+@pytest.mark.parametrize(
+    ("listed_after", "refused_once_listed", "failures"),
+    [
+        pytest.param(2, False, 0, id="lists-it-late"),
+        pytest.param(0, True, 1, id="refuses-once-listed"),
+        pytest.param(None, False, 1, id="never-lists-it"),
+    ],
+)
+def test_the_base_build_is_judged_on_a_grant_to_public_once_it_lists_the_collection(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_after: int | None,
+    refused_once_listed: bool,
+    failures: int,
+) -> None:
+    """Fails when the gate judges the base build's answer to a grant to public before the
+    base build lists the collection N made to its creator: until its next watermark poll
+    it reads the collection tree it cached, which does not hold the collection, and
+    refuses the grant 403 as for a collection that does not exist. Fails too when the base
+    build refuses the grant 403 once it lists the collection, or never lists it."""
+    made: list[str] = []
+    lists: list[str] = []
+
+    def sees() -> bool:
+        return listed_after is not None and len(lists) > listed_after
+
+    def post(url: str, *, json: dict, **_: object) -> SimpleNamespace:
+        op = url.rsplit("/", 1)[1]
+        assert op == "grants.create" and json["subject"] == "public"
+        if url.startswith("http://head"):
+            status, body = _GATED
+        elif json.get("dry_run"):
+            status, body = _UNKNOWN_ARGUMENT
+        elif sees() and not refused_once_listed:
+            status, body = _PREVIEW
+        else:
+            status, body = 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url, self.tree = url, tmp_path
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "collection.list":
+                assert self.url == "http://base" and token == "owner"
+                lists.append(token)
+                return {"collections": [{"namespace": made[0]}] if sees() else []}
+            assert self.url == "http://head"
+            if op == "collection.create":
+                made.append(body["namespace"])
+            return {}
+
+    clock = ManualClock()
+    now = SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    monkeypatch.setattr(mixed_version, "time", now)
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "owner")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.public_grant_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    waited = listed_after if listed_after is not None else int(mixed_version.GRANT_WAIT_S)
+    assert clock.sleeps == [1] * waited
 
 
 @pytest.mark.parametrize(

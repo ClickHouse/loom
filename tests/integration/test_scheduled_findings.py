@@ -226,7 +226,7 @@ async def test_the_stored_counts_equal_the_ops_answers_at_their_default_inputs(
 
 
 async def test_a_second_pass_on_the_same_day_replaces_the_days_row(
-    org: _Org, ch_client: Any
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a later pass of a day leaves the earlier pass's counts as the day's
     row, or adds a second row for the day: a read of the day would find stale counts,
@@ -238,6 +238,7 @@ async def test_a_second_pass_on_the_same_day_replaces_the_days_row(
     assert before["counts"]["worklist.proposal"] == 0
 
     await _propose(org, team, "deploy-freeze", "Deploys stop on the last day of a quarter.")
+    monkeypatch.setattr(settings, "curator_enabled", True)
     # Set to `assist`, the namespace is due at the next tick, inside the cadence. With
     # no guide the pass calls no model.
     await org.call("namespace.register", namespace=team, owner_email=OWNER, curator_mode="assist")
@@ -309,7 +310,7 @@ async def test_a_pass_stopped_after_computing_stores_on_the_next_pass(
     assert _rows(ch_client, org, team) == []
 
     # The next tick closes the dead pass and runs the namespace's pass again.
-    monkeypatch.setattr(codes, "PASS_ABANDONED_SECONDS", 0)
+    monkeypatch.setattr(codes, "PASS_DEAD_SECONDS", 0)
     await _after(_started(dead))
     assert (await worker.run_pass())["failed"] == 0
     closed, again = await org.passes(team)

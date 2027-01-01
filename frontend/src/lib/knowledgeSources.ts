@@ -18,6 +18,7 @@ import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
 import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
+import type { AudienceEnrolment } from "./audienceAdmission";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
@@ -43,8 +44,8 @@ export interface HeldDocument {
 }
 
 /** The purge of a rolling source's copies after its credential was revoked. The counts are
- *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
- *  namespace admin). */
+ *  the server's once the purge is done (0 before); absent to a signed-in caller, since they
+ *  count copies that caller may not read. */
 export interface KnowledgeSourceRevocation {
   state: "pending" | "done" | "not_rolling" | "cancelled";
   learned_at: string;
@@ -53,7 +54,7 @@ export interface KnowledgeSourceRevocation {
   removed?: number;
   purged?: number;
   deferred?: number;
-  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  /** The holds that defer copies ("H-7"); null where the counts are absent, and beside them for a caller without a verified admin grant on the namespace. */
   hold_ids?: string[] | null;
 }
 
@@ -234,9 +235,10 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
-  /** How many values the source's documents hold aside, counted to 201; null for a
-   *  source whose copies are in a mirror or when the count could not be read, absent
-   *  from an older server. */
+  /** How many values the source's documents hold aside, counted to 201, for a namespace
+   *  admin whose read no audience narrows; null for any other caller, for a source whose
+   *  copies are in a mirror or when the count could not be read, absent from an older
+   *  server. */
   held_now?: number | null;
   /** Credential-shaped values the last turn masked. Absent from an older server. */
   secrets_masked?: number;
@@ -292,8 +294,8 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
-  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
-   *  failing and behind first, at most 50. Absent from an older server. */
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories
+   *  and boards, failing and behind first, at most 50. Absent from an older server. */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -324,11 +326,12 @@ export interface KnowledgeSourceRevalidation {
   last_held: number;
 }
 
-/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
- *  its own health. */
+/** One container of a source: a Slack channel, a Linear project, or a GitHub repository or
+ *  board, with its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>
+   *  (its id until a turn first records it); a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;
@@ -419,7 +422,8 @@ export interface DependencyHold {
 }
 
 /** A source's failed items: given up for their own failure (`item`), given up while a
- *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+ *  dependency did not answer or while an unfinished erasure held back their write
+ *  (`dependency`), and waiting for another try (`queued`). */
 export interface FailedCounts {
   item: number;
   dependency: number;
@@ -451,6 +455,36 @@ export interface AccessRule {
    *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
    *  no age. */
   recheck_after_s?: number | null;
+  /** A collection-wide source a person acknowledged: when, and the readers it counted.
+   *  Null or absent for any other source and from an older server. */
+  acknowledged_at?: string | null;
+  reader_count?: number | null;
+  /** A collection-wide source that takes an acknowledgement: `ok` while it holds a current
+   *  one, `ack_due` while it lacks one or a grant widened it since, `declaration_due` while
+   *  a worker source has not declared its upstream's rights, `withheld` once either is past
+   *  its deadline, when the source serves nothing. Null or absent for a source that takes
+   *  none, and from an older server. */
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
+  /** Of a source whose acknowledgement is not `ok`: the deadline it is withheld from; null
+   *  while it has none yet. */
+  acknowledgement_due_at?: string | null;
+  /** Of a source with an acknowledgement state: whether it needs one as it stands (its kind,
+   *  a declaration of `per_item`, a mapped spec, the mail or ignored access columns its card
+   *  names); false only for a worker source that needs it for none of these: one that lacks
+   *  nothing but its declaration, or holds only an acknowledgement or a stamp nothing needs
+   *  now, which a person's declaration of `none` ends. Null or absent from an older server,
+   *  or when the card of a worker source could not be read. */
+  acknowledgement_needed?: boolean | null;
+  /** Of a collection-wide worker source: its declaration of its upstream's rights, and
+   *  when it was made; null while it has none. */
+  upstream_rights?: "per_item" | "none" | null;
+  upstream_rights_at?: string | null;
+  /** On list and inspect, of a declared source: who declared it, the token subject the
+   *  audit row of the call that stored it names; null when that row cannot be read. */
+  upstream_rights_by?: string | null;
+  /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
+   *  opens its collection past any reader count. */
+  public_grant?: boolean;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -664,12 +698,13 @@ export interface RetentionByType {
 
 /** A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
  *  evidence deleting what Zoom deleted is turned on against. `stale`: done more than 7 days
- *  ago. A later server may send another state. */
+ *  ago. A later server may send another state. The counts are null where the caller's
+ *  labels may hide a transcript of the namespace. */
 export interface StoreCheck {
   state: "none" | "running" | "done" | "failed" | "stale" | (string & {});
-  checked: number;
-  total: number;
-  missing_at_store: number;
+  checked: number | null;
+  total: number | null;
+  missing_at_store: number | null;
   started_at?: string | null;
   finished_at?: string | null;
   usable_until?: string | null;
@@ -678,13 +713,14 @@ export interface StoreCheck {
 
 /** What a retention change deletes for good when it applies, counted as of `as_of`. */
 export interface WouldDelete {
-  documents: number;
-  by_type: RetentionByType;
-  decisions_deleted: number;
+  /** Every count is null when `counts_withheld`. */
+  documents: number | null;
+  by_type: RetentionByType | null;
+  decisions_deleted: number | null;
   restorable: false;
-  decisions_kept: number;
+  decisions_kept: number | null;
   /** False past 5,000 documents: the decision counts are then lower bounds. */
-  decisions_exact: boolean;
+  decisions_exact: boolean | null;
   /** Counted documents under a legal hold: namespace admins only. */
   documents_on_hold?: number | null;
   /** Chat threads kept with their newer messages that lose those past retention, every
@@ -693,7 +729,10 @@ export interface WouldDelete {
   /** Chat threads under a legal hold that lose them when the hold is released: namespace
    *  admins only. */
   shortened_on_hold?: number | null;
-  unknown_time: number;
+  unknown_time: number | null;
+  /** The caller's labels may hide a document of the namespace: no count is answered, the
+   *  hash binds the change alone, and applying it takes the typed confirm. */
+  counts_withheld?: boolean;
   as_of: string;
   expires_at: string;
   preview_sha256: string;
@@ -709,8 +748,11 @@ export interface PendingChange {
    *  server may send another. */
   cause: string;
   deletes_at: string;
-  documents: number;
-  by_type: RetentionByType;
+  /** Both null where the caller's labels may hide a document of the namespace. 0 for a
+   *  change that found nothing when it was confirmed: in an org with labelled documents
+   *  every change that may delete waits its hour, and deletes what it reaches then. */
+  documents: number | null;
+  by_type: RetentionByType | null;
   previous?: Record<string, unknown> | null;
   next?: Record<string, unknown> | null;
   confirmed_by?: string | null;
@@ -729,11 +771,12 @@ export interface RuleOut {
   note: string;
   created_by: string;
   created_at: string | null;
-  /** Stored items the rule deleted for good. */
-  removed: number;
+  /** Stored items the rule deleted for good. Each count is null where the caller's labels
+   *  may hide a document of the namespace. */
+  removed: number | null;
   /** Items it kept out of the store's current listing window. */
-  excluded: number;
-  unchecked: number;
+  excluded: number | null;
+  unchecked: number | null;
   /** The id of its pending change; "" when none. */
   pending_change: string;
 }
@@ -756,14 +799,18 @@ export interface RulePreview {
    *  an added rule was written under. */
   rule_id: string;
   kind: string;
-  /** Stored items the rule deletes whole. */
-  matches: number;
-  /** Stored items some, not all, of whose messages it matches. */
-  partial: number;
-  /** The first 20 matches. */
+  /** Stored items the rule deletes whole; null when `counts_withheld`. */
+  matches: number | null;
+  /** Stored items some, not all, of whose messages it matches; null when `counts_withheld`. */
+  partial: number | null;
+  /** The first 20 matches; none when `counts_withheld`. */
   sample: RuleSample[];
-  /** Stored items the rule cannot be decided on, and why; they stay. */
-  unchecked: { count: number; reason: string };
+  /** Stored items the rule cannot be decided on, and why; they stay. Null when
+   *  `counts_withheld`. */
+  unchecked: { count: number; reason: string } | null;
+  /** The caller's labels may hide a stored item of the namespace: the preview counts
+   *  nothing and the rule takes the typed confirm. */
+  counts_withheld?: boolean;
   /** name_only, over_half; a later server may send another. */
   warnings: string[];
   /** A document rule on a recording transcript: its series' meeting id; "" otherwise. */
@@ -856,6 +903,15 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** True when the admin's labels may hide a document of the namespace: the documents a
+   *  hold preserves count only those they read, and `deferred_deletions` is left out. */
+  hold_counts_withheld?: boolean | null;
+  /** True when the caller's labels may hide a document of the namespace, or could not be
+   *  read: the counts the source's retention, rules, store check and turn maps make over
+   *  every document were not made, so `retention_pending`, `retention_unknown_time`,
+   *  `excluded_items` and `time_precision_counts` read 0 or {} and the others null.
+   *  Absent otherwise and from an older server. */
+  counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
@@ -934,6 +990,9 @@ export interface KnowledgeSource {
    *  verdict, decided on the worker's last report. Absent to anyone else and for any other
    *  source. */
   mailboxes?: MailboxVerdict[];
+  /** Of a mail source, to a namespace admin alone: the line its card shows for its terms,
+   *  in the server's words, printed unchanged. */
+  mail_terms_line?: string | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -975,8 +1034,8 @@ export interface KnowledgeSource {
    *  absent otherwise. */
   exclude_authors?: string[] | null;
   /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
-   *  controls could not be read, which `degraded` names (`disclosure_unread`); absent from
-   *  an older server. */
+   *  controls could not be read or store a disclosure value this build does not write,
+   *  which `degraded` names (`disclosure_unread`); absent from an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
@@ -998,9 +1057,9 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored or
-   *  rolling Drive source, which is never mined. An assigned source reads its controls'
-   *  switch. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored source,
+   *  which is never mined, and on a rolling Drive source until an admin turns mining on for
+   *  it. An assigned source reads its controls' switch. Absent from an older server. */
   mine_decisions?: boolean;
   /** The source's decision mining, to a caller shown its sync block: the one view the
    *  card's Decision mining block prints. Absent from an older server. */
@@ -1085,14 +1144,10 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
-  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
-   *  correct and incorrect labels, the lower bound of their interval (null with no label)
-   *  and the further correct labels that would promote it (null when it passes or none
-   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  /** How its links are read (strong or lead), to a namespace admin; its labels and
+   *  interval are the Link audits screen's, over the samples the admin can read. Absent
+   *  for anyone else, from an older server, or while the audit is unread. */
   serving?: string | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -1233,10 +1288,25 @@ export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${RO
 export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
 export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
-/** Why a rolling source has no mining switch. */
-export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
-/** Why a source kept in the namespace's mirror has no mining switch. */
-export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
+/** Why a rolling source whose copies each have their own readers has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources whose items each have their own readers are not mined";
+/** The shortest window a rolling source is mined with: the server refuses mining below it. */
+export const ROLLING_MINING_MIN_DAYS = 4;
+/** What the mining switch of a rolling source does, under it. */
+export const ROLLING_MINING_HELP = `On: decisions and what is derived from them are purged with the window, even when confirmed. Needs a window of at least ${ROLLING_MINING_MIN_DAYS} days.`;
+/** A rolling source's mining, in its details. */
+export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
+/** Who reads the decisions mined from a source whose copies each have their own readers. */
+export const PER_ITEM_MINING_LINE =
+  "Decisions mined from this source are read only by the people each item's list admits.";
+/** The access of a source whose copies are each read through their own list. */
+const PER_ITEM_ACCESS: ReadonlySet<string> = new Set(["mirrored", "observed"]);
+
+/** Whether the decisions mined from `s` are read only by the people each item's list
+ *  admits: a mirrored or observed source, which no connected account is among the mined. */
+export function minesPerItem(s: { access: string; credential_mode: string }): boolean {
+  return PER_ITEM_ACCESS.has(s.access) && s.credential_mode !== "connected";
+}
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1305,6 +1375,14 @@ export function rollingDaysValid(text: string, attested = false): boolean {
 /** Whether a source holds a terms attestation, as its entry says. */
 export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
   return !!s.terms_attested_at;
+}
+
+/** Whether a source's copies are under a rolling window, as the server's `rolling_of`
+ *  reads it: a rolling source that sets `rolling_days`, or holds no terms attestation. */
+export function underWindow(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): boolean {
+  return isRolling(s) && (typeof s.kind_options?.rolling_days === "number" || !termsAttested(s));
 }
 
 /** A Drive source's terms, as its details say them: the limit on how long a derived copy
@@ -1563,6 +1641,41 @@ export function digestPrefix(digest: string): string {
   return digest ? digest.slice(0, 8) : "none";
 }
 
+/** An observed source's presenters and listing, as inspect answers them to an
+ *  administrator of its namespace. */
+export interface KnowledgeSourceObserved {
+  /** People presenting their own account to the source. */
+  presenters: number;
+  /** Presenters whose last complete listing is past the bound, or who have none. */
+  stale: number;
+  /** People admitted once the source's rate can list them at its cadence. */
+  waiting: number;
+  /** Presenters whose first listing has not completed. */
+  in_progress: number;
+  /** Seconds between two listings of each presenter. */
+  cadence_s: number;
+  /** The smallest cadence the source's rate meets for every presenter and waiting person. */
+  smallest_cadence_s: number;
+  /** Listing requests a day the presenters' own accounts send at the cadence, estimated. */
+  listing_requests_per_day: number;
+}
+
+/** The Presenters row of an observed source's Who reads, one line each. */
+export function observedLines(o: KnowledgeSourceObserved): string[] {
+  const people = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+  const lines = [`${people(o.presenters)} presenting their own account`];
+  if (o.in_progress) lines.push(`${o.in_progress.toLocaleString()} still on their first listing`);
+  if (o.stale) {
+    lines.push(`${o.stale.toLocaleString()} past the listing bound: they read nothing until their next listing`);
+  }
+  if (o.waiting) lines.push(`${people(o.waiting)} waiting until the source's rate can list them`);
+  lines.push(
+    `Each listed every ${durationWords(o.cadence_s)} (the rate meets ${durationWords(o.smallest_cadence_s)} at the ` +
+      `least) · about ${o.listing_requests_per_day.toLocaleString()} listing requests a day`,
+  );
+  return lines;
+}
+
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
@@ -1599,6 +1712,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  source's own or the other registration's, goes to a platform admin alone. Null or
    *  absent before a pass counted them, to anyone else and from an older server. */
   overlaps?: KnowledgeSourceOverlap[] | null;
+  /** Of an observed source, to an administrator of its namespace: its presenters, cadence
+   *  and listing requests, counts only. Null or absent for any other source and caller,
+   *  and from an older server. */
+  observed?: KnowledgeSourceObserved | null;
   /** To a caller shown the source's details: why an administrator keeps it beside another
    *  registration of its upstream; "" for none, absent from an older server. */
   duplicate_reason?: string;
@@ -1623,7 +1740,7 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   time_precision_counts?: Record<string, number>;
   /** How its documents were retired and removed over the days it names, answered to an
-   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  admin of the namespace (never for a mirrored source); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
   /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
@@ -1648,6 +1765,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** Where a mirrored source's group entries find their members; null for any other
    *  source, absent from an older server. */
   group_evidence?: SourceGroupEvidence | null;
+  /** To a namespace admin, for a source read per item: the bots enrolled on it and the team
+   *  each answers ([] for none); null to anyone else, absent from an older server. */
+  audience_admission?: AudienceEnrolment[] | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
@@ -1884,16 +2004,18 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
 }
 
 /** What a source's row says of the purge a credential revocation started: when it is
- *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
- *  admin is shown. "" when none was started, for a source that was not rolling, whose
- *  copies are retired as any revoked source's are, and for a purge cancelled because the
- *  source read its upstream again. */
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds, or
+ *  that the counts are withheld where the server leaves them out (a signed-in caller).
+ *  "" when none was started, for a source that was not rolling, whose copies are retired
+ *  as any revoked source's are, and for a purge cancelled because the source read its
+ *  upstream again. */
 export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
   const r = sync.revocation;
   if (!r) return "";
   if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
   if (r.state !== "done") return "";
   const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  if (r.removed == null) return `${purged}; counts withheld`;
   const deferred = r.deferred ?? 0;
   if (deferred <= 0) return purged;
   const ids = r.hold_ids ?? [];
@@ -2082,10 +2204,23 @@ export interface KnowledgeSourceTranscription {
   backfill_days_at_quota: number | null;
   cost_usd_per_window: number | null;
   backfill_cost_usd: number | null;
+  /** On route `remote`, a local transcriber takes some of the hours, which cost nothing:
+   *  the costs price only the remote one's. Absent from an older server. */
+  partly_local?: boolean;
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** A recording source that keeps the store's own meeting transcripts: a counted meeting
    *  that has one is not transcribed. Absent from an older server. */
   meeting_transcripts?: boolean;
+  /** Each media kind no file of which is transcribed, and why. Absent from an older
+   *  server. */
+  untranscribed?: KnowledgeSourceUntranscribed[];
+}
+
+/** A media kind a source includes no file of which is transcribed: no transcriber takes it
+ *  (`no_route`), or a remote one with no price does (`unpriced`). */
+export interface KnowledgeSourceUntranscribed {
+  kind: "audio" | "video";
+  reason: "no_route" | "unpriced";
 }
 
 export interface KnowledgeSourceAddResult {
@@ -2118,6 +2253,36 @@ export interface KnowledgeSourceAddResult {
   /** What the add stored the source despite, a dry run's included; absent from an older
    *  server. */
   warnings?: KnowledgeSourceWarning[];
+  /** A dry run's Who reads offers; null or absent where the credential mode or the
+   *  source's options set who reads it, and from an older server. */
+  paths?: PathOffer[] | null;
+  /** With an offer, or a source, that needs the acknowledgement: what it exposes, the
+   *  readers and the hash an add sends as `collection_wide_ack`. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
+}
+
+/** A permission path a dry run offers: the `access` the add takes, whether picking it needs
+ *  the acknowledgement, and the capability word the kind proved for it. */
+export interface PathOffer {
+  access: string;
+  needs_ack: boolean;
+  word?: string;
+}
+
+/** What a source exposes to every reader of its collection: its roots, the largest first,
+ *  and the counts. A mail source's roots are its mailboxes (`kind` mailbox), each with
+ *  the people its worker last listed as reading it (`members`, null before a complete
+ *  listing) and its threads as `items`. */
+export interface SourceExposure {
+  roots: { id: string; title: string; kind: string; items?: number | null; members?: number | null }[];
+  more_roots: number;
+  other: number;
+  counted: number;
+  complete: boolean;
+  narrower?: string;
+  flagged?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2198,12 +2363,15 @@ export function notRemovedForGoodMessage(name: string): string {
 
 export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
-  /** Live documents the recorded delete request covers; 0 when they are kept. */
-  documents_pending: number;
+  /** Live documents the recorded delete request covers; 0 when they are kept. Null when
+   *  `documents_withheld`. */
+  documents_pending: number | null;
   /** Of the source's live documents, those a legal hold preserves: they stay until the
-   *  hold is released. 0 without the delete request; absent from an older server. */
-  documents_on_hold?: number;
-  /** A removal for good of a mirrored source's documents: no count is answered. */
+   *  hold is released. 0 without the delete request; absent from an older server. Null
+   *  when `documents_withheld`. */
+  documents_on_hold?: number | null;
+  /** No count is answered: a removal for good of a mirrored source's documents, or a
+   *  caller whose labels may hide a document of the namespace. */
   documents_withheld?: boolean;
   /** A removal for good: the change that records it. */
   change_id?: string;
@@ -2306,18 +2474,69 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
 
 // The same rules in a list's few words: who reads the copies.
 const POLICY_SHORT = new Map<string, string>([
-  ["collection_wide", "Everyone here"],
-  ["source_permission_checked", "Per provider permissions"],
-  ["owner_only", "Its owner"],
-  ["current_team_access", "Its owner and linked members"],
-  ["presenters_listed", "Presenters who can open it"],
+  ["collection_wide", "Collection-wide"],
+  ["source_permission_checked", "Per item"],
+  ["owner_only", "Own account"],
+  ["current_team_access", "Own account"],
+  ["presenters_listed", "Observed"],
   ["unavailable", "Nobody for now"],
 ]);
 
 /** Who reads a source's copies, in a list column's few words; "—" where the server states
- *  no rule, or one this dashboard does not know. */
+ *  no rule, or one this dashboard does not know. A collection-wide source a person
+ *  acknowledged names the readers it counted and when, or, while a public grant opens its
+ *  collection, that grant in place of the count. */
 export function readerPolicyShort(rule: AccessRule | null | undefined): string {
-  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  const short = POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  if (rule?.reader_policy !== "collection_wide") return short;
+  const n = rule.reader_count;
+  const at = typeof n === "number" ? rule.acknowledged_at : null;
+  const readers = rule.public_grant ? "public grant" : at ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}` : "";
+  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
+}
+
+/** Whether `exposure` is a mail source's: its roots are mailboxes. */
+export function namesMailboxes(exposure: SourceExposure | null): boolean {
+  return exposure?.roots.some((r) => r.kind === "mailbox") ?? false;
+}
+
+/** A root as the Renew confirm names it: its title, and a mailbox's members when its worker
+ *  listed them in full. */
+function renewRoot(r: SourceExposure["roots"][number]): string {
+  const name = r.title || r.id;
+  if (r.kind !== "mailbox" || typeof r.members !== "number") return name;
+  return `${name} (${fmtInt(r.members)} ${r.members === 1 ? "member" : "members"})`;
+}
+
+/** The source card's Renew confirm, and another confirm of an acknowledgement whose `act`
+ *  stores it: what the source exposes (a mail source's mailboxes, with their members) and
+ *  who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null, act = "Renewing"): string {
+  const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
+  const named = exposure?.roots.slice(0, 5).map(renewRoot).join("; ");
+  const [one, many] = namesMailboxes(exposure) ? ["mailbox", "mailboxes"] : ["root", "roots"];
+  const noun = roots === 1 ? one : many;
+  return [
+    `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
+    roots ? `It exposes ${fmtInt(roots)} ${noun}${named ? `: ${named}` : ""}.` : "",
+    `${act} records you as acknowledging it at this count.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The reader policy each Who reads offer's `access` stores. */
+export const PATH_POLICY: Readonly<Record<string, string>> = {
+  mirrored: "source_permission_checked",
+  namespace: "collection_wide",
+  observed: "presenters_listed",
+};
+
+/** A Who reads offer in the Library column's word for its policy, so a radio and the column
+ *  never name one path two ways; its `access` code for one this dashboard does not know. */
+export function pathWord(offer: Pick<PathOffer, "access">): string {
+  const policy = PATH_POLICY[offer.access];
+  return (policy && POLICY_SHORT.get(policy)) || offer.access;
 }
 
 const UNAVAILABLE_WORDS = new Map([
@@ -2337,6 +2556,14 @@ const LIMIT_WORDS = new Map([
   ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
   ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
   ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+  [
+    "single_presenter_items_held",
+    "An item only one presenter's account lists is kept only once that person opts in, and only they read it.",
+  ],
+  [
+    "enumeration_incomplete",
+    "A presenter's listing may not name every item their account opens, so an item leaves their list only once their account is refused it.",
+  ],
 ]);
 
 /** The policies under which the provider's permissions decide who reads a copy. */
@@ -2877,13 +3104,40 @@ export function utcDay(iso: string | null | undefined): string {
   return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
-function count(n: number | undefined): string {
+function count(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString("en-US");
 }
 
-/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts." */
+/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts."; "" when
+ *  the server withholds them. */
 export function storeMissingLine(check: StoreCheck): string {
+  if (check.missing_at_store === null || check.total === null) return "";
   return `Zoom no longer has ${count(check.missing_at_store)} of ${count(check.total)} transcripts.`;
+}
+
+/** A running Zoom check in words: "Checked 512 of 1,030.", or "Checking Zoom." when the
+ *  server withholds the counts. */
+export function storeProgressLine(check: StoreCheck): string {
+  if (check.checked === null || check.total === null) return "Checking Zoom.";
+  return `Checked ${count(check.checked)} of ${count(check.total)}.`;
+}
+
+/** The toast after deleting what Zoom deleted was turned on: the deletion it opened, or
+ *  that it is on. */
+export function storeFollowToast(name: string, change: PendingChange | null | undefined, changed: boolean): string {
+  if (!change || !changed) return `${name} now deletes the transcripts Zoom has deleted.`;
+  if (foundNothing(change))
+    return `${name} starts deleting the transcripts Zoom has deleted ${momentAhead(change.deletes_at)}.`;
+  const what =
+    change.documents === null ? "The transcripts Zoom deleted" : `${count(change.documents)} transcripts Zoom deleted`;
+  return `${what} will be deleted from ${name} in 1 hour.`;
+}
+
+/** A failed Zoom check in words, with why it stopped; without, where the server withholds
+ *  its error from a caller whose labels may hide a transcript. */
+function stoppedLine(check: StoreCheck): string {
+  const why = check.error.replace(/\.$/, "");
+  return why ? `Zoom check stopped: ${why}.` : "Zoom check stopped.";
 }
 
 /** Until when a done check turns deletion on, as a sentence; "" without the date. */
@@ -2896,7 +3150,7 @@ export function storeUsableLine(check: StoreCheck): string {
  *  the last one is not usable. `held`: the transcripts Loom holds now. */
 export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
   const lines: string[] = [];
-  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "failed") lines.push(stoppedLine(check));
   if (check?.state === "stale") lines.push(STORE_WORDS.stale);
   const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
   lines.push(
@@ -2915,14 +3169,24 @@ export function storeCheckRowLine(
   if (!check || following) return null;
   switch (check.state) {
     case "running":
-      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
-    case "done":
       return {
-        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
+        text:
+          check.checked === null || check.total === null
+            ? "Checking Zoom."
+            : `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`,
+        action: null,
+      };
+    case "done": {
+      // Both are "" for an admin whose labels may hide a transcript: the check's counts and
+      // its date are withheld.
+      const parts = [storeMissingLine(check), storeUsableLine(check)].filter(Boolean);
+      return {
+        text: parts.length ? `Zoom check finished: ${parts.join(" ")}` : "Zoom check finished.",
         action: "review",
       };
+    }
     case "failed":
-      return { text: `Zoom check stopped: ${check.error.replace(/\.$/, "")}.`, action: "again" };
+      return { text: stoppedLine(check), action: "again" };
     case "stale":
       return { text: STORE_WORDS.stale, action: "again" };
     default:
@@ -3016,6 +3280,12 @@ export function previewSentences(
   /** The documents are what a Zoom check found Zoom deleted, not past retention. */
   deletedAtZoom = false,
 ): string[] {
+  if (w.counts_withheld || w.documents === null || w.by_type === null) {
+    const what = deletedAtZoom ? "Every transcript Zoom deleted" : `Everything older than ${plural(days, "day")}`;
+    return [
+      `${PREVIEW_COUNTS_WITHHELD} ${what}, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
+    ];
+  }
   const atLeast = w.decisions_exact ? "" : "at least ";
   const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
   const lines: string[] = [];
@@ -3034,9 +3304,10 @@ export function previewSentences(
       `${what} ${why}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
     );
   }
-  if (w.decisions_kept > 0) {
-    const one = w.decisions_kept === 1;
-    const kept = plural(w.decisions_kept, "decision");
+  const decisionsKept = w.decisions_kept ?? 0;
+  if (decisionsKept > 0) {
+    const one = decisionsKept === 1;
+    const kept = plural(decisionsKept, "decision");
     lines.push(
       `${w.decisions_exact ? kept : `At least ${kept}`} a person kept (pinned, confirmed, edited or with an outcome) ${one ? "stays, with its quotes" : "stay, with their quotes"} from these ${transcriptsOnly ? "transcripts" : "documents"}, and ${one ? "is" : "are"} marked 'Source gone'.`,
     );
@@ -3063,22 +3334,34 @@ export function previewSentences(
       `${plural(heldThreads, "thread")} on legal hold ${heldThreads === 1 ? "loses its" : "lose their"} messages older than ${plural(days, "day")} when the hold is released.`,
     );
   }
-  if (w.unknown_time > 0)
+  const undated = w.unknown_time ?? 0;
+  if (undated > 0)
     lines.push(
-      `${documentsWord(w.unknown_time)} ${w.unknown_time === 1 ? "has" : "have"} no date and ${w.unknown_time === 1 ? "is" : "are"} kept.`,
+      `${documentsWord(undated)} ${undated === 1 ? "has" : "have"} no date and ${undated === 1 ? "is" : "are"} kept.`,
     );
   return lines;
 }
 
+/** Why a preview gives no count (`counts_withheld`). */
+export const PREVIEW_COUNTS_WITHHELD = "Your labels may hide documents of this namespace, so no count is shown.";
+
+/** Why a source's retention counts are not shown (its `counts_withheld`). */
+export const SOURCE_COUNTS_WITHHELD =
+  "Your labels may hide documents of this namespace, so the counts of its documents past retention or with no date are not shown.";
+
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
- *  older messages of a chat thread, held ones included. */
+ *  older messages of a chat thread, held ones included, or its counts are withheld, which
+ *  the server confirms whatever it deletes. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
+  if (w.counts_withheld) return true;
+  return (w.documents ?? 0) + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
- *  will be deleted as they pass 30 days." */
-export function quietSentence(kind: string, scope: RetentionScope, days: number): string {
+ *  will be deleted as they pass 30 days." Without `would`, the server withheld the preview
+ *  of a change that reaches nothing the retention in force keeps (a longer or narrower
+ *  one), so the sentence says that rather than a count. */
+export function quietSentence(kind: string, scope: RetentionScope, days: number, would = true): string {
   const noun =
     kind === "slack"
       ? "thread"
@@ -3086,6 +3369,8 @@ export function quietSentence(kind: string, scope: RetentionScope, days: number)
         ? "meeting transcript"
         : "document";
   const span = plural(days, "day");
+  if (!would)
+    return `This change deletes no ${noun} the retention in force keeps. They will be deleted as they pass ${span}.`;
   return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
 }
 
@@ -3093,16 +3378,58 @@ type ChangeCounts = Pick<PendingChange, "cause" | "by_type" | "documents" | "del
 
 /** What a pending change deletes: its documents by type, or, for a chat source's retention
  *  change that deletes none, the older messages of the threads it cuts (`threads`, when a
- *  preview counted them). */
+ *  preview counted them); what it reaches, by its cause, when the server withholds the
+ *  counts. */
 function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
-  if (change.documents > 0 || change.cause !== "retention" || kind !== "slack") {
-    return typedCounts(change.by_type, change.documents);
+  if (change.documents === null && change.by_type === null) return pendingWhat(change);
+  if ((change.documents ?? 0) > 0 || change.cause !== "retention" || kind !== "slack") {
+    return pendingWhat(change);
   }
   return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
 }
 
+/** Whether a pending change counted no document when it was confirmed. In an org with
+ *  labelled documents a change that may delete waits its hour whatever it found, so it
+ *  is worded by when it takes effect, never as "0 documents will be deleted". */
+export function foundNothing(change: Pick<PendingChange, "by_type" | "documents">): boolean {
+  return change.documents === 0 && !Object.values(change.by_type ?? {}).some((n) => (n ?? 0) > 0);
+}
+
+/** What a pending change is, by its cause: "The retention change". */
+function changeNoun(change: Pick<PendingChange, "cause">): string {
+  if (change.cause === "store_check") return "Deleting what Zoom deleted";
+  if (isRuleChange(change)) return "The rule";
+  return "The retention change";
+}
+
+/** A pending change that found nothing, as a sentence: "The retention change takes effect
+ *  at 14:00 UTC (in 58 min)." */
+function takesEffect(change: Pick<PendingChange, "cause" | "deletes_at">): string {
+  return `${changeNoun(change)} takes effect ${momentAhead(change.deletes_at)}.`;
+}
+
+/** What a pending change deletes, by type: "214 meeting transcripts"; what it reaches, by
+ *  its cause, when the server withholds the counts or it found nothing when confirmed:
+ *  "the documents past retention". */
+export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "documents">): string {
+  if ((change.documents === null && change.by_type === null) || foundNothing(change)) {
+    if (change.cause === "store_check") return "the transcripts Zoom deleted";
+    if (isRuleChange(change)) return "the stored items it matches";
+    return "the documents past retention";
+  }
+  return typedCounts(change.by_type, change.documents ?? 0);
+}
+
+/** Whether a change that found nothing may still cut older messages from chat threads it
+ *  does not count: a chat source's retention change. */
+function slackCut(change: ChangeCounts, kind: string): boolean {
+  return kind === "slack" && change.cause === "retention";
+}
+
 /** A retention change already waits: what it deletes, when, and what the person may do. */
 export function waitingLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && !slackCut(change, kind))
+    return `A change is pending: ${takesEffect(change).replace(/^\w/, (c) => c.toLowerCase())} Stop it, or wait until it applies.`;
   return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
 
@@ -3116,6 +3443,8 @@ export function retentionSavedToast(
 ): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
+  if (foundNothing(change) && shortened === 0 && kind !== "slack")
+    return `${set} It takes effect ${momentAhead(change.deletes_at)}, and deletes what is older than ${plural(days, "day")} then. Until then, Cancel on the source's row stops it.`;
   return `${set} ${sentenceCase(changeCounts(change, kind, shortened))} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
@@ -3124,10 +3453,14 @@ export function retentionSavedToast(
 export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
   const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
   if (!changes.length) return lines;
+  if (changes.some((c) => c.documents === null) || changes.every(foundNothing)) {
+    lines.push("The pending deletion is cancelled; what it would delete stays with the documents you keep.");
+    return lines;
+  }
   const byType: Record<string, number> = {};
   let documents = 0;
   for (const c of changes) {
-    documents += c.documents;
+    documents += c.documents ?? 0;
     for (const [t, n] of Object.entries(c.by_type ?? {})) byType[t] = (byType[t] ?? 0) + (n ?? 0);
   }
   lines.push(
@@ -3240,6 +3573,7 @@ export function linksToast(name: string, on: boolean): string {
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
 export function pendingChangeLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && !slackCut(change, kind)) return takesEffect(change);
   return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
@@ -3400,8 +3734,8 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
 }
 
 /** The name a surface shows for a container of a source of `kind`: a Linear project by its
- *  id, which is all its turn reads, and any other container (a channel, a repository) by its
- *  name. */
+ *  id, which is all its turn reads, and any other container (a channel, a repository, a
+ *  board) by its name. */
 export function containerLabel(kind: string, name: string): string {
   return kind === "linear" ? `project ${name}` : name;
 }
@@ -4110,13 +4444,13 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 /** The kinds of `include` that take every file of their media type, each transcribed. */
 const MEDIA_KINDS = ["audio", "video"] as const;
 
-/** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed; "" when it
- *  names neither. */
+/** What the File types field says once it names audio or video: every file of the kind
+ *  is pulled and transcribed where the deployment can, and Check warns where it cannot.
+ *  "" when the field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */
@@ -4148,6 +4482,27 @@ export function addFileType(text: string, value: string): string {
   if (!type || parseFileTypes(text).include.includes(value)) return text;
   const typed = text.trim().replace(/[,;]$/, "").trimEnd();
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
+
+/** Every type a Drive source's `include` takes, in the server's order. */
+export const ALL_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value);
+
+/** The All file types checkbox as the File types field stands: checked when the field
+ *  names every type, mixed when it names some. */
+export function allFileTypesChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.length;
+  if (named === ALL_FILE_TYPES.length) return true;
+  return named > 0 ? "indeterminate" : false;
+}
+
+/** The File types field once All file types is pressed. Ticked, it holds every type's
+ *  pattern by name, audio and video included, never one that stands for all, so a type a
+ *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
+ *  the field as it stood at the tick, when that passes the field's checks, and the default
+ *  types otherwise, so it never ends empty. */
+export function pressAllFileTypes(text: string, before: string): string {
+  if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
+  return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
 
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
@@ -4191,6 +4546,8 @@ export const MAX_TEAMS = 100;
 export interface SourceForm {
   name: string;
   kind: SourceKind;
+  /** The Who reads pick, an offer's `access` from the check; "" until picked. */
+  access: string;
   credentialMode: "shared" | "connected" | "worker";
   inputMode: "ids" | "links";
   links: string;
@@ -4295,6 +4652,9 @@ export interface SourceForm {
   /** Shared credential only: whether decisions are mined from the documents; the default
    *  for the source's origin sends nothing. */
   mineDecisions: MiningChoice;
+  /** Shared rolling source only: whether an admin turned mining on, which is off for a new
+   *  source: a rolling source is mined only when sent on. */
+  mineRolling: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -4341,19 +4701,29 @@ export function linearTeams(f: SourceForm): boolean {
 }
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
- *  control, whose choice the add then leaves out: a rolling source, or one kept in the
- *  namespace's mirror (private channels or teams for their members, meetings for their
- *  attendees); "" when it may be mined. */
+ *  control, whose choice the add then leaves out: a rolling source whose copies each have
+ *  their own readers (`addedPerItem`), which the server never mines under a window (its
+ *  `mining.refusal`); "" when it may be mined, any other rolling one by its own switch. */
 export function addedNotMined(f: SourceForm): string {
-  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  return isRolling({ kind: f.kind }) && addedPerItem(f) ? ROLLING_NOT_MINED : "";
+}
+
+/** Whether the decisions mined from the new shared source are read only by the people each
+ *  item's list admits (`minesPerItem` of the source the add stores): its Who reads pick is
+ *  mirrored or observed, or it is kept for its channels' or teams' members or its
+ *  meetings' attendees. */
+export function addedPerItem(f: SourceForm): boolean {
   const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
-  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+  return PER_ITEM_ACCESS.has(f.access) || members || attendeesOnly(f);
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
- *  the source's origin or for a source never mined. */
+ *  the source's origin or for a source never mined. A rolling source takes no default: it
+ *  sends true when its own switch is on, and nothing otherwise. */
 function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
-  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
+  if (addedNotMined(f)) return {};
+  if (isRolling({ kind: f.kind })) return f.mineRolling ? { mine_decisions: true } : {};
+  return f.mineDecisions === "default" ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4481,6 +4851,7 @@ export function emptySourceForm(): SourceForm {
   return {
     name: "",
     kind: "gdrive",
+    access: "",
     credentialMode: "shared",
     inputMode: "ids",
     links: "",
@@ -4532,6 +4903,7 @@ export function emptySourceForm(): SourceForm {
     clientId: "",
     clientSecret: "",
     mineDecisions: "default",
+    mineRolling: false,
     repo: "",
     authorTags: "default",
     comments: false,
@@ -4935,14 +5307,21 @@ export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting
 export const TRANSCRIBE_LABEL = "Transcribe meetings that have no transcript from their audio";
 export const TRANSCRIBE_NOTICE =
   "A meeting with no transcript is transcribed from its audio by a speech-to-text service this deployment runs or calls.";
-export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
-  { value: "namespace", label: "Everyone in the namespace" },
-  { value: "participants", label: "Only attendees" },
+/** What Per item means for a recording source, whose meetings have no sharing list. */
+export const RECORDING_PER_ITEM_LINE =
+  "Only attendees: each meeting's host, its participants with an email, and the groups you name";
+/** A recording audience as Who reads names it: its path in the Library column's word. */
+export function recordingPathWord(audience: RecordingAudience): string {
+  return pathWord({ access: audience === "participants" ? "mirrored" : "namespace" });
+}
+/** A recording add's Who reads choice, which is its `config.audience`: Per item with what
+ *  it means for a meeting. */
+export const RECORDING_WHO_READS: readonly { value: RecordingAudience; label: string; hint?: string }[] = [
+  { value: "namespace", label: recordingPathWord("namespace") },
+  { value: "participants", label: recordingPathWord("participants"), hint: RECORDING_PER_ITEM_LINE },
 ];
-/** The audience select before a choice: a scope other than listed meetings needs one. */
-export const AUDIENCE_PLACEHOLDER = "Who reads the copies";
 /** The server's `recording_scope.ATTENDEES_ONLY_TEXT`, word for word: the form shows it under
- *  Only attendees, and a refused control on such a source answers it. */
+ *  Per item, and a refused control on such a source answers it. */
 export const ATTENDEES_ONLY_TEXT =
   "Only attendees: this source keeps each copy where only that meeting's attendees read it, so retention, following the meeting store's deletions and recording links do not apply to it (exclusion rules and legal holds do), and its audience cannot change once it is added.";
 /** The server's wire bounds of `config.users`, `config.exclude_users` and
@@ -4952,9 +5331,9 @@ export const MAX_AUDIENCE_GROUPS = 20;
 
 /** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
-/** Why a group on an attendees-only source's lists admits nobody. */
+/** When a group on an attendees-only source's lists admits its members. */
 export const AUDIENCE_GROUPS_HELP =
-  "Each group goes on every copy's list, but the meeting store does not report who is in a group and Loom reads no group's members for this source, so a group admits nobody.";
+  "Each group goes on every copy's list, but the meeting store does not report who is in a group: a group admits its members only once the source takes its group evidence from the org's identity source, and nobody until then.";
 
 /** Why the retention switch is off for a source only attendees read. */
 export const ATTENDEES_NO_RETENTION = "Retention does not apply to a source only attendees read.";
@@ -5073,7 +5452,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
+    return "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5151,11 +5530,8 @@ export function recordingReadsRows(config: Record<string, unknown>): { label: st
     label: "No transcript",
     value: config.transcribe === true ? "Transcribed from the audio" : "Waits for one",
   });
-  const attendees = recordingAudienceOf(config) === "participants";
-  rows.push({
-    label: "Who reads the copies",
-    value: attendees ? "Only attendees" : "Everyone in the namespace",
-  });
+  // Not "Who reads", which labels the Access section's rule in the same dialog.
+  rows.push({ label: "Who reads the copies", value: recordingPathWord(recordingAudienceOf(config)) });
   const groups = Array.isArray(config.audience_groups) ? config.audience_groups.map(String) : [];
   if (groups.length) rows.push({ label: "Groups", value: groups.join(", ") });
   return rows;
@@ -5169,11 +5545,11 @@ export function recordingAudienceOf(config: Record<string, unknown> | null | und
 /** The row menu's item that edits a recording source's meetings, people and window. */
 export const EDIT_RECORDING_LABEL = "Edit settings";
 
-/** Why the edit shows who reads the copies and does not change it: the server's
- *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the field named as the form
- *  names it. */
+/** Why the edit shows Who reads and does not change it: the server's
+ *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the audience named as Add a
+ *  source's Who reads control names it. */
 export const AUDIENCE_FIXED_TEXT =
-  "Who reads the copies cannot change on a source: remove the source and add it again with the other audience. The new source writes every meeting again where that audience reads it, and the removed source's copies retire with it.";
+  "Who reads cannot change on a recording source: remove the source and add it again with the other Who reads choice. The new source writes again only the meetings within its backfill_days that the meeting store still holds, and the removed source's copies retire with it. Decisions a person confirmed, pinned or edited from those copies stay where they are, so after a narrowing the namespace still reads them until a writer deletes them.";
 
 /** The add form's recording fields as a source's stored config fills them, for its edit. */
 export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
@@ -5769,6 +6145,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
+          // Namespace is the add's default, so it is never sent: an older server would name
+          // the key in `ignored_args` of an add it stored as asked. A recording source's
+          // readers follow its audience, which the server reads `access` from.
+          ...(f.kind !== "recording" && f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5806,14 +6186,16 @@ export function sourceFormFingerprint(f: SourceForm): string {
   // keeping it beside another registration are what was checked: changing them keeps the
   // check. A slack source's private access is: the check reads other scopes and channels
   // for it, and its notice names who finds the copies. So is a tracker source's: who reads
-  // the copies, which the check answers, follows from it.
+  // the copies, which the check answers, follows from it. The Who reads pick is made from
+  // the check's own offers: a pick keeps the check, with the mining switch a per-item pick
+  // of a rolling source leaves out of the add (`addedNotMined`).
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
     ...checked
-  } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  } = sourceAddBody("", "", { ...f, access: "" }, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
     // A recording source's statement is not what was checked either.
     const { participants_notified: ____, ...config } = checked.config as Record<string, unknown>;
@@ -6007,17 +6389,31 @@ const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maxi
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
-const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+// The CLI's `_REMOTE_SHARE`: what a cost clause adds when a local transcriber takes some of
+// the hours, which cost nothing.
+const REMOTE_SHARE = " for the hours the remote transcriber takes";
+// The CLI's `_cost`: of a projection some of whose hours a local transcriber takes, the
+// clause says it prices only the rest.
+const projectedCost = (usd: number | null, t: KnowledgeSourceTranscription) =>
+  usd == null ? "" : `, about $${_costFmt.format(usd)}${t.partly_local ? REMOTE_SHARE : ""}`;
 
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
- *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
- *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
- *  transcripts, with a line saying why. With none, the one line saying it could not be
- *  read (`unread`), else []. */
+ *  (recording) hours, days and cost (of the hours the remote transcriber takes, said so
+ *  when a local one takes the rest: `partly_local`), a warning in that line at a daily
+ *  quota of 0, which transcribes nothing, and a warning when the quota does not cover a
+ *  window. In place of them one warning when no transcriber takes the media (`none`), or
+ *  not every process transcribes it yet (`none` with `untranscribed` empty), or when a
+ *  remote one with no price takes some of it and the answer, a previous build's, has no
+ *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
+ *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
+ *  some files though no kind is named for it, these alone when no file was counted
+ *  (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+ *  is transcribed stands in place of the hours, after those. "At least" in place of
+ *  "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+ *  a recording source that keeps the store's own meeting transcripts, with a line saying
+ *  why. With none, the one line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -6032,6 +6428,8 @@ export function transcriptionLines(
   if (!t) return [];
   const recording = t.backfill_days != null;
   if (t.route === "none") {
+    // Every kind is named when no route takes it.
+    if (t.untranscribed?.length === 0) return [ROLLOUT];
     const item = recording ? "meeting without a transcript" : "audio or video file";
     return [
       {
@@ -6043,25 +6441,32 @@ export function transcriptionLines(
       },
     ];
   }
-  if (t.route === "unpriced")
-    return [
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
-    ];
+  // A previous build's hours count the files it never transcribes.
+  if (t.route === "unpriced" && t.untranscribed === undefined) return [UNPRICED];
+  const warnings = untranscribedLines(t);
+  const noQuota = t.backfill_days_at_quota == null;
+  // A connected source's answer counts no file: a warning stands in place of the hours.
+  if (!t.files_counted && (warnings.length || noQuota))
+    return noQuota
+      ? [
+          ...warnings,
+          {
+            text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+            warning: true,
+          },
+        ]
+      : warnings;
   const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
+    ...warnings,
     {
       text:
         t.audio_hours_per_window == null
           ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
-            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
+            `${window}${projectedCost(t.cost_usd_per_window, t)}; ${quota}`,
       warning: false,
     },
   ];
@@ -6070,13 +6475,13 @@ export function transcriptionLines(
     t.backfill_days != null
       ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
       : `First sync: ${hours}`;
-  const cost = projectedCost(t.backfill_cost_usd);
+  const cost = projectedCost(t.backfill_cost_usd, t);
   lines.push({
     text:
       t.backfill_days_at_quota == null
         ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
-    warning: false,
+    warning: t.backfill_days_at_quota == null,
   });
   if (t.meeting_transcripts)
     lines.push({
@@ -6096,6 +6501,52 @@ export function transcriptionLines(
     });
   if (t.route === "unread")
     lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
+  return lines;
+}
+
+// The CLI's `_UNPRICED`: the files a remote route with no price takes are not transcribed.
+const UNPRICED: TranscriptionLine = {
+  text:
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+    "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+  warning: true,
+};
+
+// The CLI's `_ROLLOUT`: on route `none` before every process transcribes a source's media,
+// when the answer names no kind: it reads no route then, so a kind no route takes is named
+// only once every process does.
+const ROLLOUT: TranscriptionLine = {
+  text:
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+    "transcribed for now; a later dry run or check names any kind no transcriber takes.",
+  warning: true,
+};
+
+// Each kind no file of which is transcribed, by why (`untranscribed`), as the CLI words it.
+const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: string) => string> = {
+  no_route: (kinds) =>
+    `${kinds} files are not transcribed: no transcriber on this deployment takes them, so each is counted ` +
+    "no_extractor. An operator adds a route for them (document_extractors_json).",
+  unpriced: (kinds) =>
+    `${kinds} files are not transcribed: the remote transcriber that takes them has no price ` +
+    "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform admin sets the price.",
+};
+
+/** The warnings of a projection whose route is not `none` for the media it does not
+ *  transcribe (the CLI's `_untranscribed_lines`): one for each reason `untranscribed`
+ *  names kinds for, then `UNPRICED` when the route is `unpriced` and no kind is named
+ *  `unpriced`. */
+function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[] {
+  const named = t.untranscribed ?? [];
+  const lines: TranscriptionLine[] = [];
+  for (const reason of ["no_route", "unpriced"] as const) {
+    const kinds = named
+      .filter((u) => u.reason === reason)
+      .map((u) => u.kind)
+      .sort();
+    if (kinds.length) lines.push({ text: UNTRANSCRIBED[reason](sentenceCase(kinds.join(" and "))), warning: true });
+  }
+  if (t.route === "unpriced" && !named.some((u) => u.reason === "unpriced")) lines.push(UNPRICED);
   return lines;
 }
 
@@ -6307,6 +6758,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
   duplicate_reason: "the reason for keeping both",
+  access: "the Who reads choice",
+  collection_wide_ack: "the acknowledgement",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6355,6 +6808,9 @@ export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
   kind_options: "Set the source's options in Edit items after the upgrade.",
+  access:
+    "It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+  collection_wide_ack: "Renew its acknowledgement on the source card once every replica runs this build.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and
@@ -6398,12 +6854,24 @@ export function participantsUnavailableLine(scope: string): string {
   return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
 }
 
+/** Whether a source's meeting and chat documents get turn maps, as the server's
+ *  `turn_mapped` decides: a Zoom recording source's transcripts, a Drive source's Meet
+ *  exports, a Slack source's threads and a Notion source's meeting pages. A recording
+ *  source of a removed provider keeps transcripts that never get one. */
+export function turnMapped(source: Pick<KnowledgeSource, "kind" | "config">): boolean {
+  if (source.kind === "recording") return source.config.provider === "zoom";
+  return source.kind === "gdrive" || source.kind === "slack" || source.kind === "notion";
+}
+
 /** The "Turn times" line of a source's details: how many of its transcripts (or chats)
- *  place each turn in time, from `time_precision_counts`. "" when the source has none. */
-export function turnTimesLine(kind: string, counts: Record<string, number> | undefined): string {
+ *  place each turn in time, from `time_precision_counts`; that they were not counted
+ *  where the server withholds them from a turn-mapped source (`withheld`). "" when the
+ *  source has none. */
+export function turnTimesLine(kind: string, counts: Record<string, number> | undefined, withheld = false): string {
   const n = (key: string) => Math.max(0, Math.trunc(Number(counts?.[key]) || 0));
   const [turn, marker, section, pending] = [n("turn"), n("marker"), n("section"), n("pending")];
   const total = turn + marker + section + pending;
+  if (!total && withheld) return "Not counted: your labels may hide documents of this namespace.";
   if (!total) return "";
   const count = (value: number) => value.toLocaleString("en-US");
   if (kind === "gdrive") {
@@ -6438,13 +6906,15 @@ export const ATTESTATION_HELP =
  *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
-  pending: number,
+  /** Null when the answer withholds its counts. */
+  pending: number | null,
   enabled: boolean,
   access: KnowledgeSource["access"],
   assigned = false,
 ): string {
   // An assigned source's removal retires its copies in the request; what its bound
   // leaves, the retirement worker finishes.
+  if (assigned && pending === null) return `Retired ${name}; its copies are being removed`;
   if (assigned)
     return pending === 0
       ? `Retired ${name}; its copies are removed`
@@ -6597,7 +7067,8 @@ export interface SourceCaller {
   admin: boolean;
   /** Holds the writer role on the place. */
   writer: boolean;
-  platformAdmin: boolean;
+  /** An org admin of the place's org, who manages an assigned source as its registrant does. */
+  orgAdmin: boolean;
   /** The place takes no new source: only a removal is served there. */
   closed: boolean;
 }
@@ -6630,9 +7101,9 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
 }
 
 /** Why a caller cannot accept the loss of the copies a held retirement keeps: the server
- *  takes it only from the subject that assigned the source and from a platform admin. */
+ *  takes it only from the subject that assigned the source and from an org admin. */
 export function acceptAbsentOnly(managedBy: string): string {
-  return `Only ${managedBy}, who assigned this source, or a platform administrator can accept the loss.`;
+  return `Only ${managedBy}, who assigned this source, or an org admin can accept the loss.`;
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
@@ -6645,12 +7116,12 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    id: the server answers it only where it replaces selections, and answers an
  *    administrator's replacement `denied`.
  *  - A source assigned to a worker subject: to the subject that assigned it, Edit
- *    assignment first with the admin role (the server refuses everyone else, a platform
+ *    assignment first with the admin role (the server refuses everyone else, an org
  *    admin included), then Pause with the writer role and Resume with the admin role, as
- *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
+ *    the server asks of each; Sync now to any writer; Retire to that subject or an org
  *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
- *    after Sync now, to every caller, a reader included: usable by that subject and a
- *    platform admin, unless the source is paused or its access withdrawn, and listed with
+ *    after Sync now, to every caller, a reader included: usable by that subject and an
+ *    org admin, unless the source is paused or its access withdrawn, and listed with
  *    who can accept for anyone else. A server that sends no count offers none.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
@@ -6672,9 +7143,7 @@ export function sourceActions(
   if (!kind) return [];
   const registrant = kind === "assigned" && !!caller.subject && s.managed_by === caller.subject;
   const retires =
-    kind === "assigned"
-      ? registrant || caller.platformAdmin
-      : caller.admin || (s.owned_by_caller === true && caller.writer);
+    kind === "assigned" ? registrant || caller.orgAdmin : caller.admin || (s.owned_by_caller === true && caller.writer);
   const team =
     kind === "registered" && s.worker?.mode === "live" && s.access_rule?.reader_policy === "current_team_access";
   const member = team && s.owned_by_caller !== true;
@@ -6693,7 +7162,7 @@ export function sourceActions(
   const reason = syncRefusal(s, kind);
   const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
   // The acceptance asks no role of the browser: the server admits who may retire the source.
-  const acceptReason = registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
+  const acceptReason = registrant || caller.orgAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
     ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
@@ -6885,7 +7354,7 @@ export function hasExclusionList(
 
 /** Why this caller cannot change a source's exclusion list; null when they can. The
  *  server takes a change of an assigned source's list only from the subject that assigned
- *  it and from a platform admin, and of any other list from an administrator of the
+ *  it and from an org admin, and of any other list from an administrator of the
  *  place. It decides only what to offer: the server authorizes the call. */
 export function exclusionRefusal(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
@@ -6893,8 +7362,8 @@ export function exclusionRefusal(
   noun: PlaceNoun,
 ): string | null {
   if (isAssignedSource(s)) {
-    if ((!!caller.subject && s.managed_by === caller.subject) || caller.platformAdmin) return null;
-    return `Only ${s.managed_by}, who assigned this source, or a platform administrator can change what it excludes.`;
+    if ((!!caller.subject && s.managed_by === caller.subject) || caller.orgAdmin) return null;
+    return `Only ${s.managed_by}, who assigned this source, or an org admin can change what it excludes.`;
   }
   return caller.admin ? null : `Only an administrator of this ${noun} can change what its sources exclude.`;
 }
@@ -6981,6 +7450,7 @@ export const ASSIGNED_ROWS = {
   derived: "Derived",
   ownerWebhook: "Erasure notice",
   mailboxes: "Mailboxes",
+  terms: "Terms",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";
@@ -7018,7 +7488,8 @@ export const RESTORABLE_CHIP = "Restorable";
 /** The badge of a document an exclusion rule deleted for good. */
 export const DELETED_FOR_GOOD_CHIP = "Deleted for good";
 /** An exclusion rule's badge in Excluded: "2 deleted for good", "nothing deleted yet". */
-export function deletedForGoodCount(n: number): string {
+export function deletedForGoodCount(n: number | null): string {
+  if (n === null) return "count withheld";
   return n > 0 ? `${n} deleted for good` : "nothing deleted yet";
 }
 /** The button on an exclusion rule's row in Excluded: it opens the rule where it is removed. */
@@ -7147,6 +7618,12 @@ export function deletedForGoodToast(title: string, source: string): string {
   return `Excluded ${title} and deleted it for good. ${source} won't read it again.`;
 }
 
+/** The toast after a document rule was added whose counts the server withheld: whether a
+ *  legal hold keeps the document is not answered. */
+export function withheldDeletedToast(title: string, source: string): string {
+  return `Excluded ${title}. Loom deletes it for good once no legal hold covers it. ${source} won't read it again.`;
+}
+
 /** The toast after a document rule was added on a document a legal hold keeps. */
 export function heldDeletedToast(title: string): string {
   return `Excluded ${title}. It stays under its legal hold and is deleted for good when the hold is released.`;
@@ -7158,7 +7635,10 @@ export function heldDeletedToast(title: string): string {
 export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
   const never = `${source} never reads meeting ${meetingId} again.`;
   if (!change) return never;
-  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  if (foundNothing(change))
+    return `${never} The rule takes effect ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  const what = change.documents === null ? "stored transcripts" : typedCounts(change.by_type, change.documents);
+  return `${never} Its ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** "2 decisions a person kept stay, marked 'Source gone'." */
@@ -7182,15 +7662,17 @@ export function restorableChoiceBody(effects: { unfrozen: number; frozen: number
 /** Delete for good now: what the document rule deletes at once, by its dry run. A meeting
  *  transcript is read again only with its meeting. */
 export function deleteForGoodBody(would: WouldDelete, transcript: boolean): string {
+  const what = transcript ? "transcript" : "document";
+  const again = transcript ? "this meeting" : "it";
+  // Withheld counts say nothing of a hold or of the decisions mined from the copy.
+  if (would.counts_withheld)
+    return `Loom deletes this ${what} for good, now or once no legal hold covers it, and never reads ${again} again. This cannot be undone.`;
   const atLeast = would.decisions_exact ? "" : "at least ";
-  const mined =
-    would.decisions_deleted > 0
-      ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from it`
-      : "";
-  const lines = [
-    `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
-  ];
-  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const deleted = would.decisions_deleted ?? 0;
+  const mined = deleted > 0 ? ` and ${atLeast}${plural(deleted, "decision")} mined only from it` : "";
+  const lines = [`Loom deletes this ${what}${mined} now, and never reads ${again} again. This cannot be undone.`];
+  const kept = would.decisions_kept ?? 0;
+  if (kept > 0) lines.push(keptDecisions(kept, would.decisions_exact ?? false));
   return lines.join(" ");
 }
 
@@ -7214,17 +7696,25 @@ function seriesTranscripts(n: number, withThis: boolean): string {
 export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
   const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
   if (!would) return lines;
+  if (would.counts_withheld || would.documents === null) {
+    lines.push(
+      `${PREVIEW_COUNTS_WITHHELD} Its stored transcripts, including those you cannot read, will be deleted for good 1 hour after you confirm.`,
+    );
+    return lines;
+  }
   if (would.documents > 0) {
     const atLeast = would.decisions_exact ? "" : "at least ";
+    const deleted = would.decisions_deleted ?? 0;
     const mined =
-      would.decisions_deleted > 0
-        ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
+      deleted > 0
+        ? ` and ${atLeast}${plural(deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
         : "";
     lines.push(
       `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
     );
   }
-  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const kept = would.decisions_kept ?? 0;
+  if (kept > 0) lines.push(keptDecisions(kept, would.decisions_exact ?? false));
   const held = would.documents_on_hold ?? 0;
   if (held > 0)
     lines.push(
@@ -7242,7 +7732,7 @@ export const EXCLUSION_REFUSALS = {
   notACopy: (source: string) => `This document is no longer a copy of ${source}.`,
   listFull: "The exclusion list is full. Let a document back in first.",
   registrant: (source: string) =>
-    `Only the subject that assigned ${source}, or a platform administrator, can change what it excludes.`,
+    `Only the subject that assigned ${source}, or an org admin, can change what it excludes.`,
 } as const;
 
 /** What Add a source holds for a source assigned to a worker subject, as typed: numbers
@@ -7262,6 +7752,9 @@ export interface AssignmentDraft {
   paused: boolean;
   /** Who reads the copies: every reader of the namespace, or each copy's own list. */
   access: "namespace" | "mirrored";
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person; "" until chosen. */
+  upstreamRights: "" | "per_item" | "none";
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
@@ -7289,6 +7782,16 @@ export const PUSH_ASSIGNMENT = {
 /** The readers whose sources name an owner webhook and may say they are derived. */
 export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
+/** The readers that read an upstream through an approved mapped spec. */
+const MAPPED_READERS: readonly string[] = ["mcp_mapped", "http_mapped"];
+
+/** Whether a worker source running `reader` declares its upstream's rights: any but one
+ *  running a mapped spec, which takes no declaration and, read by everyone in the
+ *  namespace, always needs the acknowledgement. */
+export function declaresRights(reader: string): boolean {
+  return !MAPPED_READERS.includes(reader.trim());
+}
+
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
   const unit = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -7311,6 +7814,7 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     maxDocuments: "2000",
     paused: false,
     access: "namespace",
+    upstreamRights: "",
     trust: "",
     trustUnit: "hours",
     ownerWebhook: "",
@@ -7369,6 +7873,12 @@ export const ASSIGN_WORDS = {
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
   mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
+  upstreamRights: "The provider's item permissions",
+  perItemRights: "Some items are only for some people",
+  noRights: "Every item is meant for the whole namespace",
+  upstreamRightsNote:
+    "Every reader of this namespace reads every copy. Say whether the provider lets only some people open some items.",
+  ackChanged: `What the source exposes, or who reads it, changed since the review. Review again. ${NOTHING_SAVED}`,
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",
@@ -7399,10 +7909,36 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
-  widens: (copies: number, grants: number, noun: PlaceNoun) =>
-    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  widens: (copies: number, readers: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun}: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
   narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
+  losesReach: (subjects: readonly string[], more: boolean) =>
+    `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
+  decisionsKept: (n: number) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
+  // A count of 0 is left out; the caller asks for none when both are 0.
+  decisionsSwitch: (move: number, retire: number, noun: PlaceNoun) =>
+    `${[
+      move === 0
+        ? ""
+        : move === 1
+          ? `1 decision a person confirmed moves into the ${noun} with its id`
+          : `${move.toLocaleString("en-US")} decisions people confirmed move into the ${noun} with their ids`,
+      retire === 0
+        ? ""
+        : `${retire === 1 ? "1 unreviewed decision is removed" : `${retire.toLocaleString("en-US")} unreviewed decisions are removed`} and mined again from the ${noun}'s copies`,
+    ]
+      .filter(Boolean)
+      .join("; ")}.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
+  affected: (total: number) =>
+    total === 1
+      ? "1 kept decision has a version that moves or is stated again. Versions only this source's documents support move to a decision only each document's readers see; those another source supports stay, stated again from its words where a document gave them."
+      : `${total.toLocaleString("en-US")} kept decisions have a version that moves or is stated again. Versions only this source's documents support move to decisions only each document's readers see; those another source supports stay, stated again from its words where a document gave them.`,
+  affectedVersions: (moving: number, staying: number, rederived: number) =>
+    `${moving === 1 ? "1 version moves" : `${moving.toLocaleString("en-US")} versions move`}, ${staying === 1 ? "1 stays" : `${staying.toLocaleString("en-US")} stay`}${rederived ? ` (${rederived.toLocaleString("en-US")} stated again)` : ""}.`,
+  affectedMore: (more: number) =>
+    `…and ${more.toLocaleString("en-US")} more kept ${more === 1 ? "decision" : "decisions"} whose versions move or are stated again.`,
 } as const;
 
 /** One value a source's documents hold aside (`knowledge.source.held`). */

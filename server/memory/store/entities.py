@@ -11,13 +11,14 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, naming, org_registry
+from server.core import label_scope, naming, org_registry, request_work
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.store import entity_type_rows
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
@@ -439,28 +440,36 @@ async def heal_divergent_entities(*, limit: int = 200, ch: _CHClient | None = No
 async def held_entity_spellings(
     ch: _CHClient, *, org: str, namespaces: Sequence[str], spellings: Sequence[str]
 ) -> set[str]:
-    """Which of `spellings` a searchable row of the namespaces names in `entities`.
+    """Which of `spellings` a searchable row of the namespaces that the request reads
+    names in `entities`. A held spelling joins the names a search's legs bind, and its
+    `identity` entries list it, so a spelling only a row the request may not read holds
+    is not held.
 
-    Reads every version, not only the latest: a spelling only a replaced version holds
-    joins the entity filter and matches no row, which costs a share of the entity boost
-    and never a result, and the read stays on the `entities` skip index without a merge.
-    For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves."""
+    Reads every version, not only the latest, each judged by its own label columns under
+    the request's label condition: a spelling only a replaced version holds joins the
+    entity filter and matches no row, which costs a share of the entity boost and never a
+    result, and the read stays on the `entities` skip index without a merge. It prunes by
+    the names and applies the condition after, so the rows and bytes it reads grow with a
+    row the condition leaves out, and a label scope that can leave one out holds the
+    request's store figures back (`request_work.withhold_store_parts_under`)."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
         WHERE org = {org:String}
           AND /*key*/
+          AND /*label*/
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
+        label,
         params,
-        org=org,
-        targets=namespaces,
+        table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
@@ -481,11 +490,18 @@ async def row_entities(
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
     writer, so a narrowed token never reads another user's row, and only of the rows the
-    request's label condition admits. One keyed statement per form field's worth of keys,
-    up to four at once (`query_all_sliced`): a search's pool of long keys passes one field."""
+    request's label condition admits on this table (the reader's own rows of a shadow whose
+    sets it reads on its own rows alone included, as the fact leg reads them). One keyed
+    statement per form field's worth of keys, up to four at once (`query_all_sliced`): a
+    search's pool of long keys passes one field. A key without its writer is no prefix of
+    the sort key past the namespace, so the read scans the namespaces by their names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table=EMBEDDINGS)
     rows = await query_all_sliced(
         ch,
         f"""

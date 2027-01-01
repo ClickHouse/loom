@@ -1,13 +1,16 @@
-"""LoomKnowledgeRetriever and LoomMemoryRetriever: DSPy retrievers over a fake Loom
-agent — the search fields each sends, the passages and sources each returns,
-abstention, which agent serves a call and acall, and the ReAct tool."""
+"""LoomKnowledgeRetriever, LoomMemoryRetriever and LoomCodeRetriever: DSPy retrievers
+over a fake Loom agent, the search fields each sends, the passages and sources each
+returns, abstention, which agent serves a call and acall, and the ReAct tool.
+LoomSaveLesson saves one lesson with memory.set."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import functools
+import hashlib
 import importlib
+import json
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,7 +25,14 @@ import pytest
 from _automatic_fake import RECALL_PINS, automatic_read, automatic_read_sync, recorded
 from dspy.utils.dummies import DummyLM
 from loom import Agent, LoomError, LoomPerItemWarning, per_item
-from loom.integrations.dspy import LoomKnowledgeRetriever, LoomMemoryRetriever
+from loom.code import search_body as code_search_body
+from loom.errors import ValidationError
+from loom.integrations.dspy import (
+    LoomCodeRetriever,
+    LoomKnowledgeRetriever,
+    LoomMemoryRetriever,
+    LoomSaveLesson,
+)
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
@@ -31,6 +41,7 @@ from loom.session_protection import (
     observation_scope,
 )
 from loom.sync import SyncAgent
+from pydantic import ValidationError as RequestValidationError
 
 
 class _FakeSearch:
@@ -452,6 +463,270 @@ def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     assert found.sources == ["support/prefs/seat"]
 
 
+_UNIT = {
+    "path": "src/quota.py",
+    "symbol": "enforce",
+    "kind": "function",
+    "signature": "def enforce(n: int) -> None",
+    "body": "def enforce(n: int) -> None:\n    return n",
+    "start_line": 10,
+    "end_line": 12,
+    "score": 0.81234,
+}
+
+
+def test_the_code_retriever_posts_code_search_through_the_sdk() -> None:
+    left_out = {"field": "include_per_item", "reason": "left_out", "left_out": 2}
+    wire = _Wire({"results": [_UNIT], "applied": [left_out]})
+    retriever = LoomCodeRetriever(
+        _real_agent(wire),
+        k=2,
+        path_prefix="src/",
+        namespaces=["repo"],
+        search_kwargs={"bodies": "none", "include_lessons": False, "top_k": 9},
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(per_item, "_WARNED", set())
+        with pytest.warns(LoomPerItemWarning, match="LoomCodeRetriever left out 2"):
+            found = asyncio.run(retriever.acall("quotas"))
+    ((path, body, headers),) = wire.sent
+    assert path == "/v1/code.search"
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
+    # Blank org, and no namespace: the server fills the deployment's code namespace.
+    assert body["org"] == ""
+    assert "namespace" not in body
+    expected = code_search_body(
+        "quotas",
+        top_k=2,
+        path_prefix="src/",
+        namespaces=["repo"],
+        bodies="none",
+        include_lessons=False,
+    )
+    assert {name: body[name] for name in expected} == expected
+    assert found.passages == [_UNIT["body"]]
+    assert found.sources == ["src/quota.py:10-12#enforce"]
+    assert found.scores == [0.8123]
+    assert found.metadata[0]["symbol"] == "enforce"
+    assert found.metadata[0]["kind"] == "function"
+
+
+def test_a_code_hit_cites_its_span_and_a_fan_out_namespace() -> None:
+    hits = [
+        {
+            "path": "src/quota.py",
+            "symbol": "enforce",
+            "namespace": "repo",
+            "body": "body",
+            "start_line": 4,
+            "score": True,
+        },
+        {"path": "a.py", "signature": "def g():", "score": 0.2},
+        {"symbol": "no path"},
+    ]
+    found = asyncio.run(LoomCodeRetriever(_real_agent(_Wire({"results": hits})), k=5).acall("q"))
+    assert found.sources == ["repo/src/quota.py:4#enforce", "a.py"]
+    assert found.passages == ["body", "def g():"]
+    assert found.scores == [0.0, 0.2]
+
+
+def test_an_abstaining_code_search_returns_no_passages() -> None:
+    strict = LoomCodeRetriever(_real_agent(_Wire({"results": [_UNIT], "abstain": True})))
+    assert asyncio.run(strict.acall("q")).passages == []
+    loose = LoomCodeRetriever(
+        _real_agent(_Wire({"results": [_UNIT], "abstain": True})), honour_abstain=False
+    )
+    assert asyncio.run(loose.acall("q")).passages == [_UNIT["body"]]
+
+
+def test_k_on_the_code_call_sets_top_k_and_cuts_the_hits() -> None:
+    wire = _Wire({"results": [_UNIT, {"path": "b.py", "body": "two", "score": 0.1}]})
+    found = asyncio.run(LoomCodeRetriever(_real_agent(wire), k=5).acall("q", k=1))
+    assert wire.sent[0][1]["top_k"] == 1
+    assert found.passages == [_UNIT["body"]]
+
+
+def test_a_search_kwarg_code_search_does_not_take_is_refused() -> None:
+    wire = _Wire({"results": []})
+    retriever = LoomCodeRetriever(_real_agent(wire), search_kwargs={"not_a_field": 1})
+    with pytest.raises(TypeError):
+        asyncio.run(retriever.acall("q"))
+    assert wire.sent == []
+
+
+def test_the_code_tool_returns_one_cited_line() -> None:
+    wire = _Wire({"results": [_UNIT]})
+    with SyncAgent(
+        org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k"
+    ) as agent:
+        recorded(agent.transport, wire.reply, wire.sent)
+        tool = LoomCodeRetriever(agent).as_tool()
+        assert tool.name == "loom_search_code"
+        assert tool(query="quotas") == [
+            "[src/quota.py:10-12#enforce] def enforce(n: int) -> None:\n    return n"
+        ]
+
+
+def _lesson_key(text: str, prefix: str = "dspy") -> str:
+    return f"{prefix}/{hashlib.sha256(text.encode()).hexdigest()[:20]}"
+
+
+def test_saving_a_lesson_posts_memory_set() -> None:
+    text = "Quota checks live in enforce."
+    wire = _Wire({"memory_key": _lesson_key(text), "version": 1, "conflict_verdict": "clear"})
+    with SyncAgent(
+        org="acme",
+        namespace="support",
+        agent="bot",
+        base_url="http://x",
+        api_key="k",
+        coalesce_sets=False,
+        pacing=False,
+        auto_run=False,
+        mentor_brief=False,
+        retry={"max_attempts": 1},
+    ) as agent:
+        recorded(agent.transport, wire.reply, wire.sent)
+        tool = LoomSaveLesson(agent, tags=["lesson"], user_id="alice").as_tool()
+        assert tool.name == "loom_save_lesson"
+        first = tool(lesson=f"  {text}  ", files=["src/quota.py"])
+        second = tool(lesson=text)
+    assert first == f"saved {_lesson_key(text)} clear"
+    assert second == first
+    assert [path for path, _ in wire.posts] == ["/v1/memory.set", "/v1/memory.set"]
+    first_body, second_body = (body for _, body in wire.posts)
+    assert first_body["memory_key"] == second_body["memory_key"] == _lesson_key(text)
+    assert first_body["value"] == text
+    assert first_body["files"] == ["src/quota.py"]
+    assert "files" not in second_body
+    assert first_body["wait_for_verdict"] is True
+    assert first_body["tags"] == ["lesson"]
+    assert (first_body["org"], first_body["namespace"], first_body["user_id"]) == (
+        "acme",
+        "support",
+        "alice",
+    )
+    assert "labels" not in first_body
+
+
+def test_an_empty_lesson_is_refused_before_a_post() -> None:
+    wire = _Wire({"version": 1})
+    agent = _real_agent(wire)
+    tool = LoomSaveLesson(agent).as_tool()
+    with pytest.raises(ValueError, match="lesson must not be empty"):
+        asyncio.run(tool.acall(lesson="  "))
+    # The tool's own argument schema refuses a path string before a request.
+    with pytest.raises(RequestValidationError):
+        asyncio.run(tool.acall(lesson="keep", files="src/quota.py"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="key_prefix must not be empty"):
+        LoomSaveLesson(agent, key_prefix="/")
+    assert wire.sent == []
+
+
+def test_a_lesson_refused_for_declaring_nothing_is_sent_with_empty_labels(tmp_path: Path) -> None:
+    text = "Quota checks live in enforce."
+    seen: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if "labels" not in body:
+            return httpx.Response(
+                422,
+                json={
+                    "detail": {
+                        "code": "VALIDATION_FAILED",
+                        "reason": "derivation_required",
+                        "namespaces": [],
+                    }
+                },
+            )
+        return httpx.Response(
+            200, json={"memory_key": body["memory_key"], "version": 1, "label_checked": True}
+        )
+
+    with _native_agent("async", None, respond) as agent:
+        receipt = asyncio.run(LoomSaveLesson(agent).as_tool().acall(lesson=text))
+    assert receipt == f"saved {_lesson_key(text)}"
+    assert len(seen) == 2
+    assert "labels" not in seen[0]
+    assert seen[1]["labels"] == []
+    assert seen[0]["value"] == text
+    assert seen[0]["memory_key"] == _lesson_key(text)
+
+
+def test_a_lesson_refusal_that_names_a_namespace_is_not_retried(tmp_path: Path) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            422,
+            json={
+                "detail": {
+                    "code": "VALIDATION_FAILED",
+                    "reason": "derivation_required",
+                    "namespaces": ["support"],
+                }
+            },
+        )
+
+    with _native_agent("call", None, respond) as agent:
+        with pytest.raises(ValidationError):
+            LoomSaveLesson(agent).as_tool()(lesson="A named refusal.")
+    assert len(seen) == 1
+    assert "labels" not in seen[0]
+
+
+def test_react_searches_code_and_saves_the_lesson(tmp_path: Path) -> None:
+    posts: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request.url.path)
+        if request.url.path == "/v1/code.search":
+            return httpx.Response(200, json={"results": [_UNIT]})
+        body = json.loads(request.content)
+        return httpx.Response(
+            200, json={"memory_key": body["memory_key"], "version": 1, "noop": False}
+        )
+
+    with _native_agent("call", None, respond) as agent:
+        tools = [LoomCodeRetriever(agent, k=1).as_tool(), LoomSaveLesson(agent).as_tool()]
+        lm = DummyLM(
+            [
+                {
+                    "next_thought": "look it up",
+                    "tool_calls": {
+                        "tool_calls": [{"name": "loom_search_code", "args": {"query": "quotas"}}]
+                    },
+                },
+                {
+                    "next_thought": "keep it",
+                    "tool_calls": {
+                        "tool_calls": [
+                            {
+                                "name": "loom_save_lesson",
+                                "args": {"lesson": "Quota checks live in enforce."},
+                            }
+                        ]
+                    },
+                },
+                {
+                    "next_thought": "answer",
+                    "tool_calls": {
+                        "tool_calls": [{"name": "submit", "args": {"answer": "enforce"}}]
+                    },
+                },
+            ]
+        )
+        with dspy.context(lm=lm):
+            out = dspy.ReAct("question -> answer", tools=tools)(
+                question="Where are quotas checked?"
+            )
+    assert out.answer == "enforce"
+    assert posts == ["/v1/code.search", "/v1/memory.set"]
+
+
 def test_a_call_on_a_real_sync_agent_posts_through_its_loop() -> None:
     wire = _Wire({"results": [_CHUNK], "embedding_model": "m"})
     with SyncAgent(
@@ -501,13 +776,15 @@ def _native_agent(
                 asyncio.run(agent.close())
 
 
-def _native_call(retriever: LoomKnowledgeRetriever | LoomMemoryRetriever, mode: str) -> Any:
+def _native_call(
+    retriever: LoomKnowledgeRetriever | LoomMemoryRetriever | LoomCodeRetriever, mode: str
+) -> Any:
     if mode == "call":
         return retriever("seat")
     return asyncio.run(retriever.acall("seat"))
 
 
-@pytest.mark.parametrize("kind", ["knowledge", "memory"])
+@pytest.mark.parametrize("kind", ["knowledge", "memory", "code"])
 @pytest.mark.parametrize("mode", ["async", "call", "thread"])
 @pytest.mark.parametrize("constructor", ["bound", "ambient"])
 def test_automatic_retrieval_retains_constructor_contributors(
@@ -521,14 +798,23 @@ def test_automatic_retrieval_retains_constructor_contributors(
 
     def respond(request: httpx.Request) -> httpx.Response:
         posts.append(request.url.path)
-        hit = _CHUNK if request.url.path == "/v1/knowledge.search" else _MEMORY
+        if request.url.path == "/v1/knowledge.search":
+            hit: dict[str, Any] = _CHUNK
+        elif request.url.path == "/v1/code.search":
+            hit = _UNIT
+        else:
+            hit = _MEMORY
         return httpx.Response(200, json={"results": [hit]})
 
     with _native_agent(mode, None if constructor == "ambient" else bound, respond) as agent:
         with observation_scope(() if constructor == "bound" else (ambient,)):
-            retriever: LoomKnowledgeRetriever | LoomMemoryRetriever = (
-                LoomKnowledgeRetriever(agent) if kind == "knowledge" else LoomMemoryRetriever(agent)
-            )
+            retriever: LoomKnowledgeRetriever | LoomMemoryRetriever | LoomCodeRetriever
+            if kind == "knowledge":
+                retriever = LoomKnowledgeRetriever(agent)
+            elif kind == "memory":
+                retriever = LoomMemoryRetriever(agent)
+            else:
+                retriever = LoomCodeRetriever(agent)
         agent.transport.session_protection = current
         (bound if constructor == "bound" else ambient).mark()
         with producer.automatic(), pytest.raises(AutomaticCaptureSuppressed):

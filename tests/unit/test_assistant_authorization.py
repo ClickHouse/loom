@@ -105,11 +105,13 @@ def world(monkeypatch):
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
+            impersonated_by="",
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
+            w.delegated["impersonated_by"] = impersonated_by
             w.minted = self
             return "answer-token"
 
@@ -143,7 +145,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
     monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
-    monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(runtime.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
@@ -167,7 +169,9 @@ def _caller(**kw: Any) -> AuthInfo:
 
 async def _token(auth: AuthInfo, org: str, namespace: str) -> str:
     """The answer token of an answer that reads `namespace` alone."""
-    token, _ = await runtime.answer_token(auth, org, (namespace,), [namespace])
+    token, _ = await runtime.answer_token(
+        auth, org, (namespace,), [namespace], jti=runtime.answer_jti()
+    )
     return token
 
 
@@ -230,6 +234,8 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
+        # alice asks as herself: no bot's call for her.
+        "impersonated_by": "",
     }
 
 
@@ -301,7 +307,9 @@ def test_the_single_users_answer_token_is_viewer_on_exactly_the_set(
 
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
     candidates = (NS, "docs-public", "no-such-namespace")
-    token, answer_set = asyncio.run(runtime.answer_token(you, ORG, candidates, [NS, "docs-public"]))
+    token, answer_set = asyncio.run(
+        runtime.answer_token(you, ORG, candidates, [NS, "docs-public"], jti=runtime.answer_jti())
+    )
     answer = verify_token(token)
     assert set(answer.ns_roles) == {(NS, "viewer"), ("docs-public", "viewer")}
     assert answer.namespaces == (NS, "docs-public") and not answer.aud_principal
@@ -413,6 +421,7 @@ def client(
         return None
 
     def emit(**kw: Any) -> None:
+        from server.core.request_ids import call_tag_for
         from server.observability.ledger import turn_identity
         from server.observability.traffic_class import current_traffic_class
 
@@ -420,6 +429,10 @@ def client(
         rows.append(
             {
                 **kw,
+                # What `emit_agent_event` files as the row's call tag where none is named.
+                "call_tag": call_tag_for(kw["request_id"])
+                if kw.get("call_tag") is None
+                else kw["call_tag"],
                 "cost": acc.cost_usd if acc else 0.0,
                 "run": current_ledger_run(),
                 "traffic_class": current_traffic_class(),
@@ -1282,7 +1295,7 @@ def test_an_answer_runs_under_the_callers_request_id(
 ):
     """Fails when the route answers a valid `X-Request-Id` under an id of its own: the
     ledger row, the echo, the log lines of the answer's tool calls and the route's
-    ClickHouse statements name the caller's."""
+    ClickHouse statements name the caller's, the statements beside the row's call tag."""
     from server.assistant.app import routes
     from server.core.ch import current_query_tag
     from server.core.logging_config import request_id_var
@@ -1305,7 +1318,7 @@ def test_an_answer_runs_under_the_callers_request_id(
     assert r.status_code == 200 and r.headers["X-Request-Id"] == "abc-1"
     (row,) = rows
     assert row["request_id"] == "abc-1" and row["success"] is True
-    assert seen == {"tool": "abc-1", "tag": "assistant.ask abc-1"}
+    assert seen == {"tool": "abc-1", "tag": f"assistant.ask abc-1 {row['call_tag']}"}
 
 
 def test_a_refusal_and_a_missing_credential_echo_the_callers_request_id(client, world, monkeypatch):

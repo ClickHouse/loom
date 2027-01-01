@@ -42,6 +42,7 @@ from server.core import leases
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.principals import in_org, subject_in
 from server.identity.api.models_skills import (
     SkillCurrent,
     SkillEvidence,
@@ -159,7 +160,7 @@ def _row(
         "files": {f.path: f.text for f in files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],
         "contributors": contributors(
-            (auth.subject, auth.creator) if auth is not None else (),
+            (subject_in(auth, org), in_org(auth, org, auth.creator)) if auth is not None else (),
             state,
             latest.row["contributors"] if latest is not None else (),
         ),
@@ -196,7 +197,8 @@ async def save_files(
     refused a token bound to one end user and checked its labels."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules, and the
     # knowledge write path imports its own plane.
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
     from server.knowledge.app.writes import authorship_of
 
     auth = current_auth()
@@ -208,7 +210,7 @@ async def save_files(
             "not every replica stores skills yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    report, operations = await checked(files, namespace)
+    report, operations = await checked(files, namespace, org=org)
     answer = functools.partial(
         SkillSaveOutput,
         namespace=namespace,

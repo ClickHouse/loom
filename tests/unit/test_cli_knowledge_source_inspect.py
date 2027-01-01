@@ -148,6 +148,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "discover_org_wide: no",
         "disclosure: declassify_role",
         "access_rule:",
+        "  who_reads: Collection-wide",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
@@ -384,7 +385,7 @@ def test_an_admin_s_unread_record_prints_under_not_read(
     # A record only platform admins are shown is one line, never "none".
     private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
     lines = _shown(monkeypatch, capsys, _plain(unread=private))
-    assert lines[-1] == "Not read: platform admins only: every item of the source is private"
+    assert lines[-1] == "Not read: not shown: every item of the source is private"
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -486,8 +487,24 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         disclosure,
         "access_rule:",
+        "  who_reads: Nobody for now",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
+    ]
+    rule = KnowledgeSourceAccessRule(
+        reader_policy="presenters_listed",
+        stores_copy=True,
+        limits=["enumeration_incomplete", "single_presenter_items_held"],
+    )
+    assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
+        *defaults,
+        disclosure,
+        "access_rule:",
+        "  who_reads: Observed",
+        "  reader_policy: presenters_listed",
+        "  stores_copy: yes",
+        "  limits: enumeration_incomplete, single_presenter_items_held",
         "  capped: no",
     ]
 
@@ -682,8 +699,8 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the purge a credential revocation started prints as JSON, or when its
-    due time, its end, the copies a hold defers or the holds an admin is shown go
-    unsaid."""
+    due time, its end, the copies a hold defers or the holds go unsaid, or when a done
+    purge whose counts the server withheld does not say so."""
     times = {"learned_at": "2026-04-01T09:00:00+00:00", "due_by": "2026-04-01T10:00:00+00:00"}
 
     def line(**fields: Any) -> str:
@@ -691,12 +708,13 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
         return _shown(monkeypatch, capsys, _plain(sync=sync))[-1]
 
     assert line(state="pending") == "  revocation: purging, due 2026-04-01T10:00:00+00:00"
-    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "purged": 12}
+    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "removed": 12, "purged": 12}
     assert line(**done) == "  revocation: purged 2026-04-01T09:40:00+00:00"
-    held = line(**done, deferred=2, hold_ids=["H-3", "H-7"])
+    held = line(**(done | {"removed": 14}), deferred=2, hold_ids=["H-3", "H-7"])
     assert held == "  revocation: purged 2026-04-01T09:40:00+00:00, 2 deferred by H-3, H-7"
-    # A viewer who is not an admin is told how many wait, not on which hold.
-    assert line(**done, deferred=2).endswith(", 2 deferred")
+    # A caller with a principal is answered no count and no hold.
+    withheld = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00"}
+    assert line(**withheld) == "  revocation: purged 2026-04-01T09:40:00+00:00, counts withheld"
     assert line(state="not_rolling") == "  revocation: not rolling"
     assert line(state="cancelled") == "  revocation: cancelled"
     # A state a newer server adds prints as it was sent, never as another state, and an
@@ -1424,3 +1442,18 @@ def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
         "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
         "  news@example.com\tWaiting for the worker's evidence",
     ]
+
+
+def test_inspect_prints_a_mail_sources_terms_line_unchanged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inspect` words a mail source's terms itself, or leaves out the line the
+    entry answered or the sender exclusions it stores, which an update replaces whole."""
+    line = (
+        "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
+        "Outside senders' bodies are not stored under the provider's terms"
+    )
+    answer = _assigned(mail_terms_line=line, sender_exclusions=["@example.org", "ben@example.com"])
+    shown = _shown(monkeypatch, capsys, answer)
+    assert f"mail_terms_line: {line}" in shown
+    assert "sender_exclusions: @example.org, ben@example.com" in shown

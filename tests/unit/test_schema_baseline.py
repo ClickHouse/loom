@@ -13,6 +13,7 @@ from pathlib import Path
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import (
     CAPTURE_TURNS_MIGRATION,
+    IMPORT_CHUNKS_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
@@ -23,11 +24,14 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.app.conformance import PERSON_LISTING_MIGRATION
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
-from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
+from server.knowledge.domain.live_chunks import RETIREMENTS_CARRIED_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION, MAIL_TERMS_MIGRATION
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
     COMPARE_ASKS_MIGRATION,
@@ -43,8 +47,9 @@ from server.knowledge.domain.recording_scope import (
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
-from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
+from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION, LABEL_MIGRATION
 from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     ENTITY_PERSON_MIGRATION,
@@ -52,7 +57,7 @@ from server.memory.domain.entity_kinds import (
 )
 from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
-from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
+from server.memory.domain.usage_score import FOLD_MIGRATION
 from server.memory.domain.vector_index import SCOPE_BUILD_MIGRATION
 from server.memory.store.capture_inbox import MIGRATION as CAPTURE_INBOX_MIGRATION
 from server.tracker.domain.store_loom import LINK_TABLES_MIGRATION
@@ -120,6 +125,10 @@ TRANSIENT_TABLES = {
     "live_handles": (
         "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
         " minutes of it; the upstream remains the record"
+    ),
+    "knowledge_presenter_listing": (
+        "each presenter's listings of an observed source; a listing past the permission"
+        " bound admits nobody, and the next listing is written again from the upstream"
     ),
 }
 
@@ -636,6 +645,55 @@ def test_the_journal_files() -> None:
         "509_observed_presenters.sql",
         "510_terms_attestation_gate.sql",
         "511_content_term_stats.sql",
+        "512_observed_listing.sql",
+        "513_shadow_clusters_gate.sql",
+        "514_collection_wide_ack_gate.sql",
+        "515_rolling_mining_gate.sql",
+        "516_memory_shadow_clusters_gate.sql",
+        "517_audience_admission_gate.sql",
+        "518_memory_chunk_class.sql",
+        "519_decision_scope_gate.sql",
+        "520_chunk_retirements_under_chunk_labels.sql",
+        "521_org_owner_email.sql",
+        "522_content_batch_logs_ttl.sql",
+        "523_evidence_import_user.sql",
+        "524_evidence_import_keys.sql",
+        "525_mail_terms_gate.sql",
+        "526_mail_upload_gate.sql",
+        "527_org_public_grants.sql",
+        "528_knowledge_source_card_acl_columns.sql",
+        "529_content_org_lists.sql",
+        "530_org_owner_claim_opens_at.sql",
+        "531_project_lesson_routing_gate.sql",
+        "532_org_delete_schedule.sql",
+        "533_import_chunks_apart_gate.sql",
+        "534_decision_narrowing_keys_gate.sql",
+        "535_decision_review_version.sql",
+        "536_org_embedding_endpoints.sql",
+        "537_ledger_reserved_namespace_index.sql",
+        "538_namespace_embedding_route_host.sql",
+        "539_document_mark_labels.sql",
+        "540_held_item_labels.sql",
+        "541_org_reads_reserved_namespace_index.sql",
+        "542_memory_key_bloom.sql",
+        "543_derived_facts_content_sha256.sql",
+        "544_ledger_call_tag.sql",
+        "545_sso_links_by_org.sql",
+        "546_content_batch_logs_org.sql",
+        "547_worker_status_next_wait.sql",
+        "548_document_draft_address.sql",
+        "549_sql_views_high_row_tags.sql",
+        "550_memory_folds.sql",
+        "551_document_draft_label.sql",
+        "552_search_trace_returned_rows.sql",
+        "553_memory_evidence_id_bloom.sql",
+        "554_decision_purged_label.sql",
+        "555_label_reach_turns_gate.sql",
+        "556_document_label_heads.sql",
+        "557_document_label_heads_copy.sql",
+        "558_change_request_labels.sql",
+        "559_memory_code_link_identity_keys.sql",
+        "560_sql_history_anonymized_keys.sql",
     ]
 
 
@@ -646,6 +704,7 @@ def test_the_gate_constants_name_their_files() -> None:
     misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
+    assert (MIGRATIONS / f"{LABEL_MIGRATION}_change_request_labels.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
@@ -660,7 +719,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()
     assert (MIGRATIONS / f"{PRIVATE_NOTES_MIGRATION}_private_notes_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
-    assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
+    assert (MIGRATIONS / f"{FOLD_MIGRATION}_memory_folds.sql").is_file()
     assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
@@ -672,6 +731,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_TERMS_MIGRATION}_mail_terms_gate.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
@@ -682,6 +742,13 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
     assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
+    assert (MIGRATIONS / f"{IMPORT_CHUNKS_MIGRATION}_import_chunks_apart_gate.sql").is_file()
+    assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_SCOPE_MIGRATION}_decision_scope_gate.sql").is_file()
+    # An embedding rebuild waits for the fleet at the migration it carries retirements from.
+    carried = f"{RETIREMENTS_CARRIED_MIGRATION}_chunk_retirements_under_chunk_labels.sql"
+    assert (MIGRATIONS / carried).is_file()
+    assert (MIGRATIONS / f"{MAIL_UPLOAD_MIGRATION}_mail_upload_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

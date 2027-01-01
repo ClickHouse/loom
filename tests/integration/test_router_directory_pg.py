@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 from server.core import cell
-from server.router import directory, routing
+from server.router import directory, moves, routing
 from server.settings import settings
 
 
@@ -98,10 +99,26 @@ def _never(_row: directory.Cell) -> str:
 async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
     import asyncpg
 
+    # The database's default zone is Europe/Berlin, which a session that names none takes,
+    # so the zone read below is the one the directory's session names.
+    admin = await asyncpg.connect(dsn)
+    try:
+        await admin.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET TimeZone = %L', "
+            "current_database(), 'Europe/Berlin'); END $$"
+        )
+    finally:
+        await admin.close()
+    plain = await asyncpg.connect(dsn)
+    try:
+        assert await plain.fetchval("SHOW TimeZone") == "Europe/Berlin"
+    finally:
+        await plain.close()
     assert isinstance(await directory.migrate(), list)
     assert await directory.migrate() == []  # applied once
-    # Every pool connection commits synchronously under read committed, and the server
-    # bounds its statements and idle transactions.
+    # Every pool connection commits synchronously under read committed and counts time in
+    # UTC whatever zone its database names, and the server bounds its statements and idle
+    # transactions.
     async with (await directory.pool()).acquire() as pooled:
         shown = {
             name: await pooled.fetchval(f"SHOW {name}")
@@ -110,6 +127,7 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
                 "default_transaction_isolation",
                 "statement_timeout",
                 "idle_in_transaction_session_timeout",
+                "TimeZone",
             )
         }
     assert shown == {
@@ -117,6 +135,7 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
         "default_transaction_isolation": "read committed",
         "statement_timeout": "10s",
         "idle_in_transaction_session_timeout": "20s",
+        "TimeZone": "UTC",
     }
     a, b, q = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
     conn = await asyncpg.connect(dsn)
@@ -1279,6 +1298,89 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
                 refusal=_never,
                 expected=await _observed(wide),
             )
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_serving_later_cell_drops_and_adds_only_orgs_placed_on_it(own_dsn: str) -> None:
+    """A serving later cell may drop a configured org, whose placement stays, and add one
+    whose placement names it; an org placed nowhere or in another cell stays refused, and so
+    does one an unfinished move takes out of the cell. While a drop is pending, a prepare
+    rerun is refused naming the update, and passes after it."""
+    import asyncpg
+
+    first, dep = await _attaching_first(own_dsn)
+    await directory.attach_place(first, dep, ["elsewhere"], expected=await _observed(first))
+    later = f"ls-{uuid.uuid4().hex[:8]}"
+    a, b = f"{later}-a", f"{later}-b"
+    conn = await asyncpg.connect(own_dsn)
+
+    async def update(orgs: list[str], action: str = "config") -> directory.Attaching:
+        return await directory.update_configuration(
+            later,
+            _fp(later, configured_orgs=orgs),
+            action,
+            keys_fp=f"keys-{later}",
+            refusal=_never,
+            expected=await _observed(later),
+        )
+
+    try:
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
+        both = _fp(later, configured_orgs=[a, b])
+        assert (await directory.register(_later(later, current_fp=both)))[1]
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", later)
+        for org in (a, b):
+            await conn.execute(
+                "INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2)", org, later
+            )
+        dropped = await update([a])
+        assert (dropped.row.current_fp, dropped.row.next_fp) == (
+            both,
+            _fp(later, configured_orgs=[a]),
+        )
+        pending = _later(later, current_fp=both, next_fp=_fp(later, configured_orgs=[a]))
+        assert "finish or revert the pending `loom cell update`" in (
+            await directory.refusal_before_probe(pending)
+        )
+        finished = await update([a], "finish")
+        assert (finished.row.current_fp, finished.row.next_fp) == (
+            _fp(later, configured_orgs=[a]),
+            None,
+        )
+        assert (
+            await directory.refusal_before_probe(
+                _later(later, current_fp=_fp(later, configured_orgs=[a]))
+            )
+            == ""
+        )
+        assert (
+            await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = $1", b)
+            == later
+        )
+        for orgs, why in (
+            ([a, "nowhere"], "org 'nowhere' is placed on no cell"),
+            ([a, "elsewhere"], f"org 'elsewhere' is placed in cell {first!r}"),
+        ):
+            with pytest.raises(directory.OperatorRefused, match=why):
+                await update(orgs)
+        # While a move takes b out of the cell, naming b again is refused; once the move is
+        # aborted it is not.
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, origin, version) "
+            "VALUES ($1, 'active', $1, 'admin', 1) ON CONFLICT (org) DO NOTHING",
+            b,
+        )
+        run = moves.Owner(secrets.token_hex(16), "run", "loom-participant/run")
+        stopper = moves.Owner(secrets.token_hex(16), "abort", "loom-participant/abort")
+        move = await moves.open_move(b, later, first, run)
+        with pytest.raises(directory.OperatorRefused, match=f"org '{b}' is moving out of cell"):
+            await update([a, b])
+        await moves.take_over(move.move_id, run.owner, stopper)
+        await moves.abort(move.move_id, stopper.owner)
+        added = await update([a, b])
+        assert added.row.next_fp == both
     finally:
         await conn.close()
 

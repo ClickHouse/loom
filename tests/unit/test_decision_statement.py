@@ -8,6 +8,7 @@ import pytest
 
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_statement as stmt
+from server.memory.domain.decision_scope import decision_key
 
 
 def test_the_statement_leaves_out_the_category_and_field_labels() -> None:
@@ -83,7 +84,7 @@ def test_every_part_at_its_record_limit_is_stored_whole(ch: str) -> None:
         assert part.strip() in value
     assert value.endswith(f"Realized: {payload['realized_outcome'].strip()} (succeeded).")
     assert "..." not in value and "…" not in value
-    key = svc.decision_key("c", "s")
+    key = decision_key("c", "s")
     _, embed_text, _ = embedding_texts("decision", value, json.dumps(value), key)
     assert len(embed_text) <= EXCERPT_LIMIT and embed_text.endswith(f" (#{key})")
 
@@ -187,6 +188,24 @@ def test_unproposed() -> None:
     assert stmt.unproposed("Pick a store. Proposed postgres.") == "Pick a store. Postgres."
     assert stmt.unproposed("Rejected: Proposed postgres.") == "Rejected: Proposed postgres."
     assert stmt.unproposed("Decided postgres.") == "Decided postgres."
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"outcome": "postgres"},
+        {"outcome": "postgres", "reasoning": "it is there"},
+        {"scenario": "Which store? Decided by whom?", "outcome": "postgres"},
+        {"outcome": "postgres", "alternatives": ["Proposed mysql — rejected: slow"]},
+    ],
+)
+def test_stage_forms_read_both_stages_from_either(record: dict[str, str]) -> None:
+    """Fails when the other stage's statement is not recovered from one statement alone,
+    wherever `memory_value` puts the verb."""
+    made, proposed = stmt.memory_value(record), stmt.memory_value(record, proposed=True)
+    assert {made, proposed} <= stmt.stage_forms(made)
+    assert {made, proposed} <= stmt.stage_forms(proposed)
+    assert stmt.stage_forms("Rejected: postgres.") == {"Rejected: postgres."}
 
 
 def test_premise_text_leaves_out_the_realized_outcome() -> None:

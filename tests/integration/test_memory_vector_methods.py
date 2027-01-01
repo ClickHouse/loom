@@ -121,7 +121,13 @@ def _placed(table: str) -> str:
 
 
 def _key(i: int) -> str:
-    return f"k-{i:03d}"
+    """A key with syllables of its own: keys that differ in a digit alone embed at equal
+    distances, and the recall check of the `key` leg counts a tie it breaks otherwise as a
+    neighbour it missed."""
+    rng = random.Random(f"key-{i}")
+    return f"k-{i:03d}-" + "-".join(
+        "".join(rng.choice(SYLLABLES) for _ in range(3)) for _ in range(3)
+    )
 
 
 def _large_key(i: int) -> str:
@@ -496,12 +502,15 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
             assert r.status_code == 200 and r.json()["changed"] is True, r.text[:300]
             answer = r.json()
         # Each set writes its own scope's rows alone: the private scope's reset and queued
-        # build before its method row, and no namespace-wide row.
+        # build before its method row, the shared scope's move off its scan where that is not
+        # `exact`, and no namespace-wide row.
         slots = await _slots(ns)
         assert slots["method/memory/private"] == vi.HNSW, slots
         assert slots["build/memory/private"] == vi.QUEUED, slots
         assert slots["method/memory/shared"] == "exact", slots
-        assert not {vi.METHOD, vi.BUILD, "build/memory/shared"} & set(slots), slots
+        moves = _scopes(dry.json())["shared"]["configured"] != "exact"
+        assert slots.get("build/memory/shared") == (vi.QUEUED if moves else None), slots
+        assert not {vi.METHOD, vi.BUILD} & set(slots), slots
 
         # The set's answer reads the state its write left.
         scopes = _scopes(answer)

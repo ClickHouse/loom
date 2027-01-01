@@ -23,6 +23,9 @@ from typing import Any
 
 import pytest
 
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import inspect as ki
@@ -311,6 +314,129 @@ def test_the_state_alone_says_whose_counts_a_search_reads() -> None:
     for state in ("", terms.UNCHECKED, terms.FILLING):
         assert terms.text_ranking_reason(state) == terms.TEXT_NOT_COMPLETE
         assert terms.text_ranking_reason(state, rankable=2, chunk_rows=2) == terms.TEXT_NOT_COMPLETE
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, **held: Any) -> None:
+    """The request's label scope over the namespaces it asks for, with `held`'s fields;
+    a `fails` entry raises instead."""
+    fails = held.pop("fails", None)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if fails is not None:
+            raise fails
+        return LabelScope(targets=tuple(targets or ()), **held)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _answered(out: Any) -> dict[str, Any]:
+    """What a report answers, but the time it was computed at."""
+    return out.model_dump(exclude={"computed_at"})
+
+
+# Two worlds of a large namespace a search ranks from its chunks' text: without and
+# with one more chunk, which the caller's labels hide from it.
+WORLDS = {
+    "without the hidden chunk": _row(state="filling", chunk_rows=10, rankable_chunks=200_000),
+    "with it": _row(state="filling", chunk_rows=10, rankable_chunks=200_001),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"unheld": {"ns": ("fin#0:default_label",)}},
+        {"summary_unread": True},
+        # A labelled write moved a document into the derived shadow under set 9: its old
+        # chunks stay live below the tombstone it left under `ns`, and the caller, which
+        # reads no set there and holds no lapsed removal, reads `ns` as the plain filter.
+        {"loaded": {"ns~derived": frozenset({9})}},
+        {"loaded": {"ns~derived": frozenset({7, 9})}, "shadows": {"ns~derived": (7,)}},
+    ],
+    ids=[
+        "a lapsed removal it does not hold",
+        "removals unread",
+        "a document moved into the shadow under a set it does not read",
+        "one of the shadow's sets unread",
+    ],
+)
+async def test_a_caller_whose_labels_may_hide_a_chunk_is_served_no_postings_counts(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, Any],
+) -> None:
+    """The postings' counts and the finding count every chunk of the namespace's own name,
+    those below a moved document's tombstone included, where the chunk counts take the
+    caller's condition: their difference would count the chunks its labels hide. Fails
+    when such a caller, one whose removals could not be read, or one that does not read
+    every set of the derived shadow, is served the block or the finding, when the postings
+    are read for it, or when the world with the hidden chunk answers otherwise than the
+    one without it."""
+    _scoped(monkeypatch, **held)
+    answers = []
+    for rows in WORLDS.values():
+        stubs.answers["postings"] = rows
+        stubs.calls.clear()
+        out = await ki.handle_knowledge_inspect(_inp())
+        assert "postings" not in stubs.calls
+        answers.append(_answered(out))
+    assert answers[0] == answers[1]
+    answered = answers[0]
+    assert answered["postings"] is None
+    assert f"postings: {ki.POSTINGS_UNSERVED}" in answered["skipped"]
+    assert not any(char.isdigit() for char in ki.POSTINGS_UNSERVED)
+    assert ki.TEXT_RANKING not in {f["code"] for f in answered["findings"]}
+    assert answered["coverage"]["rules_skipped"] == [ki.TEXT_RANKING]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held",
+    [{}, {"loaded": {"ns~derived": frozenset({7})}, "shadows": {"ns~derived": (7,)}}],
+    ids=["no label set in the org", "every set of the shadow read"],
+)
+async def test_a_caller_that_keeps_every_row_is_served_the_postings_counts(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, Any],
+) -> None:
+    """Fails when a caller whose labels hide no row of the namespace or its shadow is not
+    served the counts and the finding."""
+    _scoped(monkeypatch, **held)
+    stubs.answers["postings"] = WORLDS["with it"]
+    whole = await ki.handle_knowledge_inspect(_inp())
+    assert whole.postings is not None and whole.postings.rankable_chunks == 200_001
+    assert ki.TEXT_RANKING in {f.code for f in whole.findings}
+    assert not [line for line in whole.skipped if line.startswith("postings")]
+
+
+@pytest.mark.asyncio
+async def test_a_label_state_that_cannot_be_read_fails_the_report(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loader refuses a label state it cannot read (`LabelStateUnavailable`, a 503).
+    Fails when the report answers, or reads the postings, instead."""
+    _scoped(monkeypatch, fails=LabelStateUnavailable())
+    with pytest.raises(LabelStateUnavailable):
+        await ki.handle_knowledge_inspect(_inp())
+    assert "postings" not in stubs.calls
+
+
+@pytest.mark.asyncio
+async def test_a_scope_read_the_authority_does_not_answer_serves_no_postings_counts(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Postgres authority that does not answer is a section's failure (`guarded`).
+    Fails when such a scope read serves the block, reads the postings or leaves the rule
+    run."""
+    _scoped(monkeypatch, fails=pg.PostgresUnavailableError())
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.postings is None and "postings" not in stubs.calls
+    assert "postings: PostgresUnavailableError" in out.skipped
+    assert ki.TEXT_RANKING in out.coverage.rules_skipped
 
 
 @pytest.mark.asyncio

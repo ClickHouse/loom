@@ -32,6 +32,7 @@ from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.embedding.embedder import Embedder
 from server.identity.app.request_scope import request_scope
+from server.llm.embedding_route import Stored
 from server.memory.api.models_lifecycle import (
     MemoryDemoteInput,
     MemoryDemoteOutput,
@@ -115,6 +116,7 @@ async def handle_memory_promote(
         ignored = ["approved_sha256"] if input.approved_sha256 is not None else []
         promoted_by = input.approver or "explicit"
         candidate_id = input.promoted_from_candidate_id
+    _refuse_anonymize_expiry(src)
     promotion_event = str(uuid.uuid4())
     now_naive = naive_utc_now()
     reversible_until = now_naive + timedelta(days=input.reversible_for_days)
@@ -132,7 +134,9 @@ async def handle_memory_promote(
     embedder = get_embedder() if is_searchable_type(src.memory_type) else None
     if embedder is not None:
         try:
-            embedding = await document_vector(embedder, excerpt, path="memory")
+            # The shared copy's vector row is stored in the source row's namespace.
+            stored = Stored(src.org, src.namespace)
+            embedding = await document_vector(embedder, excerpt, path="memory", stored=stored)
         except Exception as e:  # noqa: BLE001 — embed failure writes a stub the worker reconciles
             log.warning(
                 "memory.promote: inline embedding failed for "
@@ -148,9 +152,9 @@ async def handle_memory_promote(
         if embedding and not is_definition_promotion and not judged_alone(src):
             # A close shared row under a *different* key means promoting this
             # value would contradict the namespace's agreed knowledge — refuse. A
-            # definition's names decide instead (`_check_shared_definitions`), and a
-            # requirement, hypothesis or experiment is judged against no row under
-            # another key.
+            # definition's names decide instead (`_check_shared_definitions`), and any
+            # other row judged alone (`JUDGED_ALONE_TYPES`) is judged against no row
+            # under another key.
             from server.memory.app import conflicts
 
             peers = await conflicts.check_against_shared(
@@ -389,6 +393,26 @@ def _refuse_unshareable(src: MemoryRow) -> None:
         )
 
 
+def _refuse_anonymize_expiry(src: MemoryRow) -> None:
+    """Refuse a row that carries an expiry whose action is `anonymize`: loom.shared has no
+    expiry column, so a copy could not carry it. Asked after the refusals that read
+    nothing of the shared layer, a definition's among them, and before the shared layer
+    is read or anything is embedded."""
+    from server.memory.app.expiry import effective_action
+
+    if src.expires_at is not None and effective_action(src) == "anonymize":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "ANONYMIZE_EXPIRY_PROMOTION_REFUSED",
+                "message": (
+                    "memory.promote refuses a row whose expiry anonymizes it: shared "
+                    "memory carries no expiry."
+                ),
+            },
+        )
+
+
 def _shared_vector_row(
     src: MemoryRow,
     target_key: str,
@@ -522,7 +546,7 @@ async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
         return await _demote(input, definition=True)
 
 
-def _demotion(input: MemoryDemoteInput, *, in_pg_commit: bool = False) -> Any:
+def _demotion(input: MemoryDemoteInput, *, at_store_write: bool = False) -> Any:
     """The governance removal of the key's shared copy: a restore to a point before the
     demote would share the memory again, and the record takes the copy out."""
     return governance_journal.removal(
@@ -531,7 +555,7 @@ def _demotion(input: MemoryDemoteInput, *, in_pg_commit: bool = False) -> Any:
         namespace=input.namespace,
         body={"memory_keys": [input.memory_key]},
         actor=writer_actor(),
-        in_pg_commit=in_pg_commit,
+        at_store_write=at_store_write,
     )
 
 
@@ -620,7 +644,7 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     # send outside the claim.
     bound_s = pg.insert_bound_s()
     # The head's commit writes the record.
-    async with _demotion(input, in_pg_commit=True):
+    async with _demotion(input, at_store_write=True):
         async with AsyncExitStack() as stack:
             if definition:
                 # Under the promotions' claim, reading what a promotion before it wrote.

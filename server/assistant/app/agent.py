@@ -49,10 +49,11 @@ from server.assistant.domain.timings import untimed
 from server.auth import reach
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline, per_item_scope, shielded
-from server.core.ch import set_query_tag
+from server.core.ch import query_step_tag
 from server.core.datetimes import utc_now
 from server.core.errors import ANSWER_BOUNDS, AssistantUpstreamError
 from server.core.read_envelope import LegCoverage
+from server.knowledge.app import coverage_tally
 from server.live.app import engines
 from server.llm import agent as models
 from server.llm import endpoint_posture
@@ -1252,6 +1253,11 @@ async def _guides(tools: Tools, bound: int) -> list[tuple[str, str | None]]:
     return list(zip(tools.members, texts, strict=True))
 
 
+# The query step of the answer loop's own statements, after the request's op, id and call
+# tag, so `cost.summary` counts them on the answer's row (`run`).
+_STEP: Final = "assistant.native"
+
+
 async def run(
     org: str,
     namespace: str,
@@ -1265,6 +1271,7 @@ async def run(
     options: AskOptions = NO_OPTIONS,
     members: tuple[str, ...] = (),
     destination: reach.Audience = reach.SELF,
+    audience_cut: coverage_tally.AnswerCut | None = None,
     check: Callable[[str], Awaitable[Checked]],
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
@@ -1279,7 +1286,9 @@ async def run(
     carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
     bound to an audience that narrows what the asker reads, its `destination`, neither
     plans nor offers a read that audience's gate refuses, and its model reads no tool
-    result the audience may not read (`Tools`). `reader_digest` names who
+    result the audience may not read (`Tools`); each of its tool calls counts, apart from
+    its result, what that audience cut from the asker's set (`audience_cut`, `Tools`).
+    `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
     An answer whose catalogue lists live operations it may run is offered `live.query`
     too (`_mode`), whose requests never wait past the answer's wrap-up threshold
@@ -1317,7 +1326,6 @@ async def run(
     correction turn's clarification that fails its check ends the answer on the first
     text. A call that declares none is answered with its refusal, counted as one
     recoverable call, and the turn's other calls run (`_clarify_refused`)."""
-    set_query_tag("assistant.native")
     room = fitting.budget(
         options.history_budget_chars,
         settings.assistant_history_share,
@@ -1354,6 +1362,7 @@ async def run(
         ends=state.ends,
         live=options.live,
         include_per_item=per_item_scope.current().requested,
+        audience_cut=audience_cut,
     )
     state.receipts, state.calls = tools.receipts, tools.calls
     if options.live is False:
@@ -1364,14 +1373,16 @@ async def run(
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    plan, roster, system = await _mode(
-        tools,
-        history,
-        state,
-        reader_digest=reader_digest,
-        mirrored=reads_mirrors,
-        live=options.live is not False,
-    )
+    # The mode's reads carry the answer's step after the request's tag, as its frames do.
+    with query_step_tag(_STEP):
+        plan, roster, system = await _mode(
+            tools,
+            history,
+            state,
+            reader_digest=reader_digest,
+            mirrored=reads_mirrors,
+            live=options.live is not False,
+        )
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
@@ -1384,7 +1395,7 @@ async def run(
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
     async with contextlib.aclosing(
-        _host_context(tools, state, plan, messages, sends_search_results)
+        _stepped(_host_context(tools, state, plan, messages, sends_search_results))
     ) as events:
         async for event in events:
             yield event
@@ -1401,9 +1412,25 @@ async def run(
         digest=digest,
     )
     async with contextlib.aclosing(
-        _answer(setup, state, messages, citation_retry=options.citation_retry, check=check)
+        _stepped(
+            _answer(setup, state, messages, citation_retry=options.citation_retry, check=check)
+        )
     ) as frames:
         async for frame in frames:
+            yield frame
+
+
+async def _stepped(frames: AsyncGenerator[dict[str, Any]]) -> AsyncGenerator[dict[str, Any]]:
+    """`frames`, each made under the answer's query step (`_STEP`). The step is set and
+    restored within each frame's making, never across a yield: a consumer can close the
+    answer from another task, whose context cannot restore a value set in this one."""
+    async with contextlib.aclosing(frames):
+        while True:
+            with query_step_tag(_STEP):
+                try:
+                    frame = await anext(frames)
+                except StopAsyncIteration:
+                    return
             yield frame
 
 

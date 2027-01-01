@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from server.core.event_source import ARGS_WITHHELD
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_ids import call_tag_for
 from server.observability import write_trace
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
 from server.observability.events import AgentEvent, for_this_cell, get_emitter
@@ -225,9 +226,12 @@ def _payload_free_args(op_name: str, withheld: bool, result: Any) -> dict[str, s
     arguments are `withheld` (`request_work.args_withheld`): one that wrote, removed or
     was served a labelled row is filed under the target, whose every reader reads the
     ledger, and its key, ids, URIs and hashes name that row; one refused before anything
-    could tell repeats a call that may have touched one. Such a row says so
-    (`ARGS_WITHHELD`), so a history policy leaf that compares arguments counts it as a
-    call it may ask about."""
+    could tell repeats a call that may have touched one; and one whose arguments, the
+    answer fields it copies or its error message hold a per-item decision's key, alone or
+    in an address or a text (`withhold_args`), would hold a digest of the list its
+    decision was mined from, for readers that list does not admit.
+    Such a row says so (`ARGS_WITHHELD`), so a history policy leaf that compares arguments
+    counts it as a call it may ask about."""
     from server.operations.registry import retains_no_payload
 
     if not (withheld or retains_no_payload(op_name)):
@@ -469,6 +473,8 @@ def emit_agent_event(
     slo_class: str = "",
     budget_ms: int = 0,
     server_fault: bool = False,
+    withhold_args: bool = False,
+    call_tag: str | None = None,
 ) -> None:
     """Drain the op-scoped cost accumulator and emit one AgentEvent.
 
@@ -500,6 +506,13 @@ def emit_agent_event(
     `server_fault`: the row is the server's failure whatever its code says: a
     refusal recorded without its exception, or an answer given as if refused
     because a read could not be made (`row_in_scope`'s found=False).
+    `withhold_args`: the transport's word that a request's row keeps no argument of its
+    call, beside the request's own (`request_work.args_withheld`): its arguments, the
+    answer fields it copies or its error message hold a per-item decision's key
+    (`server.transport._common.ledger_withholds_arguments`).
+    `call_tag`: the tag of the call the row is for, read before the context that bound it
+    was cleared (a token refusal's row); None reads the call bound to `request_id`
+    (`request_ids.call_tag_for`).
 
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
@@ -530,7 +543,7 @@ def emit_agent_event(
     # The error still sets a payload-free row's status class (`_payload_free_args`). A row
     # of another kind, such as a verdict a request emits on the side, carries only closed
     # fields of its own.
-    withheld = kind == "request" and request_work.args_withheld(identity["org"])
+    withheld = kind == "request" and (withhold_args or request_work.args_withheld(identity["org"]))
     private_args = _payload_free_args(op_name, withheld, result)
     private = private_args is not None
     if private:
@@ -591,6 +604,7 @@ def emit_agent_event(
         audience=turn.audience,
         operation=op_name,
         request_id=request_id,
+        call_tag=call_tag_for(request_id) if call_tag is None else call_tag,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
@@ -720,12 +734,11 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
 
 
 def _add_source(args: dict[str, str]) -> None:
-    """The source the request proved (`source_context.note`), unless its arguments
-    already name one."""
+    """The source the request proved (`source_context.note`): the ledger's own entry,
+    which no argument of the call fills (`event_args._copied`)."""
     from server.core import source_context
 
-    if "source_id" not in args:
-        args.update(source_context.ledger_args())
+    args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:

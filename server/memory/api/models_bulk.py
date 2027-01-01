@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -19,6 +20,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
+from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
@@ -101,7 +103,7 @@ class _BulkSetEntry(LabelFields):
     memory_key: str
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
-    confidence: float = 1.0
+    confidence: WireFloat = 1.0
     # Provenance tag of the entry, as memory.set's, with the same prefixes refused.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the
@@ -225,6 +227,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeF
     # key, which the capture's proposal names as the rows it replaces. Set once per
     # extraction, so every admission pass of the batch reads the same map.
     _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
+    # Not a wire field: once the batch goes to its commit, what makes its answer (one item),
+    # for a caller that must name what it refused though a step after the commit fails.
+    _answer: list[Callable[[], MemoryBulkSetOutput]] = PrivateAttr(default_factory=list)
     # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
     # applies. An entry that repeats a scoped row's text and names no scope then applies
     # everywhere, where a caller's keeps the row's scope.
@@ -604,8 +609,11 @@ REVIEW_REQUIRED = "review_required"
 # that writer dropped in review before: it is not proposed again.
 REJECTED_BEFORE = "rejected_before"
 # The verdict of an entry written alone for its label whose write refused it with a code
-# the batch answers for the whole call (a quota, a char limit, an invalid field): `next`
-# names the code and why.
+# the batch answers for the whole call (a quota, a char limit, an invalid field), or failed
+# with a 5xx a repeat under the call's idempotency key would not write
+# (`bulk_labels._write_keys`): `next` names the code and why, or for a 5xx the code and
+# what to do. Also of an entry of such a call whose commit's answer was lost, which may be
+# stored: `next` says so.
 WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
@@ -652,8 +660,14 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
     # label past the first 200 of the call, and every later entry of its key; version 0,
     # written when sent again in another call), or `write_refused` (an entry written alone
-    # for its label whose write refused it with another code; version 0, `next` names the
-    # code and why). Empty when the entry was not checked (non-searchable, past the cap).
+    # for its label whose write refused it with another code; `next` names the code and why.
+    # Or, in a call with an idempotency key that committed a row, or may have: an entry a 5xx
+    # left unwritten, to send again under another idempotency key; one, of the batch too,
+    # whose commit's answer was lost, which may be stored: read its `memory_key`, and only if
+    # it is not there send it again so; or a later entry of that key, which is not written:
+    # read the key, then send it again so. `next` says what to do, with the 5xx's code but
+    # for that later entry. Version 0). Empty when the entry was not checked
+    # (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # The op to reach for, as memory.set's `next`. For an entry a later one of this call
@@ -680,6 +694,14 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
     # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
     _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
+    # Not on the wire: the `(label_set_id, reach_removed)` of the row an entry written alone
+    # stored, by which a failed evidence link's repair tells whether a later version of
+    # the row still stands for it (`projection_failures._retry_apart_links`); None when no
+    # row was stored or the entry was not written alone.
+    _stored_label: tuple[int, tuple[str, ...]] | None = PrivateAttr(default=None)
+    # Not on the wire: with `write_refused`, why in one word (`labels.refusal_word`), which
+    # the refusal of a write not yet published names.
+    _refusal_word: str = PrivateAttr(default="")
 
 
 # The verdicts of an entry refused for its label (version 0): the reason a write of it

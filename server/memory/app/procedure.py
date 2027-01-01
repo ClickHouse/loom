@@ -15,13 +15,15 @@ from typing import Any, NamedTuple
 
 import pydantic
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import named
+from server.core.principals import in_org, subject_in
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureAddInput,
@@ -44,7 +46,7 @@ from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
-from server.memory.domain.procedure_evidence import two_axis_score
+from server.memory.domain.procedure_evidence import failure_lcb, two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
     MAX_NODES,
@@ -61,6 +63,7 @@ from server.memory.domain.procedure_graph import (
     within_stored_bound,
 )
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
 from server.observability import degradations
@@ -80,22 +83,44 @@ _STATUS_RANK: dict[str, int] = {
 }
 
 
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# a machine-mined candidate needs at least two positive runs to become exercised.
+_MINED_ADMIT_MIN_OK = 2
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# Beta posterior failure lower confidence bound cutoff for mined candidate promotion.
+_MINED_ADMIT_MAX_FAILURE_LCB = 0.25
+
+
 def _procedure_status(value: dict[str, Any]) -> ProcedureStatus:
-    """template > exercised (>=1 recorded run) > authored (registered by a
-    caller, no runs yet) > candidate (machine-mined, no runs yet). Only the
-    candidate tier is demoted: an unvalidated machine-written prior is the
-    one thing the evidence says can make an agent worse than no procedure."""
+    """template > exercised > authored (registered by a caller, no runs yet) >
+    candidate (machine-mined, not yet proven). Only the candidate tier is
+    demoted: an unvalidated machine-written prior is the one thing the evidence
+    says can make an agent worse than no procedure. A mined procedure graduates
+    from candidate to exercised only with positive run evidence (at least
+    `_MINED_ADMIT_MIN_OK` successful runs and `failure_lcb` below
+    `_MINED_ADMIT_MAX_FAILURE_LCB`), counting only bounded integer run counts
+    (`_run_counts`) so guidance paths agree with `procedure.match`. Authored
+    procedures read only `total` and never inspect `ok`."""
     if isinstance(value.get("quarantined"), dict):
         # Struck out: its last runs all failed. Excluded from
         # match unless asked for; a success on record lifts it.
         return "quarantined"
     if bool(value.get("template", False)):
         return "template"
-    total = int((value.get("run_stats") or {}).get("total", 0) or 0)
+    stats = value.get("run_stats") or {}
+    if "mined" in (value.get("tags") or []):
+        counts = _run_counts(stats)
+        mined_total = counts["total"]
+        mined_ok = min(mined_total, counts["ok"])
+        if (
+            mined_ok >= _MINED_ADMIT_MIN_OK
+            and failure_lcb(mined_total, mined_ok) < _MINED_ADMIT_MAX_FAILURE_LCB
+        ):
+            return "exercised"
+        return "candidate"
+    total = int(stats.get("total", 0) or 0)
     if total > 0:
         return "exercised"
-    if "mined" in (value.get("tags") or []):
-        return "candidate"
     return "authored"
 
 
@@ -499,38 +524,49 @@ async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
 async def _load_key_embeddings(
     org: str, keys_by_ns: dict[str, list[str]]
 ) -> dict[tuple[str, str], list[float]]:
-    """Key-axis vectors of the candidate procedure rows (memory.set writes
-    them). One read, bounded by top_k; rows whose key
-    vector is absent are simply missing from the result. The candidates are rows the
-    match already read under the label condition, and a key's vector is read by the
-    namespaces' names."""
+    """Key-axis vectors of the candidate procedure rows (memory.set writes them), by the
+    namespace a hit names (`label_scope.present`: the target of a row stored in its
+    shadow) and key. One read, bounded by top_k, of the rows the request's label
+    condition and read scope admit, as the search that found the candidates read them: a
+    key's vector is its newest such row's, and a row the reader's labels hide, or another
+    user's row under a token bound to one user, answers for none. A key whose rows hold
+    no key vector is missing from the result. A key without its writer is no prefix of the
+    sort key past the namespace, so the read scans the namespaces by their names and holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     from server.core.ch import get_client
 
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
     params: dict[str, Any] = {"org": org, "keys": keys}
-    sql = await label_scope.filled(
-        """
+    # The read scope tests a row's identity, the same for every version of it.
+    scoped = scope_and(request_scope(), params)
+    label = await label_scope.scope(org, keys_by_ns.keys())
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
+        f"""
         SELECT namespace, memory_key,
-               argMax(memory_key_embedding, version)     AS key_embedding,
-               argMax(memory_key_embedding_dim, version) AS key_dim
-        FROM loom.memory_embeddings
-        WHERE org = {org:String}
-          AND /*key*/
-          AND memory_key IN {keys:Array(String)}
+               memory_key_embedding     AS key_embedding,
+               memory_key_embedding_dim AS key_dim
+        FROM loom.memory_embeddings FINAL
+        PREWHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}{scoped}
+        WHERE /*label*/
           AND memory_type = 'procedural'
           AND tombstoned_at IS NULL
-        GROUP BY namespace, memory_key
+          AND memory_key_embedding_dim > 0
+        ORDER BY version DESC
+        LIMIT 1 BY namespace, memory_key
         """,
+        label,
         params,
-        org=org,
-        targets=keys_by_ns.keys(),
+        table=EMBEDDINGS,
     )
     rows = await get_client().query_all(sql, params)
     out: dict[tuple[str, str], list[float]] = {}
     for r in rows:
         emb = list(r.get("key_embedding") or [])
-        if emb and int(r.get("key_dim") or 0) == len(emb):
-            out[(str(r.get("namespace")), str(r.get("memory_key")))] = [float(x) for x in emb]
+        ident = (label_scope.present(str(r.get("namespace"))), str(r.get("memory_key")))
+        if emb and int(r.get("key_dim") or 0) == len(emb) and ident not in out:
+            out[ident] = [float(x) for x in emb]
     return out
 
 
@@ -542,11 +578,14 @@ async def _goal_similarities(
     than failing the match."""
     from server.embedding.bound import fit_search_query
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
+    from server.llm.embedding_route import Reads
     from server.memory.domain.procedure_evidence import cosine
 
     try:
         embedder = get_embedder()
-        goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
+        with embedding_route.reading(Reads.of(org, keys_by_ns)):
+            goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
     except Exception as err:  # the match runs on the situation axis alone
         degradations.partial("procedure.match", "goal_axis_dropped", err)
@@ -816,17 +855,18 @@ def _procedure_owner(m: _ProcedureMatch) -> str:
     return m.actor.removeprefix("human:").removeprefix("process:")
 
 
-def own_procedures(matches: list[_ProcedureMatch]) -> list[_ProcedureMatch]:
-    """The matches the caller wrote. A pack injects procedures as steps to follow, so a
-    teammate's procedure in a shared namespace is never auto-injected; procedure.match
+def own_procedures(matches: list[_ProcedureMatch], org: str) -> list[_ProcedureMatch]:
+    """The matches the caller wrote in `org`. A pack injects procedures as steps to follow,
+    so a teammate's procedure in a shared namespace is never auto-injected; procedure.match
     still finds it on request. Ownership is by principal: the caller's subject or, for a
-    delegated token, its creator. Without an authenticated caller (auth off) all of them."""
+    delegated token, its creator, each as the caller is in `org` (`subject_in`). Without an
+    authenticated caller (auth off) all of them."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None:
         return matches
-    me = {s for s in (auth.subject, auth.creator) if s}
+    me = {s for s in (subject_in(auth, org), in_org(auth, org, auth.creator)) if s}
     return [m for m in matches if _procedure_owner(m) in me]
 
 

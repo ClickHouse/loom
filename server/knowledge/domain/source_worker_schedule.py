@@ -74,6 +74,18 @@ _FIELDS_DIGEST = "fields_digest"
 # on it says a turn of the listing under way, which may span turns, sent no put for a
 # document that may hold a copy (`_UNSENT`).
 _PROFILE_CHANGED = "profile_changed"
+# The put statuses and counts of a document withheld for a reason of its own, not a
+# failure, whose stored copy stays as it was; a turn's record counts them withheld
+# (`source_passes.worker_counts`).
+WITHHELD_PUTS = (
+    "access_missing",
+    "acl_stale",
+    "withheld_n1",
+    "mailbox_refused",
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
+)
 # The counts of a turn's documents it sent no put for that may hold a copy, which stays
 # as it was made: `over_cap` stops only a put to an id with no copy, and `over_cap_moved`
 # counts those of a document that moved whose copy stays, at the id listed or at the id
@@ -83,10 +95,7 @@ _UNSENT = (
     "failed",
     "over_cap_moved",
     "over_budget",
-    "access_missing",
-    "acl_stale",
-    "withheld_n1",
-    "mailbox_refused",
+    *WITHHELD_PUTS,
     "profile_refused",
 )
 # The counts a reader's field profile adds to a turn's, as the sync block names them.
@@ -404,6 +413,15 @@ def full(
         or now - listed >= timedelta(seconds=full_interval)
         or version != state.turn_version
     )
+
+
+def full_listing_owed(state: TurnState) -> bool:
+    """Whether the source owes a complete full listing: a request for one waits, beside a
+    running turn's own request too (`full_again`), or none has completed since the last
+    one ended short, since its copies expired, or ever (`last_full_at` is ''). Until one
+    completes, a document the source holds may have no copy stored yet."""
+    asked = bool(state.requested_at) and state.request_full
+    return asked or state.full_again or not state.last_full_at
 
 
 def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
@@ -1263,6 +1281,7 @@ __all__ = [
     "RATE_LIMITED",
     "REVOKED",
     "SILENT_SECONDS",
+    "WITHHELD_PUTS",
     "IdentityState",
     "OrgTurn",
     "TurnState",
@@ -1278,6 +1297,7 @@ __all__ = [
     "expired_within",
     "fields_read",
     "full",
+    "full_listing_owed",
     "gap_seconds",
     "group_counts",
     "held_partitions",

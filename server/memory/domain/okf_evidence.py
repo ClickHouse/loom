@@ -50,6 +50,7 @@ class ChunkRecord:
     content: str
     content_sha256: str = ""
     agent: str = ""
+    user_id: str = "-"
     parent_memory_key: str = ""
     memory_keys: list[str] = field(default_factory=list)
     line_start: int = 0
@@ -122,9 +123,9 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
     text (`ifc.copied_class`): '' for Loom's own when it is linked to a key, every key it
     is linked to is one every version of which holds Loom's own class (`own_keys`,
     `evidence_marks`), and a chunk's source trace (`trace`, its `source_url`) implies no
-    copied class; else `COPIED_EVIDENCE`. The chunk and digest tables keep no class, and
-    the text of either is cut from the rows it is linked to, so it is as copied as any of
-    them."""
+    copied class; else `COPIED_EVIDENCE`. A digest row stores no class and a chunk row the
+    class of its own write alone (none on a row written without one), and the text of
+    either is cut from the rows it is linked to, so it is as copied as any of them."""
     keys = {k for k in evidence_keys(item) if k}
     if keys and keys <= set(own_keys) and not ifc.copied_class(class_from_trace(trace)):
         return ""
@@ -133,10 +134,11 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
 
 def imported_trace(source_url: str) -> str:
     """The source an import stores on a chunk: `source_url` when it starts with
-    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. The chunk table
-    keeps no class, so its source is what names an imported chunk copied, whatever class
-    the request names: `provenance.class_from_trace` reads the prefix as imported, and an
-    own export (`loom export --own`) leaves a chunk that carries it home."""
+    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. An export
+    reads a chunk's class from its source and the rows it is linked to (`evidence_class`),
+    so the source is what names an imported chunk copied, whatever class the request
+    names: `provenance.class_from_trace` reads the prefix as imported, and an own export
+    (`loom export --own`) leaves a chunk that carries it home."""
     if source_url.startswith(OKF_TRACE_PREFIX):
         return source_url
     return f"{OKF_TRACE_PREFIX}{source_url}"
@@ -200,6 +202,7 @@ def chunk_to_file(c: ChunkRecord) -> str:
         "chunk_index": int(c.chunk_index),
         "content_sha256": c.content_sha256 or sha256_text(c.content),
         "agent": c.agent or "",
+        "user_id": c.user_id or "-",
         "parent_memory_key": c.parent_memory_key or "",
         "memory_keys": sorted({k for k in c.memory_keys if k}),
         "line_start": int(c.line_start or 0),
@@ -261,8 +264,14 @@ def plan_files(
 ) -> dict[str, str]:
     """{relative_path: text} for the evidence and digest planes."""
     files: dict[str, str] = {}
+    # Several writers can use the same session and index. Keep their ids in the files.
+    copies: dict[str, int] = {}
     for c in chunks:
-        files[c.path] = chunk_to_file(c)
+        path = c.path
+        copies[path] = n = copies.get(path, 0) + 1
+        if n > 1:
+            path = f"{path.removesuffix('.md')}-{n}.md"
+        files[path] = chunk_to_file(c)
     for d in digests:
         files[d.path] = digest_to_file(d, concept_paths)
     return files
@@ -303,6 +312,7 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             content=body,
             content_sha256=str(loom.get("content_sha256") or ""),
             agent=str(loom.get("agent") or ""),
+            user_id=str(loom.get("user_id") or "-"),
             parent_memory_key=str(loom.get("parent_memory_key") or ""),
             memory_keys=[str(k) for k in (loom.get("memory_keys") or []) if str(k)],
             line_start=int(loom.get("line_start") or 0),

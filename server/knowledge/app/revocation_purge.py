@@ -6,8 +6,9 @@ A trigger that learns of a revocation (a connected account stopped, a shared cre
 token refused on two sync turns far enough apart, a worker's report that its access was
 withdrawn) or of a rolling source's removal, after which its terms keep no copy, queues
 the source under the sources lease it holds (`queue`): only a source that is rolling
-(`rolling_ids`: a native source under a window, or one whose card computes the rung
-`rolling`), or whose mode cannot be read then, and once. An entry already pending
+(`rolling_ids`: a source under a window, a native one's from its kind and a worker-fed
+one's from its terms in force, or one whose card computes the rung `rolling`), or whose
+mode cannot be read then, and once. An entry already pending
 keeps its earlier time, its walk and the cause of the records it wrote, and takes the
 newer registry row a second revocation came from, with the homes that row reaches, and a
 removal's cause. The entry is due `rolling_revocation_purge_s` after Loom learned of the
@@ -45,8 +46,9 @@ first writes the audit chain's `revoked` markers of the receipts it takes
 (`receipt_markers.revoked`), so a sealed window's recount reads the removal as lawful. It
 pulls each home's vector purge window in to the entry's bound, as the document purge worker
 can have purged its records first. Then it files one `knowledge.source.copies_purged` audit
-row, the receipt, naming the source, its counts and the holds that keep the rest, and the
-entry is `done`, unless a home was added since its walk. A hold's release removes what it
+row, the receipt, naming the source, its counts and the holds that keep the rest, stored
+whole and read without its counts and holds by a caller who may not read every copy, and
+the entry is `done`, unless a home was added since its walk. A hold's release removes what it
 kept (`revoked_verdicts`); each pass then reads the done entries a hold defers copies of,
 and for each one some of whose records changed state since it last looked, deletes the read
 receipts filed for the copies a release removed while the hold kept them
@@ -76,7 +78,13 @@ from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, utc_now
 from server.core.logging_config import log_value
 from server.erasure.app import receipt_markers
-from server.knowledge.app import document_removals, document_state, hold_release, legal_holds
+from server.knowledge.app import (
+    document_removals,
+    document_state,
+    hold_release,
+    legal_holds,
+    source_windows,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import removals
@@ -85,7 +93,6 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, SOURCE_REMOVED, Removal
-from server.knowledge.domain.rolling import rolling_of
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as removals_store
@@ -157,16 +164,18 @@ class Tally:
 
 
 async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
-    """The ids of `srcs`, sources of one namespace, whose copies are rolling: a native
-    source whose sync turn writes them under a window (`rolling.rolling_of`), whatever its
-    card computes, since a card whose words a release does not prove computes a lower rung
+    """The ids of `srcs`, sources of one namespace, whose copies are rolling: one under a
+    window (`source_windows.windows`: a native source whose sync turn writes its copies
+    under one, a worker-fed source whose terms in force bound them), whatever its card
+    computes, since a card whose words a release does not prove computes a lower rung
     while its copies are still kept only for the window; and one whose card computes the
     rung `rolling`, active or not (`catalog.computed_rungs`), the others' read together as
     decision statements: a purge is decided by them. Raises when their sync states or
     modes cannot be read."""
     from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
 
-    windowed = {s.source_id for s in srcs if rolling_of(s) is not None}
+    found = await source_windows.windows(srcs)
+    windowed = {i for i, window in found.items() if window is not None}
     carded = [s for s in srcs if s.source_id not in windowed]
     if not carded:
         return frozenset(windowed)
@@ -970,8 +979,11 @@ def _receipts_path(
 
 async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
-    read the audit log, naming the entry's removal cause and its mechanism. Raises when
-    the row is not written: the entry stays pending."""
+    read the audit log, naming the entry's removal cause and its mechanism. Written whole,
+    the compliance record: its counts take the copies at every home, the mirror's among
+    them, so each read cuts them and the holds for a caller who may not read every copy
+    (`failure_reason.caller_audit_subject`). Raises when the row is not written: the entry
+    stays pending."""
     assert entry.done_at is not None
     cause = entry.removal_cause
     subject = removals.receipt_subject(

@@ -427,7 +427,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -751,8 +751,8 @@ jobs:
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
           transcriber=(--set transcriber.enabled=true)
-          # The content embedder and its previous model's server need postgres.host, so they
-          # render with the overlays that set it.
+          # The content embedder and its previous model's server need the Postgres authority,
+          # so they render with the overlays that set postgres.host.
           embedder=(--set contentEmbedder.enabled=true --set contentEmbedder.model=ci/embed --set contentEmbedder.revision=0123456789abcdef0123456789abcdef01234567 --set contentEmbedder.previous.model=ci/embed-old --set contentEmbedder.previous.revision=89abcdef0123456789abcdef0123456789abcdef --set contentEmbedder.maxInputTokens=512 --set secrets.contentEmbedderKey="$(openssl rand -hex 24)" --set-json 'contentEmbedder.download.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]')
           # The transcriber's other backend, with a models volume and every file it mounts.
           remote=(--set transcriber.enabled=true --set transcriber.backend=openai_compatible --set transcriber.remote.url=https://stt.example.com/v1 --set transcriber.remote.model=ci --set transcriber.remote.tokenSecret.name=ci --set transcriber.remote.tokenSecret.key=token --set transcriber.remote.caSecret.name=ci --set transcriber.remote.caSecret.key=ca.pem --set-json 'transcriber.remote.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]' --set-json 'transcriber.models.volume={"persistentVolumeClaim":{"claimName":"ci","readOnly":true}}' --set transcriber.qualification.configMap.name=ci --set transcriber.qualification.configMap.key=record.json)
@@ -1107,7 +1107,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Dashboard
           working-directory: frontend
@@ -1171,9 +1171,11 @@ jobs:
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
     # isolation part runs its named files against its servers in turn, about 75 minutes
     # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
-    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
-    # to those, each under a limit of its own (16 minutes together).
-    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps, the first
+    # of which also runs the TypeScript SDK's read for an audience, add about 5 to those,
+    # each under a limit of its own (8 and 10 minutes, 18 together).
+    # A busy runner reached 88% of a numbered part in an hour.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1298,8 +1300,9 @@ jobs:
         run: python -m server.cli migrate
       # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
       # later) in whichever part holds them, and the isolation part runs the TypeScript
-      # memory recalls of the per-item recall cases and drives the TypeScript stores' kept
-      # save from the framework stores' cases
+      # memory recalls of the per-item recall cases and the TypeScript SDK's read for an
+      # audience, and drives the TypeScript stores' kept save from the framework stores'
+      # cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1307,7 +1310,10 @@ jobs:
       - name: Install native framework clients
         if: matrix.part == 'unlatched'
         run: |
-          uv pip install --python "$PWD/.venv/bin/python" --target "$RUNNER_TEMP/loom-adk-client" './sdk/python[google-adk]'
+          # The tests import the server beside this client, so both take the server's
+          # OpenTelemetry: two releases of it on one path fail to import.
+          uv pip freeze --python "$PWD/.venv/bin/python" | grep '^opentelemetry-' > "$RUNNER_TEMP/otel.txt"
+          uv pip install --python "$PWD/.venv/bin/python" --target "$RUNNER_TEMP/loom-adk-client" --overrides "$RUNNER_TEMP/otel.txt" './sdk/python[google-adk]'
           npm --prefix sdk/typescript ci --no-audit --no-fund
       # Provider staging tests create private, UUID-owned copies and run before
       # the web process starts, against this job's disposable migrated database.
@@ -1406,6 +1412,7 @@ jobs:
           --ignore=tests/integration/test_mirror_latch_at_creation.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
       # It makes a mirror, which sets the latch: it runs after every case above.
       - name: pytest the mirror that sets the latch
         if: ${{ !cancelled() && matrix.part == 'unlatched' }}
@@ -1444,17 +1451,17 @@ jobs:
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
       # result audience labels and the evidence pack's role cases, which an auth-off server
-      # answers for any caller as for a platform admin, run in the authenticated isolation
-      # step below on every pull request, the two tenant-isolation files in the
-      # tenant-isolation job, and the cases marked `undeclared`, which need a deployment
-      # without the latch, in the unlatched part's steps above.
+      # answers for any caller, run in the authenticated isolation step below on every pull
+      # request, the tenant-isolation files in the tenant-isolation job, and the cases
+      # marked `undeclared`, which need a deployment without the latch, in the unlatched
+      # part's steps above.
       - name: pytest (this part of tests/integration)
         if: ${{ !cancelled() && matrix.part != 'isolation' && matrix.part != 'unlatched' }}
         env:
           SHARD_PART: ${{ matrix.part }}
           LOOM_TEST_SHARD: ${{ matrix.part }}/20
         run: >-
-          pytest tests/integration -q --durations=20 -m "not undeclared"
+          pytest tests/integration -v --durations=20 -m "not undeclared"
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_per_item_reads.py
@@ -1465,6 +1472,7 @@ jobs:
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
           --ignore=tests/integration/test_compliance_export.py
           --ignore=tests/integration/test_compliance_sections.py
           --ignore=tests/integration/test_compliance_residency.py
@@ -1561,17 +1569,6 @@ jobs:
           name: pipecat-native-demo
           path: ${{ runner.temp }}/pipecat-native-demo.json
           if-no-files-found: error
-      - name: Install Rust for live SDK contracts
-        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust SDK live contracts (auth on)
-        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        timeout-minutes: 6
-        env:
-          LOOM_AUTH_REQUIRED: "true"
-          LOOM_BASE_URL: http://localhost:7778
-          RUSTUP_TOOLCHAIN: stable
-        run: pytest -q tests/integration/_rust_sdk_ci.py
       # Its clients declare no session protection (`loom onboard`'s smoke test, a plugin's
       # hook), so it runs before the next step makes the first mirror on this database.
       - name: pytest isolation gates whose clients declare nothing (auth on)
@@ -1613,6 +1610,8 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_import_evidence_label.py
+          tests/integration/test_memory_get_served_row.py::test_a_labelled_rows_breakdown_counts_only_the_reads_its_labels_admit
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
           tests/integration/test_label_ingest.py
@@ -1655,6 +1654,7 @@ jobs:
           tests/integration/test_audience_surfaces.py
           tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
+          tests/integration/test_capacity_class.py
           tests/integration/test_vector_search_report.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py
@@ -1730,6 +1730,31 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
+      # The Rust SDK's live tests against the first auth-on server. Their clients declare
+      # session protection, and the steps above have set the deployment's latch (the gates
+      # make a mirror, and the server with mirrored sources on sets it at its boot, on the
+      # same database), so that server refuses a session-content call that declares
+      # nothing: a builder that loses its declaration fails here.
+      # Compile before starting the five-minute clock for the live requests.
+      - name: Build the Rust SDK live tests
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --manifest-path sdk/rust/Cargo.toml --test live --test live_identity --features blocking --no-run
+      - name: Rust SDK live contracts (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: pytest -q tests/integration/_rust_sdk_ci.py
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
       # and its memory retriever over the rows drawn from a copy, served in this process,
       # with the SDK's langchain extra in a private target, outside the server's environment.
@@ -1756,9 +1781,12 @@ jobs:
       # on a loopback port to a client in another process: vitest in node, and this
       # interpreter run with -S -P, whose path then holds the SDK's autogen extra in a private
       # target and the standard library alone, since the server's environment needs a later
-      # protobuf than autogen-core allows. Without its packages a case would skip, not fail:
-      # the recall step runs only after the install step succeeded, and starts with
-      # AutoGen's import check, which also fails on a target that does not import under -S.
+      # protobuf than autogen-core allows. The TypeScript SDK's read for an audience runs here
+      # too: its file runs in the gates above, before the SDK's dependencies are installed,
+      # and that case skips there. Without its packages a case would skip, not fail: the step
+      # runs only after the install step succeeded, and starts with a check that vitest is
+      # installed, then AutoGen's import check, which also fails on a target that does not
+      # import under -S.
       - name: Install the TypeScript SDK and the AutoGen client in a private target
         id: recall_clients
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1766,20 +1794,22 @@ jobs:
           npm --prefix sdk/typescript ci --no-audit --no-fund
           uv pip install --python "$PWD/.venv/bin/python" \
             --target "$RUNNER_TEMP/loom-autogen-client" './sdk/python[autogen]'
-      - name: TypeScript and AutoGen memory recall per-item reads (auth on)
+      - name: TypeScript and AutoGen memory recall per-item reads and the TypeScript audience read (auth on)
         if: >-
           matrix.part == 'isolation' && !cancelled()
           && steps.recall_clients.outcome == 'success'
-        timeout-minutes: 6
+        timeout-minutes: 8
         env:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
         run: |
+          test -e sdk/typescript/node_modules/.bin/vitest
           PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -S -P -c 'import autogen_core, loom.integrations.autogen'
           pytest -q \
             tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks \
-            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
+            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks \
+            tests/integration/test_audience_surfaces.py::test_the_typescript_sdk_serves_the_same_read_for_the_audience
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment, and the TypeScript SDK's
@@ -1842,12 +1872,8 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
-      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
-      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
-      # the server with uv.lock's versions as constraints, so a resolution that would change
-      # a package of the server's environment fails the step. It adds packages no other step
-      # should see, so this step comes last. The import check comes first: without the extra
-      # the case would skip, not fail.
+      # CrewAI and the server require different versions of httpx. Only the client
+      # interpreter sees the extra. Fail the step if that interpreter cannot import it.
       - name: CrewAI memory recall per-item reads (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         timeout-minutes: 10
@@ -1855,13 +1881,11 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           CREWAI_DISABLE_TELEMETRY: "true"
+          LOOM_CREWAI_CLIENT: ${{ runner.temp }}/loom-crewai-client
         run: |
-          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
-            -o "$RUNNER_TEMP/server-locked.txt"
           uv pip install --python "$PWD/.venv/bin/python" \
-            --constraints "$RUNNER_TEMP/server-locked.txt" \
-            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
-          python -c 'import crewai.memory.unified_memory'
+            --target "$LOOM_CREWAI_CLIENT" './sdk/python[crewai]'
+          PYTHONPATH="$LOOM_CREWAI_CLIENT" python -S -P -c 'import crewai.memory.unified_memory, loom.integrations.crewai'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
@@ -1887,10 +1911,8 @@ jobs:
     name: pytest integration on the oldest ClickHouse release
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # About 2 minutes of setup and 17 to 20 of pytest, of which the vector index read
-    # cases wait about 150 s (tests/integration/test_vector_index_read.py); a slow runner
-    # takes more.
-    timeout-minutes: 30
+    # One runner executes every marked case, including the vector index waits.
+    timeout-minutes: 75
     # The posture of the integration job's numbered parts on the other release:
     # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
     env:
@@ -1944,12 +1966,13 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # The two tenant-isolation files run in the tenant-isolation job alone.
+      # The tenant-isolation files run in the tenant-isolation job alone.
       - name: pytest (the cases marked oldest_clickhouse)
         run: >-
           pytest tests/integration -q --durations=20 -m oldest_clickhouse
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2037,8 +2060,9 @@ jobs:
     runs-on: ubuntu-latest
     # tests/unit/test_test_shards.py holds a storage part's files to the minutes of the
     # seconds in tests/shard_weights_postgres.json that end inside this limit (`_FIT`, with
-    # its arithmetic). The isolation profile shares the job and its limit.
-    timeout-minutes: 120
+    # its arithmetic). A storage part can take 88 minutes before the reconcile
+    # drills, which take about 55 minutes against the rows that part left.
+    timeout-minutes: ${{ matrix.profile == 'isolation' && 120 || 150 }}
     strategy:
       fail-fast: false
       matrix:
@@ -2192,12 +2216,13 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # The `loom import` cases run undeclared, and the latch case checks the server
-      # under test while its latch is absent: both need a deployment before its first
-      # mirror, which a storage file makes and which sets the latch. Part 1 runs them before
-      # its storage files (tests/integration/_session_protection.py), then makes the first
-      # mirror and checks that it set the Postgres latch first. A failure of one of these
-      # steps skips none of the next (`!cancelled()`).
+      # The `loom import` cases and the served-status replay's harness run undeclared, and
+      # the latch case checks the server under test while its latch is absent: all need a
+      # deployment before its first mirror, which a storage file makes and which sets the
+      # latch. Part 1 runs them before its storage files
+      # (tests/integration/_session_protection.py), then makes the first mirror and checks
+      # that it set the Postgres latch first. A failure of one of these steps skips none of
+      # the next (`!cancelled()`).
       - name: pytest the Postgres cases that need a deployment without the latch
         if: ${{ matrix.profile == 'storage' && matrix.part == '1' }}
         run: >-
@@ -2207,6 +2232,7 @@ jobs:
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
           tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
+          tests/integration/test_served_status_fixture.py
       - name: pytest the Postgres mirror that sets the latch
         if: ${{ !cancelled() && matrix.profile == 'storage' && matrix.part == '1' }}
         run: pytest -q tests/integration/test_mirror_latch_at_creation.py
@@ -2235,6 +2261,7 @@ jobs:
           tests/integration/test_worker_source_hints.py
           tests/integration/test_live_mapped_ops.py
           tests/integration/test_live_alert_prefetch.py
+          tests/integration/test_mail_live.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -2251,9 +2278,11 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_namespace_rollback_resend.py
           tests/integration/test_label_item_upkeep_pg.py
           tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_invite_signup.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_org_scim_pg.py
@@ -2265,6 +2294,7 @@ jobs:
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_mail_guard_probes.py::test_under_the_postgres_authority_each_person_store_is_read_on_its_head
+          tests/integration/test_memory_records_roundtrip.py::test_a_rewritten_record_reads_back_under_the_postgres_authority
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -2277,6 +2307,7 @@ jobs:
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_bench_documents_ladder_pg.py
+          tests/integration/test_bench_documents_scale_observed_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -2404,7 +2435,6 @@ jobs:
           tests/integration/test_past_time_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
-          tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
@@ -2507,12 +2537,22 @@ jobs:
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_tenancy_fence_pg.py
+          tests/integration/test_cell_move_copy_pg.py
+          tests/integration/test_cell_move_copy_ch.py
+          tests/integration/test_cell_move_fence_ch.py
+          tests/integration/test_cell_move_apply_pg.py
+          tests/integration/test_cell_move_apply_cells.py
+          tests/integration/test_cell_retire_census.py
+          tests/integration/test_router_moves_pg.py
+          tests/integration/test_cell_move_abort.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
+          tests/integration/test_org_delete_schedule_ch.py::test_on_postgres_with_no_router_org_delete_answers_503
           tests/integration/test_identity_index_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_search_side_legs_scan_slots.py
+          tests/integration/test_shared_loads_scan_slots.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
           tests/integration/test_pg_upgrade_floor.py
@@ -2527,18 +2567,43 @@ jobs:
           tests/integration/test_content_postings_pg.py
           tests/integration/test_shard_segments_pg.py
           tests/integration/test_content_writers_pg.py
+          tests/integration/test_content_erasure_pg.py
+          tests/integration/test_content_holds_pg.py
+          tests/integration/test_content_passes_pg.py
+          tests/integration/test_org_delete_content_pg.py
+          tests/integration/test_content_backups_pg.py
+          tests/integration/test_content_restore_pg.py
+          tests/integration/test_content_move_pg.py
+          tests/integration/test_cell_move_content_pg.py
+          tests/integration/test_content_metering_pg.py
+          tests/integration/test_permission_feeds_pg.py
+          tests/integration/test_vector_training_pg.py
+          tests/integration/test_vector_leg_pg.py
+          tests/integration/test_org_lists_pg.py
+          tests/integration/test_content_search_pg.py
+          tests/integration/test_bench_content_scale_pg.py
+          tests/integration/test_bench_content_scale_suites_pg.py
+          tests/integration/test_shard_reads_pg.py
+          tests/integration/test_shard_sync_pg.py
+          tests/integration/test_content_cutover_pg.py
+          tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
+          tests/integration/test_embed_drain_pg.py
+          tests/integration/test_content_sync_pg.py
           tests/integration/test_content_embedder.py
           tests/integration/test_content_term_stats_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
           tests/integration/test_org_admin_administers_access.py
+          tests/integration/test_person_remove.py
+          tests/integration/test_platform_grants.py
           tests/integration/test_sign_in_reaches_restricted.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
+          tests/integration/test_org_embedding_endpoint_pg.py
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_org_retention_pg.py
           tests/integration/test_instances_pg.py
@@ -2588,6 +2653,7 @@ jobs:
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_conversation_embed_repair_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_conversation_lists_pg.py
           tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py
@@ -2597,6 +2663,8 @@ jobs:
           tests/integration/test_decision_maker_backfill_pg.py
           tests/integration/test_decision_lineage_pg.py
           tests/integration/test_decision_version_cascade_pg.py
+          tests/integration/test_decision_moves_pg.py
+          tests/integration/test_decision_narrowing_pg.py
           tests/integration/test_decision_rederive_pg.py
           tests/integration/test_decision_rederive_strip_ch.py::test_a_retired_change_is_not_found_once_a_stripped_version_is_current
           tests/integration/test_records_writers_pg.py
@@ -2890,7 +2958,7 @@ jobs:
           pytest -q
           tests/integration/test_onboard_tenant.py
           tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
-      # The isolation part's files that write or read memory; the two tenant-isolation files
+      # The isolation part's files that write or read memory; the tenant-isolation files
       # run in the tenant-isolation job. The run claims file runs here too, because a claim
       # is a `loom.run_claims` row under this authority. The projection failures file writes
       # its rows straight into a ClickHouse table the Postgres authority no longer reads
@@ -2962,6 +3030,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_import_evidence_label.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
           tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
@@ -3007,16 +3076,18 @@ jobs:
             server-auth.log
             mirror_sender.log
 
-  # Tenant isolation: the two files that send every op under a token narrowed to one user
-  # and probe every read across principals, whole, against a server that requires auth, once
-  # per mode. Each mode is its own check, so a red one is an isolation failure and nothing
-  # else; no other step runs these files and they take no `-k`
-  # (tests/unit/test_isolation_gate_census.py). Loom Lite's check is tenant-isolation-lite.
+  # Tenant isolation: the three files that send every op under a token narrowed to one
+  # user, probe every read across principals and check every role against every kind of
+  # namespace, whole, against a server that requires auth, once per mode. Each mode is its
+  # own check, so a red one is an isolation failure and nothing else; no other step runs
+  # these files and they take no `-k` (tests/unit/test_isolation_gate_census.py). Loom
+  # Lite's check is tenant-isolation-lite.
   tenant-isolation:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take from 35 to over 43 minutes in a mode, before the setup.
+    # The two other files take from 35 to over 43 minutes in a mode and the role matrix
+    # about three more, before the setup.
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -3131,6 +3202,7 @@ jobs:
           pytest -q
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
+          tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -3141,13 +3213,14 @@ jobs:
             extractor.log
             mirror_sender.log
 
-  # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
+  # Tenant isolation on Loom Lite: the same files against the Lite server on embedded
   # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
   tenant-isolation-lite:
     name: tenant isolation (chdb)
     needs: validate-ref
     runs-on: ubuntu-latest
-    # The two files take from 35 to over 43 minutes, as in a mode of tenant-isolation.
+    # The two other files take from 35 to over 43 minutes and the role matrix about three
+    # more, as in a mode of tenant-isolation.
     timeout-minutes: 75
     steps:
       - *integration_checkout
@@ -3171,6 +3244,7 @@ jobs:
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
+          tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -3182,7 +3256,8 @@ jobs:
     needs: [validate-ref, clickhouse]
     name: builds N-1 and N on one ClickHouse
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Each boot order builds both dashboards and runs the compatibility suite.
+    timeout-minutes: 45
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
@@ -3221,8 +3296,16 @@ jobs:
       # ClickHouse release can refuse, and a published tag cannot change. The step checks
       # that the published build serves beside head on head's schema, not that it installs
       # on an empty ClickHouse or that head migrates a schema the published build created.
-      - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+      # Before the first compatible release has a tag, test both boot orders with the parent.
+      - name: Event-view compatibility on the schema from head
+        run: |
+          version=$(python -c 'from server import __version__; print(__version__)')
+          tag=$(git tag --list v1.5.0)
+          base=refs/tags/v1.5.0
+          if [[ "$version" == 1.5.0 && -z "$tag" ]]; then
+            base=HEAD~1
+          fi
+          python scripts/gates/mixed_version.py --require --base "$base" --schema-from-head
 
   mixed-version-pg:
     needs: [validate-ref, clickhouse]
@@ -3313,8 +3396,8 @@ jobs:
     needs: validate-ref
     name: rust sdk (${{ matrix.rust }}, ${{ matrix.mode }}, fmt, tests, clippy, docs, package)
     runs-on: ubuntu-latest
-    # The steps take over 15 minutes in a blocking job and in some async ones.
-    timeout-minutes: 25
+    # The steps take 15 to 20 minutes, and over 25 on a slow runner.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -3361,6 +3444,9 @@ jobs:
           if [[ "$COLLECT_RUST_COVERAGE" == true ]]; then
             cargo llvm-cov --locked --all-targets $RUST_SDK_FEATURES --no-report
           else
+            # Each contract test links the SDK. Bound concurrent links and omit the
+            # incremental cache and debug symbols on this single-use runner.
+            export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
             cargo test --locked --all-targets $RUST_SDK_FEATURES
           fi
           cargo test --locked --doc $RUST_SDK_FEATURES
@@ -3372,7 +3458,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -3437,7 +3523,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
+        uses: ClickHouse/loom/.github/actions/patch-coverage@a8d3c1ed71c9087e4bdc6d2aedd9ee97f0cae379
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript
@@ -3645,3 +3731,61 @@ jobs:
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
             "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"
+
+  pipecat-clickhouse-loom:
+    needs: validate-ref
+    name: Pipecat package wheel (py ${{ matrix.python }}, ${{ matrix.pipecat }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The two published pipecat-ai releases the SDK extra admits: 1.16.0 and 1.19.0.
+    # 1.17 and 1.18 are excluded by clickhouse-loom's pipecat extra.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            pipecat: "pipecat-ai==1.16.0"
+          - python: "3.12"
+            pipecat: "pipecat-ai==1.19.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Build the SDK wheel and the Pipecat package
+        run: |
+          uv build sdk/python --out-dir "$RUNNER_TEMP/pipecat-sdk-dist"
+          uv build integrations/pipecat-clickhouse-loom --out-dir "$RUNNER_TEMP/pipecat-dist"
+          mkdir "$RUNNER_TEMP/pipecat-sdist"
+          tar -xzf "$RUNNER_TEMP"/pipecat-dist/*.tar.gz -C "$RUNNER_TEMP/pipecat-sdist"
+          uv build --wheel "$RUNNER_TEMP"/pipecat-sdist/* --out-dir "$RUNNER_TEMP/pipecat-rebuilt-dist"
+      - name: Install the rebuilt wheel outside the checkout
+        env:
+          PIPECAT: ${{ matrix.pipecat }}
+        run: |
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/pipecat-venv"
+          uv pip install --python "$RUNNER_TEMP/pipecat-venv/bin/python" \
+            "$RUNNER_TEMP"/pipecat-sdk-dist/*.whl \
+            "$RUNNER_TEMP"/pipecat-rebuilt-dist/*.whl \
+            "$PIPECAT" \
+            "pytest>=8.0" \
+            "mypy==2.3.1" \
+            "ruff==0.16.9"
+          uv pip check --python "$RUNNER_TEMP/pipecat-venv/bin/python"
+      - name: Test, typecheck and lint the installed package
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m pytest -q \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/tests"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m mypy --strict \
+            --python-version "$PYTHON_VERSION" \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/src/pipecat_clickhouse_loom"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m ruff check \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom"

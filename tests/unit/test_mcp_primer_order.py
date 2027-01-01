@@ -434,6 +434,11 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
         assert len(pre_edit.encode()) <= 211
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` for line ranges or a directory bundle" in rules
+    assert "call `loom_code_context_pack`({}) once" in rules
+    assert "once and answer from it" in rules
+    assert "Reuse `structuredContent`" in rules
+    assert "only missing lines" in rules
+    assert "omit `token_budget` for ranges" in rules
     assert "unindexed paths" in rules
     assert "ToolSearch" in rules
     assert "code_state" in rules
@@ -611,3 +616,18 @@ def test_every_non_coding_connection_reads_the_first_call_rule_at_initialize(
     rules = mcp_primer._initialize_rules(toolset, None)
     assert "first in a task" in rules
     assert ("On a remember/save/store intent" in rules) != ("read-only" in rules)
+
+
+def test_only_a_persons_writable_connection_gets_project_sharing() -> None:
+    person = principal("writer", service_account=False)
+
+    def prompt(toolset: str) -> str:
+        return asyncio.run(
+            mcp_primer._initialize_instructions(person, toolset, schema_profile="plugin")
+        )
+
+    assert "project_rule_id" in prompt("coding")
+    assert "project_rule_id" not in prompt("readonly")
+    assert "project_rule_id" not in asyncio.run(
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="plugin")
+    )

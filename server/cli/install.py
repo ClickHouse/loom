@@ -23,6 +23,7 @@ from server.cli._client import (
     found_token,
     option,
     placeholder_left,
+    post_op,
     resolve_server_url,
     resolve_token,
     server_shown,
@@ -173,9 +174,10 @@ _CLAUDE_CODE_TOKEN_ENV = "LOOM_API_KEY"
 _CLAUDE_CODE_AUTH = "Bearer ${" + _CLAUDE_CODE_TOKEN_ENV + "}"
 
 
-def _claude_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
+def _claude_mcp_add_argv(*, name: str, mcp_url: str, bearer: bool = True) -> list[str]:
     """`claude mcp add` for a streamable-HTTP server at user scope — the form
-    Claude Code stores in ~/.claude.json."""
+    Claude Code stores in ~/.claude.json. No header without `bearer`."""
+    header = ["-H", f"Authorization: {_CLAUDE_CODE_AUTH}"] if bearer else []
     return [
         "claude",
         "mcp",
@@ -184,25 +186,19 @@ def _claude_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
         "http",
         name,
         mcp_url,
-        "-H",
-        f"Authorization: {_CLAUDE_CODE_AUTH}",
+        *header,
         "-s",
         "user",
     ]
 
 
-def _claude_code_project_block(*, name: str, mcp_url: str) -> dict[str, Any]:
+def _claude_code_project_block(*, name: str, mcp_url: str, bearer: bool) -> dict[str, Any]:
     """The project-scoped alternative: a `.mcp.json` at the repo root, which
     Claude Code reads for every session started in that directory."""
-    return {
-        "mcpServers": {
-            name: {
-                "type": "http",
-                "url": mcp_url,
-                "headers": {"Authorization": _CLAUDE_CODE_AUTH},
-            }
-        }
-    }
+    entry: dict[str, Any] = {"type": "http", "url": mcp_url}
+    if bearer:
+        entry["headers"] = {"Authorization": _CLAUDE_CODE_AUTH}
+    return {"mcpServers": {name: entry}}
 
 
 def _plugin_mounts_the_server(force: bool) -> bool:
@@ -259,6 +255,7 @@ def _install_claude_code_mcp(
     schema_profile: str = "",
     force: bool = False,
     preview: InstallPreview | None = None,
+    bearer: bool = True,
 ) -> bool:
     """Wire Claude Code's MCP entry the way Claude Code itself does it: run
     `claude mcp add … -s user` when the `claude` binary is on PATH, else print
@@ -271,7 +268,7 @@ def _install_claude_code_mcp(
     if _plugin_mounts_the_server(force):
         return True
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
-    argv = _claude_mcp_add_argv(name=name, mcp_url=mcp_url)
+    argv = _claude_mcp_add_argv(name=name, mcp_url=mcp_url, bearer=bearer)
     line = _shell_words(
         [
             _install_mcp_url(server_shown(server_url), toolset, schema_profile)
@@ -285,7 +282,7 @@ def _install_claude_code_mcp(
     if preview is not None:
         preview.note(f"claude-code: would run: {line}")
         if claude_bin:
-            _preview_claude_code_config(preview, name=name, mcp_url=mcp_url)
+            _preview_claude_code_config(preview, name=name, mcp_url=mcp_url, bearer=bearer)
     if dry_run:
         print(f"would run: {line}")
     elif claude_bin:
@@ -306,29 +303,24 @@ def _install_claude_code_mcp(
         print(f"    {line}")
     print("  or, per project, put this in <repo>/.mcp.json:")
     block = _claude_code_project_block(
-        name=name, mcp_url=_install_mcp_url(server_shown(server_url), toolset)
+        name=name,
+        mcp_url=_install_mcp_url(server_shown(server_url), toolset, schema_profile),
+        bearer=bearer,
     )
     print("    " + _json.dumps(block, indent=2).replace("\n", "\n    "))
-    print(
-        f"  Claude Code reads the token from ${_CLAUDE_CODE_TOKEN_ENV} at launch "
-        "(`loom install` writes it into the `env` of its settings.json)."
-    )
+    if bearer:
+        print(
+            f"  Claude Code reads the token from ${_CLAUDE_CODE_TOKEN_ENV} at launch "
+            "(`loom install` writes it into the `env` of its settings.json)."
+        )
     return ok
 
 
-def _codex_mcp_add_argv(*, name: str, mcp_url: str) -> list[str]:
+def _codex_mcp_add_argv(*, name: str, mcp_url: str, bearer: bool = True) -> list[str]:
     """`codex mcp add` for a streamable-HTTP server — the form Codex stores as
-    `[mcp_servers.<name>]` in ~/.codex/config.toml."""
-    return [
-        "codex",
-        "mcp",
-        "add",
-        name,
-        "--url",
-        mcp_url,
-        "--bearer-token-env-var",
-        CODEX_TOKEN_ENV,
-    ]
+    `[mcp_servers.<name>]` in ~/.codex/config.toml. No token variable without `bearer`."""
+    argv = ["codex", "mcp", "add", name, "--url", mcp_url]
+    return [*argv, "--bearer-token-env-var", CODEX_TOKEN_ENV] if bearer else argv
 
 
 def _codex_config_path() -> Path:
@@ -336,7 +328,9 @@ def _codex_config_path() -> Path:
     return codex_config_path()
 
 
-def _preview_claude_code_config(preview: InstallPreview, *, name: str, mcp_url: str) -> None:
+def _preview_claude_code_config(
+    preview: InstallPreview, *, name: str, mcp_url: str, bearer: bool = True
+) -> None:
     path = claude_config_path()
     existed = path.exists()
     before = path.read_text(encoding="utf-8") if existed else ""
@@ -347,16 +341,17 @@ def _preview_claude_code_config(preview: InstallPreview, *, name: str, mcp_url: 
     if not isinstance(data, dict):
         raise ValueError("cannot preview a non-object Claude Code config")
     servers = object_section(data, "mcpServers", path)
-    servers[name] = {
-        "type": "http",
-        "url": mcp_url,
-        "headers": {"Authorization": _CLAUDE_CODE_AUTH},
-    }
+    entry: dict[str, Any] = {"type": "http", "url": mcp_url}
+    if bearer:
+        entry["headers"] = {"Authorization": _CLAUDE_CODE_AUTH}
+    servers[name] = entry
     data["mcpServers"] = servers
     preview.add(path, before if existed else None, json.dumps(data, indent=2) + "\n", "claude-code")
 
 
-def _preview_codex_config(preview: InstallPreview, path: Path, *, name: str, mcp_url: str) -> None:
+def _preview_codex_config(
+    preview: InstallPreview, path: Path, *, name: str, mcp_url: str, bearer: bool = True
+) -> None:
     import tomllib
 
     existed = path.exists()
@@ -369,7 +364,7 @@ def _preview_codex_config(preview: InstallPreview, path: Path, *, name: str, mcp
     missing = [tool for tool in LARGE_REPLY_TOOLS if tool not in _toml_table(servers, "tools")]
     if not servers.keys() & {"url", "command"}:
         separator = "" if before.endswith("\n") or not before else "\n"
-        after = before + separator + codex_config_toml(name=name, url=mcp_url)
+        after = before + separator + codex_config_toml(name=name, url=mcp_url, bearer=bearer)
     else:
         import re
 
@@ -447,18 +442,19 @@ def _install_codex_mcp(
     toolset: str,
     preview: InstallPreview | None = None,
     schema_profile: str = "",
+    bearer: bool = True,
 ) -> bool:
     """Wire Codex's MCP entry the way Codex itself does it: run `codex mcp add
     <name> --url … --bearer-token-env-var LOOM_API_KEY` when the `codex` binary
     is on PATH, else print that exact command; print the config.toml form
-    either way, and an export placeholder for the token Codex needs at launch.
-    After `codex mcp add`, the only edit to config.toml is appending the tool output
-    limits it lacks: `codex mcp add` takes no flag for them, so a printed command is
-    followed by the tables to append."""
+    either way, and, with `bearer`, an export placeholder for the token Codex needs at
+    launch. After `codex mcp add`, the only edit to config.toml is appending the tool
+    output limits it lacks: `codex mcp add` takes no flag for them, so a printed command
+    is followed by the tables to append."""
     import shutil
 
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
-    argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url)
+    argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url, bearer=bearer)
     line = _shell_words(
         [
             _install_mcp_url(server_shown(server_url), toolset, schema_profile)
@@ -476,7 +472,9 @@ def _install_codex_mcp(
     if preview is not None:
         preview.note(f"codex: would run: {line}")
     if shutil.which("codex"):
-        _preview_codex_config(preview or InstallPreview(), path, name=name, mcp_url=mcp_url)
+        _preview_codex_config(
+            preview or InstallPreview(), path, name=name, mcp_url=mcp_url, bearer=bearer
+        )
     ok = True
     if dry_run:
         print(f"would run: {line}")
@@ -499,14 +497,14 @@ def _install_codex_mcp(
         print("codex: `codex` is not on PATH — run this once Codex is installed:")
         print(f"    {line}\n{then_append}")
     print(f"  or put this in {path}:")
-    print(
-        _indented(
-            codex_config_toml(name=name, url=_install_mcp_url(server_shown(server_url), toolset))
+    shown_url = _install_mcp_url(server_shown(server_url), toolset, schema_profile)
+    print(_indented(codex_config_toml(name=name, url=shown_url, bearer=bearer)))
+    if bearer:
+        print(
+            f"  Codex reads the token from ${CODEX_TOKEN_ENV} at launch; add to your shell profile:"
         )
-    )
-    print(f"  Codex reads the token from ${CODEX_TOKEN_ENV} at launch; add to your shell profile:")
-    print(f'    export {CODEX_TOKEN_ENV}="<token>"')
-    print("  Replace <token> with your Loom token before saving.")
+        print(f'    export {CODEX_TOKEN_ENV}="<token>"')
+        print("  Replace <token> with your Loom token before saving.")
     return ok
 
 
@@ -525,7 +523,7 @@ def _install_codex_capture(
     as a JSON object."""
     if not write_loom_config(
         server_url,
-        token,
+        token or None,
         label="codex capture",
         dry_run=dry_run,
         record_sessions=record_sessions,
@@ -542,18 +540,17 @@ def _install_entry(client: str, url: str, token: str) -> dict[str, Any]:
     """The MCP entry `loom install` writes for `client`: the token mint's, Copilot CLI's
     own, and, for a client whose code hook it installs, an `X-Loom-Client` header naming
     the client, so the server attributes the client's MCP calls. No other writer adds
-    that header, so `--remove` takes out only an entry that carries it."""
+    that header, so `--remove` takes out only an entry that carries it. An empty `token`
+    leaves the bearer out."""
     if client == "copilot":
-        entry: dict[str, Any] = {
-            "type": "http",
-            "url": url,
-            "headers": {"Authorization": f"Bearer {token}"},
-            "tools": ["*"],
-        }
+        entry: dict[str, Any] = {"type": "http", "url": url}
+        if token:
+            entry["headers"] = {"Authorization": f"Bearer {token}"}
+        entry["tools"] = ["*"]
     else:
         entry = mcp_entry(client, url, token)
     if client in HOOK_INSTALL_CLIENTS:
-        headers = cast(dict[str, str], entry["headers"])
+        headers = cast(dict[str, str], entry.get("headers", {}))
         entry["headers"] = {**headers, "X-Loom-Client": client}
     return entry
 
@@ -564,17 +561,19 @@ def _print_jsonc_manual(
     section: str,
     name: str,
     entry: dict[str, Any],
+    masked: str,
     reason: str,
 ) -> None:
-    """The file stays as it was. The entry is what the user pastes by hand."""
+    """The file stays as it was. The entry is what the user pastes by hand, with
+    `masked` in place of its token."""
     import json as _json
 
-    preview = _install_entry(client, str(entry["url"]), "<token>")
+    preview = _install_entry(client, str(entry["url"]), masked)
     rendered = _json.dumps({name: preview}, indent=2)
+    replace = f"\nReplace {masked} with your Loom token before saving." if masked else ""
     print(
         f"ERROR ({client}): {path} could not be merged ({reason}). The file was not changed.\n"
-        f'Add this under "{section}" in that file:\n{rendered}\n'
-        "Replace <token> with your Loom token before saving.",
+        f'Add this under "{section}" in that file:\n{rendered}{replace}',
         file=sys.stderr,
     )
 
@@ -589,14 +588,16 @@ def _install_jsonc(
     dry_run: bool,
     shown_url: str,
     preview: InstallPreview | None = None,
+    masked: str,
 ) -> bool:
     """Merge the entry under `sections` (Zed's `context_servers`, OpenCode's
     `mcp.servers`) without a full rewrite, so the file's comments and trailing
-    commas stay. A dry run prints `shown_url` in place of the entry's address."""
+    commas stay. A dry run prints `shown_url` in place of the entry's address, and
+    `masked` in place of its token."""
     import json as _json
 
     changes: dict[str, Any] = {
-        name: _install_entry(client, shown_url, "<token>") if dry_run else entry
+        name: _install_entry(client, shown_url, masked) if dry_run else entry
     }
     for key in reversed(sections):
         changes = {key: changes}
@@ -615,12 +616,14 @@ def _install_jsonc(
     try:
         original = cfg_path.read_bytes().decode("utf-8")
     except (UnicodeDecodeError, OSError) as exc:
-        _print_jsonc_manual(client, cfg_path, section, name, entry, f"could not read it ({exc})")
+        _print_jsonc_manual(
+            client, cfg_path, section, name, entry, masked, f"could not read it ({exc})"
+        )
         return False
     try:
         rendered, changed = upsert_nested_key(original, sections, name, entry)
     except JsoncEditError as exc:
-        _print_jsonc_manual(client, cfg_path, section, name, entry, exc.reason)
+        _print_jsonc_manual(client, cfg_path, section, name, entry, masked, exc.reason)
         return False
     if preview is not None:
         preview.add(cfg_path, original, rendered, client)
@@ -666,6 +669,7 @@ def _install_one(
         return _install_claude_code_mcp(
             server_url=server_url,
             name=name,
+            bearer=bool(token),
             dry_run=dry_run,
             toolset=toolset,
             schema_profile=schema_profile,
@@ -676,6 +680,7 @@ def _install_one(
         return _install_codex_mcp(
             server_url=server_url,
             name=name,
+            bearer=bool(token),
             dry_run=dry_run,
             toolset=toolset,
             preview=preview,
@@ -685,6 +690,8 @@ def _install_one(
     cfg_path = resolve_install_path(client)
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     entry = _install_entry(client, mcp_url, token)
+    # What a printed entry holds for the token: nothing when the entry carries none.
+    masked = "<token>" if token else ""
     # What a dry run prints for the address: no `user:password@`, query or fragment.
     shown_url = _install_mcp_url(server_shown(server_url), toolset, schema_profile)
     if client in ("zed", "opencode"):
@@ -697,6 +704,7 @@ def _install_one(
             dry_run=dry_run,
             shown_url=shown_url,
             preview=preview,
+            masked=masked,
         )
 
     existing: dict[str, Any] = {}
@@ -717,13 +725,14 @@ def _install_one(
         except _json.JSONDecodeError as e:
             if has_json_comments(text):
                 # Rewriting would drop the comments, so write nothing and hand the entry over.
+                replace = " (replace <token> with your Loom token)" if masked else ""
                 print(
                     f"ERROR ({client}): {cfg_path} holds comments, which `loom install` "
                     f"cannot keep when it rewrites the file; nothing was written. Add this "
-                    f"under {section!r} yourself (replace <token> with your Loom token):",
+                    f"under {section!r} yourself{replace}:",
                     file=sys.stderr,
                 )
-                snippet = _json.dumps({name: _install_entry(client, mcp_url, "<token>")}, indent=2)
+                snippet = _json.dumps({name: _install_entry(client, mcp_url, masked)}, indent=2)
                 print(snippet, file=sys.stderr)
                 return False
             print(
@@ -741,7 +750,7 @@ def _install_one(
     if preview is not None:
         preview.add(cfg_path, before_text if existed else None, rendered, client)
     if dry_run:
-        print_dry_run(cfg_path, {section: {name: _install_entry(client, shown_url, "<token>")}})
+        print_dry_run(cfg_path, {section: {name: _install_entry(client, shown_url, masked)}})
         return True
 
     write_private(cfg_path, rendered)
@@ -764,7 +773,8 @@ def _install_claude_code_capture(
     plugin itself installs via `claude plugin install` (this CLI can't run it), so
     that's printed as the final step, with the complete endpoint as its
     `server_url`: the plugin's hooks follow that option, not LOOM_BASE_URL.
-    namespace/org come from the token.
+    namespace/org come from the token. Without a token, for a server without sign-in,
+    a LOOM_API_KEY an earlier install left there is taken out: it can be another server's.
 
     No question is asked here: the plugin's `record_sessions` option asks at
     `claude plugin install`. An answer given as `--record-sessions` or
@@ -801,8 +811,13 @@ def _install_claude_code_capture(
 
     env = object_section(existing, "env", path)
     env["LOOM_BASE_URL"] = server_url.rstrip("/")
-    env["LOOM_API_KEY"] = token
-    shown = {"LOOM_BASE_URL": server_shown(env["LOOM_BASE_URL"]), "LOOM_API_KEY": "<token>"}
+    shown = {"LOOM_BASE_URL": server_shown(env["LOOM_BASE_URL"])}
+    dropped = False
+    if token:
+        env["LOOM_API_KEY"] = token
+        shown["LOOM_API_KEY"] = "<token>"
+    else:
+        dropped = env.pop("LOOM_API_KEY", None) is not None
     configs = [f"server_url={plugin_endpoint(server_shown(server_url))}"]
     if record_sessions is not None:
         word = "true" if record_sessions else "false"
@@ -818,6 +833,9 @@ def _install_claude_code_capture(
     else:
         write_private(path, rendered)
         print(f"✓ claude-code capture: wrote {' + '.join(shown)} → {path} (env)")
+    if dropped:
+        would = "would remove" if dry_run else "removed"
+        print(f"  {would} the LOOM_API_KEY of an earlier install from it")
     print("  then install the capture plugin (hooks):")
     print("    claude plugin marketplace add ClickHouse/loom")
     print("    claude plugin marketplace update loom")
@@ -885,7 +903,8 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "JWT to embed in the client config. Defaults to LOOM_API_KEY, then "
-            "~/.loom/token. Use `loom mint-token` to generate one."
+            "~/.loom/token. Use `loom mint-token` to generate one. Not needed for a server on "
+            "this machine that runs without sign-in."
         ),
     )
     p_install.add_argument(
@@ -992,13 +1011,13 @@ def printed_token(
     token: str, home: Path | None = None, env: Mapping[str, str] | None = None
 ) -> list[str]:
     """`--token` with `TOKEN_PLACEHOLDER`, the last words of a printed `loom install`
-    line, unless a run given no `--token` resolves `token` now: the pasted command would
-    store another token, or stop for want of one. `loom install` refuses the word until
-    the person writes the token in its place. The token is never printed. The saved
-    token is only compared, so one a header cannot carry is refused by the run that
-    resolves it, not here."""
+    line, unless a run given no `--token` resolves `token` now, no token included: the
+    pasted command would store another token, or stop for want of one. `loom install`
+    refuses the word until the person writes the token in its place. The token is never
+    printed. The saved token is only compared, so one a header cannot carry is refused by
+    the run that resolves it, not here."""
     saved = found_token(None, home, env)[0]
-    return [] if saved and saved == token else option("--token", TOKEN_PLACEHOLDER)
+    return [] if saved == token else option("--token", TOKEN_PLACEHOLDER)
 
 
 def _carried(args: argparse.Namespace, token: str) -> list[str]:
@@ -1065,7 +1084,35 @@ def _check_install_conflicts(
                 _validate_parent_sections([client])
             except (OSError, ValueError) as exc:
                 planned_args._blocked_mcp.add(client)
-                print(f"ERROR ({client}): {redact_text(str(exc), (token,))}", file=sys.stderr)
+                if client in ("zed", "opencode"):
+                    path = resolve_install_path(client)
+                    reason = str(exc)
+                    prefix = f"{path}: "
+                    if reason.startswith(prefix):
+                        reason = reason[len(prefix) :]
+                    suffix = "; the file was not changed"
+                    if reason.endswith(suffix):
+                        reason = reason[: -len(suffix)]
+                    toolset = args.toolset or (
+                        CODING_TOOLSET if client in _CODING_INSTALL_CLIENTS else ""
+                    )
+                    schema_profile = getattr(args, "schema_profile", "") or (
+                        COMPACT_SCHEMA_PROFILE if client in _CODING_INSTALL_CLIENTS else ""
+                    )
+                    entry = _install_entry(
+                        client, _install_mcp_url(args.server_url, toolset, schema_profile), token
+                    )
+                    _print_jsonc_manual(
+                        client,
+                        path,
+                        ".".join(config_path_keys(client)),
+                        args.name,
+                        entry,
+                        "<token>" if token else "",
+                        reason,
+                    )
+                else:
+                    print(f"ERROR ({client}): {redact_text(str(exc), (token,))}", file=sys.stderr)
         for _attempt in range(2):
             recorder = ReceiptRecorder(preview=InstallPreview())
             recorder.snapshot_paths(clients)
@@ -1103,6 +1150,7 @@ def _check_install_conflicts(
             hook_failed=hook_failed,
             record_sessions=getattr(args, "record_sessions", None),
             force=bool(getattr(args, "force", False)),
+            replace_claude_env=not token,
         )
     except (OSError, ValueError, ReceiptError) as exc:
         print(
@@ -1152,6 +1200,50 @@ def _install_decisions(
     args._recording_decided = True
 
 
+def _on_this_machine(server_url: str) -> bool:
+    """Whether the address names this machine by `localhost` or a loopback address."""
+    from urllib.parse import urlsplit
+
+    from server.core.hosts import is_loopback_host
+
+    try:
+        return is_loopback_host(urlsplit(server_url).hostname or "")
+    except ValueError:  # an address no request can go to
+        return False
+
+
+# The read `install.sh` checks a new server with. A server without sign-in answers it to a
+# caller with no token, whether or not it fills in an org and namespace of its own.
+_SIGN_IN_PROBE = (
+    "memory.get",
+    {"org": "dev", "namespace": "local", "agent": "-", "memory_key": "loom/installer-check"},
+)
+_SIGN_IN_PROBE_S = 10.0  # not a setting: caps one local read by the installer before sign-in
+
+
+def _needs_token(server_url: str) -> str:
+    """Why an install that found no token cannot go on without one; '' for a server on
+    this machine that answers a read sent without a token. A server anywhere else needs
+    one and is not asked: open to its network, it is no server to leave unsigned."""
+    if not _on_this_machine(server_url):
+        return "--token is required"
+    op, body = _SIGN_IN_PROBE
+    status, answer = post_op(server_url, op, body, "", _SIGN_IN_PROBE_S, direct=True)
+    if status == 200:
+        return ""
+    shown = server_shown(server_url)
+    if status in (401, 403):
+        return f"{shown} has sign-in on, so --token is required"
+    if status == 0:
+        why = f"{shown} did not answer ({answer.get('detail')})"
+    else:
+        why = f"{shown} answered HTTP {status}"
+    return (
+        "--token is required unless the server runs without sign-in, which could not be "
+        f"checked: {why}. Start the server and run this again, or give a token"
+    )
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """Wire Loom into one, several, or all detected AI clients. With no
     --client, auto-detects every supported editor present and wires them in a
@@ -1187,14 +1279,21 @@ def _cmd_install(args: argparse.Namespace) -> int:
             print(f"ERROR: {install_hooks.not_verified_line(client)}", file=sys.stderr)
         return 2
     token, _ = resolve_token(args.token)
-    if not token:
+    if not token and (why := _needs_token(args.server_url)):
         print(
-            "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
+            f"ERROR: {why} (or set LOOM_API_KEY, or save one to ~/.loom/token). "
             "Use `loom mint-token --subject you@example.com --org default "
             "--namespaces my-ns --roles writer` to generate one.",
             file=sys.stderr,
         )
         return 2
+    if not token:
+        print(
+            f"{server_shown(args.server_url)} runs without sign-in: installing with no token. "
+            "The MCP tools work; the code hook and the capture plugins do nothing until a "
+            "token is saved."
+        )
+
     clients = list(args.client) if args.client else _detect_installed_clients()
     if not clients:
         print(
@@ -1259,6 +1358,7 @@ def _install_selected(
                 hook_failed=hook_failed,
                 record_sessions=getattr(args, "record_sessions", None),
                 force=bool(getattr(args, "force", False)),
+                replace_claude_env=not token,
             )
         except (OSError, ValueError) as exc:
             print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
@@ -1422,14 +1522,20 @@ def _cmd_install_diff(args: argparse.Namespace) -> int:
             print(f"ERROR: {install_hooks.not_verified_line(client)}", file=sys.stderr)
         return 2
     token, _ = resolve_token(args.token)
-    if not token:
+    if not token and (why := _needs_token(args.server_url)):
         print(
-            "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
+            f"ERROR: {why} (or set LOOM_API_KEY, or save one to ~/.loom/token). "
             "Use `loom mint-token --subject you@example.com --org default "
             "--namespaces my-ns --roles writer` to generate one.",
             file=sys.stderr,
         )
         return 2
+    if not token:
+        print(
+            f"{server_shown(args.server_url)} runs without sign-in: installing with no token. "
+            "The MCP tools work; the code hook and the capture plugins do nothing until a "
+            "token is saved."
+        )
     carried = _carried(args, token)
     clients = list(args.client) if args.client else _detect_installed_clients()
     if not clients:

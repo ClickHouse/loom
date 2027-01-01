@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill_workers as pool
+from tests.unit.claims_fake import HeldLease
 
 # --- the hand-out, against threads on real pipes -------------------------------------
 
@@ -203,7 +204,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.code.app.index import bootstrap, repo_registry
     from server.code.store.index import CodeRepo
     from server.core import ch as ch_mod
-    from server.core import pg_profile, settings_overrides
+    from server.core import leases, pg_profile, settings_overrides
     from server.core.ch import sequential_reads_active
     from server.embedding import embedder
     from server.embedding.fake import FakeNGramEmbedder
@@ -274,14 +275,18 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         if k.get("republish", True):
             await _republish(_repo)
 
+    async def _fill(*_a: object) -> int:
+        _note(log, role=role, event="fill")
+        return 0
+
     async def _republish(*_a: object) -> None:
         _note(log, role=role, event="republished")
 
     class _Run:
         def __init__(self, repo: Any, cfg: Any, args: Any, kw: dict[str, Any]) -> None:
             self.repo, self.cfg, self.args, self.org, self.ns = repo, cfg, args, kw["org"], kw["ns"]
-            emb = kw["embedder"]
-            self.model = self.model_name = emb.model_name if emb else ""
+            assert kw["embedder"] is None  # only the fill after the index embeds
+            self.model = self.model_name = embedder.get_embedder().model_name
             self.counters = code_backfill.index_counters()
             self.edges = code_backfill.edge_counters()
 
@@ -364,6 +369,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _open(cls: object, repo: object, cfg: Any, args: Any, head: str, **kw: Any) -> Any:
         return _Run(repo, cfg, args, kw)
 
+    async def _take(name: str, **_k: Any) -> HeldLease:
+        return HeldLease(name)
+
     async def _head(*_a: object) -> str:
         return "f" * 40
 
@@ -372,6 +380,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         return paths, paths
 
     ch_mod.get_client = lambda: client
+    leases.take = _take  # the entry's refresh lease the command holds
     pg_profile.check_configured = _noop
     _ch.check_acceptance = _noop
     settings_overrides.refresh = _noop
@@ -393,6 +402,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     code_backfill._backfill_head = _head
     code_backfill._backfill_paths = _paths
     code_backfill._close_index = _close_index
+    code_backfill._backfill_embed = _fill
     code_backfill._republish_counts = _republish
     bootstrap.record_backfill_stamps = _noop
     code_backfill._Run.open = classmethod(_open)  # type: ignore[method-assign,assignment]
@@ -501,7 +511,15 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
         "fake-ngram-384",
         True,
     )
-    # each worker read the registry once enrolled, and retired when the run closed
+    # Every worker retires before the parent loads the model for the fill.
+    events = _events(two_log)
+    assert [e["role"] for e in events if e["event"] == "fill"] == ["command"]
+    assert [e["event"] for e in events if e["event"] in ("retired", "fill")] == [
+        "retired",
+        "retired",
+        "fill",
+        "retired",
+    ]
     per_worker: dict[int, list[str]] = {}
     for e in _events(two_log):
         if e["role"] == "worker" and e["event"] in ("enrolled", "registry read", "retired"):

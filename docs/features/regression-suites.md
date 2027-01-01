@@ -145,13 +145,18 @@ A pin is refused with 422 and the case and the field named, before anything is s
 | `pin_repeated`          | The pin repeats an earlier pin of its case.                                              |
 | `pin_not_found`         | The namespace holds no such item of its own.                                             |
 | `pin_not_current`       | The pin asks for a revision that is neither the current one nor the one the case stores. |
-| `pin_rolling`           | The pin names a rolling Drive source's document, whose terms bound how long it is kept.  |
+| `pin_rolling`           | The pin names a rolling source's document, whose terms bound how long it is kept.        |
 
-The `pin_rolling` refusal names the source and its days. A document of a source whose terms
-attestation keeps no window is pinned, one copied while the source rolled included. A pin
-kept from the revision the publish edits is not read again: one taken before its source
-began rolling holds a digest and no copy, and drifts when the text changes. A suite's
-covered addresses (`source_uris`) are no pins, and may cover a rolling source's documents
+The `pin_rolling` refusal names the source and its days. A rolling source is a Drive source
+under its window, or a worker-fed source whose terms in force bound its copies; a copy at a
+worker-fed source's addresses is judged by those terms whether or not it carries the
+rolling stamp. A document of a source whose terms attestation keeps no window is pinned,
+one copied while the source rolled included. A Drive copy, or a copy at a worker-fed
+source's addresses, whose source was removed or cannot be found is refused under the
+default window of 28 days. A pin kept from the revision the publish edits is not read
+again: one taken before its source began rolling holds a digest and no copy, and drifts
+when the text changes. A suite's covered addresses (`source_uris`) are no pins, and may
+cover a rolling source's documents
 ([rolling Drive sources](knowledge.md#rolling-drive-sources)).
 
 ## Maintain a suite from a file
@@ -825,7 +830,9 @@ move) the hash is `""`. After a copy or a move, read the row the request named w
 write that stores no new text is never held: a delete, a pin of the same value, a tag,
 a lock, an expiry. `namespace.rollback` and `namespace.restore` check everything they
 would write before their first write: one held key answers the 409 for the whole call
-and nothing is written, and a rollback's dry run lists the held keys
+and nothing is written, and a rollback's dry run lists the held keys. A rollback's key
+whose head the caller does not read is checked when it is written, after the call
+answered, and left as it is if held
 ([rolling a namespace back](memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback)).
 When the suites cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`
 and a write that stores none still goes through.

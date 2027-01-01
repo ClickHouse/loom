@@ -43,9 +43,41 @@ def doc(outcome: str) -> str:
 
 def key() -> str:
     """The key the extractor writes the retries decision under."""
-    from server.memory.app import decisions as svc
+    from server.memory.domain.decision_scope import decision_key
 
-    return svc.decision_key("design:fake", SECTION)
+    return decision_key("design:fake", SECTION)
+
+
+async def readers_also_read(
+    client: Any, mint: Any, org: str, namespace: str, other: str, *, granted: dict[str, list[str]]
+) -> None:
+    """Register both namespaces and set `namespace`'s default label to `other`: each of its
+    readers reads `other` too, so a decision mined there may be compared with one of
+    `other` (`placing.scope_match`). `granted`: person -> the namespaces they are granted
+    viewer on; an answer reads a namespace on its asker's live grant there."""
+    owner = "ops@example.com"
+    admin = mint(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject=owner,
+        is_service_account=False,
+    )
+
+    async def ok(op: str, **body: Any) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {admin}"}
+        r = await client.post(f"/v1/{op}", json={"org": org, **body}, headers=headers)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+        return dict(r.json())
+
+    for name in (other, namespace):
+        await ok("namespace.register", namespace=name, owner_email=owner)
+    change = {"namespace": namespace, "owner_email": owner, "default_label": [other]}
+    preview = (await ok("namespace.register", **change, dry_run=True))["label_preview"]
+    await ok("namespace.register", **change, preview_sha256=preview["preview_sha256"])
+    for subject, names in granted.items():
+        for name in names:
+            await ok("grants.create", namespace=name, subject=subject, role="viewer")
 
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:

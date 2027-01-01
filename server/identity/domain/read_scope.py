@@ -348,6 +348,7 @@ SCOPED_OPS = frozenset(
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
+        # A link is kept only beside a key a live row in the scope holds, or a session digest in it.
         "memory.provenance",
         "memory.recall",
         "memory.related",
@@ -566,6 +567,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
     ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
+    ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "
         "files is a learnings candidate, never a memory: for the token's signed agent "
@@ -681,6 +686,10 @@ NARROW_REFUSED_OPS = frozenset(
         # A finding belongs to the record's user; a token bounded to one user confirms no
         # other's.
         "knowledge.links.confirm",
+        # A present or a stop is a person's own act, taken only from their primary sign-in
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
+        "knowledge.source.presenter_set",
     }
 )
 
@@ -706,10 +715,18 @@ AUDIENCE_SCOPED_OPS: dict[str, str] = {
     "memory.record.history": _RECORDS_FOR_AUDIENCE,
     "memory.record.query": _RECORDS_FOR_AUDIENCE,
 }
+# Ops a token pinned to one user may call (`honours_read_scope`) and a read for an
+# audience may not: a source's check, a rotation of its credential and an add answer
+# what a credential reads at the source's store, which no reader's access has judged.
+AUDIENCE_REFUSED_OPS = frozenset(
+    {"knowledge.source.add", "knowledge.source.check", "knowledge.source.rotate"}
+)
 
 
 def keeps_audience(op_name: str) -> bool:
     """Whether `op_name` may be served under an audience that narrows the read."""
+    if op_name in AUDIENCE_REFUSED_OPS:
+        return False
     return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
 
 

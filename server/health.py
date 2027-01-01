@@ -160,7 +160,10 @@ def _health_provider_fields(
     assistant_ok, assistant_error = assistant_state()
     judge_ready, judge_unready = answer_judge.readiness()
     from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
+    from server.identity.app.embedding_endpoint import health_rows
     from server.insights.app import provider_barrier
+
+    routes_failing, rebuild_waits_on = health_rows()
 
     # The gauge passes no read: the last one stands.
     egress_refusals, egress_pending = egress or (_egress.last_refusals(), _egress.last_pending())
@@ -221,7 +224,12 @@ def _health_provider_fields(
             # names it: the environment's key does not replace one it saves empty.
             saved_embedder=applied_saved_embedder(),
             code_tier_failures=tier_health.problem_rows(),
+            code_tier_passing_lags=tier_health.passing_lags(),
             code_tier_names="unrestricted" if platform_admin else "none",
+            embedding_routes_failing=routes_failing,
+            embedding_route_rebuild_waits_on=rebuild_waits_on,
+            # An org's name is a tenant's: a platform admin's to read.
+            embedding_route_names=platform_admin,
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
@@ -643,7 +651,11 @@ async def _capacity_observation(
     optional diagnostic observes at most one scope."""
     from server.auth import authz, tenancy
     from server.auth.context import set_current_auth
-    from server.identity.app.restricted_access import note_restricted_access
+    from server.core import request_work
+    from server.identity.app.restricted_access import (
+        note_platform_access,
+        note_restricted_access,
+    )
     from server.identity.domain.read_scope import resolve_read_filters
     from server.memory.app import capacity
     from server.operations.base import Role
@@ -663,12 +675,14 @@ async def _capacity_observation(
         # never places or records an org, even while the cell is recording.
         if not await tenancy.is_held(org):
             raise PermissionError("scope unavailable")
+        request_work.ensure()  # where the gate keeps a platform grant's admission
         await authz.check_authorized(auth, Role.VIEWER, org, namespace)
         scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         # The row the op gate writes for an admitted restricted namespace.
         await note_restricted_access(
             auth, op="health.capacity", org=org, namespace=namespace, transport="http"
         )
+        await note_platform_access(auth, op="health.capacity", transport="http")
         return scope
 
     return await capacity.observe(org, namespace, authorize=authorized_scope)

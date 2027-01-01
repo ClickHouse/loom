@@ -2589,6 +2589,24 @@ impl crate::blocking::Client {
     {
         self.call("knowledge.source.presenter_set", &request, options)
     }
+    /// Call `knowledge.source.consolidate`.
+    pub fn knowledge_source_consolidate(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+    ) -> Result<crate::KnowledgeSourceConsolidateOutput, crate::Error> {
+        self.knowledge_source_consolidate_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.consolidate` with per-request options and metadata.
+    pub fn knowledge_source_consolidate_with_options(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceConsolidateOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.consolidate", &request, options)
+    }
     /// Call `knowledge.source.list_org`.
     pub fn knowledge_source_list_org(
         &self,
@@ -4944,6 +4962,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrBlockOutput>, crate::CallFailure> {
         self.call("decision.pr_block", &request, options)
     }
+    /// Call `decision.purge_orphaned`.
+    pub fn decision_purge_orphaned(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+    ) -> Result<crate::DecisionPurgeOrphanedOutput, crate::Error> {
+        self.decision_purge_orphaned_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `decision.purge_orphaned` with per-request options and metadata.
+    pub fn decision_purge_orphaned_with_options(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionPurgeOrphanedOutput>, crate::CallFailure> {
+        self.call("decision.purge_orphaned", &request, options)
+    }
     /// Call `hypothesis.record`.
     pub fn hypothesis_record(
         &self,
@@ -5079,6 +5114,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
         self.call("audit.reads", &request, options)
+    }
+    /// Call `audit.mirror_purges`.
+    pub fn audit_mirror_purges(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+    ) -> Result<crate::AuditListOutput, crate::Error> {
+        self.audit_mirror_purges_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `audit.mirror_purges` with per-request options and metadata.
+    pub fn audit_mirror_purges_with_options(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AuditListOutput>, crate::CallFailure> {
+        self.call("audit.mirror_purges", &request, options)
     }
     /// Call `compliance.export`.
     pub fn compliance_export(
@@ -6461,7 +6513,10 @@ impl crate::blocking::Client {
         self.call("org.create", &request, options)
     }
     /// Call `org.get`.
-    pub fn org_get(&self, request: crate::OrgGetInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_get(
+        &self,
+        request: crate::OrgGetInput,
+    ) -> Result<crate::OrgWithDeletion, crate::Error> {
         self.org_get_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -6471,7 +6526,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgGetInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgWithDeletion>, crate::CallFailure> {
         self.call("org.get", &request, options)
     }
     /// Call `org.list`.
@@ -6509,7 +6564,10 @@ impl crate::blocking::Client {
         self.call("org.update", &request, options)
     }
     /// Call `org.delete`.
-    pub fn org_delete(&self, request: crate::OrgDeleteInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_delete(
+        &self,
+        request: crate::OrgDeleteInput,
+    ) -> Result<crate::OrgDeleted, crate::Error> {
         self.org_delete_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -6519,7 +6577,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgDeleteInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgDeleted>, crate::CallFailure> {
         self.call("org.delete", &request, options)
     }
     /// Call `org.admin.add`.
@@ -6589,6 +6647,74 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options)
+    }
+    /// Call `org.set_embedding_endpoint`.
+    pub fn org_set_embedding_endpoint(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_set_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_embedding_endpoint` with per-request options and metadata.
+    pub fn org_set_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgSetEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.set_embedding_endpoint", &request, options)
+    }
+    /// Call `org.embedding_endpoint`.
+    pub fn org_embedding_endpoint(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+    ) -> Result<crate::OrgEmbeddingEndpointOutput, crate::Error> {
+        self.org_embedding_endpoint_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.embedding_endpoint` with per-request options and metadata.
+    pub fn org_embedding_endpoint_with_options(
+        &self,
+        request: crate::OrgEmbeddingEndpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        self.call("org.embedding_endpoint", &request, options)
+    }
+    /// Call `org.set_public_grants`.
+    pub fn org_set_public_grants(
+        &self,
+        request: crate::OrgSetPublicGrantsInput,
+    ) -> Result<crate::OrgPublicGrantsOutput, crate::Error> {
+        self.org_set_public_grants_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_public_grants` with per-request options and metadata.
+    pub fn org_set_public_grants_with_options(
+        &self,
+        request: crate::OrgSetPublicGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPublicGrantsOutput>, crate::CallFailure> {
+        self.call("org.set_public_grants", &request, options)
+    }
+    /// Call `org.public_grants`.
+    pub fn org_public_grants(
+        &self,
+        request: crate::OrgPublicGrantsInput,
+    ) -> Result<crate::OrgPublicGrantsOutput, crate::Error> {
+        self.org_public_grants_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.public_grants` with per-request options and metadata.
+    pub fn org_public_grants_with_options(
+        &self,
+        request: crate::OrgPublicGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPublicGrantsOutput>, crate::CallFailure> {
+        self.call("org.public_grants", &request, options)
     }
     /// Call `org.register_ontology`.
     pub fn org_register_ontology(
@@ -6760,6 +6886,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgIdentitySourceOutput>, crate::CallFailure> {
         self.call("org.identity_source", &request, options)
     }
+    /// Call `org.platform_grants`.
+    pub fn org_platform_grants(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+    ) -> Result<crate::OrgPlatformGrantsOutput, crate::Error> {
+        self.org_platform_grants_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.platform_grants` with per-request options and metadata.
+    pub fn org_platform_grants_with_options(
+        &self,
+        request: crate::OrgPlatformGrantsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPlatformGrantsOutput>, crate::CallFailure> {
+        self.call("org.platform_grants", &request, options)
+    }
     /// Call `org.scim.issue`.
     pub fn org_scim_issue(
         &self,
@@ -6896,6 +7039,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options)
     }
+    /// Call `org.owner.get`.
+    pub fn org_owner_get(
+        &self,
+        request: crate::OrgOwnerGetInput,
+    ) -> Result<crate::OrgOwner, crate::Error> {
+        self.org_owner_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.get` with per-request options and metadata.
+    pub fn org_owner_get_with_options(
+        &self,
+        request: crate::OrgOwnerGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwner>, crate::CallFailure> {
+        self.call("org.owner.get", &request, options)
+    }
+    /// Call `org.owner.set`.
+    pub fn org_owner_set(
+        &self,
+        request: crate::OrgOwnerSetInput,
+    ) -> Result<crate::OrgOwnerSet, crate::Error> {
+        self.org_owner_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.set` with per-request options and metadata.
+    pub fn org_owner_set_with_options(
+        &self,
+        request: crate::OrgOwnerSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwnerSet>, crate::CallFailure> {
+        self.call("org.owner.set", &request, options)
+    }
     /// Call `org.domain.add`.
     pub fn org_domain_add(
         &self,
@@ -7031,6 +7208,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options)
+    }
+    /// Call `person.remove`.
+    pub fn person_remove(
+        &self,
+        request: crate::PersonRemoveInput,
+    ) -> Result<crate::PersonRemoveOutput, crate::Error> {
+        self.person_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.remove` with per-request options and metadata.
+    pub fn person_remove_with_options(
+        &self,
+        request: crate::PersonRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::PersonRemoveOutput>, crate::CallFailure> {
+        self.call("person.remove", &request, options)
     }
     /// Call `delegation.consent_link`.
     pub fn delegation_consent_link(

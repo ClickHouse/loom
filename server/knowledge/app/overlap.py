@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth import authz
+from server.auth.fail_closed import keeping_unverified
 from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
@@ -108,7 +109,7 @@ async def _counted(
     central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name:
     `found`, those a connected turn's cover read, else read here; no statement when there
     are none. None while `src` keeps its copies in the mirror and `mirror` is unknown."""
-    own = _copies(src, mirror)
+    own = copy_set(src, mirror)
     if own is None:
         return None
     from server.knowledge.app import mirrors  # it imports this module through sources
@@ -121,13 +122,13 @@ async def _counted(
     )
     counts: dict[str, int] = {}
     for other in others:
-        theirs = _copies(other, homes.get(other.namespace, ""))
+        theirs = copy_set(other, homes.get(other.namespace, ""))
         if theirs is not None:
             counts[other.source_id] = await documents.shared_items(src.org, own, theirs)
     return counts
 
 
-def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
+def copy_set(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
     """Where `src`'s live copies are and how its addresses end: its namespace, or for a
     source whose copies live in the mirror (`MIRROR_ACCESS`) `mirror`, its namespace's
     mirror; None for such a source whose mirror is not known."""
@@ -158,25 +159,25 @@ async def _keep_tenant(src: KnowledgeSource, tenant: str) -> None:
 
 
 async def shown(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, figures: bool
+    src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceOverlap] | None:
     """`src`'s overlaps as its sync-state `detail` holds them, the most first, each other
     registration that is still active named where the caller reads its namespace and
     unnamed elsewhere; None before a turn counted them. A count against a registration
-    whose copies are read per item (`counts_shown`) describes copies only some readers of
-    its namespace read, so it goes only to a caller shown such figures (`figures`,
-    `sources.mirror_figures_shown`)."""
+    whose copies are read per item (not `counts_shown`) describes copies only some readers
+    of its namespace read, so it goes to no caller."""
     stored = detail.get(OVERLAPS_KEY)
     if not isinstance(stored, dict):
         return None
     counts = {str(k): v for k, v in stored.items() if type(v) is int and v >= 0}
     rows = await source_store.latest_by_id(src.org, sorted(counts))
-    live = [r for r in rows if r.active and r.source_id in counts and (figures or counts_shown(r))]
-    readable = set(
-        await authz.readable_among(
-            src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+    live = [r for r in rows if r.active and r.source_id in counts and counts_shown(r)]
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                src.org, [r.namespace for r in live], unverified="source_overlaps_unverified"
+            )
         )
-    )
     out = [
         KnowledgeSourceOverlap(
             namespace=r.namespace if r.namespace in readable else "",

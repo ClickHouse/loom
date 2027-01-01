@@ -46,13 +46,14 @@ from __future__ import annotations
 import functools
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.clients import notion
 from server.clients._checked_access import Credential
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, EmbeddingRouteHeld, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.app import mirror_readiness, native_write, source_covering
 from server.knowledge.app import source_sync as sync
@@ -92,6 +93,9 @@ SKIPPED_BLOCKS = "skipped_blocks"
 # The sync-state key of a connected turn's covered pages whose child pages were read, by
 # page id: the revision read (`_Turn.covered`).
 COVERED_PAGES = "covered_pages"
+# The count, among the blocks left out, of the mentions whose title a read through one
+# person's account leaves out (`read_blocks`).
+MENTION_SKIPPED = "mention"
 # The metadata key of what else a copy dropped, by reason (`kinds.notion.page_document`).
 DROPPED = "dropped"
 # The mark on a stored copy whose revision has no turn map (`stored_pages`).
@@ -631,12 +635,25 @@ class PageRead:
 
 
 async def read_blocks(
-    token: Credential, page_id: str, *, layout: frozenset[str] = frozenset()
+    token: Credential,
+    page_id: str,
+    *,
+    layout: frozenset[str] = frozenset(),
+    other_pages: bool = True,
 ) -> PageRead:
     """Read one page's blocks and convert them (`convert.page_markdown_spans` with
-    `layout`); the client's errors raise."""
-    blocks = await notion.page_blocks(token, page_id, max_requests=MAX_BLOCK_REQUESTS)
-    return PageRead(blocks, *convert.page_markdown_spans(blocks, layout=layout))
+    `layout`). Without `other_pages`, what the page shows of other pages is left out and
+    counted with the blocks left out: every synced copy, unread (`notion.page_blocks`),
+    and the title of every page and database mention, counted as `mention`
+    (`kinds.notion.leave_out_mentions`). The client's errors raise."""
+    blocks = await notion.page_blocks(
+        token, page_id, max_requests=MAX_BLOCK_REQUESTS, synced_copies=other_pages
+    )
+    mentions = 0 if other_pages else kind.leave_out_mentions(blocks)
+    markdown, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+    if mentions:
+        skipped[MENTION_SKIPPED] = mentions
+    return PageRead(blocks, markdown, spans, skipped)
 
 
 async def read_page(
@@ -688,16 +705,21 @@ async def write_page(
 ) -> str:
     """Write a page read at `read_at` as its copy (`kinds.notion.page_document`): given up
     when it gets none (`unwritten`). A written page's blocks left out are added to the
-    turn's `skipped_blocks`."""
+    turn's (`count_skipped`)."""
     doc = kind.page_document(f, read.blocks, read.markdown, read.spans, uri=uri)
     if reason := unwritten(doc):
         return sync.give_up(f, result, reason)
     outcome = await _write(src, result, f, doc, read.skipped, read_at)
     if outcome == "written":
-        turn_skipped = result.kind_state.setdefault(SKIPPED_BLOCKS, {})
-        for block_type, n in read.skipped.items():
-            turn_skipped[block_type] = turn_skipped.get(block_type, 0) + n
+        count_skipped(result, read.skipped)
     return outcome
+
+
+def count_skipped(result: sync.TurnResult, skipped: Mapping[str, int]) -> None:
+    """Add the blocks a written copy left out, by type, to the turn's `skipped_blocks`."""
+    turn_skipped = result.kind_state.setdefault(SKIPPED_BLOCKS, {})
+    for block_type, n in skipped.items():
+        turn_skipped[block_type] = turn_skipped.get(block_type, 0) + n
 
 
 def _exact_hash(f: dict[str, Any], content: str, skipped: dict[str, int]) -> str:
@@ -730,6 +752,8 @@ async def _write(
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(result, e)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
@@ -797,9 +821,12 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
 
 __all__ = [
     "MAX_BLOCK_REQUESTS",
+    "MENTION_SKIPPED",
     "SETTLE_S",
+    "SKIPPED_BLOCKS",
     "TurnStop",
     "block_page",
+    "count_skipped",
     "fail_turn",
     "page_item",
     "read_blocks",

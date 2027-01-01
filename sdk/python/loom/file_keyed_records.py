@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import LocationPair, simple_report
+from loom.file_intent import LocationPair, paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _ordered_anchors
 from loom.file_validators import _bindings, _digest, _name
@@ -96,6 +96,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
         _prefixes(left[2]),
         _prefixes(missing),
     )
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit the form while the report contradicts an operand."""
+    pair = paired_locations(query)
+    return pair is not None and bool(_SPLIT.fullmatch(pair.first) and _KEY.fullmatch(pair.second))
 
 
 def _stripped(expr: ast.expr, padding: str) -> str:
@@ -249,16 +255,27 @@ def _get(expr: ast.expr, row: str) -> str:
 
 
 def replacements(tree: ast.Module) -> set[tuple[str, str]]:
-    """Class bodies can replace a property when the module loads."""
-    return {
-        (_name(n.value), n.attr)
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))
-    }
+    """Direct assignments and calls can replace a class attribute."""
+    changed = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Attribute(value, name, ast.Store() | ast.Del()):
+                changed.add((_name(value), name))
+            case ast.Call(
+                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
+                [ast.Name(owner), ast.Constant(str() as field), *_],
+            ):
+                changed.add((owner, field))
+    return changed
 
 
 def private(name: str) -> bool:
     return name.startswith("__") and not name.endswith("__")
+
+
+def private_member(owner: str, name: str) -> bool:
+    """Either spelling of a private method can replace the other in a class."""
+    return private(name) or name.startswith("_" + owner.lstrip("_") + "__")
 
 
 def records(

@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
+from server.core import request_work
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
 from server.memory.app.search import date_window, private, type_check
@@ -17,6 +20,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
+from server.memory.app.search.promoted import cap_promoted, promote_successors
 from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
@@ -42,7 +46,9 @@ def _drop_excluded_keys(ctx: SearchContext) -> None:
         return
     before = len(ctx.all_hits)
     ctx.all_hits = [h for h in ctx.all_hits if str(getattr(h, "memory_key", "") or "") not in excl]
-    ctx.actual_work["excluded_keys_dropped"] = before - len(ctx.all_hits)
+    ctx.actual_work["excluded_keys_dropped"] = (
+        int(ctx.actual_work.get("excluded_keys_dropped", 0)) + before - len(ctx.all_hits)
+    )
 
 
 def collapse_rows(hits: list[_MemorySearchHit], namespace: str) -> list[_MemorySearchHit]:
@@ -82,8 +88,31 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
     pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
     the first page. When asked, the facts the found ones replaced join the pool first and
-    take their places once their successors are named (`replaced`)."""
-    brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
+    take their places once their successors are named (`replaced`). Otherwise only the
+    facts left after filtering can answer for a name. Any additional successors pass
+    through the same filters."""
+    brought = await bring_replaced(ctx)
+    await _trim_pool(ctx, brought)
+    quality = getattr(ctx.input, "quality_filter", False)
+    if quality:
+        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+    added = await promote_successors(ctx)
+    if added:
+        # Share the work counters, but do not read the original rows a second time.
+        extra = replace(ctx, all_hits=added)
+        await _trim_pool(extra, [], prior=ctx.all_hits)
+        ctx.all_hits = collapse_rows(ctx.all_hits + extra.all_hits, ctx.input.namespace)
+        if quality:
+            ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+        cap_promoted(ctx, added)
+
+
+async def _trim_pool(
+    ctx: SearchContext,
+    brought: list[_MemorySearchHit],
+    *,
+    prior: Sequence[_MemorySearchHit] = (),
+) -> None:
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
@@ -92,11 +121,13 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        ctx.all_hits, _dropped = drop_junk_and_restatements(
-            ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        ctx.all_hits, dropped = drop_junk_and_restatements(
+            ctx.all_hits, settled_only=ctx.input._serve_line is not None, prior=prior
         )
-        if _dropped:
-            ctx.actual_work["quality_dropped"] = _dropped
+        if dropped:
+            counts = ctx.actual_work.setdefault("quality_dropped", {})
+            for reason, count in dropped.items():
+                counts[reason] = counts.get(reason, 0) + count
     await hide_pool_duplicates(ctx)
     # Summaries, predecessors and duplicate replacements entered after ranking.
     ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
@@ -128,40 +159,40 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     pooled = len(ctx.all_hits)
     await annotate_hits(ctx.input, ctx.all_hits)
     if pooled != len(ctx.all_hits):
-        ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
-    if getattr(ctx.input, "quality_filter", False):
-        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+        ctx.actual_work["code_removed_dropped"] = (
+            ctx.actual_work.get("code_removed_dropped", 0) + pooled - len(ctx.all_hits)
+        )
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
-    """The chunk rows the bounded lift moved, and which way the key axis went and why, on the
-    ledger."""
+    """The chunk rows the bounded lift moved, and which way the key axis went, in the reply's
+    `retrieval_work`: the decisions the search's legs noted for the namespaces it searched
+    (`request_work.note_key_axis`), `off` when any of them ranked without the axis and `on`
+    when every one ranked with it, in every mode. Only a search no leg of which noted one
+    names the request's `key_axis` or a fixed mode, and under auto nothing. The share that
+    decided them is never named: it counts rows of the namespace its caller may not be
+    served."""
     # How many chunk rows the assembler's bounded lift moved
     # (`chunk_parent_lift` in score_components); absent when none.
     _bounded = sum(1 for h in ctx.all_hits if "chunk_parent_lift" in (h.score_components or {}))
     if _bounded:
         ctx.actual_work["chunk_lift_bounded"] = int(_bounded)
-    from server.memory.app.retrieval import key_axis_auto_cached
-
-    ka_req = getattr(input, "key_axis", None)
-    if ka_req is not None:
+    taken = request_work.key_axis_taken()
+    searched = [taken[ns] for ns in ctx.namespaces if ns in taken]
+    if searched:
+        ctx.actual_work["key_axis"] = "on" if all(searched) else "off"
+    elif (ka_req := getattr(input, "key_axis", None)) is not None:
         ctx.actual_work["key_axis"] = "on" if ka_req else "off"
-    else:
-        ka_mode = settings_obj.memory_search_key_axis
-        if ka_mode == "auto":
-            first_ns = str(list(ctx.namespaces)[0]) if ctx.namespaces else ""
-            decided = key_axis_auto_cached(input.org, first_ns, settings_obj)
-            if decided is not None:
-                ctx.actual_work["key_axis"] = "on" if decided[0] else "off"
-                ctx.actual_work["key_axis_reused_share"] = round(float(decided[1]), 3)
-        else:
-            ctx.actual_work["key_axis"] = ka_mode
+    elif (ka_mode := settings_obj.memory_search_key_axis) != "auto":
+        ctx.actual_work["key_axis"] = ka_mode
 
 
 def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
     """The wire hit for a session digest, entity summary or observation hit, which names
-    the class its text is served with (`source_class`) and keeps whether that text repeats
-    an `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
+    the class its text is served with (`source_class`) and the memories it quotes
+    (`derived_from`: the keys a digest compressed, the key of the row an observation
+    repeats, none for an entity summary), and keeps whether that text repeats an
+    `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
     return _stamp_row_fields(
         h,
         _MemorySearchHit(
@@ -179,6 +210,7 @@ def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
             status=str(getattr(h, "status", "") or ""),
             version=int(getattr(h, "version", 0) or 0),
             namespace=ns,
+            derived_from=list(getattr(h, "derived_from", None) or []),
             score_components=dict(getattr(h, "score_components", {}) or {}),
         ),
     )
@@ -266,6 +298,10 @@ async def _assemble_final_hits(
         summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
         settled_only=input._serve_line is not None,
     )
+    if "successors_promoted" in ctx.actual_work:
+        ctx.actual_work["successors_promoted"] = sum(
+            1 for h in final_hits if h.matched_via_superseded
+        )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
     chunk_cap_share = float(getattr(input, "chunk_cap_share", None) or 0.0)
@@ -292,10 +328,10 @@ async def _assemble_final_hits(
                     pass
     if per_session_cap > 0:
         ctx.actual_work["diversify_session_cap"] = int(per_session_cap)
-    # The key axis and the chunk lift on the ledger.
+    # The key axis and the chunk lift in `retrieval_work`.
     try:
         _ledger_key_axis(ctx, input, _asm_settings)
-    except Exception:  # noqa: BLE001 — ledger only
+    except Exception:  # noqa: BLE001 — diagnostics only
         pass
     ctx.actual_work["summary_cap"] = summary_cap
     ctx.final_hits = final_hits

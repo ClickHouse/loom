@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import { isRecord } from "../lib/guards";
 import type { PersonAlias } from "./aliases";
 import type { DocumentReview, DocumentRulesOut, NextCall } from "./knowledge";
 
@@ -130,7 +131,7 @@ export interface NamespaceAuditResult {
   skipped: string[];
   // The rules that ran and were skipped; absent from a server one release older.
   coverage?: { rules_run: string[]; rules_skipped: string[]; complete: boolean };
-  // No critical finding.
+  // No critical finding, and every rule that could find one ran (`coverage`).
   healthy: boolean;
   criticals: number;
   warnings: number;
@@ -256,11 +257,34 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+export type MaintenanceAction = "episodic" | "preference" | "direct" | "reject_preferences" | "pin" | "rotate";
+
+export interface MaintenanceRule {
+  mode: "paused" | "preview" | "apply";
+  key_prefix: string;
+  actions: MaintenanceAction[];
+  max_changes: number;
+  expiry_days: number;
+  pin_sessions: number;
+  pin_days: number;
+  pin_cap: number;
+  convert_days: number;
+}
+
+export interface TeamPromotion {
+  key_prefix: string;
+  topic: string;
+  min_passes: number;
+  min_contributors: number;
+}
+
 /** A namespace's rule for proposals. In either mode the two thresholds mark a proposal
  *  ready to accept and `reject_after_fails` failed graded runs mark it ready to reject,
  *  which is checked first (0 never marks one). Under `auto` that count also rejects the
- *  proposal. No mode accepts one. */
+ *  proposal. Publication needs a separate opt-in. */
 export interface ProposalPolicy {
+  promotion?: TeamPromotion | null;
+  maintenance?: MaintenanceRule | null;
   mode: "manual" | "auto";
   min_passes: number;
   max_fails: number;
@@ -824,6 +848,80 @@ export interface OpMixData {
   top: { operation: string; count: number; class: string }[];
 }
 
+/** One published SLO of a built capacity class, with its mark: `admitted` only for the
+ *  admitted class while the deployment is within its bound. */
+export interface CapacitySlo {
+  class: string;
+  key: string;
+  label: string;
+  target: number;
+  unit: string;
+  at_most: boolean;
+  mark: "admitted" | "not_admitted";
+}
+
+/** The `capacity_class` check's data block: the deployment's admitted capacity class, its
+ *  state against the class's bounds, the class run the next class needs, and the marks. */
+export interface CapacityClassData {
+  class: string | null;
+  state: "none_admitted" | "within" | "near_bound" | "above_class";
+  share: number | null;
+  bound_used: string | null;
+  bound: number | null;
+  next_class: string | null;
+  next_run: string;
+  slos: CapacitySlo[];
+}
+
+const CAPACITY_STATES: readonly CapacityClassData["state"][] = ["none_admitted", "within", "near_bound", "above_class"];
+
+const nullable = <T>(v: unknown, is: (x: unknown) => x is T): T | null | undefined =>
+  v === null ? null : is(v) ? v : undefined;
+const isString = (x: unknown): x is string => typeof x === "string";
+const isNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+function parseCapacitySlo(d: unknown): CapacitySlo | null {
+  if (!isRecord(d)) return null;
+  const { class: cls, key, label, target, unit, at_most, mark } = d;
+  if (!isString(cls) || !isString(key) || !isString(label) || !isNumber(target) || !isString(unit)) return null;
+  if (typeof at_most !== "boolean" || (mark !== "admitted" && mark !== "not_admitted")) return null;
+  return { class: cls, key, label, target, unit, at_most, mark };
+}
+
+/** The `capacity_class` check's data, or null when any field is malformed (a failed check
+ *  carries none, or a proxy rewrote it): the panel then shows an error, not a guess. */
+export function parseCapacityClass(d: unknown): CapacityClassData | null {
+  if (!isRecord(d) || !Array.isArray(d.slos)) return null;
+  const state = CAPACITY_STATES.find((s) => s === d.state);
+  const cls = nullable(d.class, isString);
+  const share = nullable(d.share, isNumber);
+  const bound_used = nullable(d.bound_used, isString);
+  const bound = nullable(d.bound, isNumber);
+  const next_class = nullable(d.next_class, isString);
+  const slos = d.slos.map(parseCapacitySlo);
+  if (
+    state === undefined ||
+    cls === undefined ||
+    share === undefined ||
+    bound_used === undefined ||
+    bound === undefined ||
+    next_class === undefined ||
+    !isString(d.next_run) ||
+    slos.some((s) => s === null)
+  )
+    return null;
+  return {
+    class: cls,
+    state,
+    share,
+    bound_used,
+    bound,
+    next_class,
+    next_run: d.next_run,
+    slos: slos.filter((s): s is CapacitySlo => s !== null),
+  };
+}
+
 export async function getOpsHealth(
   id: Pick<Identity, "org" | "namespace">,
   opts: { namespace?: string | null } & RequestOpts = {},
@@ -1154,6 +1252,10 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
+  /** The row leaves the receipt's counts out, as `ErasureStatus.counts_withheld` says,
+   *  false where an org admin is told the scope counts; absent from a server a release
+   *  behind. */
+  counts_withheld?: boolean;
   /** The request's ticket id; '' when none was given (absent from a server a release behind). */
   reference?: string;
   /** A speaker erasure's counts; null for other scopes. */
@@ -1193,6 +1295,8 @@ export interface WaitingOnHold {
   hold_id: string | null;
   /** The namespace of the hold and its documents. */
   namespace: string;
+  /** 0 where the receipt withholds its hold counts (`holdCountsWithheld`): the hold is
+   *  named alone. */
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
@@ -1201,13 +1305,17 @@ export interface WaitingOnHold {
 /** The hold fields of `erasure.status` and `erasure.list`, answered to an admin of the
  *  namespaces they count only (absent otherwise, and from a server a release behind). */
 export interface ErasureHoldFields {
-  /** Documents the erasure skipped because a legal hold covered them, finished or not. */
-  held_skipped?: number;
+  /** Documents the erasure skipped because a legal hold covered them, finished or not;
+   *  null where the receipt withholds its counts and tells no scope counts. */
+  held_skipped?: number | null;
   /** Per hold, the documents not erased yet; absent when none waits. */
   waiting_on_holds?: WaitingOnHold[];
   /** The scope reaches namespaces whose holds the caller may not read, so both fields
    *  count only the namespaces it can read. */
   holds_partial?: boolean;
+  /** The organization may hold documents some reader's labels hide, so neither count is
+   *  answered: they would count documents the caller may not read. */
+  hold_counts_withheld?: boolean;
 }
 
 /** What `listErasures` throws when a replica a release behind answered a `personEmail`
@@ -1224,8 +1332,8 @@ export interface ErasureListPage {
   user_erasure_sentence?: string | null;
 }
 
-/** Audit roll-up of every erasure ever issued in this org. Scoped
- *  by caller: platform/org admin sees all; others see only
+/** Audit roll-up of every erasure ever issued in this org. Scoped by caller: an org admin's
+ *  own token (`authz.org_reach`), or a call with sign-in off, sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
@@ -1314,9 +1422,16 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
-  /** Every store the saga reached, with what it left; `null` while it runs, without a
-   *  complete census and for a receipt written without it, `[]` for a withheld mirror
-   *  receipt; absent from a server a release behind. */
+  /** The answer leaves the receipt's counts out, so an empty residue proves nothing: a
+   *  mirror's and a session erasure's for every reader, and a namespace, namespace-list or
+   *  user erasure's for a signed-in caller, since they count rows the caller may not read;
+   *  absent from a server a release behind, which counts them. */
+  counts_withheld?: boolean;
+  /** Every store the saga reached, with what it left, each without `residue` and `rows`
+   *  where `counts_withheld` is true, but for a store of the scope counts an org admin is
+   *  told; `null` while it runs, without a complete census and
+   *  for a receipt written without it; `[]` for a withheld mirror receipt; absent from a
+   *  server a release behind. */
   copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a
@@ -1348,8 +1463,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` and `derived` for a platform admin
-   *  only, who also gets a line for each mirror it did not name that counts a derived row. */
+  /** One line per mirror the request named; `count` and `derived` with auth off only, which
+   *  also gets a line for each mirror it did not name that counts a derived row. */
   mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;
@@ -1442,7 +1557,7 @@ export interface CopyReached {
   /** The census key, kept for scripts; the dashboard shows `label`. */
   store: string;
   label: string;
-  /** Rows or objects left; `null` when not counted (`note` says why). */
+  /** Rows or objects left; `null` when not counted (`note` says why) or withheld. */
   residue: number | null;
   rows?: number | null;
   step?: string;
@@ -1468,7 +1583,9 @@ export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}
 
 /** Mirrors `server/memory/api/models_crud.py::MemoryClearOutput`. */
 export interface MemoryClearResult {
-  /** Rows tombstoned per table; `loom.memory` is the memories. */
+  /** Rows tombstoned per table; `loom.memory` is the memories. A counted clear names every
+   *  table, 0 rows too; `{}` says the counts are withheld, since the caller's label scope
+   *  leaves out a row of the namespace, and `total` and `locked_skipped` are then 0. */
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped: number;
@@ -1963,8 +2080,8 @@ export async function listCostRollup(
     // bytes).
     include_cache: opts.includeCache ?? false,
   };
-  // Omit namespace for the org-wide operator view — the backend then scopes by
-  // role (platform/org admin → every namespace; everyone else → their own).
+  // Omit namespace for the org-wide view: the backend then scopes by `resolve_org_scope`
+  // (an org admin's own token → every namespace it may read; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
   if (opts.operation) body.operation = opts.operation;
   // The measures read every org-keyed table and the query log: sent only when asked for.

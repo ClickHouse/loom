@@ -108,6 +108,7 @@ _NOT_ON_A_PLAIN_READ = {
     "searched",  # only on `found: false`, where the read looked
     "namespace",  # only on a private note that answers for a key the namespace lacks
     "applied",  # only on a request whose per-item scope counts what it leaves out
+    "access",  # only on a per-item decision read on its collection
     *PrivateNoteOptional.model_fields,  # only on a person's private note
 }
 # What an entry of a list with no time field never carries: the item fields and the
@@ -116,9 +117,10 @@ _NOT_ON_A_PLAIN_READ = {
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
 # `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
-# refuse or that was not checked; `label` on a row with no label, and the private note's
-# fields on any other row.
+# refuse or that was not checked; `label` on a row with no label; `access` on a row that is
+# no per-item decision, and the private note's fields on any other row.
 _NOT_ON_TODAYS_LIST = {
+    "access",
     "canonical_key",
     "actor",
     "source_class",
@@ -982,8 +984,9 @@ async def test_undecided_only_reaches_every_list_path(monkeypatch) -> None:
         memory_id="11111111-1111-1111-1111-111111111111",
         tags=assistant,
     )
-    assert past_time_list._matches(listing(), None, row)
-    assert not past_time_list._matches(listing(), None, row.model_copy(update={"pinned": True}))
+    assert past_time_list._matches(listing(), None, row, high=False)
+    pinned = row.model_copy(update={"pinned": True})
+    assert not past_time_list._matches(listing(), None, pinned, high=False)
     assert past_time_list._cursor_scope(listing()) != past_time_list._cursor_scope(
         listing().model_copy(update={"undecided_only": False})
     )

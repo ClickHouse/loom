@@ -78,6 +78,7 @@ MINT = "token.minted"
 HELD_EVENTS = [
     "auth.sso_linked",
     "auth.sso_signin",
+    "auth.password_signin",
     "auth.password_link_made",
     "auth.password_set",
     "auth.platform_admin_minted",
@@ -579,7 +580,7 @@ async def test_the_readers_ask_for_a_restore_s_and_a_fork_s_source_in_the_row_s_
         {"event_type": event, "namespace": NS, "subject": stored}
         for event, stored in ELSEWHERE_PAGE
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [json.loads(str(r["subject"])) for r in audited] == SCOPED_ELSEWHERE
     assert sorted(asked) == ["board", "legal"]
 
@@ -590,8 +591,16 @@ async def test_the_readers_ask_for_a_restore_s_and_a_fork_s_source_in_the_row_s_
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in ELSEWHERE_PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(ELSEWHERE_PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -645,7 +654,7 @@ async def test_erasure_export_names_only_the_namespaces_the_caller_reads(
     rows: list[dict[str, object]] = [
         {"event_type": event, "namespace": NS, "subject": stored} for event, stored in PAGE
     ]
-    ledger, audited = await handlers._as_the_caller_reads(ORG, [], rows)
+    ledger, audited = await handlers._as_answered(ORG, [], rows)
     assert ledger == [] and [json.loads(str(r["subject"])) for r in audited] == SCOPED_PAGE
     assert sorted(asked) == ["board", "finance", "legal"]
 
@@ -665,8 +674,16 @@ async def test_the_snapshot_tail_names_only_the_namespaces_the_caller_reads(
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -864,7 +881,7 @@ async def test_the_readers_take_held_namespaces_from_the_caller_s_read_of_the_or
     exported: list[dict[str, object]] = [
         {"event_type": event, "namespace": "-", "subject": stored} for event, stored in HELD_PAGE
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [json.loads(str(r["subject"])) for r in audited] == SCOPED_HELD_PAGE
     assert org_read == [["board", "finance", "legal"]] and asked == []
 
@@ -875,8 +892,16 @@ async def test_the_readers_take_held_namespaces_from_the_caller_s_read_of_the_or
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in HELD_PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(HELD_PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -976,8 +1001,8 @@ async def test_the_rows_the_mints_and_a_password_link_write_are_the_rows_a_reade
     )
     accounts = [{"org": ORG, "namespace": "legal"}, {"org": ORG, "namespace": "board"}]
     await password_link.make_link("A@example.com", accounts, by="root")
-    assert await access._audit_platform_admin_mint(
-        argparse.Namespace(org=ORG, subject="root", ttl_days=1),
+    assert await access._audit_host_mint(
+        argparse.Namespace(org=ORG, subject="root", ttl_days=1, platform_admin=True),
         {"jti": "j2", "namespaces": ["legal", "board"]},
     )
     assert [(event, filed) for event, filed, _ in written] == [
@@ -1048,8 +1073,16 @@ async def _snapshot(
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in events
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": namespace,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(events)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -1133,7 +1166,7 @@ async def test_a_row_names_the_namespace_it_is_filed_under_to_every_reader_of_it
     exported: list[dict[str, object]] = [
         {"event_type": MINT, "namespace": filed, "subject": stored} for filed in ("board", "-")
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert audited[0]["subject"] == stored
     assert json.loads(str(audited[1]["subject"])) == hidden
 
@@ -1187,7 +1220,7 @@ async def test_rows_that_list_only_the_namespace_they_are_filed_under_read_no_or
     exported: list[dict[str, object]] = [
         {"event_type": MINT, "namespace": "board", "subject": stored} for _ in range(2)
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [r["subject"] for r in audited] == [stored] * 2
 
     out = await _snapshot(monkeypatch, "board", [(MINT, stored)] * 2)

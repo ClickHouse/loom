@@ -192,7 +192,7 @@ async def test_a_version_with_no_said_time_stores_the_one_its_author_edge_holds(
     # Written with no said time, as the extractor wrote a decision before versions were kept.
     assert {r["valid_at"] for r in recs.values()} == {None}
 
-    said = await decision_current.stamp_said(org, NS, key, active, _days_ago(30))
+    said = await decision_current.stamp_said(org, NS, key, active, _days_ago(30), row=None)
     start = as_aware_utc(recs[older]["created_at"])
     assert said == start
     stamped = await v.records_of(org, NS, key)
@@ -200,7 +200,7 @@ async def test_a_version_with_no_said_time_stores_the_one_its_author_edge_holds(
     assert as_aware_utc(stamped[older]["valid_to"]) == start
     assert v.active(stamped) == active
     # Stored once: a second stamp finds a said time and writes nothing.
-    assert await decision_current.stamp_said(org, NS, key, active, _days_ago(30)) is None
+    assert await decision_current.stamp_said(org, NS, key, active, _days_ago(30), row=None) is None
 
 
 async def test_a_retired_version_between_two_leaves_no_gap(org: str, model: v.Model) -> None:

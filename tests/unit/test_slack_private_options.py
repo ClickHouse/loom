@@ -22,12 +22,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceRotateInput,
 )
-from server.knowledge.app import mirrors, slack_sources, source_sync
+from server.knowledge.app import mining_notice, mirrors, slack_sources, source_sync
 from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds, mining
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
+from server.knowledge.domain.slack import MINING_ON_AT, MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import KnowledgeSource
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.settings import settings
 from server.transport import mcp_op
 from tests.unit.slack_fake import OTHER_TOKEN, PRIVATE_SCOPES, SCOPES, TEAM, TOKEN
@@ -200,26 +202,99 @@ def test_member_access_keeps_the_source_and_its_channels_in_the_mirror(
     assert "People who are not members of this channel cannot find them." in out.notice
 
 
-def test_member_access_needs_sign_in_and_is_never_mined(
+MODEL_READS = "A language model reads them"
+
+
+def _secret_doc(src: KnowledgeSource) -> str:
+    """A thread of the private channel as the namespace's mirror stores it."""
+    return f"slack://{TEAM}/{SECRET}/1765620000.000100#{src.source_id}"
+
+
+def _hold(src: KnowledgeSource) -> str:
+    return asyncio.run(mining_notice.notice_hold(ORG, src, _secret_doc(src)))
+
+
+def test_member_access_needs_sign_in_and_its_notice_names_the_switch_it_stores(
     world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a member-access add's notice names mining its controls do not turn on,
+    or leaves out mining they do, so a channel is mined that was never told."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
     assert refused["reason"] == "members_need_auth"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    out = _added(world, MEMBERS)
-    assert not mining.served_mines(_stored(world)) and not _stored(world).mine_decisions
-    assert "A language model reads them" not in out.notice
+    for on in (False, True):
+        world.store.rows.clear()
+        out = _added(world, MEMBERS, mine_decisions=on)
+        src = _stored(world)
+        # A per-item source's switch is in its controls, never its row's.
+        assert not mining.served_mines(src)
+        assert slack_sources.notice_mines(src, world.controls_of(src)) is on
+        assert (MODEL_READS in out.notice) is on
+        assert _hold(src) == ("" if on else "notice")
+
+
+def test_a_member_access_channel_turned_on_is_mined_once_a_notice_naming_it_is_confirmed(
+    world: _World, private: dict[str, Any]
+) -> None:
+    """Fails when a per-item source's mining turned on mines a channel whose members were
+    told a notice without it, or never mines it once a notice that names it was posted
+    there and confirmed."""
+    _added(world, MEMBERS, mine_decisions=False)
+    src = _stored(world)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert MODEL_READS in out.notice and out.hint == slack_sources.MINING_NOTICE_HINT
+    # Its channel waits under the mirror, where its entries live, for a notice naming it.
+    held = json.loads(world.store.states[src.source_id]["detail"])
+    assert held["slack_channels"][SECRET]["mining_notice"] == "pending"
+    assert held[MINING_ON_AT] and _hold(src) == "notice"
+    refused = _refusal(app.handle_knowledge_source_update(_update(confirm_channels=[SECRET])))
+    assert refused["channels"][0]["status"] == MINING_PENDING_NOTICE
+    confirmed = asyncio.run(
+        app.handle_knowledge_source_update(
+            _update(confirm_channels=[SECRET], members_notified=True)
+        )
+    )
+    assert confirmed.confirmed == [SECRET] and MODEL_READS in confirmed.notice
+    assert _hold(src) == ""
+
+
+def test_mining_turned_on_while_an_added_channel_is_probed_refuses_the_update(
+    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a member-access source's update stores an added channel as told of
+    mining after an admin turned the source's mining on, in its controls, while the channel
+    was probed: the notice the caller attested did not name mining, so the channel would
+    be mined with its members never told."""
+    _added(world, MEMBERS, mine_decisions=False)
+    src = _stored(world)
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    probe = slack_sources.source_probes.probe
+
+    async def probed(*args: Any, **kw: Any) -> Any:
+        found = await probe(*args, **kw)
+        await app.handle_knowledge_source_update(_update(mine_decisions=True))
+        return found
+
+    monkeypatch.setattr(slack_sources.source_probes, "probe", probed)
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    assert _refusal(app.handle_knowledge_source_update(added))["code"] == "OVERLOADED"
+    assert slack_sources.notice_mines(src, world.controls_of(src))  # the admin's switch held
+    own = json.loads(world.store.states[src.source_id]["detail"])
+    assert OTHER_SECRET not in own["slack_channels"]
 
 
 @pytest.mark.parametrize("sent", [{"mine_decisions": True}, {"mining": {"daily_budget_usd": 5}}])
-def test_member_access_refuses_mining_before_any_slack_request(
+def test_member_access_mining_waits_for_the_scope_gate_before_any_slack_request(
     world: _World, private: dict[str, Any], sent: dict[str, Any]
 ) -> None:
-    """Fails when a source kept in the mirror, whose documents are never mined, stores
-    mining turned on or mining options, or is refused only after Slack was asked."""
+    """Fails when a source kept in the mirror stores mining turned on or mining options
+    before every process reads a decision of an item's list origin through the item's
+    list, or is refused only after Slack was asked."""
+    world.fleet.update(ready=False, runs=DECISION_SCOPE_MIGRATION - 1)
     refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS, **sent)))
-    assert (refused["code"], refused["message"]) == ("BAD_CONFIG", mining.NOT_SHOWN_TO_ALL)
+    assert refused["code"] == "OVERLOADED"
+    assert DECISION_SCOPE_MIGRATION in world.fleet["asked"]
     assert world.slack.requests == [] and world.store.rows == {}
 
 
@@ -432,7 +507,12 @@ def test_the_wire_takes_the_options_and_refuses_another_access() -> None:
     keys = {o.key for o in kinds.SPECS["slack"].options}
     assert {"private_channels", "audience_attested"} <= keys
     assert kinds.PERSON_ONLY == frozenset(
-        {"audience_attested", "private_repositories_attested", "private_teams_attested"}
+        {
+            "audience_attested",
+            "private_repositories_attested",
+            "private_teams_attested",
+            "terms_attestation",
+        }
     )
 
 

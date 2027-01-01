@@ -19,6 +19,8 @@ payments team owns the billing service". Loom stores each claim as a row in
 from and whether anyone vouched for it. This page covers the row, how a write is judged
 against what is stored, and how rows change over time.
 [Retrieval and ranking](retrieval-and-ranking.md) covers how rows are found.
+How a saved memory stays, goes stale, is reviewed and is removed is in
+[memory lifecycle](../features/memory/lifecycle.md).
 
 ## Working memory and long-term memory
 
@@ -756,6 +758,9 @@ Each line:
 
 What this gives a coding agent, and where to start:
 [memory linked to code](../use-cases/memory-linked-to-code.md).
+Which clients add a file's memories on their own, which leave `memory.for_file` to the
+agent, and where a comment or a test still belongs:
+[Why not just inline comments or regression tests?](../getting-started/overview.md#why-not-just-inline-comments-or-regression-tests).
 
 A memory about code is linked to the definitions and files it names, and the links
 follow the code. The `memory_code_links` worker links each memory tagged `repo:<id>`
@@ -1007,8 +1012,11 @@ went, as a search does. A move does not show in any of these.
 `revise` judges a changed link once per edit, within a per-pass budget
 (`memory_code_links_revise_per_pass`). A memory labelled `high` sensitivity is never sent
 to the model. A memory a person pinned, locked (until the lock lapses) or verified, and
-one naming more code than the link cap, is only flagged. Links made for an earlier value
-of a memory (its text, files, repository or user) are ignored by every read until it is
+one naming more code than the link cap, is only flagged. A memory stored with labels takes
+its namespace's policy, and a read serves its `suggestion` beside a row the caller is
+served that holds its memory id and was linked from the same text, files, repository and
+user ([labels](../architecture/labels.md#derived-rows)). Links made for an earlier value of
+a memory (its text, files, repository or user) are ignored by every read until it is
 relinked.
 
 Links are kept against the trunk. On another branch, a lesson compares the branch's own
@@ -1158,8 +1166,8 @@ The links are read where the code is:
 - The first page of a `memory.list` also carries the caller's own
   [private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace, in
   `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
-  only that the namespace's own memories did not change, and a saved note does not move
-  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  only that `namespace_version` is still the one the caller sent, and a saved note does not
+  move it, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
@@ -1485,9 +1493,21 @@ A note is settled per edge or per row:
   at the resting key, other writers' rows included, and keeps the edge's declaring author
   and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` copies the edge
-  once, under the author of its newest live row, to the row that replaced it, so its next
-  change is watched, and removes every author's row of it from the old key; while another
-  writer's row at the old key is live, the old edge stays too (`kept_old_edge`).
+  once, under the author of its newest live row, to the row that replaced it, unless the
+  edge rests on it already, so its next change is watched. While another writer's row at
+  the old key is live, or the upstream was also replaced at a key the edge does not rest
+  on yet, the old edge stays, re-affirmed (`kept_old_edge`). Otherwise the edge leaves the
+  old key: each author's live row there is written under that author at every key that
+  replaced the upstream except the dependent's own, unless the author holds a live row of
+  the edge at that key or removed the edge there after writing its row at the old key, and
+  every author's row at the old key is removed, a moved one or not. A moved row is dated
+  one second before the edge's newest live row at the replacement, or one second after its
+  author's own removal there when that is later. Where it then outranks that newest row,
+  by a later date or by the author tie-break in the same second, it becomes the edge's
+  newest row there, and the notes there are judged on its date, author and declaration;
+  `notes_settled` lists those it clears too. Through its author and declaration it can
+  also raise a refutation or set-aside note there, which ranks the resting row down in
+  search until a re-affirm settles it.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
@@ -1527,16 +1547,16 @@ same second as either counts as one the resting memory saw.
 
 ## Time
 
-| Column            | Axis   | Meaning                                                                                 |
-| ----------------- | ------ | --------------------------------------------------------------------------------------- |
-| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                   |
-| `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
-| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
-| `created_at`      | record | When Loom wrote the row.                                                                |
-| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.         |
-| `invalid_at`      | record | When Loom retired the row (supersession).                                               |
-| `tombstoned_at`   | record | When the writer deleted it.                                                             |
-| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
+| Column            | Axis   | Meaning                                                                                      |
+| ----------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                        |
+| `valid_to`        | world  | When the fact stopped being true. Search drops a row past it. `memory.get` still returns it. |
+| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                               |
+| `created_at`      | record | When Loom wrote the row.                                                                     |
+| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.              |
+| `invalid_at`      | record | When Loom retired the row (supersession).                                                    |
+| `tombstoned_at`   | record | When the writer deleted it.                                                                  |
+| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry.      |
 
 A read with no time field returns the current state. A read with a time field answers
 from the version history, about one clock or both:
@@ -1636,7 +1656,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field onto the same user's record (a kind's is restated) and filter exactly.  |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a

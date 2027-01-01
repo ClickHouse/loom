@@ -257,8 +257,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -404,6 +403,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -1006,6 +1009,10 @@
               "body",
               "options"
             ],
+            "purge_orphaned": [
+              "body",
+              "options"
+            ],
             "record": [
               "body",
               "options"
@@ -1591,6 +1598,10 @@
               "options"
             ],
             "source_check": [
+              "body",
+              "options"
+            ],
+            "source_consolidate": [
               "body",
               "options"
             ],
@@ -2591,6 +2602,10 @@
               "body",
               "options"
             ],
+            "embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "export_ontology": [
               "body",
               "options"
@@ -2627,7 +2642,23 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
+            "public_grants": [
               "body",
               "options"
             ],
@@ -2647,6 +2678,10 @@
               "body",
               "options"
             ],
+            "set_embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "set_identity_source": [
               "body",
               "options"
@@ -2656,6 +2691,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -2693,6 +2732,10 @@
               "options"
             ],
             "alias_remove": [
+              "body",
+              "options"
+            ],
+            "remove": [
               "body",
               "options"
             ]
@@ -3583,7 +3626,8 @@
         ],
         "list": [
           "limit",
-          "before_version"
+          "before_version",
+          "row_cursor"
         ],
         "resolve": [
           "memory_id",
@@ -3627,6 +3671,7 @@
           "token_budget",
           "top_k",
           "snippet_chars",
+          "overflow_pointers",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -3784,6 +3829,8 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "if_version",
+          "if_record_version",
           "outcome",
           "reasoning",
           "alternatives",
@@ -3948,13 +3995,25 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
+              "body"
+            ],
+            "embedding_endpoint_set": [
               "body"
             ],
             "events_tail": [
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [
@@ -4033,6 +4092,9 @@
               "body"
             ],
             "validate_model_configuration": [
+              "body"
+            ],
+            "vector_search_report": [
               "body"
             ],
             "workers_status": [
@@ -4254,6 +4316,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4273,6 +4339,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4301,6 +4368,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4333,7 +4401,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -4353,6 +4424,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4432,6 +4504,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",
@@ -4626,7 +4701,8 @@
           "canonical_id",
           "duplicate_id",
           "decision",
-          "confirm_canonical_key"
+          "confirm_canonical_key",
+          "if_match_pair"
         ],
         "delete": [
           "memory_key",
@@ -4673,7 +4749,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
-          "with_entity_types"
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",

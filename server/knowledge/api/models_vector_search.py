@@ -16,9 +16,9 @@ or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
 `exact` that either is configured with. The `derived` scope of the documents, memory and
 conversations classes is the namespace's derived shadow, read through each reader's
-label predicate: it follows the scan by default and refuses `hnsw` and `ivf`; the
-documents and conversations scopes take `exact` or `codes_first`, and memory's follows
-the memory scan, which no set changes.
+label predicate: it follows the scan by default and refuses `hnsw`; the documents and
+memory scopes take `exact`, `codes_first` or `ivf`, clusters trained within each label
+set, and the conversations scope `exact` or `codes_first`.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -95,8 +95,8 @@ class VectorSearchSetInput(BaseModel):
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
     # agent's conversations; derived for the derived shadow; mirror for mirrored
-    # sources, which take no method. The derived shadow of documents or conversations
-    # takes exact or codes_first.
+    # sources, which take no method. The derived shadow of documents or memory takes
+    # exact, codes_first or ivf, of conversations exact or codes_first, and never hnsw.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the scope's scan method; default
     # to clear the scope's override, so it follows the scope's default (the class
@@ -380,7 +380,8 @@ class ScopeStatus(BaseModel):
     # index holds. For the scope `derived`, an admin's, the shadow's vectors of the class
     # a scan of it ranks; memory's sums the shadow's private, shared and chunks scopes,
     # where `threshold.scope_vectors` counts the largest of them alone, as the watch
-    # judges it.
+    # judges it. The scope `mirror`'s go only with auth off: they count copies whose
+    # access lists may leave the caller out.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.
@@ -418,8 +419,8 @@ class ScopeStatus(BaseModel):
     # Method -> the sentence a set to it is refused with now, whatever the scope's
     # size: a method the class does not serve, a graph of an agent's scope, a
     # deployment state, or a graph or clusters a set queues at budget 0. Memory's
-    # `chunks` holds none, and the mirror's graph and clusters carry its remedy
-    # sentence. Admin only.
+    # `chunks` holds none, the mirror's graph and clusters carry its remedy sentence,
+    # and a derived shadow's graph the label predicate's. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace. Null
@@ -488,7 +489,8 @@ class VectorSearchReportInput(BaseModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 
-    # The org whose scopes are listed; null lists every org's, for a platform admin only.
+    # The org whose scopes are listed, which the op requires; null (every org's) is served
+    # only by /v1/admin/vector_search.report, to a platform admin.
     org: str | None = Field(default=None, max_length=128)
     # Only this vector class's scopes; null lists every class.
     vector_class: VectorClass | None = None
@@ -549,11 +551,10 @@ class VectorSearchReportEntry(BaseModel):
     # column carries a codec, else `exact`; a derived shadow's own, that of the table
     # holding its rows), then `hnsw`, then `ivf`. A not-helping scope whose threshold is
     # clear lists the scan. Empty for a scope no set writes (a mirror, whose method is
-    # fixed, memory's `chunks`, which follows the `private` and `shared` scopes, and
-    # memory's `derived`, which the memory scan ranks), for one whose configured method
-    # is still to serve (`pending_build`), where every method that would help is
-    # withheld (`graph_refused`), and where none would; each surface says which in a
-    # recommendation's place.
+    # fixed, and memory's `chunks`, which follows the `private` and `shared` scopes),
+    # for one whose configured method is still to serve (`pending_build`), where every
+    # method that would help is withheld (`graph_refused`), and where none would; each
+    # surface says which in a recommendation's place.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no

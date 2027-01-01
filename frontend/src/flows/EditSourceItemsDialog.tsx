@@ -13,6 +13,7 @@ import {
   type KnowledgeSourceUpdateChanges,
   type KnowledgeSourceUpdateResult,
 } from "../api/knowledgeSources";
+import { confirmAction } from "../components/ConfirmDialog";
 import { docsText } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
@@ -51,6 +52,7 @@ import {
   proposeItem,
   proposePatternProblems,
   pullsOffLine,
+  renewMessage,
   replaceDatabaseRow,
   repositoryProblems,
   rollingDaysHelp,
@@ -142,6 +144,32 @@ const UNSHARE_BOUND_MAX_HOURS = UNSHARE_BOUND_MAX_S / 3600;
  *  a conflict or a server error leaves the outcome unknown. */
 function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
+}
+
+/** The update `body` of a github source that states its private repositories' audience,
+ *  sent with the acknowledgement it takes when every reader of the collection then reads
+ *  them: refused without one (`acknowledgement_required`), its dry run answers who reads
+ *  and what the source exposes, and the person's confirm sends that hash beside the
+ *  statement. Null when the person declines, which stores nothing. */
+async function saveAcknowledged(
+  id: { org: string; namespace: string },
+  name: string,
+  body: KnowledgeSourceUpdateChanges,
+): Promise<KnowledgeSourceUpdateResult | null> {
+  try {
+    return await updateKnowledgeSource(id, name, body);
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.detail.reason !== "acknowledgement_required") throw e;
+  }
+  const preview = await updateKnowledgeSource(id, name, { ...body, dry_run: true });
+  // A source that no longer needs one is saved as it was asked.
+  if (!preview.ack_hash) return updateKnowledgeSource(id, name, body);
+  const ok = await confirmAction({
+    title: "Acknowledge who reads the private repositories?",
+    message: renewMessage(preview.reader_count ?? 0, preview.exposure ?? null, "Saving"),
+    confirmLabel: "Acknowledge and save",
+  });
+  return ok ? updateKnowledgeSource(id, name, { ...body, collection_wide_ack: preview.ack_hash }) : null;
 }
 
 /** A slack update's check answered with the notice: the channels it adds are readable, or
@@ -563,8 +591,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           ...(needsNotice ? { members_notified: true } : {}),
         };
         const sent = Object.keys(body);
-        const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
-        if (!current()) return;
+        const out = await (privateAsked
+          ? saveAcknowledged({ org, namespace }, source.name, body)
+          : updateKnowledgeSource({ org, namespace }, source.name, body));
+        // Declined: nothing was stored, and the form stays as it is.
+        if (!current() || out === null) return;
         const missed = notApplied(out, sent);
         if (missed.length) {
           // An older build served the call without these fields and stored the rest. No

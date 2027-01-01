@@ -7,15 +7,22 @@ a row write per entry is the per-entry cost a batch exists to remove.
 
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
-later entry answers `not_attempted`, and nothing of those is written. An entry is
-written whole or not at all, but for an email thread, whose parts are written in turn:
-one that stops at a part answers that part's status and keeps the parts before it, one
-the unfurl deadline defers at a later part answers `not_attempted` and keeps the parts
-already written, and `stored` lists the thread not current, so the worker sends it
-again. Up to its first thread, the batch is read and decided before anything is
-written: one keyed read of the copies at the entries' addresses and at the listed ids
-moved documents name (`store.documents_at`), the exclusion list, the source's controls
-and the card's tags once, each entry planned (its access list, a text's payload
+later entry answers `not_attempted`, and nothing of those is written. A turn whose claim
+listed `batch_past_refusals` (`turns.past_refusals`) goes on past an entry that its
+plan, the screen, its address check, its label or a thread's own write refuses for its
+own document (`ALONE_CODES`, no wait): the entry answers its failure, as its put would
+be refused, nothing of it is written, it takes none of the source's room, and every
+other entry is planned, screened, labelled and written once, as in a call that held no
+such entry, but for the text bound below: a text the plan read before it refused its
+entry still counts toward it. A refusal of the bulk write's own checks still ends the
+call. An entry is written whole or not at all, but for an email thread, whose parts are
+written in turn: one that stops at a part answers that part's status and keeps the parts
+before it, one the unfurl deadline defers at a later part answers `not_attempted` and
+keeps the parts already written, and `stored` lists the thread not current, so the
+worker sends it again. Up to its first thread, the batch is read and decided before
+anything is written: one keyed read of the copies at the entries' addresses and at the
+listed ids moved documents name (`store.documents_at`), the exclusion list, the source's
+controls and the card's tags once, each entry planned (its access list, a text's payload
 inflated before its fields are checked and a document type's bytes decoded after them,
 the source's retention and first-run window, a document type extracted once its address
 admits it and the source's copy cap does, or may once the keep-out read retires a copy),
@@ -75,7 +82,7 @@ from time import monotonic
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import document_formats
+from server.core import audit_label, document_formats
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -101,6 +108,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import (
     catalog_tags,
     extractors,
+    mail_access,
     mail_guard,
     screening,
     source_push_turns,
@@ -158,6 +166,10 @@ _SHAPE_GATES: Final = {
 # an entry not attempted, and one that failed, the rollout gate's refusal among them, on
 # an error a put raises.
 _UNCOUNTED: Final = frozenset({"not_attempted", "failed"})
+# The codes of a failure that names an entry's own document, which a turn whose claim
+# listed `batch_past_refusals` answers past: the worker counts each such entry failed
+# and goes on (its `_ONE_PUT`).
+ALONE_CODES: Final = frozenset({"VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"})
 
 
 class Answered(Exception):
@@ -212,6 +224,9 @@ class _Lane:
         self.entries = entries
         # Whether the source's card says its documents are produced from Loom reads.
         self.derived = derived
+        # Whether the turn's claim listed `batch_past_refusals`: the call goes on past an
+        # entry refused for its own document (`answered_alone`).
+        self.answers_past_refusals = turns.past_refusals(turn)
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
         # The copies read at once: at the entries' addresses, and at the listed id each
         # moved document names (`moved_from`), whose copy holds it for the first-run window.
@@ -300,7 +315,10 @@ class _Lane:
         """The guard of the call's email threads, which reads the source's card once and
         each mailbox's facts once for the call."""
         if self._mail is None:
-            self._mail = mail_guard.ThreadGate(self.turn.src, self.turn.detail)
+            turn = self.turn
+            terms = functools.partial(turns.turn_terms, turn)
+            members = mail_access.members_declared(turn.detail, turn.holder)
+            self._mail = mail_guard.ThreadGate(turn.src, turn.detail, terms, members=members)
         return self._mail
 
     def withheld_counts(self) -> Counter[str]:
@@ -320,6 +338,20 @@ class _Lane:
         ):
             raise failure
         self.results[i], self.stop = _failed(failure), i
+
+    def answered_alone(self, i: int, failure: BaseException) -> bool:
+        """Whether the batch goes on past entry `i`, which `failure` refused for its own
+        document (`ALONE_CODES`, with no wait) in a turn whose claim listed
+        `batch_past_refusals`: the entry then answers that failure, as a put of it alone
+        is refused, and nothing of it is written. False for any other failure, and in any
+        other turn, where `fail` ends the batch at the entry."""
+        if not self.answers_past_refusals or not isinstance(failure, LoomServerError):
+            return False
+        result = _failed(failure)
+        if result.error_code not in ALONE_CODES or result.retry_after_s:
+            return False
+        self.results[i] = result
+        return True
 
     def count_text(self, size: int) -> None:
         """Count `size` bytes of text the call read: _Split past `BATCH_TEXT_BYTES_MAX`,
@@ -424,6 +456,11 @@ async def _put_batch(lane: _Lane) -> None:
             lane.results[i], lane.stop = _split(), i
             break
         except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
+            # A text the plan read before it refused the entry still counts toward the
+            # call's text bound, so a later entry can answer BATCH_SPLIT where a resend
+            # without it would store it.
+            if lane.answered_alone(i, failure):
+                continue
             lane.fail(i, failure)
             break
         if p.thread is None:
@@ -462,7 +499,7 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
     planned = [p for p in planned if p.uri not in kept_out]
     if not planned:
         return
-    to_write = await _decided(lane, planned, await _screened(lane, planned))
+    to_write = await _decided(lane, await _screened(lane, planned))
     if to_write:
         to_write = await _unfurled(lane, to_write, erased)
     if to_write:
@@ -502,7 +539,8 @@ async def _write_thread(lane: _Lane, p: Planned) -> None:
         lane.defer(p.place)
         return
     except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
-        lane.fail(p.place, failure)
+        if not lane.answered_alone(p.place, failure):
+            lane.fail(p.place, failure)
         return
     lane.results[p.place] = Result(
         status=answer.status, reason=answer.reason, source_uri=answer.source_uri
@@ -537,6 +575,10 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
+        if entry.mime_type == email_thread.MEDIA_TYPE and await worker_mail.past_cap(
+            lane.turn, e.reason
+        ):
+            raise Answered(mail_access.TOO_LARGE) from None
         raise Answered("access_missing", reason=e.reason) from None
     lane.latched = lane.latched or permissions is not None
     if turn.home != lane.home:
@@ -566,7 +608,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     if textual:
         fmt = observations.MIME_TYPES[entry.mime_type]
         # Composed, and a mailbox decided, only once the entry is let in.
-        thread, upload = await _shaped(lane, entry, text, upload)
+        thread, upload = await _shaped(lane, entry, text, upload, permissions)
     else:
         held = lane.held.get(uri)
         if await _holds_bytes(lane, held, entry, upload.title, permissions):
@@ -614,17 +656,22 @@ async def _shape_gate(entry: KnowledgeSourceWorkerBatchEntry) -> None:
 
 
 async def _shaped(
-    lane: _Lane, entry: KnowledgeSourceWorkerBatchEntry, text: str, upload: turns.Upload
+    lane: _Lane,
+    entry: KnowledgeSourceWorkerBatchEntry,
+    text: str,
+    upload: turns.Upload,
+    permissions: access_list.AccessList | None,
 ) -> tuple[issue_thread.Thread | email_thread.Thread | None, turns.Upload]:
     """The thread the entry's record holds, composed, with `upload` taking what it leaves
     empty from it; no thread for a text. Answered `invalid_format` for a record the format
-    refuses, and `mailbox_refused` for an email thread from a mailbox the source's guard
-    does not admit, before anything of it is composed."""
+    refuses, `mailbox_refused` for an email thread from a mailbox the source's guard does
+    not admit, and the member check's status for one whose list `permissions` its
+    mailbox's report does not admit, before anything of it is composed."""
     if entry.mime_type == issue_thread.MEDIA_TYPE:
         thread = await _thread_of(text)
         return thread, worker_threads.upload_of(upload, thread, entry.document_id)
     if entry.mime_type == email_thread.MEDIA_TYPE:
-        mail = await worker_mail.thread_of(lane.mail(), text, entry.document_id)
+        mail = await worker_mail.thread_of(lane.mail(), text, entry.document_id, permissions)
         if not isinstance(mail, email_thread.Thread):
             raise Answered(mail.status, reason=mail.reason)
         return mail, worker_mail.upload_of(upload, mail)
@@ -723,24 +770,34 @@ async def _extracted(
     return content, read.hidden
 
 
-async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:
-    """Each planned text screened as put screens one, under the source's policy, all in
-    one pass: the screens of the entries before the first one the policy refuses, which
-    ends the batch (VALIDATION_FAILED, reason `secret_refused`, as a put of it answers)."""
+async def _screened(
+    lane: _Lane, planned: list[Planned]
+) -> list[tuple[Planned, screening.Screened]]:
+    """Each planned entry with its text screened as put screens one, under the source's
+    policy, all in one pass: the entries before the first one the policy refuses, which
+    ends the batch (VALIDATION_FAILED, reason `secret_refused`, as a put of it answers),
+    or, in a turn whose claim listed `batch_past_refusals`, every entry but those it
+    refuses, which each answer that failure (`_Lane.answered_alone`)."""
     turn, src = lane.turn, lane.turn.src
     try:
-        screens, refused = await screening.screen_until_refused(
+        each = await screening.screen_each(
             src.org,
             src.namespace,
             [(p.uri, p.text, p.upload.title, "") for p in planned],
             await turns.screen_policy(turn),
+            stop=not lane.answers_past_refusals,
         )
     except Exception as failure:  # noqa: BLE001 — the screen's failure ends the batch at its first entry
         lane.fail(planned[0].place, failure)
         return []
-    if refused is not None:
-        lane.fail(planned[len(screens)].place, refused)
-    return screens
+    screened: list[tuple[Planned, screening.Screened]] = []
+    for p, seen in zip(planned, each, strict=False):
+        if not isinstance(seen, SecretRefusedError):
+            screened.append((p, seen))
+        elif not lane.answered_alone(p.place, seen):
+            lane.fail(p.place, seen)
+            break
+    return screened
 
 
 @dataclass(frozen=True)
@@ -748,6 +805,9 @@ class _ToWrite:
     p: Planned
     seen: screening.Screened  # of the entry's own text
     label: LabelSet
+    # Whether the copy of a source under a rolling window is derived at this write, so
+    # its windows reuse no stored vector (`turns.keeps_derivation`).
+    derived_anew: bool = False
     # Of the text with the pages it quotes, and those sections over it before the screen;
     # None when it quotes none.
     stored: screening.Screened | None = None
@@ -760,39 +820,60 @@ class _ToWrite:
 
 
 async def _decided(
-    lane: _Lane, planned: list[Planned], screens: list[screening.Screened]
+    lane: _Lane, screened: list[tuple[Planned, screening.Screened]]
 ) -> list[_ToWrite]:
     """Put's decision before its write over each screened entry, in order, writing
     nothing: the address another writer holds (SOURCE_ADDRESS_TAKEN) and the source's
-    copy cap (`over_cap`, each new copy of the call counted, the turn's access probe
-    never) as put decides them (`turns.CopyRoom`), the copy left as it is (`unchanged`),
-    then the entry's label from one read of the request's run evidence, its removal
-    entries stored first. The entries to write, up to the first that failed."""
+    copy cap (`over_cap`, each new copy of the call that its label admits counted, the
+    turn's access probe never) as put decides them (`turns.CopyRoom`), the copy left as it
+    is (`unchanged`, unless its source rolls and it is due to be derived anew), then the
+    entry's label from one read of the request's run evidence, which the write stores
+    (`_write`). A copy of a source under a rolling window is derived at the write, or
+    keeps the derivation of the copy it replaces as a put's does
+    (`turns.keeps_derivation`). The entries to write, up to the first that failed, or
+    past each one refused for its own document in a turn whose claim listed
+    `batch_past_refusals` (`_Lane.answered_alone`). With no entry screened, the screen
+    having answered the first, nothing is read: a card read failing then would replace
+    that answer."""
+    if not screened:
+        return []
     turn, src = lane.turn, lane.turn.src
     # Counted after the keep-out read, whose retirements leave fewer live copies.
     room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
+    try:
+        before = await turns.rederive_before(turn, lane.now)
+    except Exception as failure:  # noqa: BLE001 — an unread card ends the batch at its first entry, as a put's would
+        lane.fail(screened[0][0].place, failure)
+        return out
+    now = lane.now.replace(microsecond=0).isoformat()
     with write_labels.one_call():
-        for p, seen in zip(planned, screens, strict=False):
+        for p, seen in screened:
             held = lane.held.get(p.uri)
             try:
-                if not await room.takes(p.uri, held):
+                if not await room.fits(p.uri, held):
                     lane.results[p.place] = Result(status="over_cap")
                     continue
+                # The held copy when the write keeps its derivation; None for a copy
+                # derived at this write.
+                kept = (
+                    held
+                    if held is not None and turns.keeps_derivation(before, held, seen)
+                    else None
+                )
                 # A document type's copy also names the bytes it was read from: new bytes
                 # with the same text are written once, so the next batch skips extraction.
                 if (
-                    held is not None
-                    and turns.same_content(held, seen)
+                    kept is not None
                     and turns.same_copy(
                         turn.bound_s,
-                        held,
+                        kept,
                         p.revision,
                         p.permissions,
                         lane.now,
                         partition=p.metadata.get(PARTITION_KEY, ""),
                     )
-                    and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
+                    and kept["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
                     lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)
                     lane.admitted.append(p.uri)
@@ -800,13 +881,18 @@ async def _decided(
                 label = await turns.upload_label(
                     src.org, lane.home, p.declared, op=turns.WORKER_PUT_BATCH
                 )
-                await write_labels.record_write(
-                    src.org, lane.home, label, actor=writer_actor() or ""
-                )
+                # Counted once its label admits it: an entry refused before its write
+                # takes none of the room of the entries after it.
+                await room.take(p.uri, held)
             except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
+                if lane.answered_alone(p.place, failure):
+                    continue
                 lane.fail(p.place, failure)
                 break
-            out.append(_ToWrite(p, seen, label))
+            derived_at = now if kept is None else kept["derived_at"]
+            stamped = turns.rolling_stamped(before, p.metadata, derived_at)
+            anew = before is not None and kept is None
+            out.append(_ToWrite(dataclasses.replace(p, metadata=stamped), seen, label, anew))
     return out
 
 
@@ -903,12 +989,26 @@ async def _with_pages(
     return kept
 
 
+async def _record_labels(lane: _Lane, to_write: list[_ToWrite], uris: Sequence[str]) -> None:
+    """The label state of each entry of `to_write` about to be stored (`uris`), stored
+    right before its row, past the page fetches and the embedding call
+    (`labels.record_write`): a label computed before a namespace erasure gave a namespace
+    it names a new incarnation refuses the write then, with nothing stored."""
+    about = set(uris)
+    for w in to_write:
+        if w.p.uri in about:
+            await write_labels.record_write(
+                lane.turn.src.org, lane.home, w.label, actor=writer_actor() or ""
+            )
+
+
 async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
     that one answers `over_budget`. Any other failure of the write, a call not sent for
-    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
+    its endpoint (MODEL_ENDPOINT_INSECURE) and an entry's label state refused
+    (`_record_labels`) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.place
     entries = []
@@ -942,6 +1042,8 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     },
                     hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
                     unfurled={w.p.uri: w.unfurled for w in to_write if w.unfurled is not None},
+                    derived_anew=frozenset(w.p.uri for w in to_write if w.derived_anew),
+                    before_store=functools.partial(_record_labels, lane, to_write),
                 ),
             )
     except EmbedderInputTooLarge as failure:
@@ -988,7 +1090,10 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
     """Each stored copy's declaration counted, and one audit row for the call: the
     source, how many copies it stored, and the label fields of the first
     `labels.AUDITED_ENTRIES` copies whose label is not computed from the writer's reads
-    alone, by the hash of their address: the audit log outlives the documents."""
+    alone, by the hash of their address: the audit log outlives the documents. The row
+    carries the label of each copy it counts (`audit_label.subject_field`), so a batch that
+    stored a copy that carries a removal entry is listed only to a reader that copy is
+    served to: no note reaches a copy the row names by its address's hash or counts."""
     if not stored:
         return
     src = lane.turn.src
@@ -1005,6 +1110,9 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
             **write_labels.bulk_audit_fields(
                 [(address_sha256(w.p.uri), w.label) for w in stored],
                 most=write_labels.AUDITED_ENTRIES,
+            ),
+            **audit_label.subject_field(
+                *(write_labels.label_columns(w.label) for w in stored), namespace=lane.home
             ),
         },
     )

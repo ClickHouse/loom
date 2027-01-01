@@ -497,9 +497,10 @@ async def setup(run: Any) -> None:
     case = run.fixture[FIXTURE_FILES[0]]
     published = case["claims"]["published"]
     key = published["key"]
-    # The curator, a service account, has read nothing yet: the claim is content from
-    # outside Loom (`labels: []`), which a bot's write that read nothing declares.
-    row, held = await write(run, CURATOR, published, labels=[])
+    # The one read of the curator, a service account, so far is preflight's
+    # `namespace.list_mine`, which lists the team namespace: a bot's write declares what it
+    # read, so the claim names it.
+    row, held = await write(run, CURATOR, published, labels=[run.team])
     if not run.check("published_definition_written", held, "" if held else LATE):
         raise run.Stop("failed", "the row does not hold the first definition")
     read = await run.definition_until(REVIEWER, row["content_sha256"], key=key)

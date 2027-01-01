@@ -12,6 +12,8 @@ from loom.file_selection import _locations, _ordered_anchors
 from loom.pointers import DOC_WORDS, TEST_WORDS
 
 if TYPE_CHECKING:
+    from collections import Counter
+
     from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog, _Declaration
@@ -341,12 +343,26 @@ def _receiver_type(node: Node) -> str:
     return _text(part) if part and part.type == "type_identifier" else ""
 
 
+def _method_owner(node: Node, variants: bool, parameters: Counter[tuple[str, str]] | None) -> str:
+    owner = _receiver_type(node) if variants else _receiver(node)[1]
+    # Even an unverified method can make a parameter name ambiguous.
+    if owner and parameters is not None:
+        parameters.update(
+            (owner, _text(arg))
+            for param in _items(node.child_by_field_name("parameters"))
+            for arg in param.children_by_field_name("name")
+        )
+    return owner
+
+
 def _decls(
     catalog: FileCatalog,
     sources: Mapping[str, str],
     parser: Parser,
     variants: frozenset[str] | None,
     builtins: tuple[str, ...],
+    method_parameters: Counter[tuple[str, str]] | None,
+    visit_declaration: Callable[[Node], None] | None,
 ) -> dict[str, _Decl]:
     """Verify the indexed scope and byte-derived line span of every participant."""
     result: dict[str, _Decl] = {}
@@ -385,6 +401,8 @@ def _decls(
             )
         )
         for node in items[1:]:
+            if visit_declaration is not None:
+                visit_declaration(node)
             if node.type == "type_declaration":
                 specs = _items(node)
                 aliases.update(_child(x, "name") for x in specs if x.type == "type_alias")
@@ -406,13 +424,11 @@ def _decls(
                 continue
             owner = ""
             if node.type == "method_declaration":
-                if variants is not None:
-                    if not (owner := _receiver_type(node)):
+                owner = _method_owner(node, variants is not None, method_parameters)
+                if not owner:
+                    if variants is not None:
                         return {}
-                else:
-                    _, owner = _receiver(node)
-                    if not owner:
-                        continue
+                    continue
             tail = owner + "::" + name if owner else name
             if tail in seen:
                 if variants is None:
@@ -453,16 +469,23 @@ def go_loader(
     *,
     variants: frozenset[str] | None = None,
     builtins: tuple[str, ...] = (),
+    method_parameters: Counter[tuple[str, str]] | None = None,
+    visit_declaration: Callable[[Node], None] | None = None,
 ) -> GoLoader:
     """Share verified declarations while building the index. Keep no trees in the catalog.
 
     Supplying the package's variant paths selects only unique, unconditional declarations,
     including methods on values. Otherwise require the entire package to be unambiguous.
+    The visitor sees top-level declarations before filtering, including unverified competitors.
     """
 
     @cache
     def load() -> dict[str, _Decl]:
-        return _decls(catalog, sources, parser, variants, builtins) if (parser := _parser()) else {}
+        if not (parser := _parser()):
+            return {}
+        return _decls(
+            catalog, sources, parser, variants, builtins, method_parameters, visit_declaration
+        )
 
     return load
 
@@ -480,10 +503,17 @@ def _rebound(scope: Node | None, *names: str) -> bool:
     """Decline if a local declaration or assignment could change a tracked binding."""
     if not scope:
         return True
+    tracked = frozenset(names)
     for ident in _nodes(scope, "identifier", "type_identifier"):
-        if _text(ident) not in names or not (parent := ident.parent):
+        if _text(ident) not in tracked or not (parent := ident.parent):
             continue
         if ident in parent.children_by_field_name("name"):
+            return True
+        # Parentheses preserve the assignment target. An escaped address
+        # lets a later write replace it without mentioning the name.
+        while parent.type == "parenthesized_expression" and parent.parent:
+            parent = parent.parent
+        if parent.type == "unary_expression" and _child(parent, "operator") == "&":
             return True
         if parent.type == "expression_list" and (statement := parent.parent):
             if parent in (

@@ -48,6 +48,9 @@ JOURNALLED_ELSEWHERE = {
     "server.cli.instance_import._narrow": _IMPORT,
     "server.cli.instance_import._links": _IMPORT,
     "server.cli.instance_import._insert_admitted": _IMPORT,
+    "server.erasure.store.org_scope._drop_partitions": (
+        "org_delete._recorded journals org.delete before the first erase step"
+    ),
     "server.erasure.store.steps_ledgers.scrub_released_holds_by_namespace": _ERASURE,
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,
@@ -59,6 +62,7 @@ JOURNALLED_ELSEWHERE = {
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"
     ),
     "server.knowledge.store.sources._retire_where": _ERASURE,
+    "server.knowledge.store.sources.write_erased": _ERASURE,
     "server.knowledge.store.legal_holds.delete_older_versions": (
         "drops versions below a hold's newest, under `store.superseded`"
     ),

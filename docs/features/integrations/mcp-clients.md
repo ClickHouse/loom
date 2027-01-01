@@ -219,9 +219,9 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--client`            | every supported client whose config directory exists (Gemini CLI: its `settings.json` or the `gemini` binary, since Google Antigravity also creates `~/.gemini/`; OpenCode: `~/.config/opencode/`) | one or more of `claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `cline`, `windsurf`, `devin`, `zed`, `gemini`, `opencode`, `kiro`, `copilot`                                                             |
 | `--server-url`        | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777`                                                                                                                          | the Loom base URL; the entry points at `<url>/mcp`                                                                                                                                                                    |
-| `--token`             | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`                                                                                                                                   | the JWT the entry authenticates with; required                                                                                                                                                                        |
+| `--token`             | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`                                                                                                                                   | the JWT the entry authenticates with; required unless the server is on this machine and [runs without sign-in](#install-without-a-token)                                                                             |
 | `--name`              | `loom`                                                                                                                                                                                             | the server key in the config file, and the name `claude mcp add` / `codex mcp add` registers                                                                                                                          |
-| `--toolset`           | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot CLI, else the server default (`LOOM_MCP_TOOLSET`)                                                          | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing                                                                          |
+| `--toolset`           | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI, OpenCode, GitHub Copilot CLI, VS Code, Windsurf and Devin; else the server default (`LOOM_MCP_TOOLSET`)                                  | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing                                                                          |
 | `--schema-profile`    | `compact` for those coding clients and any toolset that includes `coding`. Other entries use the server default.                                                                                   | Use `standard` for longer descriptions or `full` for output schemas too. The Claude Code and Codex plugins use `plugin`.                                                                                              |
 | `--shunt-max-lines`   | 800                                                                                                                                                                                                | Whole-file reads up to this many lines run locally. Writes `shunt_max_lines` to `~/.loom/config.json`.                                                                                                                |
 | `--shunt-read-cap`    | 0                                                                                                                                                                                                  | Ranged reads stay local at zero. A positive value sets the line limit for a local range. Writes `shunt_read_cap` to the same file.                                                                                    |
@@ -250,9 +250,9 @@ Without a receipt, both `loom uninstall` and `loom install --remove` leave clien
 alone, including hook installations. Hook paths and client headers alone do not establish
 ownership. Back up and remove those entries manually before reinstalling.
 
-Restart the client afterwards. Exit codes: `2` no token, or a refused `--remove`, `5` no
-client detected, `1` any client failed (the others still run, and the run ends with
-`installed: …; failed: …`).
+Restart the client afterwards. Exit codes: `2` no token where one is needed, or a refused
+`--remove`, `5` no client detected, `1` any client failed (the others still run, and the
+run ends with `installed: …; failed: …`).
 
 Get a token from the dashboard's **Settings → Tokens** tab (`<server>/settings`), which
 also prints the per-client blocks below, or with
@@ -265,6 +265,25 @@ share is counted for the root of a token's chain: the person at the root of a to
 the workload trust of an agent. The agents of one workload trust keep one share between
 them in each server process, a sixty-fourth of the cap `LOOM_PROCESS_CACHE_ENTRIES` sets
 for `transport.mcp_agents`, and a session under an id the server assigned loses nothing.
+
+### Install without a token
+
+A single-user server, such as the one `install.sh` or Loom Lite starts, has no sign-in and
+no token. When `loom install` finds no token, it sends one read without a token to
+`--server-url`:
+
+```bash
+loom install --client cursor --server-url http://localhost:7777
+```
+
+- The server answers: the entries are written with no `Authorization` header, for Codex with
+  no `bearer_token_env_var`. The MCP tools work. The [code hook](../../guides/code-hook-in-other-clients.md)
+  and the capture plugins are set up too, but they do nothing until a token is saved. A
+  `LOOM_API_KEY` that an earlier install left in Claude Code's `settings.json` is removed.
+- The server has sign-in on (401 or 403), or does not answer: exit 2, and nothing is written.
+
+Only `localhost` or a loopback address is asked. For any other address a token is required,
+whatever the server would answer.
 
 ### What it writes per client
 
@@ -747,7 +766,7 @@ Gemini CLI also installs Loom as an extension, which asks for the MCP URL and, f
 server, a token (leave it empty for a single-user server):
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.5.0
 ```
 
 The command pins a release that contains the extension manifest. An unpinned

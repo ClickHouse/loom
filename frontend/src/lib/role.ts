@@ -11,12 +11,16 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  * - `hasAdminClaim`: the flat roles the server counts reach ADMIN, the flat role a
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
- * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
- *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN
- *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
- *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
- *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
- *   claim does not reach it.
+ * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. Beside the org
+ *   match (`administersOrgOf`), the claim alone is what the org-wide ops need:
+ *   `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
+ *   claim counts for nothing there), as does `org_admin_router` in
+ *   `server/insights/app/admin_routes.py`. An ADMIN claim does not reach it. An
+ *   `audit.list` or `cost.summary` that names no namespace reads the org whole only where
+ *   `context.reads_every_namespace` admits the token: `readsOrgWhole`. org.owner.set and
+ *   grants.create of a platform grant need more: `holdsOrgAdmin`.
+ * - `administersOrgOf`: `hasOrgAdminClaim` on a token of the page's org
+ *   (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no namespace.
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
@@ -40,14 +44,18 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
- *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
- *   grant list, `grants.list`), `roleOnRepository` and `administersAccess` (a repository's
- *   Access tab and members dialog), `roleOnRow` (a list_mine row's role, a repository's own
- *   for a row of kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
- *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the restricted
- *   gate's misses, `canCallOn` (an op on one repository row's namespace) and
- *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
- *   org admin of that org, `server/identity/app/org_admin_changes.py`).
+ *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's
+ *   own grant list, `grants.list`), `roleOnRepository` (a repository's Access tab and
+ *   members dialog), `roleOnRow` (a list_mine row's role, a repository's own for a row of
+ *   kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
+ *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the
+ *   restricted gate's misses, `canCallOn` (an op on one repository row's namespace),
+ *   `holdsOrgAdmin` (an org admin's own token of the org, as whoami's `org_reach` answers
+ *   `authz.org_reach`: who makes and removes the org's org admins, changes its owner address
+ *   and its platform grants, and deletes the org), `orgWideAdmin` (that token, or the single
+ *   user with sign-in off: the other controls of ops that check `authz.org_reach`) and
+ *   `readsOrgWhole` (whether the server reads the org whole for the caller, as an org-wide
+ *   `audit.list` or `cost.summary` is scoped).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate
@@ -55,8 +63,8 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *
  * Each claim check reads the roles the server counts (`wieldedRoles`), not the roles as
  * minted: a `platform_admin` the token does not wield (a scoped or delegated token, or
- * one from a third-party client's sign-in) counts as `writer`, so it opens no surface
- * above that.
+ * one from a third-party client's sign-in) counts as nothing, so it opens no surface; a
+ * sign-in carries the person's member role beside it.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
  * server's single user, `authOffWhoami`) means the operator is the user: admin.
@@ -66,15 +74,17 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  * delegated token's own role on its rows (`tokenRolesUnread`).
  */
 
-const ADMIN_CLAIMS = new Set(["admin", "org_admin", "platform_admin"]);
-const ORG_ADMIN_CLAIMS = new Set(["org_admin", "platform_admin"]);
+// platform_admin is the deployment's operations role: it counts at no tenant check
+// (`AuthorizationClaims.has_role`), so it is in neither admin set.
+const ADMIN_CLAIMS = new Set(["admin", "org_admin"]);
+const ORG_ADMIN_CLAIMS = new Set(["org_admin"]);
 const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
-/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
- *  `platform_admin` the token does not wield counted as `writer`
- *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field, and
- *  then the minted `roles` decide, as that replica's own dashboard reads them: the server
- *  still checks every call, so this only chooses what is offered. */
+/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` less a
+ *  `platform_admin` the token does not wield (`AuthorizationClaims.wielded_roles`). An older
+ *  replica answers without the field, and then the minted `roles` decide, as that replica's
+ *  own dashboard reads them: the server still checks every call, so this only chooses what
+ *  is offered. */
 export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
   return whoami.wielded_roles ?? whoami.roles ?? [];
 }
@@ -90,11 +100,9 @@ export function hasAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, ADMIN_CLAIMS);
 }
 
-/** An admin claim the dashboard reads as admin on every namespace it shows. Auth off is one.
- *  On a token that is not delegated, so is a platform admin claim, whose reach covers every
- *  org (`authz.platform_reach`), the one opened in this tab too (`lib/openedOrg.ts`), where
- *  `reads_org` answers for the token's own org alone; and so is `hasAdminClaim` on a token
- *  the server admits past what its claim names and its grants (`readsOrg`: an org admin's
+/** An admin claim the dashboard reads as admin on every namespace it shows. Auth off is one,
+ *  and so is `hasAdminClaim` on a token that is not delegated and that the server admits
+ *  past what its claim names and its grants (`readsOrg`: an org admin's
  *  own reach, or a flat `*` claim; a `*` claim of a lower role has that reach too, so both
  *  are asked). A flat admin claim over named namespaces is not one: the gate counts it only
  *  where the token names the namespace and caps it at a grant its subject holds there
@@ -107,7 +115,7 @@ export function adminEverywhere(whoami: WhoAmI | null): boolean {
   if (!whoami) return false;
   if (!whoami.authenticated) return true;
   if (whoami.delegated) return false;
-  return hasPlatformAdminClaim(whoami) || (hasAdminClaim(whoami) && readsOrg(whoami));
+  return hasAdminClaim(whoami) && readsOrg(whoami);
 }
 
 /** The token claims `*` without naming `namespace`: no grant row caps its claim there
@@ -119,15 +127,14 @@ export function starOnly(whoami: WhoAmI, namespace: string): boolean {
 
 /** `adminEverywhere` on one namespace, as the gate admits the claim there. On a namespace
  *  the token names, a claim below org admin is capped at the grant its subject holds
- *  (`authz.claim_cap`), so list_mine's row decides (`rowRole`); an org or platform admin's
- *  own reach is capped by no row (`authz._platform_covers`), and auth off checks nothing.
- *  A collection is reached only through grants (`server/auth/sharing.py`): no claim and no
- *  org admin's reach covers one, and a platform admin passes its gate (`sharing.check`).
- *  The reach covers no repository either, beyond a platform admin's read of one, which the
- *  pages that show one read apart (`roleOnRepository` in `lib/namespaceUpdate.ts`). */
+ *  (`authz.claim_cap`), so list_mine's row decides (`rowRole`); an org admin's own reach is
+ *  capped by no row (`authz._reach_covers_registry`), and auth off checks nothing. A
+ *  collection is reached only through grants (`server/auth/sharing.py`): no claim and no
+ *  org admin's reach covers one. The reach covers no repository either, which the pages
+ *  that show one read apart (`roleOnRepository` in `lib/namespaceUpdate.ts`). */
 export function adminOn(whoami: WhoAmI | null, namespace: string): boolean {
   if (!adminEverywhere(whoami)) return false;
-  if (isCollectionName(namespace)) return hasPlatformAdminClaim(whoami);
+  if (isCollectionName(namespace)) return !whoami?.authenticated;
   return hasOrgAdminClaim(whoami) || !whoami?.namespaces?.includes(namespace);
 }
 
@@ -139,7 +146,7 @@ export function rolePerRow(whoami: WhoAmI): boolean {
 }
 
 /** The token's flat claim as a role on a namespace it covers, as the server counts it
- *  (`wieldedRoles`): an org or platform admin claim reaches ADMIN there. */
+ *  (`wieldedRoles`): an admin or org admin claim reaches ADMIN there. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {
   const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   if (roles.some((r) => ADMIN_CLAIMS.has(r))) return "admin";
@@ -155,7 +162,7 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  - `token_role`, the gate's answer for the token there, where it is given.
  *  - A row the tab added (`added`), which list_mine did not answer, never says `"none"`:
  *    the flat claim where a `*` claim covers the namespace (`star` below), and unknown
- *    under an org or platform admin's own reach, which `adminOn` reads where it covers one.
+ *    under an org admin's own reach, which `adminOn` reads where it covers one.
  *  - A row the gate is asked about (`asks_token_role`: a claim-only `jwt` row, and every
  *    active row of a token whose role is its own, `rolePerRow`) without one: `"none"` in a
  *    list that read the token's roles (`mine`'s `token_roles_read`), as on a restricted
@@ -170,15 +177,21 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *    the higher of the claim and the grant, since the gate admits either, but on a
  *    collection, which only a grant reaches (`server/auth/sharing.py`).
  *  Not seen here, and left to the server: a token's `ns_write`; a restricted namespace
- *  under a `*` claim, which no `*` claim reads; and an org or platform admin's own reach
- *  above a lower direct grant on a restricted namespace, where the gate goes by the grant:
- *  the row carries no classification, so the dashboard cannot tell, and `heldRole` reads
- *  the reach. */
+ *  under a `*` claim, which no `*` claim reads; and an org admin's own reach above a lower
+ *  direct grant on a restricted namespace, where the gate goes by the grant: the row
+ *  carries no classification, so the dashboard cannot tell, and `heldRole` reads the
+ *  reach. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly MyNamespaceEntry[]): HeldRole | null {
+  if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
   const own = rolePerRow(whoami);
   const claim = own ? null : flatClaim(whoami);
+  if ((mine as MineRows).grantOnly?.has(row.namespace)) {
+    // A restricted namespace requires both the token role and a direct grant.
+    if (!claim || row.added || row.role === "jwt") return "none";
+    return claim === "viewer" || row.role === "admin" ? claim : row.role;
+  }
   // The claim's role where a `*` claim covers the row's namespace.
   const star = starOnly(whoami, row.namespace) && !isCollectionName(row.namespace) ? claim : null;
   if (row.added) return star;
@@ -195,24 +208,30 @@ export function hasPlatformAdminClaim(whoami: WhoAmI | null): boolean {
 }
 
 /** The server admits the token in its own org past what its claim names and its grants
- *  (whoami's `reads_org`): an org or platform admin's own reach, or a `*` claim. A link to a
- *  namespace no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather
- *  than opening the no-access page. An older replica answers without the field, and then
- *  the platform admin role decides, as that replica's own dashboard does. */
+ *  (whoami's `reads_org`): an org admin's own reach, or a `*` claim. A link to a namespace
+ *  no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather than
+ *  opening the no-access page. */
 export function readsOrg(whoami: WhoAmI | null): boolean {
   if (!whoami?.authenticated) return false;
-  return whoami.reads_org ?? hasPlatformAdminClaim(whoami);
+  return !!whoami.reads_org;
 }
 
-/** An org admin of the token's own org, or a platform admin (`authz.org_admin_of`): a token
- *  of `*` that holds org_admin administers no org. */
+/** An org admin of the token's own org (`authz.org_admin_of`): a token of `*` that holds
+ *  org_admin administers no org. */
 export function administersOrg(whoami: WhoAmI | null): boolean {
-  return hasPlatformAdminClaim(whoami) || (hasOrgAdminClaim(whoami) && whoami?.org !== "*");
+  return hasOrgAdminClaim(whoami) && whoami?.org !== "*";
 }
 
-/** An org or platform admin's own reach (`authz.own_reach`), not a `*` claim's: the org's
- *  namespaces are listed for it (`namespace.list`), and its reach decides no step of the
- *  server-side default (`savePick`). */
+/** An org admin of `org` (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no
+ *  namespace: a token of that org itself, never an org admin of another org, a platform
+ *  admin in an org it opened included. */
+export function administersOrgOf(whoami: WhoAmI | null, org: string): boolean {
+  return administersOrg(whoami) && whoami?.org === org;
+}
+
+/** An org admin's own reach (`authz.org_reach`), not a `*` claim's: the org's namespaces
+ *  are listed for it (`namespace.list`), and its reach decides no step of the server-side
+ *  default (`savePick`). */
 export function hasOwnReach(whoami: WhoAmI | null): boolean {
   return readsOrg(whoami) && hasOrgAdminClaim(whoami);
 }
@@ -240,18 +259,23 @@ export function tokenRolesUnread(whoami: WhoAmI, mine: readonly MyNamespaceEntry
 
 /** The caller's role on `namespace`, from list_mine's rows (`mine`, null while unread) and
  *  the claim. The gate's own answer on the namespace's row wins: its `token_role`, or no
- *  role (`"none"`), as on a restricted namespace an org or platform admin's token names
- *  with no direct grant. Then an admin claim that reaches the namespace (`adminOn`), then
- *  what else the row answers (`rowRole`); null where none of them says. */
+ *  role (`"none"`), as on a restricted namespace an org admin's token names with no direct
+ *  grant. Then an admin claim that reaches the namespace (`adminOn`), then what else the
+ *  row answers (`rowRole`); null where none of them says. */
 export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | null, namespace: string): HeldRole | null {
   const row = mine?.find((m) => m.namespace === namespace);
+  if (!row && (mine as MineRows | null)?.denied?.has(namespace)) return "none";
   const held = mine && row ? rowRole(whoami, row, mine) : null;
-  if (held && (held === "none" || row?.token_role)) return held;
+  if (held && (held === "none" || row?.token_role || (mine as MineRows).grantOnly?.has(namespace))) return held;
   return adminOn(whoami, namespace) ? "admin" : held;
 }
 
+// An unverified replacement sign-in has no roles to offer. Its empty map
+// must be distinct from a signed token with its own per-namespace roles.
+export const checkingRoles: Record<string, string> = Object.freeze({});
+
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (!whoami) return false;
+  if (!whoami || whoami.ns_roles === checkingRoles) return false;
   const held = heldRole(whoami, mine, namespace);
   return held ? held === "admin" : mine === null || tokenRolesUnread(whoami, mine);
 }

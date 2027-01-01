@@ -683,7 +683,8 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
         ran.append("export")
         return {"namespaces": {}, "sections": {}, "originals": 0}
 
-    async def plan_import(*_: Any) -> Any:
+    async def plan_import(*_: Any, defer_wider_access: bool) -> Any:
+        assert not defer_wider_access
         ran.append("import")
         return SimpleNamespace(plan=SimpleNamespace(problems=[], digest="d1"), lines=[])
 
@@ -700,10 +701,11 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
     monkeypatch.setattr(instance_bundle.Bundle, "open", lambda _path: object())
     monkeypatch.setattr(org_quota, "load_once", no_limits)
     bundle = tmp_path / "bundle"
-    args = argparse.Namespace(
-        orgs=["acme"], namespaces=None, out=bundle, bundle=bundle, map=None, dry_run=True
-    )
-    cmd = instance._cmd_export if command == "export" else instance.cmd_import
+    parser = argparse.ArgumentParser()
+    instance.register_instance_cli(parser.add_subparsers(dest="command"))
+    flags = ["--org", "acme", "--out"] if command == "export" else ["--bundle"]
+    args = parser.parse_args(["instance", command, *flags, str(bundle)])
+    cmd = args.func
     with pytest.raises(_ch.ModeStepsOpen, match=pg_grants.STEP):
         cmd(args)
     assert ran == []

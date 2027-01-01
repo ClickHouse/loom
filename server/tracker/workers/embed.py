@@ -59,7 +59,7 @@ PAGE = 2000
 CHARS_PER_TOKEN = 4.0
 
 # The table this pass fills; a configured namespace it holds
-# no row for makes the first pass due at boot instead of after the stagger.
+# no row for makes the first pass due at boot instead of after the boot wait.
 OWNED_TABLES = (OwnedTable("loom.qa_item_embeddings", namespace_column="namespace"),)
 
 

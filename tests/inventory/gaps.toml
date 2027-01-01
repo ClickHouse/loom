@@ -77,7 +77,6 @@
 "setting:code_merge_shas_log_timeout_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_message_grep_error_codes_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_mirror_clone_wait_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_mirror_gc_timeout_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_pr_check_closed_days" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_pr_history_interval_seconds" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_pr_overlay_cache_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
@@ -112,7 +111,6 @@
 "setting:insights_agents_connected_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_entity_resolution_behind_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_entity_resolution_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:knowledge_extractor_audit_min_labels" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_identity_nesting_max_depth" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_mode_advice_cache_repeat_share" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_mode_advice_demote_min_cost_usd" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }

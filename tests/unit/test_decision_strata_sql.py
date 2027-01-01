@@ -39,12 +39,13 @@ from server.knowledge.store import documents
 from server.knowledge.store.document_purge import STRATA_BELOW
 from server.memory.domain.lineage import EXTRACTOR_AGENT, item_time_of
 from server.memory.store.decision_sample import mined_candidates
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "acme", "policies"
-# A mirror of the namespace, which a draw reads the documents of.
+# A mirror of the namespace, which a draw reads the documents of, and the decisions mined
+# from them once it is the namespace's live mirror.
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -66,11 +67,12 @@ def _edge(
     memory_id: int = 1,
     version: int = 1,
     ns: str = NS,
+    doc_ns: str = NS,
 ) -> str:
     return (
         "INSERT INTO loom.decision_sources (org, namespace, agent, memory_key, doc_namespace,"
         " source_uri, memory_id, source_name, doc_revision, origin, item_type, item_time,"
-        f" state, version) VALUES ('{ORG}', '{ns}', '{EXTRACTOR_AGENT}', '{key}', '{NS}',"
+        f" state, version) VALUES ('{ORG}', '{ns}', '{EXTRACTOR_AGENT}', '{key}', '{doc_ns}',"
         f" {_quoted(uri)}, '00000000-0000-0000-0000-{memory_id:012d}', '{source}', 7,"
         f" '{origin}', 'other_document', '{said}', '{state}', {version})"
     )
@@ -101,15 +103,18 @@ async def _mined(
     documents: Sequence[str] | None = None,
     seed: int = 4821,
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    item_mirror: str = "",
 ) -> list[dict[str, Any]]:
     """`mined_candidates` over `edges` (`EDGES`) and `documents`, by default one stored
-    document at every address `EDGES` names."""
+    document at every address `EDGES` names, with `item_mirror` as the namespace's live
+    mirror whose decisions it reads."""
     edges = edges or EDGES
     documents = [_doc(u) for u in EDGE_ADDRESSES] if documents is None else documents
     return await mined_candidates(
         ORG,
         NS,
         [MIRROR],
+        item_mirror=item_mirror,
         origins=("meeting", "chat"),
         per_origin=per_origin,
         seed=seed,
@@ -151,16 +156,59 @@ async def test_a_decision_said_twice_at_one_time_is_filed_under_one_edge() -> No
         assert (row["origin"], row["source_uri"]) == ("chat", "chat://t")
 
 
-async def test_only_the_namespaces_own_decisions_are_drawn() -> None:
-    """Fails when a draw takes a decision stored under a mirror's name: no token writes a
-    mirror, and a reply reads every sampled decision's record in the namespace, so such an
-    item would be hidden from every reader."""
+async def test_the_live_mirrors_per_item_decisions_are_drawn_beside_the_namespaces_own() -> None:
+    """Fails when a draw given the namespace's live mirror leaves out a decision stored
+    there, mined from a per-item item, so a collection whose decisions are all per-item
+    draws none, or takes a mirror's decision while it is given no mirror to read, which
+    no admission was decided for."""
+    said = "2027-01-04 10:00:00"
     edges = (
-        _edge("own", "meeting", "rec://own", "2027-01-04 10:00:00"),
-        _edge("mirrored", "meeting", "rec://mirrored", "2027-01-04 10:00:00", ns=MIRROR),
+        _edge("own", "meeting", "rec://own", said),
+        _edge("per-item", "meeting", "rec://item#src", said, ns=MIRROR, doc_ns=MIRROR),
     )
-    rows = await _mined(4, *edges, documents=[_doc("rec://own"), _doc("rec://mirrored")])
-    assert [(r["namespace"], r["memory_key"]) for r in rows] == [(NS, "own")]
+    stored = [_doc("rec://own"), _doc("rec://item#src", ns=MIRROR)]
+    alone = await _mined(4, *edges, documents=stored)
+    assert [(r["namespace"], r["memory_key"]) for r in alone] == [(NS, "own")]
+    both = await _mined(4, *edges, documents=stored, item_mirror=MIRROR)
+    assert sorted((r["namespace"], r["memory_key"], r["doc_namespace"]) for r in both) == [
+        (MIRROR, "per-item", MIRROR),
+        (NS, "own", NS),
+    ]
+
+
+async def test_a_decision_both_store_while_it_moves_is_drawn_once_as_the_namespaces() -> None:
+    """Fails when a decision the move from the mirror has written into the namespace, and
+    whose mirror rows are not purged yet, is two candidates under one memory id: the
+    mirror's copy, first in the seed's hash order, would take the origin's one place and
+    be drawn and judged as the mirror's, or both would take two places of one."""
+    said = "2027-01-04 10:00:00"
+    moving = [
+        _edge(
+            "decision:moving", "meeting", "rec://item#src", said, memory_id=9, ns=ns, doc_ns=MIRROR
+        )
+        for ns in (NS, MIRROR)
+    ]
+    other = _edge("decision:other", "meeting", "rec://other", said, memory_id=10)
+    stored = [_doc("rec://item#src", ns=MIRROR), _doc("rec://other")]
+    seed = 4824
+    (order,) = await LocalCH().query_all(
+        "SELECT cityHash64({seed:UInt64}, {mirror:String}, 'decision:moving')"
+        " < cityHash64({seed:UInt64}, {ns:String}, 'decision:moving') AS mirror_first",
+        {"seed": seed, "mirror": MIRROR, "ns": NS},
+    )
+    assert order["mirror_first"] == 1, "the seed must hash the mirror's copy first"
+
+    (drawn,) = await _mined(1, *moving, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert (drawn["namespace"], drawn["memory_key"], drawn["doc_namespace"]) == (
+        NS,
+        "decision:moving",
+        MIRROR,
+    )
+    both = await _mined(2, *moving, other, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert sorted((r["namespace"], r["memory_key"]) for r in both) == [
+        (NS, "decision:moving"),
+        (NS, "decision:other"),
+    ]
 
 
 # --- the linked documents ---------------------------------------------------------------
@@ -186,13 +234,14 @@ def _doc(
     superseded: bool = False,
     removed: Sequence[str] = (),
     label_set: int = 0,
+    version: int = 1,
     **fields: str,
 ) -> str:
     metadata = json.dumps({"source_name": source, "ingested_format": "markdown", **fields})
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
         f" version, superseded_at, reach_removed, label_set_id) VALUES ('{ORG}', '{ns}',"
-        f" {_quoted(uri)}, 'text', [], {_quoted(metadata)}, 1,"
+        f" {_quoted(uri)}, 'text', [], {_quoted(metadata)}, {version},"
         f" {'now()' if superseded else 'NULL'}, [{', '.join(map(_quoted, removed))}],"
         f" {label_set})"
     )
@@ -510,6 +559,54 @@ async def test_an_item_is_admitted_when_the_readers_label_condition_keeps_its_do
     admitted = await documents.admitted_at(ORG, [*asked, (NS, "doc://none")], ch=hiding)
     assert admitted == {(NS, "doc://open"), (NS, "doc://gone")}
     assert await documents.admitted_at(ORG, [], ch=hiding) == set()
+
+
+def _moved(uri: str, label_set: int) -> tuple[str, str]:
+    """A labelled write over the namespace's document at `uri`: the document stored in the
+    shadow under `label_set`, and the tombstone it leaves under the namespace, with no
+    label."""
+    return (
+        _doc(uri, superseded=True),
+        _doc(uri, ns=SHADOW, label_set=label_set, version=2),
+    )
+
+
+async def test_an_item_whose_document_a_labelled_write_moved_out_of_reach_is_not_admitted(
+    hiding: LocalCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the item check admits the tombstone a labelled write left under the
+    namespace when it moved the item's document into the shadow under a set the reader
+    does not read: the live row there outranks it (`label_scope.judged_rows`), so the item
+    is listed to that reader where an item of an address that never held a document is
+    counted in `hidden_items`; or when the two send other statements. Another person's
+    kept version decides nothing, and a reader of the set is admitted."""
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    kept = label_scope.kept_entry("someone@acme.test")
+    local = RecordedCH(
+        ddl("documents"),
+        *_moved("doc://unread", 9),
+        *_moved("doc://read", 7),
+        _doc("doc://kept", superseded=True, version=2),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        f" label_set_id, input_namespaces) VALUES ('{ORG}', '{SHADOW}', 'doc://kept', 'text',"
+        f" 1, 11, [{_quoted(kept)}])",
+    )
+    asked = [(NS, u) for u in ("doc://unread", "doc://read", "doc://kept")]
+    assert await documents.admitted_at(ORG, asked, ch=local) == {
+        (NS, "doc://read"),
+        (NS, "doc://kept"),
+    }
+    sent: list[list[tuple[str, list[str], Any]]] = []
+    for uri in ("doc://unread", "doc://never"):
+        local.answers.clear()
+        assert await documents.admitted_at(ORG, [(NS, uri)], ch=local) == set()
+        sent.append([(sql, sorted(p), p.get("ns")) for sql, p, _ in local.answers])
+    assert sent[0] == sent[1]
+    assert sorted(ns for *_, ns in sent[0]) == [NS, SHADOW]
 
 
 # A copy address of an assigned source whose connection nobody verified within the bound.

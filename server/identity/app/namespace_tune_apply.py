@@ -99,7 +99,8 @@ async def handle_namespace_tune_apply(input: NamespaceTuneApplyInput) -> Namespa
         )
         # No `skip`: under the Postgres memory authority a projection that is behind, or
         # Postgres down, fails the call here, before any write.
-        async with pg_validation.published_reads(input.org, [input.namespace]):
+        scope = await pg_validation.caller_scope(input.org, [input.namespace])
+        async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
             drafts = await guide_and_category_drafts(
                 run, evidence=False, agents=[], agents_total=None
             )

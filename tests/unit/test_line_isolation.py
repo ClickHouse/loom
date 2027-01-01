@@ -118,14 +118,13 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     asked: list[int] = []
     ready = {"now": False}
 
-    async def fleet_state(ch: Any, migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool:
         asked.append(migration)
         return ready["now"]
 
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(drops, "record_drop", lambda *a, **kw: recorded.append((*a, kw)))
-    instances._fleet.clear()
 
     def facts() -> list[dict[str, Any]]:
         return [
@@ -139,14 +138,12 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     assert [f["key"] for f in state.extracted_facts] == ["a"]
     assert recorded == [("o", "n", "extract.scope", "fleet_not_ready", {"n": 2})]
     assert asked == [fact_scope.SCOPE_MIGRATION]
-    # Once every replica runs the migration (read again after the cache's 30 s), stamped.
-    instances._fleet.clear()
+    # Once every replica runs the migration, stamped.
     ready["now"] = True
     state = _state(extracted_facts=facts())
     await line_isolation.hold_scoped_until_fleet(state)
     assert [f["key"] for f in state.extracted_facts] == ["a", "b", "c"]
     # A capture with no scoped fact reads no fleet.
-    instances._fleet.clear()
     asked.clear()
     await line_isolation.hold_scoped_until_fleet(_state(extracted_facts=facts()[:1]))
     assert asked == []
@@ -445,6 +442,8 @@ async def test_stored_neighbours_same_scope_key(monkeypatch: pytest.MonkeyPatch)
     from server.memory.app import handlers
 
     class _Embedder:
+        dim = 1
+
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [[0.0] for _ in texts]
 
@@ -930,9 +929,10 @@ def test_pg_trim_and_gap_check_one_scope() -> None:
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids=set(),
+        peers=[],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=LabelScope(targets=("n",)),
     )
     assert check([near_other]) and not check([near_own])
     # A committed row whose tags were not read may be a peer: it is read again.

@@ -163,7 +163,7 @@ async def test_a_get_names_the_rows_user_and_session(env) -> None:
 async def test_a_high_read_is_audited_as_the_tokens_principal(env) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.domain.trust import actor_for
+    from server.core.principals import actor_for
 
     env.row = _row(sensitivity="high")
     set_current_auth(
@@ -186,8 +186,8 @@ async def test_a_high_read_by_id_is_audited_as_the_tokens_principal(
     import server.memory.store as memory_repo
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.core.principals import actor_for
     from server.memory.api.models_crud import MemoryGetByIdInput
-    from server.memory.domain.trust import actor_for
 
     async def by_id(*_a: Any, **_k: Any) -> Any:
         return _row(sensitivity="high")
@@ -402,6 +402,22 @@ async def test_with_entity_types_answers_the_rows_types_and_null_when_the_vote_f
     assert asked == [("o", "ns", ["acme"], "memory.get"), *unread]
     with pytest.raises(PastTimeUnsupportedError, match="with_entity_types"):
         await mem.handle_memory_get(_input(with_entity_types=True, known_as_of=datetime.now(UTC)))
+
+
+@pytest.mark.asyncio
+async def test_with_entity_types_types_a_labelled_row_under_its_target(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the vote for a labelled row, stored in its target's derived shadow, is
+    asked under the shadow's name: no type is registered there, and a label scope over a
+    shadow's name is the plain filter, whose vote counts every row of the shadow, those of
+    label sets the caller does not read too. The target's vote judges each row by the
+    caller's scope."""
+    env.row = _row().model_copy(update={"entities": ["acme"], "namespace": "ns~derived"})
+    asked = _types_vote(monkeypatch, {"acme": "account"})
+    out = await mem.handle_memory_get(_input(with_entity_types=True))
+    assert out.found and out.model_dump()["entity_types"] == {"acme": "account"}
+    assert asked == [("o", "ns", ["acme"], "memory.get")]
 
 
 @pytest.mark.asyncio

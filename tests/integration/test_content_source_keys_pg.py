@@ -5,13 +5,14 @@ past the address's last row; the read statement answers keys by number and makes
 deleted key leaves its rows unopenable, never opened by a newer key; the org's wrap
 retirement re-wraps the source keys, the speaker key and every table of
 `RETIRED_KEY_TABLES` before it deletes the wrap; the org's deletion takes the key rows
-before the wraps; and a shard's speaker keys are HMACs that match only under their own
-org's key."""
+before the wraps; a name is in use while its namespace holds a key; and a shard's speaker
+keys are HMACs that match only under their own org's key."""
 
 from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import os
 import uuid
 from collections import Counter
@@ -21,9 +22,16 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import content_directory, content_keys, content_placement, pg
+from server.core import (
+    content_directory,
+    content_keys,
+    content_placement,
+    mode_steps,
+    pg,
+    pg_code_repos,
+)
 from server.core.content_keys import RetiredKeyTable
-from server.erasure.store import key_retirement, org_scope
+from server.erasure.store import key_retirement, org_scope, steps_pg
 from server.erasure.workers import content_key_retire
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, SpeakerKey
@@ -31,6 +39,7 @@ from server.knowledge.store import source_keys
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._pg_database import own_database
+from tests.integration._pg_plans import explained_nodes, rolled_back
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -204,6 +213,30 @@ async def test_a_deleted_source_key_opens_nothing_and_the_next_key_takes_the_nex
     team = [r for r in await _rows(org) if r[0] == "team"]
     assert team == sorted([("team", DIRECT, 1, None), ("team", source, 2, None)])
     assert (await _writer(org, ("team", DIRECT)))[("team", DIRECT)][0] == 2
+
+
+async def test_a_name_is_in_use_while_its_namespace_holds_a_source_key(
+    cell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The in-use check reads the keys a content namespace's documents are sealed under, in
+    place of the cell's document tables: a name with a key is held, and its org, and the
+    name is free again once the namespace's erasure deleted its keys, though its directory
+    row and the address's keyless row stay. That keyless row still holds the org: the org
+    check counts any row."""
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    org = unique_org("keys-in-use")
+    await _namespace(org, "team")
+    assert not await steps_pg.pg_holds_namespace(org, "team")
+    assert not await steps_pg.pg_holds_org(org)
+    await _writer(org, ("team", DIRECT))
+    assert await steps_pg.pg_holds_namespace(org, "team")
+    assert not await steps_pg.pg_holds_namespace(org, "other")
+    assert await steps_pg.pg_holds_org(org)
+    async with pg.transaction() as conn:
+        assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 1
+    assert [r[0] for r in await _rows(org)] == ["team"]
+    assert not await steps_pg.pg_holds_namespace(org, "team")
+    assert await steps_pg.pg_holds_org(org)
 
 
 async def test_a_key_row_whose_wrap_is_gone_is_an_error_not_an_erased_key(cell: str) -> None:
@@ -420,6 +453,57 @@ async def test_a_refused_orgs_retirement_stops_before_and_during_its_table_pass(
     assert await _generations(org) == [1, 2]
 
 
+async def test_a_table_page_reads_the_orgs_two_wraps_once_not_once_a_row(cell: str) -> None:
+    """A table page of 1,000 source keys, its held rows skipped or waited for, reads the
+    org's wraps of the retired generation and the next once and re-wraps nothing when the
+    next is missing; the retirement re-wraps every key, and each opens as before."""
+    org = unique_org("keys-one-join")
+    await _namespace(org, "team")
+    sources = await pg.fetch(
+        "INSERT INTO loom.knowledge_sources "
+        "(org, namespace, name, source_id, version, org_cursor, active, pending_delete) "
+        "SELECT $1, 'team', 'src-' || i, gen_random_uuid(), 1, 'X', true, false "
+        "FROM generate_series(1, 1000) AS i RETURNING source_id",
+        org,
+    )
+    addresses = [("team", s["source_id"]) for s in sources]
+    made = await _writer(org, *addresses)
+    assert len(made) == 1000
+    await _owe(org)
+    heap, _ = await key_retirement.heap_order(org)
+    assert await key_retirement.claim(org, heap)
+    t = content_keys.RETIRED_KEY_TABLES[0]
+    conn = await asyncpg.connect(cell)
+    try:
+        async with rolled_back(conn):
+            await conn.execute(key_retirement._table_page_end(t, None), org)
+            end = await conn.fetchrow(key_retirement._PAGE_END)
+        assert int(end["rows"]) == 1000
+        args = (org, 1, *json.loads(end["last"]))
+        # Each statement runs, so each runs in a transaction rolled back.
+        for lock in (key_retirement._SKIP_HELD, key_retirement._WAIT_HELD):
+            explain = key_retirement._EXPLAIN + key_retirement._table_rewrap(t, None, lock)
+            async with rolled_back(conn):
+                nodes = explained_nodes(await conn.fetchval(explain, *args))
+            wraps = [n for n in nodes if n.get("Relation Name") == "content_key_wraps"]
+            assert wraps and {n["Actual Loops"] for n in wraps} == {1}, lock
+        async with rolled_back(conn):
+            await conn.execute(
+                "DELETE FROM loom.content_key_wraps WHERE org = $1 AND generation = 2", org
+            )
+            page = key_retirement._table_rewrap(t, None, key_retirement._SKIP_HELD)
+            assert await conn.execute(page, *args) == "UPDATE 0"
+    finally:
+        await conn.close()
+    outcome: Counter[str] = Counter()
+    while (r := await key_retirement.next_in_progress([])) is not None:
+        await content_key_retire._step(r, outcome, set())
+    assert outcome["retired"] == 1 and await _generations(org) == [2]
+    assert {row[3] for row in await _rows(org)} == {2}
+    opened = await _read(org, *((ns, s, 1) for ns, s in addresses))
+    assert opened == {(ns, s, 1): made[(ns, s)][1] for ns, s in addresses}
+
+
 async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str) -> None:
     """A table page leaves a row another transaction holds; the wait for it gives up past
     its lock timeout and leaves the org to the next pass, and once the holder ends the row
@@ -463,16 +547,15 @@ async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str)
 
 
 async def test_an_org_deletion_deletes_the_key_rows_before_the_wraps(cell: str) -> None:
-    """The org's deletion takes its source keys and its speaker key before its wraps, so no
-    key row is left to open as other bytes under a first wrap a later statement makes."""
+    """The org's deletion takes its source keys at its content key step, then its speaker
+    key before its wraps, so no key row is left to open as other bytes under a first wrap a
+    later statement makes."""
     org = unique_org("keys-org-delete")
     await _namespace(org, "team")
     await _writer(org, ("team", DIRECT))
-    tables = (
-        "loom.content_source_keys",
-        "loom.content_speaker_keys",
-        "loom.content_key_retirements",
-    )
+    async with pg.transaction() as conn:
+        assert await org_scope.delete_content_keys(conn, org) >= 1
+    tables = ("loom.content_speaker_keys", "loom.content_key_retirements")
     for batch in [b for b in org_scope.PG_ORG_BATCHES if b.table in tables]:
         after = None
         while True:

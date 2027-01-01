@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GUIDE_PAGE = "docs/guides/migrate-agent-framework.md"
 GUIDE = ROOT / GUIDE_PAGE
 WORKED_EXAMPLE = "## Worked example"
-# The report's length: a reply of 4,000 characters serves it in several pages.
+# The report's length: a reply of 6,000 characters serves it in several pages.
 REPORT_CHARS = 12_000
 
 _FENCED = re.compile(r"^```(\S*)\n(.*?)^```", re.MULTILINE | re.DOTALL)

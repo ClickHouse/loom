@@ -17,8 +17,21 @@ from typing import Any
 
 import pytest
 
-from server.core import content_deliveries, lease_writes, pg, pg_lease, rmt_carry, write_deadline
-from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
+from server.core import (
+    content_deliveries,
+    lease_writes,
+    naming,
+    pg,
+    pg_lease,
+    rmt_carry,
+    write_deadline,
+)
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureUnfinished,
+    ValidationError,
+)
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
     embeddings,
@@ -250,6 +263,47 @@ async def test_a_send_over_two_orgs_opens_and_closes_a_row_per_pair_in_one_state
     assert world.rows == {}
 
 
+async def test_a_shadow_chunk_send_opens_its_row_in_the_shadow_and_tries_both_names_locks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk stored in a derived shadow, as an evidence import stores a labelled chunk,
+    commits its delivery row under the shadow, which a namespace erasure of the target reads
+    since the scope it erases lists the shadow (`saga_steps.erased_scope`), and tries the
+    refusal locks of both names its key is held under, as every write does, so an erasure
+    page that holds either refuses it."""
+    from server.erasure.app import saga_steps
+
+    opened: list[set[tuple[str, str]]] = []
+    tried: list[set[str]] = []
+    real_insert = _CH.insert
+    real_fetchval = _Conn.fetchval
+
+    async def insert(self: _CH, table: str, rows: Any, **kw: Any) -> None:
+        opened.append({(org, ns) for org, ns, _ in world.rows})
+        await real_insert(self, table, rows, **kw)
+
+    async def fetchval(self: _Conn, sql: str, *args: Any) -> Any:
+        if sql == refusals._TRY_SHARED:
+            tried.append(set(args[0]))
+        return await real_fetchval(self, sql, *args)
+
+    async def no_mirrors(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(_CH, "insert", insert)
+    monkeypatch.setattr(_Conn, "fetchval", fetchval)
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
+    shadow = naming.shadow_of("ns")
+    row = _row("loom.memory_chunks", namespace=shadow)
+    await refusals.insert_content_rows(_CH(world), "loom.memory_chunks", [row])
+    assert opened == [{("o", shadow)}]
+    (names,) = tried
+    assert {refusals._scope("namespace", "o", n) for n in ("ns", shadow)} <= names
+    assert world.rows == {} and world.landed[0]["namespace"] == shadow
+    async with saga_steps.erased_scope("o", "namespace", "ns") as erased:
+        assert shadow in erased
+
+
 @pytest.mark.parametrize(
     "refusal",
     [
@@ -271,7 +325,7 @@ async def test_a_refused_send_sends_nothing_and_discards_its_row(
     if "locked" in refusal:
         assert isinstance(e.value, refusals.RefusalLocked)
     elif refusal["policy"] == [_ERASURE]:
-        assert isinstance(e.value, refusals.ErasureUnfinished)
+        assert isinstance(e.value, ErasureUnfinished)
     else:
         assert isinstance(e.value, ValidationError)
     assert "insert" not in world.log and world.landed == []
@@ -499,7 +553,7 @@ async def test_a_correction_insert_is_refused_by_an_open_erasure(world: _World) 
     event = user_corrections.event_row(
         org="o", namespace="ns", user_id="u", kind="correction", claim="retired copper lark"
     )
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         await user_corrections.insert([event], ch=_CH(world))
     assert "insert" not in world.log and world.log[-1] == "discard" and world.rows == {}
 
@@ -726,12 +780,12 @@ async def test_a_refused_retirement_discards_the_rows_once_its_delete_answered(
     else:
         second = _document(_head(vectors))
         world.policy = [{"held_kind": "namespace", "holder": "", "kind": "value", "units": 0}]
-    with pytest.raises((refusals.ErasureUnfinished, ValidationError)) as e:
+    with pytest.raises((ErasureUnfinished, ValidationError)) as e:
         await inserts.insert_embedding_rows([tombstone, second], ch=_VectorCH(vectors))
     if refused_at == "a forgotten value":
         assert isinstance(e.value, ValidationError)
     else:
-        assert isinstance(e.value, refusals.ErasureUnfinished)
+        assert isinstance(e.value, ErasureUnfinished)
     assert world.log.count("retire") == 1 and "insert" not in world.log
     assert world.log[-2:] == ["ROLLBACK", "discard"] and world.rows == {}
     assert vectors.sent == [("retire", True)]

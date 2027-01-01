@@ -10,11 +10,18 @@ from server.auth.context import current_auth, listing_hidden_from
 from server.auth.login import platform_roles
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
 from server.core import org_admins, pg, pg_grants, pg_mirrors
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, uncounted_in_request
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
-from server.core.principals import EVERYONE, PRINCIPAL_PREFIXES, SERVICE_ACCOUNT
+from server.core.principals import (
+    EVERYONE,
+    HUMAN_PREFIX,
+    PLATFORM,
+    PRINCIPAL_PREFIXES,
+    SERVICE_ACCOUNT,
+    actor_for,
+)
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
     AdminUsersOutput,
@@ -35,13 +42,18 @@ _PERSON_ROW = (
     "(contact_email != '' OR password_hash != '' OR startsWith(namespace, {personal:String}))"
 )
 # The listing without service accounts leaves out, by form, the subjects that are no
-# person's account: the service accounts Loom makes (`sa:…`) and the grant principals of
-# collections (`user:`, `group:`, `agent:`, `everyone`). The form is the one evidence a
+# person's account: the service accounts Loom makes (`sa:…`), the grant principals of
+# collections (`user:`, `group:`, `agent:`, `everyone`) and the deployment's operators
+# (`platform:`, which `org.platform_grants` lists). The form is the one evidence a
 # statement can filter on, so every other subject lists, a custom subject `loom mint-token`
-# gave a service-account token (`ci-bot`) too. The forms are Loom's constants.
+# gave a service-account token (`ci-bot`) too. The forms are Loom's constants. `platform:`
+# is matched in any case, as `principals.is_platform` reads it: a row granted before the
+# form was reserved may spell it in another case.
 _LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
-_LISTED_BY_DEFAULT = f" AND subject != '{EVERYONE}'" + "".join(
-    f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS
+_LISTED_BY_DEFAULT = (
+    f" AND subject != '{EVERYONE}'"
+    + "".join(f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS)
+    + f" AND NOT startsWith(lowerUTF8(subject), '{PLATFORM}')"
 )
 
 
@@ -119,8 +131,10 @@ def _pg_memberships(where: str) -> str:
 
 
 # `_LISTED_BY_DEFAULT` on the Postgres head.
-_PG_LISTED_BY_DEFAULT = f" AND subject <> '{EVERYONE}'" + "".join(
-    f" AND NOT starts_with(subject, '{form}')" for form in _LEFT_OUT_FORMS
+_PG_LISTED_BY_DEFAULT = (
+    f" AND subject <> '{EVERYONE}'"
+    + "".join(f" AND NOT starts_with(subject, '{form}')" for form in _LEFT_OUT_FORMS)
+    + f" AND NOT starts_with(lower(subject), '{PLATFORM}')"
 )
 
 
@@ -194,8 +208,12 @@ async def _clickhouse_page(
 
 async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
     """Each subject's contact email, verified email, password presence and whether it is a
-    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's and the
-    links' heads."""
+    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's head
+    within the org, with the links' head read by key, and counted. Under ClickHouse-only one
+    statement that reads every account of the org and the org's SSO links, with the rest of
+    their granules (`VERIFIED_EMAIL_SQL`), so inside a request it is private work and the
+    request counts none of it, the org's own rows included, as with a grant fold; a failure
+    still raises."""
     if pg.enabled():
         return await pg.fetch_rows(
             """
@@ -214,8 +232,7 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
             pg.storable(subjects),
             PROVISIONED_NAMESPACE_PREFIX,
         )
-    return await ch.query_all(
-        """
+    sql = """
         SELECT owner_email AS subject,
                -- An owner's other rows (a personal namespace) name no email.
                anyIf(contact_email, contact_email != '') AS contact,
@@ -225,9 +242,10 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
         GROUP BY owner_email
-        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW),
-        params={"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX},
-    )
+        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW)
+    params = {"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX}
+    with uncounted_in_request():
+        return await ch.query_all(sql, params=params)
 
 
 async def _activity(
@@ -250,7 +268,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     Also the subjects with a `human:` row: a person's token made it."""
     actors = [
         *subjects,
-        *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+        *(actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
     rows = await _activity(ch, org, actors)
     known = set(subjects)
@@ -261,7 +279,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
         subj = actor if actor in known else trust.subject_of(actor)
         if subj and (subj not in last or r["last_active"] > last[subj]):
             last[subj] = r["last_active"]
-        if subj and actor.startswith(trust.HUMAN_PREFIX):
+        if subj and actor.startswith(HUMAN_PREFIX):
             people.add(subj)
     return last, people
 
@@ -365,7 +383,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         # subject, an email entry a verified address only. A password sign-in carries no
         # verified email, so a linked account listed by email is admin over SSO only.
         verified = str(info.get("verified_email", ""))
-        is_admin = platform_roles(subj, verified_email=verified) == ["platform_admin"]
+        is_admin = "platform_admin" in platform_roles(subj, verified_email=verified)
         users.append(
             UserSummary(
                 subject=subj,

@@ -155,7 +155,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert (body["subject"], body["org"], body["namespaces"]) == ("alice", "o", ["n"])
     assert body["roles"] == ["WRITER"] and body["is_service_account"] is True
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
-    assert body["reads_org"] is False
+    assert body["reads_org"] is False and body["org_reach"] is False
     assert isinstance(body["iat"], int)
     assert set(body) == _WHOAMI_KEYS and body["sender_constrained"] is False
     # No acting-for header: the bearer's own subject, acting for no one.
@@ -211,6 +211,7 @@ _WHOAMI_KEYS = {
     "is_service_account",
     "delegated",
     "reads_org",
+    "org_reach",
     "kid",
     "exp",
     "iat",
@@ -287,8 +288,23 @@ class _Counter:
         self.calls.append(attributes)
 
 
-def _whoami_as(subject: str, acting_for: str) -> dict[str, object]:
-    token = mint_token(subject=subject, org="o", namespaces=["n"], roles=["viewer"])
+def _whoami_as(
+    subject: str,
+    acting_for: str = "",
+    *,
+    org: str = "o",
+    roles: tuple[str, ...] = ("viewer",),
+    session_id: str | None = None,
+    first_party: bool = False,
+) -> dict[str, object]:
+    token = mint_token(
+        subject=subject,
+        org=org,
+        namespaces=["n"],
+        roles=list(roles),
+        session_id=session_id,
+        first_party=first_party,
+    )
     headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
     r = _client().get("/v1/whoami", headers=headers)
     assert r.status_code == 200, r.text
@@ -310,6 +326,29 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
     assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
     assert set(body) == _WHOAMI_KEYS | {"holds_own_grant", "acted_for_active"}
+
+
+def test_whoami_says_whether_the_token_holds_an_org_admins_own_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `org_reach` is not `authz.org_reach` for the call the request makes: the
+    dashboard offers the org admin's own controls by it, which the server refuses to a
+    third-party client's session, a call acting for a subject, a platform admin and a
+    token of `*`."""
+    from server.auth import sharing
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
+
+    admin = ("org_admin",)
+    assert _whoami_as("ann", roles=admin)["org_reach"] is True
+    assert _whoami_as("ann", roles=admin, session_id="s1", first_party=True)["org_reach"] is True
+    # A third-party client's session keeps org_admin for the org's other ops, not this.
+    assert _whoami_as("ann", roles=admin, session_id="s1")["org_reach"] is False
+    assert _whoami_as("gateway", "x", roles=admin)["org_reach"] is False
+    assert _whoami_as("ann", roles=("writer", "platform_admin"))["org_reach"] is False
+    assert _whoami_as("ann", org="*", roles=admin)["org_reach"] is False
 
 
 def test_whoami_asks_the_memory_plane_whether_a_note_can_be_kept_private(
@@ -632,7 +671,7 @@ def test_whoami_reports_read_requirements_without_the_user_id(
         pytest.param(
             {"session_id": "s1", "first_party": True}, ["PLATFORM_ADMIN"], id="first-party session"
         ),
-        pytest.param({"ns_roles": {"n": "admin"}}, ["WRITER"], id="scoped token"),
+        pytest.param({"ns_roles": {"n": "admin"}}, [], id="scoped token"),
         pytest.param(
             {
                 "creator": "alice",
@@ -640,17 +679,18 @@ def test_whoami_reports_read_requirements_without_the_user_id(
                 "parent_subjects": ["alice"],
                 "parent_iats": [1],
             },
-            ["WRITER"],
+            [],
             id="delegated token",
         ),
-        pytest.param({"session_id": "s1"}, ["WRITER"], id="third-party session"),
+        pytest.param({"session_id": "s1"}, [], id="third-party session"),
     ],
 )
 def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     monkeypatch: pytest.MonkeyPatch, claims: dict[str, object], wielded: list[str]
 ) -> None:
-    """A `platform_admin` the token does not wield counts as `writer` (`wielded_roles`), the
-    role `require_admin` and every other check read; `roles` stays the claim as minted."""
+    """A `platform_admin` the token does not wield counts as nothing (`wielded_roles`), what
+    `require_admin` and every other platform check read; `roles` stays the claim as
+    minted."""
     monkeypatch.setattr(rev, "_loaded", True)
     token = mint_token(
         subject="alice",
@@ -671,9 +711,10 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
 def test_whoami_counts_a_call_acting_for_a_subject_as_the_checks_do(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when whoami reads the bearer's own token for `wielded_roles` and `reads_org`
-    rather than the identity a call sent with the header runs as: acting for a subject, a
-    platform admin's token counts as writer and has no reach past its claim."""
+    """Fails when whoami reads the bearer's own token for `wielded_roles` rather than the
+    identity a call sent with the header runs as: acting for a subject, a platform admin's
+    token wields no platform role. Neither reaches past its claim: platform_admin reads no
+    namespace."""
     from server.auth import sharing
 
     monkeypatch.setattr(rev, "_loaded", True)
@@ -681,12 +722,12 @@ def test_whoami_counts_a_call_acting_for_a_subject_as_the_checks_do(
     monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     token = mint_token(subject="sa:ops", org="o", namespaces=["n"], roles=["platform_admin"])
     own = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
-    assert own["wielded_roles"] == ["PLATFORM_ADMIN"] and own["reads_org"] is True
+    assert own["wielded_roles"] == ["PLATFORM_ADMIN"] and own["reads_org"] is False
     headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"}
     body = _client().get("/v1/whoami", headers=headers).json()
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "sa:ops")
     assert body["roles"] == ["PLATFORM_ADMIN"]
-    assert body["wielded_roles"] == ["WRITER"]
+    assert body["wielded_roles"] == []
     assert body["reads_org"] is False
 
 
@@ -731,7 +772,7 @@ _DELEGATED = {
             True,
             id="org admin's dashboard session",
         ),
-        pytest.param("o", ["n"], ["platform_admin"], {}, True, id="platform admin"),
+        pytest.param("o", ["n"], ["platform_admin"], {}, False, id="platform admin"),
         pytest.param("o", ["*"], ["admin"], {}, True, id="star claim"),
         pytest.param("o", ["*"], ["viewer"], {}, True, id="star claim viewer"),
         pytest.param("o", ["n"], ["admin"], {}, False, id="named claim"),

@@ -402,6 +402,26 @@ describe("Assistant: the audit card", () => {
     expect(screen.queryByTestId("audit-skipped")).toBeNull();
   });
 
+  it("no critical finding and not healthy → Not judged in the warning colour, above the skipped rule", async () => {
+    vi.mocked(auditNamespace).mockResolvedValueOnce({
+      ...AUDIT,
+      findings: [],
+      skipped: ["exact_key_store: telemetry_unavailable"],
+      healthy: false,
+      criticals: 0,
+      warnings: 0,
+      infos: 0,
+    });
+    await openAudit();
+    const summary = await screen.findByTestId("audit-summary");
+    expect(summary).toHaveTextContent("Not judged");
+    expect(summary).not.toHaveTextContent("Needs attention");
+    const label = within(summary).getByText("Not judged");
+    expect(label).toHaveClass("text-warn");
+    expect(label).not.toHaveClass("text-danger");
+    expect(screen.getByTestId("audit-skipped")).toHaveTextContent("Skipped: exact_key_store: telemetry_unavailable");
+  });
+
   it("a failed audit says so in the card, which offers another read", async () => {
     vi.mocked(auditNamespace).mockRejectedValueOnce(new Error("upstream timed out"));
     render(<InsightsHarness />);
@@ -771,6 +791,25 @@ describe("Assistant: the audit card", () => {
     expect(within(section).queryByRole("table")).toBeNull();
     // The audit is read and shown.
     expect(auditNamespace).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByTestId("audit-finding")).toHaveLength(3);
+  });
+
+  // Fails when counts the server withheld from the caller's labels read as a namespace with
+  // nothing stored yet, or the card offers a window whose read would show nothing.
+  it("counts withheld from the caller's labels are said, with no table and no Over time select", async () => {
+    vi.mocked(namespaceFindingsHistory).mockResolvedValueOnce({
+      ...HISTORY,
+      codes: [],
+      days: [],
+      not_shown: [],
+      counts_withheld: true,
+    });
+    const card = await openAudit();
+    const section = overTimeSection();
+    expect(section).toHaveTextContent("Stored counts are not shown: your labels may hide a memory they count.");
+    expect(section).not.toHaveTextContent("The first count is stored");
+    expect(within(section).queryByRole("table")).toBeNull();
+    expect(overTimeSelect(card)).toBeNull();
     expect(screen.getAllByTestId("audit-finding")).toHaveLength(3);
   });
 

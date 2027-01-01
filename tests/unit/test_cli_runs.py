@@ -530,6 +530,33 @@ def test_show_names_what_misled_the_run_and_what_it_likely_used(
     ]
 
 
+def test_show_says_a_withheld_pass_has_no_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints a curator pass whose figures the server withholds as a run
+    that took 0 s, or leaves out that they are withheld: its close and its metadata but its
+    mode are not served, so the lines say so in place of an elapsed time."""
+    run = "cur-1893319200"
+    withheld = _row(
+        run, agent="loom-curator", goal="Curator pass (scheduled)", counts_withheld=True
+    )
+    server = _wired(monkeypatch, tmp_path, _Server([{**withheld, "metadata": {"mode": "assist"}}]))
+    server.figures = {"recalled": 0, "elapsed_seconds": 0}
+    code, out, err = _run(capsys, "show", run)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[:6] == [
+        run,
+        "  goal            Curator pass (scheduled)",
+        "  status          completed",
+        "  agent           loom-curator",
+        f"  started         {AT}",
+        "  figures         withheld: your labels may hide a row of the namespace",
+    ]
+    assert "  elapsed         withheld" in lines
+    assert lines[-3:] == ["  metadata", '    mode  "assist"', ""]
+
+
 def test_show_of_an_id_that_is_not_found_exits_1(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

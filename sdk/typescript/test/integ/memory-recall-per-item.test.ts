@@ -1,6 +1,6 @@
 /**
  * The TypeScript memory recalls against a Loom holding rows drawn from a mirrored copy: A, which
- * another writer labelled for the copy's readers, the decision another writer's run drew from the
+ * another writer labelled for the copy's readers, the plan another writer's run drew from the
  * copy, and B, which the token's agent wrote after reading the copy, kept for its person. Each
  * recall sends its reads as reads the client makes on its own (`Agent.automaticRead`): every one
  * carries `X-Loom-Read: automatic` and the client's `automaticPerItem` as `include_per_item`, which
@@ -14,7 +14,8 @@
  * tests/integration/test_sdk_per_item_recall.py builds the rows in its own process and runs this
  * file once per setting, on a new token of the agent, with the setting, the rows and the keys the
  * setting serves in `LOOM_RECALL`; it checks the write the token sends next and, under the limits,
- * the application's own search.
+ * the application's own search. That deployment holds a mirror, so it refuses a search from a
+ * client that declares no session protection: each recall's client declares it.
  */
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../../src/agent.js";
@@ -22,7 +23,7 @@ import { LoomMemoryService } from "../../src/integrations/google-adk.js";
 import { LoomMemoryRetriever } from "../../src/integrations/langchain.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
-import { apiKey, baseUrl, recorded } from "./recorded.js";
+import { apiKey, baseUrl, protection, recordedAgent } from "./recorded.js";
 
 // A row: its key, its text, the memory type and user it is stored under, and whether the token's
 // agent wrote it.
@@ -61,14 +62,16 @@ const RECALLS: Recall[] = [
     },
   },
   {
-    // It reads one user's memories, which name no key: a memory is known by its text.
+    // It reads one user's memories. A memory has an `id`, which holds its key, only for a fact or
+    // anchor hit that names its writer. The text of each memory made from a memory hit is that
+    // hit's excerpt, which ends with the row's key as ` (#key)`: a row is matched on that suffix.
     name: "Google ADK's memory service",
     reaches: (row, w) => row.user_id === w.user,
     keys: async (agent, query, w) => {
       const service = new LoomMemoryService(agent, { appName: "recall", topK: 10, honourAbstain: false });
       const { memories } = await service.searchMemory({ appName: "recall", userId: w.user, query });
-      const keyOf = new Map(w.rows.map((r) => [r.text, r.key]));
-      return memories.flatMap((m) => keyOf.get(m.content?.parts?.[0]?.text ?? "") ?? []);
+      const texts = memories.map((m) => m.content?.parts?.[0]?.text ?? "");
+      return w.rows.filter((r) => texts.some((text) => text.endsWith(` (#${r.key})`))).map((r) => r.key);
     },
   },
 ];
@@ -77,7 +80,7 @@ describe.skipIf(!baseUrl || !apiKey || !world)("memory recalls over rows drawn f
   const w = world as World;
 
   it.for(RECALLS)("$name serves the rows its setting admits", async (recall) => {
-    const { agent, sent } = recorded(org, namespace, "recaller", w.setting);
+    const { agent, sent } = recordedAgent(org, namespace, "recaller", w.setting, protection());
     const found = new Set<string>();
     for (const row of w.rows) {
       for (const key of await recall.keys(agent, row.text, w)) found.add(key);

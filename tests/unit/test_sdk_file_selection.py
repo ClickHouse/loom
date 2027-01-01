@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom.code import CodeClient
+
+from tests.unit.test_sdk_file_linked_preview import (
+    _FILES,
+    _HEAD,
+    _ORIGIN,
+    _QUERY,
+    _TARGET,
+    _catalog,
+    _row,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,6 +145,326 @@ async def test_uncertain_definitions_leave_the_full_preview_to_the_caller(
     assert [c.args[0] for c in calls] == ["/v1/code.symbol", "/v1/code.search"]
     for c in calls:
         assert c.args[1]["org"] == "docs" and c.args[1]["namespace"] == "code-lib"
+
+
+def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
+    return {
+        "results": [
+            _row(p) if p in (_ORIGIN, _TARGET) else dict(_row(_ORIGIN), path=p, kind="other")
+            for p in paths
+        ],
+        "as_of": {"status": "fresh", "commit": _HEAD},
+        "retrieval_risk": "low",
+        **changes,
+    }
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        "How does checkout find the file path?",
+        "How does the parser normalize a filename?",
+        "When does checkout reject an empty path?",
+        "How does the file parser validate the header.",
+        "Where is the output path calculated?",
+        "How is the   input file normalized.",
+        "Where is the parcel weight added?",
+        "Where does checkout calculate the output path?",
+        "Where does the resolver normalize a filename?",
+        "Where is the input path validated?",
+        "How does checkout store the source file?",
+        "How does this code normalize a path?",
+        "How is the source file saved?",
+        "How does the path resolver normalize a directory?",
+        "A receipt shows two totals. How does checkout normalize a directory? Which rates qualify?",
+        "How does checkout implement the rounding rule?",
+        "How does checkout define the minimum amount?",
+        "When did checkout round the amount?",
+        "When was the final amount calculated?",
+        "When were the package weights added?",
+        "How is the file path stored?",
+        _QUERY.replace(", and how", " and how"),
+        "A receipt shows two totals. When did checkout add the charge? Which rates qualify?",
+        "Missing input causes a warning. How does checkout add tax? Which rates qualify?",
+        "My handler runs on a read-only value. How does checkout add tax? Which rates qualify?",
+        "After submission I see two totals. How does checkout add tax? Which rates qualify?",
+        "Leaving the field blank prints a warning, yet entering zero works. "
+        "How does checkout add tax? Which rates qualify?",
+        "A report appears on the console but not in the archive. "
+        "When does the output writer switch destinations? Which channels qualify?",
+    ],
+)
+async def test_only_a_blocked_preview_retries_and_keeps_both_traces(
+    defer: bool, query: str
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    reader = Mock(return_value=_FILES)
+    index = (
+        catalog.defer_sources(reader, expected_commit=catalog.commit)
+        if defer
+        else replace(sources, catalog=catalog)
+    )
+    assert index
+    first = _scope_reply("src/messages.json", _ORIGIN, trace_run_id="first")
+    retry = _scope_reply(_ORIGIN, _TARGET, trace_run_id="second")
+    agent = _agent(first, retry)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        query, namespace=catalog.namespace, sources=index
+    )
+    one, two = agent.transport.post.await_args_list
+    assert one.args[1]["query"] == query and "path_globs" not in one.args[1]
+    assert two.args == ("/v1/code.search", {**one.args[1], "path_globs": ["**/*.py"]})
+    assert choice.preview is retry
+    assert choice.previews == (first, retry)
+    assert reader.call_count <= 1
+
+
+async def test_a_supported_choice_does_not_retry_for_an_unrelated_hit() -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    first = _scope_reply(_ORIGIN, "src/messages.json")
+    first["results"][0]["symbol"] = "src.submit::submit"
+    agent = _agent(first)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        "Where is submit?", namespace=catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    agent.transport.post.assert_awaited_once()
+    assert choice.shortlist == (_ORIGIN,) and choice.preview is first
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _scope_reply(_ORIGIN, partial=True),
+        _scope_reply(_ORIGIN, retrieval_risk="high"),
+        _scope_reply(_ORIGIN, namespace="another"),
+        _scope_reply(_ORIGIN, as_of={"status": "fresh", "commit": "f" * 40}),
+        _scope_reply("src/unlisted.py"),
+        _scope_reply("src/plain.json"),
+        _scope_reply(_ORIGIN, ignored_args=["path_globs"]),
+        _scope_reply(abstain=True),
+        {"results": [None]},
+    ],
+)
+async def test_invalid_retry_retains_the_initial_preview_without_reading_source(
+    bad: dict[str, Any],
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    reader = Mock()
+    deferred = catalog.defer_sources(reader, expected_commit=catalog.commit)
+    assert deferred
+    first = _scope_reply("src/messages.json")
+    agent = _agent(first, bad)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        _QUERY, namespace=catalog.namespace, sources=deferred
+    )
+    assert choice.preview is first and choice.previews == (first, bad)
+    assert not choice.shortlist
+    assert agent.transport.post.await_args.args[1]["path_globs"] == ["**/*.py"]
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _scope_reply(_ORIGIN, _TARGET),
+        _scope_reply("src/messages.json", partial=True),
+        _scope_reply("src/messages.json", ambiguous=True),
+        _scope_reply("src/messages.json", route="symbol_miss_hybrid"),
+        _scope_reply("src/messages.json", set_changed=True),
+        _scope_reply("src/messages.json", namespaces_unread_count=1),
+        _scope_reply("src/messages.json", not_covered=True),
+        _scope_reply("src/messages.json", org="elsewhere"),
+        _scope_reply("src/messages.json", retrieval_risk="high"),
+        _scope_reply("src/messages.json", as_of={"status": "fresh", "commit": "f" * 40}),
+        _scope_reply("src/messages.json", as_of={"status": "stale", "commit": _HEAD}),
+        _scope_reply("src/messages.json", "src/absent.py"),
+        _scope_reply("docs/guide.md", _ORIGIN),
+        _scope_reply(results=[dict(_row(_ORIGIN), path="src/a.json", tier="overlay")]),
+        _scope_reply(results=[dict(_row(_ORIGIN), path="src/a.json", body="invalid")]),
+    ],
+)
+async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
+    first: dict[str, Any],
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    agent = _agent(first)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        _QUERY, namespace=catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    agent.transport.post.assert_awaited_once()
+    assert choice.preview is first and choice.previews == (first,)
+
+
+@pytest.mark.parametrize(
+    ("query", "changes"),
+    [
+        ("Where is the parcel weight added?", {"org": "different"}),
+        ("Where is the parcel weight added?", {"namespace": "different"}),
+        ("Where is the parcel weight added?", {"path_prefix": "src/"}),
+        ("Where is the parcel weight added?", {"extension": ""}),
+        ("Where do the tests cover the tariff?", {}),
+        ("How do the docs explain the tariff?", {}),
+        ("Where does the README explain the tariff?", {}),
+        ("How does pytest check the tariff?", {}),
+        ("Where is the tariff implemented and documented?", {}),
+        ("Where is Reader defined?", {}),
+        ("Where is the Reader class?", {}),
+        ("Please locate Reader.", {}),
+        ("Where can I find Reader?", {}),
+        ("Where is  Reader?", {}),
+        ("Where is the Reader class located?", {}),
+        ("Where does the reader live?", {}),
+        ("Where does the source file for checkout live?", {}),
+        ("Where does the source file for checkout live relative to the repository root?", {}),
+        ("Where does the checkout write handler live relative to the root?", {}),
+        ("What does the full repository path to the invoice service look like?", {}),
+        ("What does the full repository path to the read service look like?", {}),
+        (
+            "A receipt shows two totals. How does checkout add the charge? Which directory contains checkout?",
+            {},
+        ),
+        (
+            "A receipt shows two totals. Which folder contains checkout? How does checkout add the charge?",
+            {},
+        ),
+        (
+            "A receipt shows two totals. How does checkout add the charge? What is the module path?",
+            {},
+        ),
+        ("Where does the invoice service reside relative to the root?", {}),
+        ("How does the full path to the invoice service look?", {}),
+        ("Where does the implementation of the invoice service go?", {}),
+        ("Where is the source file for checkout stored?", {}),
+        *(
+            (f"Where does the project {verb} the source file for checkout?", {})
+            for verb in ("store", "save", "place", "write", "create", "generate", "find", "load")
+        ),
+        *(
+            (f"Where is the source file for checkout {verb}?", {})
+            for verb in ("saved", "placed", "written", "generated", "read")
+        ),
+        ("Where does the build save the checkout handler?", {}),
+        ("Where does the project store the checkout service?", {}),
+        ("Where does the build find the checkout handler?", {}),
+        ("Where does the build put the checkout module?", {}),
+        ("Where does the project keep the checkout source?", {}),
+        ("Where does checkout write the receipt?", {}),
+        ("Where is the receipt written?", {}),
+        ("Where do we find the checkout source file?", {}),
+        ("Where does the process set the repository directory?", {}),
+        (
+            "A receipt shows two totals. How does checkout add tax? "
+            "Where does the project store the checkout module?",
+            {},
+        ),
+        ("Where does the invoice service live?", {}),
+        ("Where does the invoice service reside?", {}),
+        ("Where does checkout apply the tariff and show me the file path?", {}),
+        *(
+            (f"{preface}. How does checkout add tax? Which rates qualify?", {})
+            for preface in (
+                "I need the source path",
+                "Review the invoice service",
+                "Fix the invoice service",
+                "The checkout tax calculation",
+                "I would like the service location",
+                "Please fix the invoice service",
+                "After submission fix the invoice service",
+                "I see two totals and need their source",
+                "A receipt shows two totals, fix the invoice service",
+                "A receipt shows two totals and correct the calculation",
+                "A receipt shows two totals could you fix the invoice",
+                "The directory contains two source files",
+                "The service has a bug that needs fixing",
+            )
+        ),
+        *(
+            (f"A receipt shows two totals. {questions}", {})
+            for questions in (
+                "Find the source path, how does checkout add tax? Which rates qualify?",
+                "Fix the invoice service, how does checkout add tax? Which rates qualify?",
+                "How does checkout add tax? Review the service, which rates qualify?",
+                "How does checkout add tax? Which rates qualify and who owns the source?",
+                "How does checkout add tax? What do I need to fix this?",
+                "Which rates qualify? How does checkout add tax plus update the service?",
+                "Which source owns it? How does checkout add tax?",
+                "How does checkout add tax? What is the exact line?",
+                "How does checkout add tax? Which handler should be updated?",
+                "How does checkout add tax? Which rates qualify with the relevant source included?",
+                "How does checkout add tax? What can i change to fix this?",
+            )
+        ),
+        ("How does checkout apply tax and can you locate the source file?", {}),
+        ("How does checkout apply tax with the full file path?", {}),
+        ("How does checkout apply tax including the source line?", {}),
+        ("How does checkout apply tax before showing the source file?", {}),
+        ("How does checkout apply tax provide the file path?", {}),
+        ("How does checkout apply tax and could you please locate the source file?", {}),
+        ("How does checkout apply tax and can you find the source file?", {}),
+        ("How does checkout apply tax plus would you name the enclosing directory?", {}),
+        ("How does checkout apply tax followed by a list of the source files?", {}),
+        ("How does checkout apply tax could you point me to the source?", {}),
+        ("How does checkout validate the input and return the result?", {}),
+        ("How does checkout round the amount then calculate the tax?", {}),
+        (
+            "A receipt shows two totals. How does checkout add the charge? "
+            "Which rates qualify and can you name the owner?",
+            {},
+        ),
+        ("How does checkout apply the tariff then list the source files?", {}),
+        ("Why does checkout round the amount and locate the source file?", {}),
+        ("Where does the service define the invoice class?", {}),
+        ("A report shows a failure. How does checkout add the charge? Where is Reader?", {}),
+        ("The response is unexpectedly empty. Where is Reader? Please locate Parser.", {}),
+        ("Where is the Reader class defined?", {}),
+        ("Which file contains the definition of Reader?", {}),
+        ("Show me the declaration for the Reader class.", {}),
+        ("Where is the invoice service implemented?", {}),
+        ("Which path contains the invoice service?", {}),
+        ("Where is the path to the invoice service?", {}),
+        ("Where is the file that handles invoices?", {}),
+        ("Where can I find the file that handles invoices?", {}),
+        ("What is the repository path for the invoice service?", {}),
+        ("How do I find the invoice service filename?", {}),
+        ("Give the exact source location for the invoice service.", {}),
+        ("Which directory holds the invoice service?", {}),
+        ("How does checkout find the file path, and where is that file?", {}),
+        ("Which two files hold the invoice service?", {}),
+        ("Show the source paths for the invoice service.", {}),
+        ("Where is Reader?", {}),
+        ("Where is `submit`?", {}),
+        ("Where is invoice::Reader implemented?", {}),
+        ("How is the parcelWeight rounded?", {}),
+        ("Where does the calculate_tariff helper return?", {}),
+        ("How does submit.py differ from submit.ts?", {}),
+        ("Where is the reference to src/submit?", {}),
+        ("tariff", {}),
+        ("parcel::Reader", {}),
+    ],
+)
+async def test_only_matching_prose_searches_use_the_catalog_extension(
+    query: str, changes: dict[str, str]
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, **({"extension": ".py"} | changes))
+    agent = _agent(_scope_reply("src/messages.json"), _scope_reply("src/messages.json"))
+    agent.org = sources.catalog.org
+    await CodeClient(agent).file_selection(
+        query, namespace=sources.catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    op, request = agent.transport.post.await_args.args
+    assert op == "/v1/code.search" and "path_globs" not in request
+    assert sum(c.args[0] == op for c in agent.transport.post.await_args_list) == 1
 
 
 async def test_permission_error_is_not_a_miss() -> None:
@@ -2117,3 +2448,12 @@ async def test_request_roles_in_a_report_also_apply_to_the_preview(
     assert result.preview is preview
     expected = ("pkg/frames.py", "pkg/utils.py") if wants_files else ()
     assert result.shortlist == expected
+
+
+async def test_a_named_preview_must_support_both_reported_actions() -> None:
+    query = "I submit a refund with update_balance. Who checks the signature and updates the available balance?"
+    preview = _python_preview(
+        ("src/payments.py", "src.payments::update_balance", "def update_balance(order, refund):")
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview and not result.shortlist

@@ -26,7 +26,7 @@ from server.memory.app.decision_trust import (
     apply_trust,
     declared_trust_fields,
     facts_of,
-    trust_fields,
+    trust_by_row,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.protected_marks import mark_protected
@@ -66,7 +66,7 @@ from server.memory.domain.search_types import (
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
-from server.memory.store.reads import guidance_heads, procedure_fields
+from server.memory.store.reads import guidance_heads, judged_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
@@ -403,10 +403,12 @@ _QUOTED_HIT_TRUST = _HIT_TRUST | {"quote"}
 
 
 def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str, Any] | None:
-    """The row `trust_fields` reads for a decision hit: its identity, key, citation and its
-    head's memory id (`hit:<index>` when no head was read); None for a hit that is no
-    decision or whose identity was not read. Read as context.pack reads a hit: an
-    attribute a hit lacks is unread."""
+    """The row `trust_fields` reads for a decision hit: its identity, key, citation, its
+    head's memory id (`hit:<index>` when no head was read) and the version of the stored
+    row its document was built from (`doc_version`), whose review records a shadow-stored
+    decision's first records statement reads; None for a hit that is no decision or whose
+    identity was not read. Read as context.pack reads a hit: an attribute a hit lacks is
+    unread."""
     if hit.memory_type != "decision" or getattr(hit, "_row_identity", None) is None:
         return None
     ns, agent, user_id, session_id, key = doc_key(hit, namespace)
@@ -418,6 +420,7 @@ def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str
         "session_id": session_id,
         "memory_key": key,
         "memory_type": "decision",
+        "version": int(getattr(hit, "version", 0) or getattr(hit, "_row_version", 0) or 0),
         "source_resource_id": getattr(hit, "source_resource_id", ""),
     }
 
@@ -430,10 +433,11 @@ async def _hit_trust(
     *,
     parked: bool,
 ) -> dict[int, TrustFields]:
-    """hit index -> the trust fields of each decision hit served, under `timeout_s`. Under
-    the input's `_serve_quotes` each one's quote too, with the facts of the documents they
-    quote, kept on the hit (`_quote`): search.query's memory section serves where the
-    quote was said from it. A parked page reads no quote: its hits' `memory.get` does."""
+    """hit index -> the trust fields of each decision hit served, its own stored row's
+    (`trust_by_row`), under `timeout_s`. Under the input's `_serve_quotes` each one's quote
+    too, with the facts of the documents they quote, kept on the hit (`_quote`):
+    search.query's memory section serves where the quote was said from it. A parked page
+    reads no quote: its hits' `memory.get` does."""
     rows = {
         i: row
         for i, hit in enumerate(hits)
@@ -442,14 +446,14 @@ async def _hit_trust(
     quotes = input._serve_quotes and not parked
     # The people fields always: their records read also finds the active records a mined
     # decision's edges speak by, beside the edge read rather than after it.
-    trust = await trust_fields(
+    trust = await trust_by_row(
         input.org,
         list(rows.values()),
         with_links=quotes,
         want=_QUOTED_HIT_TRUST if quotes else _HIT_TRUST,
         timeout_s=timeout_s,
     )
-    by_hit = {i: trust[mid] for i, r in rows.items() if (mid := str(r["memory_id"])) in trust}
+    by_hit = {i: t for i, t in zip(rows, trust, strict=True) if t is not None}
     if quotes:
         for i, t in by_hit.items():
             hits[i]._quote = t
@@ -540,10 +544,14 @@ async def _head_evidence(
         timeout_s = _required_head_timeout() if current_required or parked else MARK_TIMEOUT_S
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
+    # A fresh search reads only the heads the request may read, so a version written since
+    # under a set it does not read reads as no head. A parked page tests every head under the
+    # reading caller's condition itself (`_label_denied`), which needs the heads it leaves out.
+    heads = judged_heads if parked else guidance_heads
     if keys or shared_keys or label_keys:
         rows, shared = await asyncio.gather(
             _read_heads(
-                guidance_heads(list(set(keys.values()) | set(label_keys.values()))),
+                heads(list(set(keys.values()) | set(label_keys.values()))),
                 timeout_s=timeout_s,
                 parked=parked,
             ),
@@ -600,7 +608,7 @@ async def label_withheld(
         if timeout_s is None:
             timeout_s = _required_head_timeout()
         rows = await _read_heads(
-            guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
+            judged_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
         )
     return await _label_denied(input, hits, keys, rows)
 
@@ -626,7 +634,11 @@ async def _label_denied(
     tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
     if not tested and not any(is_shadow(ns) for ns in stored):
         return set()
-    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    # No version an open publication request lets in, as a fresh search reads its heads
+    # (`guidance_heads`): no search serves one.
+    held = label_scope.without_requested(
+        await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    )
     denied = set()
     for i, hit in enumerate(hits):
         columns: dict[str, Any] | None = None
@@ -721,6 +733,16 @@ async def _guidance_states(
         return code_states, source_states, event_flags, marks
     # A governed definition has no head read here and may be the only hit to mark.
     return {}, {}, {}, await marking
+
+
+def _apply_hit_trust(hit: _MemorySearchHit, trust: TrustFields | None) -> None:
+    """Set a fact hit's trust fields (`apply_trust`). A hit whose people come from a copied
+    record is served under that record's class and keeps its row's in process
+    (`_served_class`)."""
+    own = hit.source_class
+    apply_trust(hit, trust)
+    if hit.source_class != own:
+        hit._served_class, hit.source_class = hit.source_class, own
 
 
 async def attach_search_guidance(
@@ -838,7 +860,7 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             hit_trust = trust.get(i)
-            apply_trust(hit, hit_trust)
+            _apply_hit_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))

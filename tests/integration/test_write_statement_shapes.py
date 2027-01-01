@@ -20,12 +20,17 @@ of the case's op must still match a statement and not have expired. Once every c
 run, each entry not held to every request, unless a race decides its step, must have
 matched a request of one of them (`run_targets`). The server runs with
 `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
-refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`), and
-neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the ClickHouse
-authority `memory.set` must show its insert fences, the control that the rules see a
-KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
-Postgres statement on one of these paths fails its request, and every request must
-answer 200, an erasure with `status` `completed`.
+refresh read is not flagged, and neither is a scan a process caches
+(`mode_shapes.CACHED_SCANS`). The reads that fill a process's cache of state past the
+caller's scope, such as the blacklist's patterns and watermark, are the request's private
+work (`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
+current when they run. Under the request's own tag that is the op alone, which no request
+matches; after the request switched its tag it is that tag's word, so `_tagged` matches the
+fill between the send and the answer as it matches the switched tag's other statements.
+Under the ClickHouse authority `memory.set` must show its insert fences, the control that
+the rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
+CI, so a Postgres statement on one of these paths fails its request, and every request
+must answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -40,12 +45,13 @@ A request that retires an orphan row or reads a shared row's consent replaces it
 tag for the rest of the request, and a user erasure's email alias step replaces it for
 that step's statements only (`_SWITCHED_TAGS`): the statements under one of those tags
 carry no request id. The schema guard's ledger read, a refresh read, has a tag of its
-own. They are read by the tag and by the time between the send and the answer, so
-`memory.demote`'s file holds its writes. The statements read that started before the
-answer must be at least as many as the request's `Server-Timing` header counts, so a tag
-missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
-the request sends after its handler (its audit row, its tail), so a missing tag of no
-more statements than those still passes.
+own. An erasure sets the key of each write mark it moves in its handler, under the
+key's own tag (`_OP_SWITCHED_TAGS`). They are read by the tag and by the time between the
+send and the answer, so `memory.demote`'s file holds its writes. The statements read that
+started before the answer must be at least as many as the request's `Server-Timing`
+header counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The header is built
+before the statements the request sends after its handler (its audit row, its tail), so a
+missing tag of no more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -815,19 +821,6 @@ _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
         "SELECT filename FROM loom._migrations FINAL",
-        "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
-        "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
-        " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
-        " ORDER BY created_at ASC, pattern_id ASC",
-        # Under Postgres, the read of one org's patterns, or of an org's and the global
-        # ones, whose generation moved: it refreshes the same cache.
-        *(
-            "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
-            " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
-            f" AND org IN _CAST({orgs}, 'Array(String)')"
-            " ORDER BY created_at ASC, pattern_id ASC"
-            for orgs in ("['*']", "['*', 'o']")
-        ),
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
@@ -839,15 +832,6 @@ _REFRESH_READS = frozenset(
         " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
-# The blacklist's version watermark, read at most once a check interval
-# (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a check there learns of a change from the blacklist
-# cache generations, and the test waits out the interval before the request it reads, so a
-# check that read the watermark would send it.
-_WATERMARK = statement_shape(
-    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
-)
-_WATERMARK_WAIT_S = 2.5
 # A redaction deletes the vector rows of the key's older texts. One stays beside the
 # head's row until a merge folds it, so the delete is sent by the requests that come
 # before that merge and not by the others; the count before it is sent by all.
@@ -874,14 +858,21 @@ _POLL = statement_shape(
 # and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
 # statements under one hold no request id. The schema guard's ledger read has a tag of its
 # own (server/core/ch_schema_guard.py), and the request that found the guard's copy stale
-# counts it.
+# counts it. The reads that resolve an audience, a served hit's label among them, run
+# under one too (`_QUERY_TAG` in server/auth/reach.py).
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
     "erasure.person_aliases.delete",
     "ch.schema_guard",
+    "auth.audience",
 ]
+# The tags one op alone switches to. An erasure sets the key of each write mark it moves
+# in its handler (`namespace_write_marks.bump`), so its `Server-Timing` counts them; a
+# write's key is set by a detached task its request does not count, and is no line of its
+# file.
+_OP_SWITCHED_TAGS = {"erasure.request": ["namespace_write_marks.key"]}
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.
 _CONTROL_OP = "memory.set"
@@ -947,12 +938,16 @@ def _micros(seconds: float) -> int:
     return int(seconds * 1_000_000)
 
 
-async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> list[dict[str, Any]]:
+async def _logged(
+    ch_client: Any, tag: str, sent: float, answered: float, op_tags: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """Every ended statement of the request tagged `tag`, sent at `sent` and answered
     at `answered`, once none is running and none was added for `_QUIET_S`: a request
-    may leave statements running after its answer, and start others."""
+    may leave statements running after its answer, and start others. `op_tags` are the
+    tags its op alone switches to."""
     # A statement digest may follow the tag.
-    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
+    switched = [*_SWITCHED_TAGS, *op_tags]
+    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": switched}
     params.update(sent=_micros(sent), answered=_micros(answered))
     deadline = time.monotonic() + _SETTLE_S
     seen, quiet_since = -1, time.monotonic()
@@ -1041,14 +1036,19 @@ async def _sent_once(
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches, op, token)
-    if authority == "postgres":
-        await asyncio.sleep(_WATERMARK_WAIT_S)
+    first_id, first = secrets.token_hex(8), time.time()
+    judged_as[first_id] = op
+    await post(wire_op, fills_caches, first_id, token)
+    if op in WRITES:
+        # A write maps its text's names after its answer, only those it finds unmapped: sent
+        # before the first send's mapping ends, the second maps a name they share again.
+        await _logged(ch_client, f"{wire_op} {first_id}", first, time.time())
     request_id = secrets.token_hex(8)
     sent = time.time()
     answer = await post(wire_op, read, request_id, token)
     answered = time.time()
-    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
+    op_tags = tuple(_OP_SWITCHED_TAGS.get(wire_op, ()))
+    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered, op_tags)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))
     ran = int(counted[1]) if counted else 0
     before = sum(1 for r in rows if r["started_us"] <= _micros(answered))
@@ -1089,7 +1089,7 @@ def _flag(
     keepermap: set[str],
 ) -> None:
     """Add the targets of the read send, as `op`, and of each send before it to `sent`."""
-    unflagged = (_REFRESH_READS - {_WATERMARK}) | mode_shapes.CACHED_SCANS
+    unflagged = _REFRESH_READS | mode_shapes.CACHED_SCANS
     sent.setdefault(op, set()).update(mode_shapes.flagged(rows, keepermap, unflagged))
     for name, statements in earlier:
         sent.setdefault(name, set()).update(mode_shapes.flagged(statements, keepermap, unflagged))

@@ -72,14 +72,12 @@ def _publish(sources: list[KnowledgeSource], states: dict[str, dict[str, str]]) 
     return metrics_gauges._source_freshness
 
 
-def _behind(at: float | None = None) -> dict[str, int]:
-    """The behind gauge's observations at scrape, by kind; at `at` when given."""
-    if at is not None:
-        clock = SimpleNamespace(time=lambda: at)
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(metrics_gauges, "time", clock)
-            return _behind()
-    found = metrics_gauges._sources_behind(None)
+def _behind(at: float = NOW.timestamp()) -> dict[str, int]:
+    """The behind gauge's observations at a scrape at `at`, by kind. Never at the real
+    time: a long run reaches a test well after it imported this file and set `NOW`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(metrics_gauges, "time", SimpleNamespace(time=lambda: at))
+        found = metrics_gauges._sources_behind(None)
     assert all(set(o.attributes) == {"kind"} for o in found), "the kind is the one label"
     return {o.attributes["kind"]: o.value for o in found}
 
@@ -109,6 +107,28 @@ def test_a_source_held_for_its_tier_is_left_out(monkeypatch: pytest.MonkeyPatch)
     states = {
         name: _state(status="blocked", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60))
         for name in (held.name, late.name)
+    }
+    snapshot = _publish([held, late], states)
+    assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
+    assert len(snapshot.deadlines_by_kind["gdrive"]) == 1
+    assert _behind() == {"gdrive": 1}
+
+
+def test_a_source_withheld_for_an_acknowledgement_is_left_out() -> None:
+    """Fails when a source withheld past the deadline of an acknowledgement it lacks, whose
+    turns fetch nothing new, raises the behind alert: `loom.knowledge.collection_wide_ack.due`
+    counts it."""
+    held = dataclasses.replace(
+        _src("held"),
+        items=[{"type": "folder", "id": "f1"}],
+        credential_mode="shared",
+        ack_due_at=_ago(60).isoformat(),
+    )
+    assert source_freshness.collection_wide_ack.withheld(held)
+    late = _src("late")
+    states = {
+        held.name: _state(status="failed", last_synced_at=_ago(10), last_ok_at=_ago(2 * BOUND)),
+        late.name: _state(status="failed", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60)),
     }
     snapshot = _publish([held, late], states)
     assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
@@ -155,7 +175,7 @@ def test_a_source_that_never_succeeded_counts_from_its_registration() -> None:
     assert snapshot.deadlines_by_kind["gdrive"] == tuple(
         sorted(s.created_at.timestamp() + BOUND for s in sources)
     )
-    assert _behind(NOW.timestamp()) == {"gdrive": 3}
+    assert _behind() == {"gdrive": 3}
 
 
 def test_a_failing_source_counts_from_its_last_ok_turn() -> None:
@@ -234,7 +254,7 @@ def test_a_turn_over_an_older_build_s_ok_state_keeps_when_it_succeeded() -> None
     upgraded = _src("upgraded")
     snapshot = _publish([upgraded], {upgraded.name: _state(**detail)})
     assert snapshot.deadlines_by_kind["gdrive"] == (_ago(BOUND / 2).timestamp() + BOUND,)
-    assert _behind(NOW.timestamp()) == {"gdrive": 0}
+    assert _behind() == {"gdrive": 0}
 
 
 def test_a_state_an_older_build_left_failing_counts_from_its_last_complete_turn() -> None:

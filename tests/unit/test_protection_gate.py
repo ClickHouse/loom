@@ -174,6 +174,7 @@ class _Store:
         self.meanwhile: list[MemoryRow] = []
         self.deleted: set[str] = set()
         monkeypatch.setattr(memory_repo, "heads_by_ids", self.heads_by_ids)
+        monkeypatch.setattr(memory_repo, "own_heads_by_ids", self.heads_by_ids)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", self.write)
         monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", self.by_keys)
 
@@ -264,6 +265,37 @@ async def test_a_batch_refused_at_every_pass_answers_contended(
     with pytest.raises(AdmissionContendedError) as refused:
         await protection_gate.rejudged(write)
     assert passes == 3 and type(refused.value) is AdmissionContendedError
+
+
+class _Again(Exception):
+    """A caller's own refusal that its read leaves the row of."""
+
+
+async def test_a_callers_own_refusal_runs_the_batch_again_within_the_same_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a refusal named in `again` ends the batch, or gets rounds of its own past
+    those of a deletion since."""
+    monkeypatch.setattr(settings, "pg_admission_rounds", 2)
+    refusals: list[Exception] = [_Again(), SourceDeletedError("deleted since the read")]
+    passes = 0
+
+    async def write(_held: Callable[[Any], bool]) -> int:
+        nonlocal passes
+        passes += 1
+        if refusals:
+            raise refusals.pop()
+        return passes
+
+    assert await protection_gate.rejudged_apart(write, again=(_Again,)) == 3
+    refusals[:] = [_Again(), _Again(), SourceDeletedError("deleted since the read")]
+    passes = 0
+    with pytest.raises(AdmissionContendedError):
+        await protection_gate.rejudged_apart(write, again=(_Again,))
+    assert passes == 3
+    refusals[:] = [_Again()]
+    with pytest.raises(_Again):
+        await protection_gate.rejudged(lambda: write(lambda _h: False))
 
 
 async def test_a_deletion_alone_has_no_key_left_for_its_other_name(

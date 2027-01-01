@@ -65,6 +65,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_PROGRESS_KEYS } from "../../lib/off-record-gate.mjs";
 import { sessionView } from "../../lib/session-lineage.mjs";
 import { tmpStatePath } from "../../lib/tmp-state.mjs";
+import { removeDir } from "../hook-sandbox.mjs";
 import { appServer, jsonLines } from "./codex-app-server.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
@@ -315,6 +316,8 @@ export async function startFake(
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ token: TOKEN, namespace: "local", org: "e2e", subject: "you", claim_code: "" }));
       } else if (url.startsWith("/mcp") && mcp) {
+        // The first search after recording resumes can land as the idle socket expires.
+        res.setHeader("Connection", "close");
         // A notification gets no answer; a GET for the server's own stream is not served.
         if (req.method !== "POST" || body.id === undefined) res.writeHead(req.method === "POST" ? 202 : 405);
         else res.writeHead(200, { "content-type": "application/json" });
@@ -572,7 +575,8 @@ async function claudeSession(opts, box, url) {
   // Windows the plugin sets none.
   const echo = calls.find((c) => c.command === RUN_ID_ECHO && c.ran);
   const runId = process.platform === "win32" ? "" : `cc-${sid}`;
-  const printed = echo?.output.replace(/e2e-ok\s*$/, "").trim();
+  // Claude Code may add a line of its own after the command's output.
+  const printed = echo?.output.split("e2e-ok")[0].trim();
   if (echo && printed !== runId)
     problems.push(`the session's shell held LOOM_RUN_ID ${JSON.stringify(printed)}, not ${JSON.stringify(runId)}`);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
@@ -952,7 +956,7 @@ async function main() {
     await fake.close();
     // An agent's own background process may still be writing under the home.
     try {
-      fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await removeDir(box.dir);
     } catch {
       /* a temp directory the OS cleans */
     }

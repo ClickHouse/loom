@@ -11,6 +11,7 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import Any
@@ -153,10 +154,12 @@ class _Team:
         )
 
     async def landed(self, namespace: str) -> None:
-        """Wait until ClickHouse has every memory `namespace` committed in Postgres."""
+        """Wait until ClickHouse has every memory `namespace` committed in Postgres. The
+        lanes of a busy server can take longer than a request would wait."""
         if pg.enabled():
             committed = await pg_memory.generation(self.org, namespace)
-            await pg_admission.wait_searchable(self.org, namespace, committed)
+            deadline = time.monotonic() + 60
+            await pg_admission.wait_searchable(self.org, namespace, committed, deadline=deadline)
 
     async def held(self, namespace: str = TEAM) -> dict[str, int]:
         """How many rows each table holds for `namespace`, once every write has landed."""
@@ -182,6 +185,9 @@ class _Team:
         with private_work():
             rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
         held = {str(r["t"]): int(r["n"]) for r in rows}
+        # Advice computed from the namespace for every reader, stored in the background by
+        # whichever pack asks first: no save of the caller's.
+        held.pop("stored_advice", None)
         if pg.enabled():
             sql = "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2"
             held["memory_current"] = await pg.fetchval(sql, self.org, namespace)
@@ -764,7 +770,8 @@ async def test_a_refused_move_changes_nothing(team: _Team) -> None:
     )
     assert (await team.head(HOME)).tombstoned_at is None
     after = await team.held()
-    rules = ("blacklist", "audit_log", "agent_events", "governance_outbox")
+    # What the rule writes, and the write mark the server stores every few seconds.
+    rules = ("blacklist", "audit_log", "agent_events", "governance_outbox", "namespace_write_marks")
     assert {t: n for t, n in after.items() if t not in rules} == {
         t: n for t, n in before.items() if t not in rules
     }

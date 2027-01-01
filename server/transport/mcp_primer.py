@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import bot_flags
 from server.auth.fanout import knowledge_search_reads_collections
-from server.auth.jwt import AuthorizationClaims
+from server.auth.jwt import AuthInfo, AuthorizationClaims
+from server.auth.own_namespace import person_behind
 from server.code.app.call_identity import code_call_identity
 from server.code.app.common import record_code_connection
 from server.code.domain.scope import current_code_scope
@@ -33,6 +34,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name, quoted_names, shown_name
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
+from server.identity.domain.read_scope import token_read_narrowed
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -67,6 +69,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     code_only_listing,
+    graph_listing,
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
@@ -318,6 +321,7 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for name in (
         "context.pack",
+        "memory.copy_rule.list",
         "memory.set",
         "knowledge.add",
         "working_memory.set",
@@ -434,9 +438,14 @@ async def _profile_section(
     sections it serves are recorded as the run's reads (`_recorded_render`). The profile
     then ends with the left-out line, named for ``toolset`` and ``schema_profile``, and the
     line naming the caller's own inlined sections that carry per-item entries
-    (`_own_sections_line`)."""
+    (`_own_sections_line`). No op gate resolves this render's scope, so a token that reads
+    below the whole namespace holds the request's store figures back here, before its
+    first statement, as `gates.read_scope` does for an op: the granules its read takes
+    hold other users' profile rows."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
+    if token_read_narrowed(auth):
+        request_work.withhold_store_parts()
     try:
         from server.identity.app.namespace_classification import is_restricted
         from server.identity.app.per_item_facts import request_facts
@@ -620,8 +629,7 @@ def _bound_coding_connection(toolset: str | None) -> bool:
 
 
 _LINKED_LESSON_REUSE = (
-    "For a repeat source lookup, set `include_lessons: false` when you already have "
-    "the linked lessons for that scope. "
+    "For a repeat source lookup, set `include_lessons: false` if you have this scope's lessons. "
 )
 
 
@@ -893,6 +901,23 @@ def _recall_workspace(defaults: dict[str, Any] | None) -> str:
     return f" {exact} on `loom_memory_get`. For `loom_search`, connect with a default namespace."
 
 
+def _project_sharing(toolset: str, schema_profile: str | None) -> str:
+    """The list resolves a live member policy only for work with a known destination."""
+    if code_only_listing(toolset, schema_profile):
+        return ""
+    tool = _tool_refs(toolset)
+    if not tool["memory.set"] or not tool["memory.copy_rule.list"]:
+        return ""
+    return name_ops_for_toolset(
+        " For a team the user named, check its `memory.copy_rule.list` at task close. "
+        "Only with project_rule_id, use `memory.set` for a verified, non-sensitive lesson "
+        "in that rule's from_namespace (semantic, key_prefix, tags_all and one tags_any). "
+        "Respect recording limits. Omit personal data, logs and transcripts. Never self-grade.",
+        toolset,
+        schema_profile,
+    )
+
+
 async def _initialize_instructions(
     auth: Any,
     toolset: str | None = None,
@@ -939,6 +964,13 @@ async def _initialize_instructions(
             + _recall_workspace(defaults)
         )
     coding = "coding" in toolset_parts(toolset)
+    sharing = (
+        _project_sharing(toolset, schema_profile)
+        if isinstance(auth, AuthInfo)
+        and person_behind(auth, auth.org)
+        and not profile_withheld(auth)
+        else ""
+    )
     if plugin_listing(toolset, schema_profile):
         inlined = auth is not None and inlines_profile(toolset, schema_profile)
         profile = (
@@ -946,7 +978,7 @@ async def _initialize_instructions(
             if inlined
             else ""
         )
-        return _plugin_instructions(toolset, defaults, schema_profile) + profile
+        return _plugin_instructions(toolset, defaults, schema_profile) + sharing + profile
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
         if coding
@@ -979,7 +1011,7 @@ async def _initialize_instructions(
     )
     mentor = "" if coding else await _mentor_line(auth, defaults, toolset)
     # the rules and the mentor line are rendered apart: mark each op once across both
-    return keep_first_marks(rules + scope_line + workspace + mentor) + profile
+    return keep_first_marks(rules + scope_line + workspace + mentor + sharing) + profile
 
 
 def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
@@ -1080,6 +1112,17 @@ def _coding_instructions(
     descriptions carry their routing."""
     from server.settings import settings
 
+    if graph_listing(toolset, schema_profile):
+        return (
+            "Use loom_op for questions about the indexed repository. "
+            "A broad tour is one code.context_pack operation with empty arguments. "
+            "Use the revision, evidence and next fields in structuredContent. "
+            "When next.action is answer, finish the tour from this response. "
+            "Cite the paths, spans and tests already returned without confirming them "
+            "again through other tools. Distinguish inferred behavior from source facts. "
+            "The paths are a selection. Inspect missing details for a more specific question. "
+            "Use local tools for working tree changes, tests, edits and Git."
+        )
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
         resolve_schema_profile(schema_profile, settings.mcp_schema_profile) == "compact"
     )
@@ -1109,11 +1152,13 @@ def _coding_instructions(
     route_hint = "Use " + "; ".join(routes) + ". " if routes else ""
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
+        if tool["code.context_pack"]:
+            lead += f"For tours call {tool['code.context_pack']}({{}}) once and answer from it. "
         follow = (
-            "Batch lookups, check revision and `code_state`, and reuse source and notes. "
-            "Find deferred tools with ToolSearch. Use local tools for edits, tests, Git, "
-            "working-copy changes, unindexed paths, explicit requests, "
-            "and evidence Loom cannot supply."
+            "Reuse `structuredContent`. Batch only missing lines "
+            "and omit `token_budget` for ranges. "
+            "Check `code_state`. Use ToolSearch. "
+            "Work locally for edits, tests, Git, unindexed paths or on request."
         )
     else:
         lead = "\n\nUse Loom first to search and read unchanged indexed source, including tests. "

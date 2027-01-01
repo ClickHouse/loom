@@ -67,10 +67,16 @@ class _Admin:
 
 @contextlib.asynccontextmanager
 async def _push_app(
-    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, *, org: str, namespace: str
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    org: str,
+    namespace: str,
+    person: bool = False,
 ) -> AsyncIterator[_Admin]:
     """The application in process with push on, the providers' identity reads and the
-    source probe replaced, and an org admin's client on `namespace`."""
+    source probe replaced, and an org admin's client on `namespace`: a service token's,
+    or a `person`'s, who can acknowledge a source's readers."""
     from server.clients import linear, notion
     from server.core.ch import set_query_tag
     from server.knowledge.app import source_probes
@@ -92,7 +98,11 @@ async def _push_app(
 
     monkeypatch.setattr(source_probes, "probe", probe)
     token = mint_test_token(
-        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject=ADMIN,
+        is_service_account=not person,
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
@@ -136,6 +146,7 @@ async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         path = httpx.URL(prepared["callback_url"]).raw_path.decode()
@@ -285,6 +296,7 @@ async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         assert prepared["status"] == "pending" and prepared["callback_url"]

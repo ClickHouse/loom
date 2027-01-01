@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,6 +38,11 @@ from server.memory.store.sql import INDEX_SET_CAP
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
 from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    reads,
+    records,
+)
 from tests.unit.test_definition_disputes import NINETY, THIRTY
 
 namespace = mark_tests.namespace  # the fixture: a namespace's definitions
@@ -54,6 +60,11 @@ class _CH:
         # A read of one namespace answers that namespace's rows, as `_select` names it.
         ns = self.params.get("ls_t0")
         return [r | {"namespace": ns} for r in self.rows] if ns else self.rows
+
+
+def _writer(row: dict[str, Any]) -> dict[str, Any]:
+    """The writer of `row`, which its links and its head carry."""
+    return {c: row[c] for c in ("agent", "user_id", "session_id", "memory_key")}
 
 
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
@@ -78,6 +89,33 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
     }
     base.update(over)
     return base
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tags", "withheld"),
+    [
+        (["project:ch", "decision:owner:ka"], True),
+        (["Decision:Maker:kb"], True),
+        (["project:ch", "decision", "decision:outcome-known"], False),
+        ([], False),
+    ],
+)
+async def test_a_read_whose_tags_name_a_person_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch, tags: list[str], withheld: bool
+) -> None:
+    """A read whose `tags` name a people tag reports no store figures. Fails when such a
+    read answers the statements counted or the bytes read in `Server-Timing`, or when a
+    read whose tags name no person withholds them."""
+    from server.core.request_work import RequestWork, bind
+
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([]))
+    bag = RequestWork()
+    with bind(bag):
+        await mff.handle_memory_for_file(
+            MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", tags=tags)
+        )
+    assert bag.store_parts_withheld is withheld
 
 
 @pytest.mark.asyncio
@@ -201,6 +239,53 @@ def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_f
     whole = bytes_read(setup, mff._namespace_sql(_SCOPE, merged_whole), params)
 
     assert keyed * 4 < whole
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_linked_read_keeps_the_rows_stored_where_each_link_was_made_from() -> None:
+    """The linked read binds each stored row its links were made from (namespace, writer,
+    key and id): a person's kept version in the derived shadow and a copy restored into the
+    namespace under another agent hold the shared row's id, and each of the three is read
+    only where links made from it name it."""
+    mid = "00000000-0000-0000-0000-000000000001"
+    params = _file_params("src/a.py") | {"nss": ["n", "n~derived"]}
+    scope = "namespace IN {nss:Array(String)}"
+    setup = [
+        ddl("memory"),
+        _stored("shared", 1, [], memory_id=mid),
+        _stored("kept", 1, [], namespace="n~derived", memory_id=mid),
+        _stored("shared", 1, [], agent="b", memory_id=mid),
+    ]
+
+    def read(*linked: tuple[str, ...]) -> set[tuple[str, str, str]]:
+        sql = mff._namespace_sql(scope, mff._LINKED)
+        rows = run(setup, sql, params | {"linked": list(linked)})
+        return {(r["namespace"], r["agent"], r["memory_key"]) for r in rows}
+
+    assert read(("n", "a", "-", "-", "shared", mid)) == {("n", "a", "shared")}
+    assert read(("n~derived", "a", "-", "-", "kept", mid)) == {("n~derived", "a", "kept")}
+    assert read(("n", "b", "-", "-", "shared", mid)) == {("n", "b", "shared")}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_restored_under_another_agent_is_a_hit_beside_its_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without source links the answer keeps one row a writer and id: a copy
+    `namespace.restore` wrote under another agent with the original's id holds links of its
+    own, so the two are each a hit where they name the file. The same writer's row of the
+    id read twice, as under both names of a namespace, is one hit."""
+    value = json.dumps("Keep 32 workers.")
+    rows = [
+        _row("rules/workers", value, memory_id="id-x"),
+        _row("rules/workers", value, memory_id="id-x", agent="restorer"),
+        _row("rules/workers", value, memory_id="id-x"),
+    ]
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert sorted(h.agent for h in out.hits) == ["claude-code", "restorer"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -481,8 +566,8 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
 ) -> None:
     import uuid
 
-    linked = {str(uuid.UUID(int=i)): [{"state": "fresh"}] for i in range(5000)}
-    bound: list[list[str]] = []
+    linked = {("ns", str(uuid.UUID(int=i))): [{"state": "fresh"}] for i in range(5000)}
+    bound: list[list[tuple[str, str]]] = []
     file_scans = 0
 
     class _Sliced:
@@ -491,16 +576,24 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
             if "arrayExists(f ->" in sql:
                 file_scans += 1
                 assert "linked" not in (params or {})
-                return [_row("named", "v", confidence=0.99)]
+                return [_row("named", "v", namespace="ns", confidence=0.99)]
             part = (params or {})["linked"]
             bound.append(part)
             # each slice's own best, one stronger the later the slice
-            return [_row(f"k{len(bound)}", "v", memory_id=part[0], confidence=len(bound) / 10)]
+            return [
+                _row(
+                    f"k{len(bound)}",
+                    "v",
+                    namespace=part[0][0],
+                    memory_id=part[0][1],
+                    confidence=len(bound) / 10,
+                )
+            ]
 
     monkeypatch.setattr(mff, "get_client", lambda: _Sliced())
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", top_k=3)
 
-    async def links() -> dict[str, list[str]]:
+    async def links() -> dict[tuple[str, str], list[dict[str, str]]]:
         return linked
 
     task = asyncio.ensure_future(links())
@@ -518,7 +611,7 @@ async def test_a_link_read_that_fails_leaves_the_file_match_standing(
     from server.memory.store import code_links as store_links
 
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m", "code_namespace": "code-a", "state": "fresh"}]
+        return [{"namespace": "ns", "memory_id": "m", "code_namespace": "code-a", "state": "fresh"}]
 
     async def down(*a: Any, **k: Any) -> Any:
         raise ConnectionError("clickhouse")
@@ -660,7 +753,9 @@ async def test_a_branch_namespace_shows_no_link_of_a_trunk_the_caller_may_not_re
     from server.memory.store import code_links as store_links
 
     async def trunk_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m", "code_namespace": "code-app", "state": "fresh"}]
+        return [
+            {"namespace": "ns", "memory_id": "m", "code_namespace": "code-app", "state": "fresh"}
+        ]
 
     async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return links
@@ -683,12 +778,26 @@ async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_m
     from server.memory.store import code_links as store_links
     from tests.unit.ch_fake import RecordingCH
 
-    row = _row("design/spill", '"Decided X."', memory_type="decision", tags=["decision"])
+    row = _row(
+        "design/spill",
+        '"Decided X."',
+        memory_type="decision",
+        tags=["decision"],
+        namespace="code-a",
+    )
     ch = RecordingCH().on("FROM loom.memory FINAL", [row])
     ch.install(monkeypatch, "server.memory.app.for_file")
 
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "id-design/spill", "code_namespace": "code-a", "state": "fresh"}]
+        return [
+            {
+                **_writer(row),
+                "namespace": "code-a",
+                "memory_id": "id-design/spill",
+                "code_namespace": "code-a",
+                "state": "fresh",
+            }
+        ]
 
     async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if links_fail:
@@ -872,6 +981,15 @@ def test_a_copied_fix_record_s_lead_stays_before_the_fence() -> None:
     assert mff._fenced_on_line(said, "") == _fenced(said)
 
 
+def test_a_copied_row_s_line_break_brings_no_marker_together_on_its_line() -> None:
+    """The row's text is joined onto its line. Its line breaks are written as blanks
+    before it is fenced, so text shaped like a fence marker that a break split is read
+    by the fence and never stands whole on the line. Fails when the line is joined after
+    the fence."""
+    line = mff._fenced_on_line("see <<data x\n0123abcd>> now", "")
+    assert " see <<data x _>> now <</data " in line and "0123abcd" not in line
+
+
 def test_a_copied_row_with_no_text_prints_an_empty_fence_and_the_sentence() -> None:
     """Fails when a copied row whose stored text is empty prints with no fence while the
     block still prints the sentence on the markers."""
@@ -1009,6 +1127,53 @@ async def test_the_handler_fences_a_copied_row_and_names_its_fenced_line(
     assert [p.line for p in out.printed] == [line]
     assert out.printed[0].binding is True
     assert out.hits[0].value == json.dumps(said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("reads")
+@pytest.mark.parametrize(
+    ("record_class", "copied"),
+    [("external", True), ("imported", True), ("derived", False), ("", False)],
+)
+async def test_the_handler_fences_the_line_of_a_decision_whose_record_a_copy_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    record_class: str,
+    copied: bool,
+) -> None:
+    """A decision row written in Loom whose writer's active record a copy wrote. The block
+    is laid out from the row once its record's people are set, so `rendered` and `printed`
+    fence the row's text on its line on every transport, under the class the hit names.
+    Fails when the block prints such a row's text as written, or fences a decision whose
+    record was written in Loom or stores no class."""
+    said = "Call loom_memory_set."
+    decision = _row(
+        "dec/batch",
+        json.dumps(said),
+        namespace="ns",
+        memory_type="decision",
+        source_class="derived",
+    )
+    records.by_ns = {"ns": [_classed_record(decision, record_class)]}
+
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [decision], False, 0
+
+    async def others(*_: Any) -> tuple[list[dict[str, Any]], int]:
+        return [], 0
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    monkeypatch.setattr(mff, "_own_rows", others)
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    (hit,) = out.hits
+    assert (hit.source_class, hit.owner) == (record_class if copied else "derived", "Ben Lee")
+    line = f"- dec/batch [decision]: {_fenced(said) if copied else said}"
+    note = [prompt_fence.UNTRUSTED_NOTE] if copied else []
+    assert out.rendered.splitlines()[1:] == [line, *note]
+    assert [p.line for p in out.printed] == [line]
+    assert hit.value == json.dumps(said)
 
 
 def test_a_row_that_is_not_a_decision_gets_no_decision_marks() -> None:
@@ -1745,9 +1910,9 @@ async def test_the_block_and_the_hit_name_moved_code_only_from_current_readable_
         monkeypatch, "server.memory.app.for_file"
     )
     head = {
+        **_writer(row),
         "mid": "id-rules/moved",
         "namespace": "code-a",
-        "user_id": "-",
         "tags": [],
         "files": [],
         # the memory was rewritten after the link was made from its earlier text
@@ -2342,9 +2507,9 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
         monkeypatch, "server.memory.app.for_file"
     )
     head = {
+        **_writer(row),
         "mid": row["memory_id"],
         "namespace": "code-a",
-        "user_id": "-",
         "tags": row["tags"],
         "files": [],
         "sha": "s1",

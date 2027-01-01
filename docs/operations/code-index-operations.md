@@ -97,6 +97,7 @@ flags of the entries the command can mean; where those are more than four it nam
   existing shared lock file.
 
   - `.clone-lock`, `.fetch-lock` and `.gc-lock` beside each mirror
+  - `.git/loom-tier-lock` in each compiler-tier checkout
   - `.sweep-lock` in `LOOM_CODE_REPOS_ROOT` and each shared tier cache root
   - `scip.*.lock` in `LOOM_CODE_SCIP_LOCK_DIR`
   - `lock` inside each shipment spool
@@ -259,15 +260,16 @@ of these: its text is read as `host/owner/name`, so the entry has the id of
 absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
 for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
 repository on github.com. A `repo` that is neither has no id: one part, a host and one
-part such as `git.example/api`, or a `repo` that is itself written as a path on the
-machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
-and one part and has no id. An
-entry with no id keeps no Markdown files as documents, the documents of a synced source
-on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
-is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
-repository Loom does not index: name it `owner/name` or `host/owner/name`
-([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
-such an entry).
+part such as `git.example/api`, a first part that holds a square bracket and is not one
+IPv6 address in brackets, with a port after them or none, of a `repo` that is no URL
+and no `login@host:path`, or a `repo` that is itself written as a path on the machine.
+A first part that holds a `.` is read as a host, so `acme.team/api` is a host and one
+part and has no id. An entry with no id keeps no Markdown files as documents, the
+documents of a synced source on its trunk code namespace carry no `repo:<id>` tag of
+the entry, no memory and no run is joined to it, and `code.why`, `code.catch_up` and
+`code.draft_doc` answer it as a repository Loom does not index: name it `owner/name` or
+`host/owner/name` ([rolling upgrades](../architecture/rolling-upgrades.md) says what an
+upgrade does with such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -531,8 +533,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
-- `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
-  embeds each file. It is resumable: re-run it after an interruption.
+- `backfill` parses, chunks, and extracts symbols and edges. A full `--embed` is
+  searchable when the index phase ends, and the same run then fills embeddings. A
+  repair (`--paths-file`, `--languages`, `--contract-facets`) embeds each re-read file
+  as it is written. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
@@ -550,29 +554,26 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `cloning` to the worker. A configured entry stays in `embedding` after a run that ends
   once the watermark is written, and after a run without `--embed` followed by
   `--phase embed`, because no worker pass finishes it and `--phase embed` writes no
-  stage; the rerun settles it from the vector coverage.
+  stage; the rerun settles it from the vector coverage. A full `--embed` settles the
+  stage from the coverage after its own fill.
   A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
   the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`
   that the commit has.
-- With a local embedding model, `--embed` embeds one text per inference, each inference
-  on one thread. The command's own process embeds only when the run starts no worker,
-  and then runs as many inferences side by side as the CPUs it may use (its affinity,
-  lowered by a CPU quota). In a run with workers, each worker runs that count divided by
-  the workers started, at least one. The files in flight (`--concurrency`) feed those
-  streams, so a file of many chunks is embedded across all
-  of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
-  model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
-  `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
-  activations, so it embeds batches within its token budget, one inference at a time on
-  the process's share of the CPUs, and logs why at the start. Each worker process holds
-  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
-  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
-  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
-  below counts arctic's copies and streams.
-  `--phase embed` and a hosted model embed as before: one batched call at a time for
-  each file or page.
+- A full `--embed` retires its parse workers before the command's own process fills
+  the stubs. With a local model, that fill and `--phase embed` run one inference per
+  text on one thread, with one stream per available CPU (affinity and quota apply).
+  `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the model once
+  (about 250 MB for `bge-small`) and about 20 MB more per stream. A hosted model
+  processes one batch at a time during the fill.
+  A repair, a `--limit` sample or a run under a twin label (`--embedding-model-suffix`)
+  embeds inline with `--embed`. Each worker holds a copy of the model and gets its
+  share of the streams, at least one. On Arm, a worker with `local:arctic-m-v2`
+  holds about 2.1 GB and up to 3.1 GB while 8 streams embed long chunks.
+  `local:qwen3-0.6b` runs one inference at a time within its token budget on the
+  process's share of the CPUs. Each copy uses about 1.7 GB in a bare process and up
+  to 0.9 GB more while it embeds.
 - One process parses and extracts at about one core. `--workers N` runs the index
   phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as
@@ -600,22 +601,17 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files. With `--embed` and a local model, a namespace's first backfill and a
-  run under a twin label (`--embedding-model-suffix`) have one worker for every eight
-  CPUs, so they stay in the command's own process below 16 CPUs: embedding is then
-  nearly all of the work, one process already runs it on every CPU, and workers divide
-  those streams into shares that idle whenever a worker's batch has less to embed than
-  another's. Only the count on 8 CPUs is measured; above that the rule gives each
-  worker eight CPUs (2 workers on 16, 4 on 32). A run that embeds few of its chunks
-  keeps one worker for every two CPUs, as does a run without `--embed`: a later
-  backfill of a namespace already indexed, which embeds only the chunks with no row
-  yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
-  holds. Where such a run still embeds most of its chunks (that namespace holds few of
-  them, or the embedding model changed since the namespace was indexed), pass
-  `--workers 1` below 16 CPUs. It stays at one with `local:qwen3-0.6b`, whatever the
-  run embeds: the model already runs one inference at a time on every CPU, and each
-  worker would hold another copy of it. With `local:arctic-m-v2`, whatever the run
-  embeds, it is at most the copies of the model (2.25 GB each: a worker's 3.1 GB peak
+  per 50 files. A full `--embed` uses this count even on the first backfill.
+  A run that embeds inline with a local model gets one worker per eight CPUs when
+  building a twin label or indexing a namespace for the first time. Below 16 CPUs
+  it stays in the command's own process. One process already embeds on every CPU,
+  and workers divide those streams into shares that idle when one batch has less
+  to embed than another. An inline run that reuses vectors from an existing index
+  or `embed_reuse_from` keeps one worker per two CPUs. If the run still embeds
+  most of its chunks, pass `--workers 1` below 16 CPUs.
+  Inline embedding with `local:qwen3-0.6b` keeps the count at one, since each worker
+  would hold another copy of the model. With `local:arctic-m-v2`, the inline count is
+  at most the copies of the model (2.25 GB each, from the worker's 3.1 GB peak
   above, less its 8 streams at 110 MB, rounded up) that the memory still free holds once
   the streams' activations are set aside, one stream per CPU at 110 MB however many
   workers share them: 2 workers on 32 CPUs with 8 GiB free, 4 with 12 GiB.
@@ -774,40 +770,40 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
-ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
-In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
-an entry another process holds and writes nothing more for one whose lease it lost. Once
-the entry's own work in the pass has ended, it records the entry's tier health and gives
-up its lease. Its fetch may predate the push, so a trigger waits for the lease, whoever
-holds it, and then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or
-in the background for up to the `code_ingest` deadline. Only a trigger that finds a
-refresh already running or waiting on its replica answers `already_running`. When the
-lease store does not answer, a call with `wait=true` fails with 503 and can be sent again,
-and a background trigger runs no pass. It answers 404 for a namespace no entry configures,
-so the pusher never decides what gets indexed. It works with the poller disabled
-(`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a deployment that no CI job has
-refreshed is the `code_repos_untriggered` health error
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). The
+`code_ingest` pass takes the same lease for each entry it runs, skips an entry another
+process holds and writes nothing more for one whose lease it lost. Once the entry's own work
+in the pass has ended, it records the entry's tier health and gives up its lease. Its fetch
+may predate the push, so a trigger waits for the lease, whoever holds it, and then runs its
+own pass: within `wait_timeout_seconds` with `wait=true`, or in the background for up to the
+`code_ingest` deadline. Only a trigger that finds a refresh already running or waiting on
+its replica answers `already_running`. When the lease store does not answer, a call with
+`wait=true` fails with 503 and can be sent again, and a background trigger runs no pass. It
+answers 404 for a namespace no entry configures, so the pusher never decides what gets
+indexed. It works with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository
+of such a deployment that no CI job has refreshed is the `code_repos_untriggered` health
+error
 ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
 After the pass it rechecks the memories linked to the namespace's code under the link
 worker's per-repository lease, with no model call, so link state does not wait for the
-`memory_code_links` interval; a busy lease or a failed recheck is logged and left to
-that worker.
+`memory_code_links` interval; a busy lease or a failed recheck is logged and left to that
+worker.
 
 `loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
 namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
-resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
-a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
-exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
-mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease before its last write stops with exit 1; run it again to resume. A backfill
-that loses it while its `--workers` processes retire, as they drain their last writes, waits
-for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
-other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
-sent while one of these runs holds the lease answers `already_running` and runs no pass; in
-Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
-the poller off, send the trigger again once the run ends: a push that landed during it stays
-unindexed until the next trigger.
+resolves the head to its end. Each waits for the lease up to the `code_ingest` deadline.
+While a run holds it, neither a refresh nor the pass indexes the entry. `loom code ship`
+waits for the lease up to the same deadline, then exits 75 naming its holder. A run whose
+wait ends with the lease still held stops before its first write and names the holder, such
+as `the code_ingest pass on <host>:<pid>:<id>`. When the lease store does not answer, the
+run stops too. A run that loses the lease before its last write stops with exit 1; run it
+again to resume. A full `--embed` holds the lease through the fill, so a loss while the
+parse workers retire stops the run before it starts embedding. If the workers retire
+after the run's last write, the command waits for them and keeps its exit unless one
+of them exits non-zero for a reason other than a Ctrl-C or SIGTERM. A
+`code.refresh` sent while one of these runs holds the lease waits for it, and runs no pass
+when the run outlasts that wait. With the poller off, send the trigger again once the run
+ends: a push that landed during it stays unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -1151,6 +1147,26 @@ memory the workers process has. The full index of such a tree takes about an hou
   the same way, each with its own interval and room check: every fetch of a new pin
   adds to its store. Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
+- **Checkout locks.** Every compiler-tier pass holds its checkout's `.git/loom-tier-lock`,
+  a whole-file `flock`, from the moment it accepts the checkout to the end of its work on
+  the entry, and skips an entry whose checkout another process holds ("checkout held
+  (another process runs git in it)"). Each git job the pass starts in the checkout that
+  can outlive its worker (a plain or Seatbelt job, not a bwrap one), and the checkout gc,
+  inherits the lock, so such a job keeps the checkout until it exits. Where coreutils'
+  `timeout` is on `PATH`, a plain or Seatbelt git job that holds the lock ends at most a
+  minute past its own timeout, with or without its worker; a checkout gc that outlived its
+  worker keeps the lock until it finishes. Harness and dependency-install jobs do not
+  inherit the lock: a build daemon they leave would keep the checkout from the tier.
+  Before each git command in the checkout, with the lock held, the pass removes every git
+  lock file in the checkout's `.git` (`index.lock`, `HEAD.lock`, `shallow.lock`,
+  `packed-refs.lock`, `config.lock`, `gc.pid.lock`, the commit-graph locks under
+  `objects/info` and any `*.lock` under `refs` and `logs`, in each submodule store under
+  `.git/modules` too) that is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, the timeout of
+  each of those git steps, and logs a warning naming it. Such a lock is one a stopped git
+  left: with the lock held no git that Loom started runs there, and a shell's or an agent's
+  git does not live that long. A younger lock stays, and the step fails with kind `git_lock`
+  until it clears. The pass removes nothing it reaches through a link, and nothing outside
+  the checkout's `.git`; a pass that lost its entry's lease removes nothing.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
@@ -1172,15 +1188,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   one and a half times its timeout. In Postgres mode the Python, TypeScript and Go passes
   take the entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock
   file, and skip an entry another process holds ("entry lease held (another process runs
-  it)"); ClickHouse-only deployments take none. A manual harness run goes under
+  it)"); ClickHouse-only deployments take none. In both modes every compiler-tier pass
+  also holds its checkout's lock file, inside the entry lock or lease where it takes one,
+  and skips an entry whose checkout another process holds (checkout locks, above). A
+  manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
   exits 75 when another pass holds the entry, and kills the command (exit 3) if the key is
   lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
   harness's uploads carry: `code.scip_ingest` refuses a part (409 `ENTRY_LEASE_NOT_HELD`)
   once that holder no longer has the key, so a pass that lost its entry completes no batch
   for `scip_apply`. With `--tier <producer>` it also records the command's exit as that
-  compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
-  command's output, stderr included, to stdout.
+  compiler tier's health on the entry (`tier_health` in `code.repos`), relays the
+  command's output, stderr included, to stdout, and holds that tier's checkout lock for
+  the command's run, exiting 75 when another process holds it. The command does not
+  inherit that lock, so a daemon it leaves does not keep the checkout.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom
   uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
@@ -2615,8 +2636,28 @@ authority also sweeps those of the entries another pod owns ([entry shards](#ent
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
 merges the small packs its fetches write and leaves the large one, under the same room
-check as the gc (without room it logs a warning and tries again next round). The
-`loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
+check as the gc (without room it logs a warning and tries again next round). A gc or
+repack still running after `LOOM_CODE_MIRROR_GC_TIMEOUT_S` (4 hours by default), or when
+its pass is cancelled, is killed with every git process it started. The partial pack files a
+killed gc, repack or fetch leaves in `objects/pack` (`tmp_*`, `.tmp-*`), which a gc without
+prune keeps, are deleted at the next round, with the gc on or off, once older than both that
+timeout and `LOOM_CODE_GIT_FETCH_TIMEOUT_S`. The `loom.host.disk.free_bytes` /
+`loom.host.disk.total_bytes` gauges are the disk alarm's input.
+
+Every fetch the server runs into a mirror (the ingest pass's, the host loop's, a history
+read's and a clone's pin fetches) holds its `.fetch-lock`, and every gc its `.gc-lock`;
+outside the bwrap sandbox, the git job each starts inherits that lock. A fetch that takes
+its lock tries the gc lock without waiting. With both held, it removes every git lock
+file in the mirror (`HEAD.lock`, `shallow.lock`, `packed-refs.lock`, `config.lock`,
+`gc.pid.lock`, the commit-graph locks under `objects/info` and any `*.lock` under `refs`)
+that is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, the timeout of every fetch, and logs a
+warning naming it. Such a lock is one a stopped fetch or gc left, which would otherwise fail
+every later fetch of that ref with `cannot lock ref`, or every later gc. A younger lock
+stays, and so does every lock while a gc runs. A lock the server cannot remove (a read-only
+mount, another user's file) is logged and stays, and on Windows nothing is removed. A fetch
+job that outlives a killed worker keeps the fetch lock until it exits, at most a minute past
+its own timeout where coreutils' `timeout` is on `PATH`: until then this host's other
+fetches of that mirror wait for it, and the host loop skips the mirror.
 
 ## Measured coverage
 
@@ -2893,23 +2934,28 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 `--contract-facets` is repair mode over every file at the commit that can state a
 contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
 Java, protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
-then retires the contract facts of the files the index no longer holds, and prints how
-many. Those are rows left at a path that no longer exists by a build that does not
-maintain the table, which deletes or renames a file without them. The step skips a path
-whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the
-worker is ingesting meanwhile writes its contract facts before its file row. A read or
-write of this step that fails is printed on stderr and counted among the run's errors,
-and the run still records its pass; run it again to retire the rest. The run
+then retires the test facets and contract facts of the files the index no longer holds, and
+prints how many. Those are rows left at a path that no longer exists by a build that does
+not maintain them, which deletes or renames a file without them. The worker's retirement
+scan retires them too, within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+([reconciliation](../architecture/code-index-architecture.md#reconciliation)). The step
+skips a path whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. The
+run holds the namespace's refresh lease, as every ingest does, so the age is only a margin,
+for a write that a pass sent before its lease lapsed: an ingest writes these rows before the
+file row. A read or write of this step that fails is printed on stderr and counted among the
+run's errors, and the run still records its pass; run it again to retire the rest. The run
 leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
-`--languages` (exit 2). After a rollback, run it again once the newer build serves.
+`--languages` (exit 2). After a rollback, run it again once the newer build serves: the
+previous build leaves the contract facts of the files it re-indexes as they were.
 
 **Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
 of C, C++, JavaScript, TypeScript and Python files, which say where a function is put in a
 table or handles an event and where code calls through one, need no command. Each file gets
 them when it is indexed, and `code_ingest` reads those of the files indexed before, at most
 2,000 a pass, with the budget its reconciliation and re-extraction leave. The pass reports
-the files read as `registration_files` and the rows written, tombstones included, as
-`registration_rows`.
+the files read as `registration_files` and the rows written for them, the tombstones of
+facts a file no longer states included, as `registration_rows`. Once no file is left to
+read, it tombstones the facts of paths the index no longer holds and logs how many paths.
 `LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
 they are; turned on again, the pass reads what changed meanwhile within a day. A file
 whose parse or extraction fails has none until a repair or a later look, at most one a day,
@@ -3011,6 +3057,13 @@ failed passes in a row. The next pass that succeeds clears it. A tier run from c
 records the same way when it runs under `loom code entry-lock --tier <tier>`;
 `loom code scip-delta` and `scip-full` record by themselves.
 
+A `git_lock` failure clears itself: once the lock is older than
+`LOOM_CODE_GIT_FETCH_TIMEOUT_S` and no git Loom started on this host runs there, the tier's
+next pass removes it from a compiler tier's checkout (the checkout locks in
+[Compiler tier](#compiler-tier)), and the next fetch from a mirror
+([mirror housekeeping](#mirror-housekeeping)). If it is still there after that time, delete
+it once no git process runs there; the server log names one Loom could not remove.
+
 A Go module whose dependencies this host cannot fetch (Go reports a private repository,
 often the repository's own modules through a vanity import path) is not a failure: the
 Go tier indexes the rest and records the tier `unavailable`, kind
@@ -3054,8 +3107,9 @@ lap costs one re-extraction per live file, at most
 pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
 the setting shortens that while passes have time left. During a rolling upgrade a worker of
 the previous version waits instead: its pass fails the ingest tier with kind
-`dependents_backlog`, which clears once a worker of this version runs the step. A drain
-whose own write would pass the record's limit fails, and the worker log names it:
+`dependents_backlog`. The record clears at the first pass of this version that lands a
+commit of the entry, finds none left to land, or serves the entry in full. A drain whose own
+write would pass the record's limit fails, and the worker log names it:
 `dependents scan record write passes its size limit`. The drain then cannot write the
 record, no setting clears it and the entry stays stalled: report it as a defect with that
 log line.
@@ -3088,6 +3142,21 @@ A tier's record is read where each reader already looks:
   kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
   no other runner keeps a tier's entry count: a tier run from cron with its worker off,
   or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+A tier that passes but falls behind is not failing, so none of these report it as a problem.
+Across many entries, the `loom.code.tiers_behind` gauge counts those more than
+`LOOM_CODE_STALE_AFTER_COMMITS` behind, with its own alert
+([telemetry](../features/observability/telemetry.md)). One entry far behind is the
+`code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
+no failing record on its watermark trails the fetched tip by more than
+`LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
+counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
+tier whose record fails is not counted there, and until it has failed
+`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+`LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
+pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
+stopping at their budget, and, for a compiler tier, more workers pods under the Postgres
+authority, or less work per run with ClickHouse alone.
 
 On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
 these: no other process opens its data directory, so the tier runs nowhere and its last
@@ -3145,6 +3214,7 @@ the output to read.
 | embedding provider refuses the key (a 403, a 401 outside the workload-token bearer mode, or Gemini's 400 for a bad key) | `loom code backfill --embed` exits 2 before indexing; ingest stores a refused batch as stubs with one call; on a 401 or that 400, `code_embed_recovery` leaves the org's stubs with no attempt spent and records a failed leg each time it asks, at most once per full-scan interval, and `--phase embed` stops and exits 1; a 403 is charged to each text, stored as its status and code                                                                                                                                                                                              | fix the key: recovery embeds them once the wait (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`) is over; rows already marked failed, by 403s for example, need `loom code backfill --phase embed --include-poisoned`                                                                                                                                                                                                                                                                            |
 | compiler-tier apply fails                                                                                               | batch `failed` with the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `loom code scip-retry <batch_id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | a compiler-tier pass fails or hangs                                                                                     | the harness's timeout ends a hang, and the pass deadline (that timeout plus headroom for the git steps and the apply) cancels anything else; the entry lock is freed; a failure the pass reports (the harness's own timeout included) is recorded with its kind and fix in `tier_health`                                                                                                                                                                                                                                                                                               | the next pass; `workers.status` names the timeout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| a pass or the host loop is killed during a git step (a rollout, an eviction, a killed worker)                           | git leaves its lock file (often `.git/index.lock`, in a mirror often a ref's), and the next git step there fails with kind `git_lock`; a git step that outlived its worker keeps the checkout's or the mirror's lock until it exits, at most a minute past its own timeout where `timeout` is on `PATH`, and meanwhile the passes skip that entry and wait for that mirror; a gc that outlived its worker keeps its lock until the gc finishes                                                                                                                                         | the tier's next pass, or the mirror's next fetch, removes the lock once it is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, and the next pass runs                                                                                                                                                                                                                                                                                                                                               |
 | compiler-tier window base unknown (history rewritten, pruned mirror)                                                    | every `scripts/scip_harness/` tier exits 3, never an empty delta; the Python, TypeScript and Go workers clear the tier's watermark                                                                                                                                                                                                                                                                                                                                                                                                                                                     | the next run is a full index for that tier (`code_scip_full` for C/C++)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | a compiler-tier document fails to parse or convert (a string that is not UTF-8, say)                                    | the converter skips it with a warning, which the worker logs, and converts the rest; the file keeps its compiler rows; a delta marks it stale if that file is in its window, and after one that fails to parse, so is a window file with a factory call, whose constructor may be in it, or with a symbol the rest of the index leaves with several bases, one of which it may show to reach another (`code.callers` and `code.callees` name it in `scip_stale_files`), and a full run does not retire them; with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` the pass fails instead | the next delta that carries the file without skipping it empties the mark, and N-1 neither reads nor empties one (rule 150); a mark of a file the entry no longer keeps is emptied by the tier's next apply, and one of a tier the entry no longer runs by `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND startsWith(state_key, 'scip_stale:<tier>:')`                                                                                               |
 | a compiler-tier document's path is not UTF-8                                                                            | the converter drops it with the warning a window gives such a name (`scip_to_delta: warning: skipping a path that is not UTF-8`), which the worker does not log, and converts the rest; nothing is listed or marked stale, with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` too                                                                                                                                                                                                                                                                                                      | none: no tier holds a row under such a name                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import LegalHoldError
+from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.knowledge.app import held_items as app
 from server.knowledge.app import removal_audit, writes
 from server.knowledge.app.source_access import ReadPlan
@@ -107,6 +107,9 @@ class World:
         self.readable: set[str] = set()  # the addresses that check admits
         self.fleet_behind: set[int] = set()  # migrations a live replica has not reached
         self.on_hold = False  # a legal hold covers every document
+        self.hold_after_rewrite = False  # a hold covers every document once a head is rewritten
+        self.hold_from_read = 0  # a hold covers every document from the hold read of this number on
+        self.holds_unread_from = 0  # the holds cannot be read from the read of this number on
         self.version = 100
         self.log: list[tuple[str, Any]] = []
         self.upsert_error: BaseException | None = None
@@ -131,8 +134,13 @@ class World:
             return migration not in self.fleet_behind
 
         async def assert_not_held(org: str, ns: str, uris: list[str], **kwargs: Any) -> None:
-            self.log.append(("holds", (ns, list(uris), kwargs["verb"])))
-            if self.on_hold:
+            if not uris:  # as the real one: a call that names no address reads no hold
+                return
+            asked = (org, ns, list(uris), kwargs["verb"], kwargs.get("caller_is_admin"))
+            self.log.append(("holds", asked))
+            if 0 < self.holds_unread_from <= len(self.events("holds")):
+                raise HoldsUnreadableError("unread")
+            if self.on_hold or 0 < self.hold_from_read <= len(self.events("holds")):
                 raise LegalHoldError("on hold", namespace=ns, held=list(uris))
 
         async def item(org: str, ns: str, name: str, item_id: str, **_: Any) -> Any:
@@ -168,6 +176,8 @@ class World:
             self.log.append(("upsert", (body, kwargs)))
             if self.upsert_error is not None:
                 raise self.upsert_error
+            self.log.append(("stored", body.source_uri))
+            self.on_hold = self.on_hold or self.hold_after_rewrite
             return SimpleNamespace(written=True, revision=self.heads[body.source_uri].revision + 1)
 
         async def purge(org: str, ns: str, uris: Any, **kwargs: Any) -> PurgeResult:

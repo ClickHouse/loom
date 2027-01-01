@@ -9,14 +9,14 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, orgWideAdmin, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
-import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
+import { renewReaders } from "./renewReaders";
 import { IconButton } from "../components/IconButton";
 import { MenuChoice } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
@@ -36,11 +36,19 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
-import { PublicGrant } from "./PublicGrant";
+import { PublicGrant, usePublicGrantsSwitch } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
-import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { publicGrantAllowed } from "../lib/publicGrantGate";
+import {
+  PUBLIC_OFF_ROW,
+  PUBLIC_OFF_TYPED,
+  PUBLIC_SUBJECT,
+  PUBLIC_SWITCH_UNREAD,
+  PUBLIC_TYPED,
+  publicLabel,
+} from "../lib/publicGrantWords";
+import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
+import { hasOrgAdminClaim } from "../lib/role";
 
 /** The field classes a member reads unmasked, one choice each, for a manager to change; an
  *  admin reads every class, so an admin's row has none. A class the member holds that the
@@ -233,9 +241,20 @@ function removeLabel(subject: string, org: string): string {
 }
 
 /** A row's name: the subject as a person reads it, with the subject itself beneath when the
- *  two differ. */
-function SubjectName({ r, me, org }: { r: GrantEntry; me: readonly string[]; org: string }) {
-  const label = subjectLabel(r.subject, org);
+ *  two differ. A grant to the public is named readable outside the org outright only when
+ *  `publicOn`: the org's switch was read on. */
+function SubjectName({
+  r,
+  me,
+  org,
+  publicOn = false,
+}: {
+  r: GrantEntry;
+  me: readonly string[];
+  org: string;
+  publicOn?: boolean;
+}) {
+  const label = r.subject === PUBLIC_SUBJECT ? publicLabel(publicOn) : subjectLabel(r.subject, org);
   return (
     <>
       {/* Wrapped, not cut: a long subject (an email on a request) is read whole. */}
@@ -373,7 +392,7 @@ export function MembersDialog({
   const isCode = kind === "code";
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
-  // repository, never an org or platform admin's own reach, which covers none.
+  // repository, never an org admin's own reach, which covers none.
   const roleRead = useRoleRead(org, namespace, isCode);
   const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
@@ -473,9 +492,9 @@ export function MembersDialog({
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
   const myRow = rows?.find((r) => namesMe(r, me));
   // A repository's readers are also an org admin's own token's to change: the server admits
-  // it to the ops that administer access there (`administersAccess`).
+  // it to the ops that administer access there (`authz._administers_access`).
   const administers = holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined);
-  const canManage = manage ?? (administers || (isCode && administersAccess(whoami, org)));
+  const canManage = manage ?? (administers || (isCode && orgWideAdmin(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one. Listing the sources administers no access, so the role read
   // decides: viewer or above, or a role not known under an admin grant or claim, where the
@@ -488,6 +507,10 @@ export function MembersDialog({
   const readsSources =
     canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
   const copies = useImportedCopies(org, namespace, open && readsSources);
+  // Whether the org's public grants are on, read by whoever may read the switch (an org
+  // admin): a public grant is offered only while they are.
+  const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
+  const publicSwitch = usePublicGrantsSwitch(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -505,9 +528,19 @@ export function MembersDialog({
     const subj = newSubject.trim();
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
-    // A grant to the public takes its dry run first, which its own control runs.
+    // A grant to the public takes its dry run first, which its own control runs while the
+    // org's public grants are on; while the switch is read, the control may yet show. Anyone
+    // who cannot read the switch is told who may grant one.
     if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
-      setErr(PUBLIC_TYPED);
+      setErr(
+        publicSwitch === "off"
+          ? PUBLIC_OFF_TYPED
+          : publicSwitch === "unread"
+            ? PUBLIC_SWITCH_UNREAD
+            : readsPublicSwitch
+              ? PUBLIC_TYPED
+              : PUBLIC_COLLECTION_REASON,
+      );
       return;
     }
     setBusy("__add__");
@@ -519,7 +552,12 @@ export function MembersDialog({
       const expiresAt = newExpires ? `${newExpires}T00:00:00Z` : null;
       const reason = newReason.trim();
       if (isPersonSpelling(subj)) {
-        const out = await invite({ org, namespace }, subj, newRole, { expiresAt, reason });
+        // A grant that adds a reader past a source's acknowledgement renews it in its confirm.
+        const out = await renewReaders(
+          (renew) => invite({ org, namespace }, subj, newRole, { expiresAt, reason, ...renew }),
+          "Renew and add",
+        );
+        if (out === null) return;
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
           setSent((s) => [{ key: rowsKey, email: subj, result: out }, ...s]);
@@ -530,7 +568,11 @@ export function MembersDialog({
         const told = out.emailed ? ", and emailed them" : "";
         toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
       } else {
-        await createGrant({ org, namespace }, subj, newRole, { expiresAt, reason });
+        const out = await renewReaders(
+          (renew) => createGrant({ org, namespace }, subj, newRole, { expiresAt, reason, ...renew }),
+          "Renew and grant",
+        );
+        if (out === null) return;
         toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
       }
       setNewSubject("");
@@ -692,8 +734,16 @@ export function MembersDialog({
     let firstError: unknown = null;
     for (const t of targets) {
       try {
-        await approveGrant({ org, namespace: t.namespace }, subject, decision);
-        ok++;
+        // An approval that adds a reader past a source's acknowledgement renews it in its
+        // confirm; a reject adds none. A target answered 409 is renewed, then the rest go on.
+        const out =
+          decision === "approve"
+            ? await renewReaders(
+                (renew) => approveGrant({ org, namespace: t.namespace }, subject, decision, undefined, renew),
+                "Renew and approve",
+              )
+            : await approveGrant({ org, namespace: t.namespace }, subject, decision);
+        if (out !== null) ok++;
       } catch (e) {
         firstError ??= e;
       }
@@ -805,7 +855,7 @@ export function MembersDialog({
                   >
                     <RoleIcon role={r.requested_role} word={roleWord(r.requested_role)} />
                     <div className="min-w-0 flex-1">
-                      <SubjectName r={r} me={me} org={org} />
+                      <SubjectName r={r} me={me} org={org} publicOn={publicSwitch === "on"} />
                       <div className="text-xs text-text-muted">
                         {hasBase ? (
                           <>
@@ -860,7 +910,7 @@ export function MembersDialog({
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               // Reading the members takes a role held here, a claim no grant caps
-                              // (a `*` claim, platform authority), the creator's grant of a
+                              // (a `*` claim), the creator's grant of a
                               // delegated token or of a service account that inherits it, or an
                               // org-readable repository: withdrawing keeps each.
                               message: withdrawWords({ held: true, kind }),
@@ -872,9 +922,6 @@ export function MembersDialog({
                           try {
                             await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
-                            // The shared list_mine read still holds the request, which the
-                            // pending-request notice and the picker show.
-                            invalidateShared("mine:");
                             load();
                           } catch (e) {
                             toastError("Cancel failed", e);
@@ -911,7 +958,10 @@ export function MembersDialog({
                 >
                   <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
-                    <SubjectName r={r} me={me} org={org} />
+                    <SubjectName r={r} me={me} org={org} publicOn={publicSwitch === "on"} />
+                    {r.subject === PUBLIC_SUBJECT && publicSwitch === "off" && (
+                      <div className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</div>
+                    )}
                     <div className="text-xs text-text-muted">
                       {/* A request for more rewrites the row as the requester's, from the time they asked;
                           an admin who changes the role while it waits writes the row as theirs. */}
@@ -1017,18 +1067,21 @@ export function MembersDialog({
         )}
       </div>
 
-      {isCollection && rows !== null && !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
-        <PublicGrant
-          org={org}
-          namespace={namespace}
-          allowed={publicGrantAllowed(whoami, canManage)}
-          cut={cut}
-          reread={() => {
-            load();
-            onChanged?.();
-          }}
-        />
-      )}
+      {isCollection &&
+        publicSwitch === "on" &&
+        rows !== null &&
+        !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
+          <PublicGrant
+            org={org}
+            namespace={namespace}
+            allowed={publicGrantAllowed(whoami, org, canManage)}
+            cut={cut}
+            reread={() => {
+              load();
+              onChanged?.();
+            }}
+          />
+        )}
 
       {/* Under the rows and above the add controls, so nothing above it moves when it arrives.
           While the role read is out, whoever can change the members sees the note's loading

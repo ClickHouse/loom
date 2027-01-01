@@ -134,7 +134,15 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class ControlsUnreadable(ValueError):
-    """A stored controls or change row this build does not read."""
+    """A stored controls or change row this build does not read. `row` is the controls row
+    as stored, set by the read that found it does not decode; None for any other cause."""
+
+    row: Mapping[str, Any] | None = None
+
+
+class ControlsReadFailed(ControlsUnreadable):
+    """The read of a controls row failed, so what it stores is not known: the same read
+    can succeed later."""
 
 
 def utc_instant(at: datetime) -> datetime:
@@ -300,14 +308,21 @@ def defaults(kind: str, source_id: str) -> Controls:
     return Controls(source_id=source_id, retention_scope=resolve_scope(kind, ""))
 
 
-def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+def stored_disclosure(row: Mapping[str, Any] | None, source_id: str) -> str | None:
     """The disclosure option a controls row stores for the source `source_id`: the default
-    with no row or a row of another source id, and `off` for a value this build does not
-    write, so an unreadable option discloses nothing."""
+    with no row or a row of another source id, and None for a value this build does not
+    write."""
     if row is None or str(row.get("source_id") or "") != source_id:
         return "declassify_role"
     value = str(row.get("disclosure") or "") or "declassify_role"
-    return value if value in DISCLOSURE_OPTIONS else "off"
+    return value if value in DISCLOSURE_OPTIONS else None
+
+
+def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+    """The disclosure option in force for the source `source_id`: the one its controls row
+    stores (`stored_disclosure`), and `off` for a value this build does not write, so an
+    unreadable option discloses nothing."""
+    return stored_disclosure(row, source_id) or "off"
 
 
 class StoredControls(NamedTuple):
@@ -804,6 +819,32 @@ def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Seque
     """The preview hash over presorted, unique, encoded addresses: one join, one digest."""
     head = digest_head(values, as_of)
     return hashlib.sha256(head + b"\n".join(sorted_uris) + b"\n").hexdigest()
+
+
+def may_delete(before: Controls, after: Controls, kind: str) -> bool:
+    """Whether a retention change from `before` to `after` may delete a document, or cut
+    a thread, that `before` keeps, told by the values alone: a cut-off where none was, an
+    earlier one, or one reaching an item type `before` leaves out. Clearing, lengthening
+    and narrowing reach nothing new, since what `before` put past its cut-off is left out
+    of what a change deletes."""
+    if after.retention_days <= 0:
+        return False
+    if before.retention_days <= 0 or after.retention_days < before.retention_days:
+        return True
+    return any(after.in_scope(kind, t) and not before.in_scope(kind, t) for t in ITEM_TYPES)
+
+
+def withheld_sha256(values: Mapping[str, Any], as_of: datetime) -> str:
+    """The preview hash of a caller whose counts are withheld: the change's values and the
+    preview's as_of alone, marked so it never equals a hash over addresses. Neither the
+    hash nor whether it confirms moves with a document that caller is not served."""
+    return digest_sorted({**values, "counts_withheld": True}, as_of, [])
+
+
+def withheld_bucket(values: Mapping[str, Any], now: datetime, sha: str) -> datetime | None:
+    """The live bucket whose withheld preview of `values` is `sha`, newest first; None
+    when none is."""
+    return next((b for b in live_buckets(now) if withheld_sha256(values, b) == sha), None)
 
 
 def preview_sha256(values: Mapping[str, Any], as_of: datetime, uris: Sequence[str]) -> str:

@@ -8,7 +8,8 @@ predicates read its table, and a shard made before the lexical layout takes it w
 `postings` and `term_df` are empty and refuses it, dropping nothing, while either holds a
 row; a shard made before `postings` took granularity 2,048 refuses it, dropping nothing,
 while `postings` holds a row, and takes it with its rows once they are set aside and moved
-back; every statement on a shard runs with the condition cache off and under sequential
+back; a run of the queue file cut after its drop applies the file whole when run again;
+every statement on a shard runs with the condition cache off and under sequential
 consistency; `heads`, `vectors` and `chunk_terms` write compact parts whose forced
 lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with no
 mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of at
@@ -16,7 +17,8 @@ most 64 MiB and streams back whole; a moved table whose key puts other columns a
 `doc_key` reads a document's rows through its skip index on `doc_key`; and a namespace's
 reads open only its partition, a keyed `vectors` read reads one range of its granule, and
 over a stream of merged batches a key of an old version falls in at most two parts of
-`segments` or `vectors`. Under the ClickHouse-only authority no content database exists."""
+`segments` or `vectors`; and a failed close of one shard client still closes the others.
+Under the ClickHouse-only authority no content database exists."""
 
 from __future__ import annotations
 
@@ -140,6 +142,34 @@ async def test_two_shard_databases_each_hold_their_tables_under_their_own_ledger
         await ch.disconnect_content_shard_clients()
 
 
+async def test_a_failed_shard_client_close_still_closes_the_others(ch_client: Any) -> None:
+    databases = [f"cs_{uuid.uuid4().hex[:12]}" for _ in range(2)]
+    clients: list[ch.ContentShardClient] = []
+    try:
+        for database in databases:
+            ch_client.command(f"CREATE DATABASE {database}")
+            client = await ch.content_shard_client(
+                settings.ch_host, int(settings.ch_port), database
+            )
+            assert await client.query_one("SELECT 1 AS one") == {"one": 1}
+            clients.append(client)
+        first, second = clients
+
+        async def fails() -> None:
+            raise OSError("closing failed")
+
+        first.disconnect = fails  # type: ignore[method-assign]
+        with pytest.raises(OSError, match="closing failed"):
+            await ch.disconnect_content_shard_clients()
+        assert (first.connected, second.connected) == (True, False)
+    finally:
+        for client in clients:
+            await ch.CHClient.disconnect(client)
+        for database in databases:
+            ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
 async def test_every_run_sets_the_merge_figure_to_the_writer_services_pool(
     ch_client: Any, shard: str
 ) -> None:
@@ -173,9 +203,9 @@ async def test_every_statement_on_a_shard_runs_as_a_decision(ch_client: Any, sha
 
 
 def _type(definition: str) -> str:
-    """A column's type from its definition in `content_schema`: the text before its default
-    or codec."""
-    return re.split(r" DEFAULT | CODEC\(", definition)[0]
+    """A column's type from its definition in `content_schema`: the text before its default,
+    `EPHEMERAL` or codec."""
+    return re.split(r" DEFAULT | EPHEMERAL| CODEC\(", definition)[0]
 
 
 async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) -> None:
@@ -222,9 +252,10 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
         if granularity:
             query = _create_query(ch_client, shard, table)
             assert f"index_granularity = {granularity}," in query, table
-    # The lexical layout: postings by level and the first 8 bytes of the document key, term
-    # counts by the same level, and each chunk's terms at vectors' granularity.
+    # The lexical layout: postings and pairs by level and the first 8 bytes of the document
+    # key, term counts by the same level, and each chunk's terms at vectors' granularity.
     assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
+    assert found["pair_postings"] == found["postings"]
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -380,6 +411,35 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
         await ch.disconnect_content_shard_clients()
 
 
+async def test_the_queue_file_cut_after_its_drop_completes_when_run_again(
+    ch_client: Any,
+) -> None:
+    """A run of `015_embed_queue_by_time.sql` cut after it dropped `embed_queue` and before
+    it made the table again leaves no ledger row: the next run applies the file from the
+    top, its refusal counting the empty table its first statement made, and leaves the queue
+    keyed as a shard made from empty."""
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_embed_queue_by_time.sql")]
+    database = f"cs_{uuid.uuid4().hex[:12]}"
+    try:
+        before = [f for f in files if f.name < step.name]
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
+        assert "ORDER BY (org_id, ns_id," in _create_query(ch_client, database, "embed_queue")
+        client = await ch.content_shard_client(settings.ch_host, int(settings.ch_port), database)
+        made, refusal, drop, _ = content_migrate.statements(step.read_text(), 0)
+        for statement in (made, refusal, drop):
+            await client.execute(statement)
+        assert "embed_queue" not in _tables(ch_client, database)
+        assert step.name not in _ledger(ch_client, database)
+        assert await _migrate(database) == [f.name for f in files if f.name >= step.name]
+        want = content_schema.tables()["embed_queue"].clause("ORDER BY")
+        assert f"ORDER BY {want}" in _create_query(ch_client, database, "embed_queue")
+        assert sorted(_ledger(ch_client, database)) == [f.name for f in files]
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
 @pytest.mark.parametrize(
     "hosts",
     [(("s1", "r0"), ("s1", "r1")), (("s1", "r0"), ("s2", "r0"))],
@@ -450,7 +510,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
     free = _free_entries(ch_client)
     for table in _tables(ch_client, shard) - {"_migrations"}:
         query = _create_query(ch_client, shard, table)
-        ceiling = {"heads": 8, "postings": 128}.get(table, 4) << 30
+        ceiling = {"heads": 8, "postings": 128, "pair_postings": 128}.get(table, 4) << 30
         assert f"max_bytes_to_merge_at_max_space_in_pool = {ceiling}" in query, table
         assert f"number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free}" in query
         assert "primary_key_lazy_load = 0" in query, table

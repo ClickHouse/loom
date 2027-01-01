@@ -1,7 +1,8 @@
 """What knowledge.inspect reports of living documents: the namespace's anchors and open
 marks, each repository the caller reads that its documents describe (check state, open
 code marks and a 30-day trend across the namespaces the caller reads), and the anchors
-and open marks of the documents it lists.
+and open marks of the documents it lists. Every count of anchors, marks and mark events
+takes only those the caller's label scope serves, as a `repo` list serves them.
 
 Both totals take the repositories the namespace's live parse records are scoped to, read
 once for both. The anchor totals count every one, since they name none; a repository the
@@ -13,7 +14,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, timedelta
 
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.knowledge.api.models_inspect import (
     AnchorStateCount,
     AnchorTotals,
@@ -37,8 +38,10 @@ _OP = "knowledge.inspect"  # the op unread rules are noted under
 
 
 async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorTotals:
-    """The namespace's live anchors by state and channel, in every repository of its
-    scope (`repo_ids`) and in none, and its open marks by cause and state."""
+    """The live anchors by state and channel of the namespace's live documents the
+    caller's label scope serves (`document_anchors.totals`), in every repository of its
+    scope (`repo_ids`) and in none, and the open marks by cause and state that scope
+    serves of it (`document_marks.namespace_states`)."""
     names = repo_display_names(org)
     trunks = {names[rid] for rid in repo_ids if rid in names} | {""}
     rows, states = await asyncio.gather(
@@ -69,7 +72,8 @@ async def repositories(
     """Each repository the caller reads of the namespace's scope (`repo_ids`), by name,
     with its check state, its open code marks and their last `TREND_DAYS` UTC days
     (ending `today`) across the namespaces the caller reads (`namespaces`, which the
-    report's flag precision shares)."""
+    report's flag precision shares), counting only the marks and events its label scope
+    serves."""
     page = await marks_read.marks_for(org, [], repos=repo_ids)
     views = marks_read.page_checks(page, [], repo_ids)  # a reader's only: no document names one
     return await bounded_gather(
@@ -80,9 +84,13 @@ async def repositories(
 async def _repository(
     org: str, view: CheckView, today: date, namespaces: marks_read.MarkNamespaces
 ) -> RepoAnchorTotals:
-    """The open code marks of the namespaces the caller reads that hold one in the
-    repository, and the trend over those and the ones a mark opened or closed in during
-    the days, so marks that all closed still show the days they closed."""
+    """The open code marks the caller's label scope serves of the namespaces the caller
+    reads that hold one in the repository (`document_marks.repo_open_count`), and the
+    trend over the events it serves of the ones a mark opened or closed in during the
+    days (`document_marks.daily_events`), so marks that all closed still show the days
+    they closed. A mark or event of a document hidden from the caller counts nowhere,
+    and a namespace holding only such marks or events takes no place of either list's
+    cap (`marks_read.MarkNamespaces`)."""
     repo_id = view.repo_id
     first = today - timedelta(days=TREND_DAYS - 1)
     # over the flag precision's days, which hold the trend's: the report's document check
@@ -122,31 +130,44 @@ def trend(
 
 async def document_living(
     org: str,
-    namespace: str,
     docs: Sequence[InspectDocument],
     rules: Callable[[], Awaitable[Mapping[str, ReviewRules]]],
 ) -> None:
     """Set each live listed document's `anchors` and `marks`, as served to the caller,
     the marks' notes worded for the verdict the caller's write would get under `rules()`
-    (`agent_rules`), asked only when a listed document is live."""
+    (`agent_rules`), asked only when a listed document is live. Each is read under the
+    name that stores the document (`InspectDocument._stored_in`), the target's derived
+    shadow for a labelled one, so a person's kept document and the shared one at its
+    address each carry their own, and a document stored in the shadow is judged by its
+    target's rules, as its writes are."""
     # not served: the list rows give the documents' marks; their preview is not read
-    uris = [d.source_uri for d in docs if d.deleted_at is None]
-    if not uris:
+    keys = [(d._stored_in, d.source_uri) for d in docs if d.deleted_at is None]
+    if not keys:
         return
-    keys = [(namespace, uri) for uri in uris]
-    anchors, page, rows, by_namespace = await asyncio.gather(
-        anchor_views.documents_served(org, namespace, uris),
+    uris_in: dict[str, list[str]] = {}
+    for ns, uri in keys:
+        uris_in.setdefault(ns, []).append(uri)
+    anchors, page, rows, by_target = await asyncio.gather(
+        gather_or_cancel(
+            *(anchor_views.documents_served(org, ns, uris) for ns, uris in uris_in.items())
+        ),
         marks_read.marks_for(org, keys),
         documents_repo.owner_rows_at(org, keys),
         rules(),
     )
+    anchored = {
+        (ns, uri): out
+        for ns, found in zip(uris_in, anchors, strict=True)
+        for uri, out in found.items()
+    }
     served = marks_read.served(page)
     living = list_living.Living(org, page, served)
-    by_uri = {r["source_uri"]: living.fields(r, by_namespace) for r in rows}
+    by_key = {list_living.stored_at(r): living.fields(r, by_target) for r in rows}
     for doc in docs:
-        if doc.source_uri in by_uri:
-            doc.anchors = anchors.get(doc.source_uri, [])
-            doc.marks = by_uri[doc.source_uri].get("marks", [])
+        key = (doc._stored_in, doc.source_uri)
+        if key in by_key:
+            doc.anchors = anchored.get(key, [])
+            doc.marks = by_key[key].get("marks", [])
 
 
 async def agent_rules(org: str, namespace: str) -> Mapping[str, ReviewRules]:

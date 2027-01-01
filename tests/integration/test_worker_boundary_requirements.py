@@ -450,6 +450,7 @@ async def assigned(stores: None, ch_client: Any, worker_source_org: Any) -> _Ass
     from server.core.ch import get_client
     from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
     from server.knowledge.app.assigned_sources import handle_knowledge_source_worker_assign
+    from server.observability import invocation
     from server.operations.base import Role
 
     org = worker_source_org(unique_org("wbr-assigned"))
@@ -460,25 +461,27 @@ async def assigned(stores: None, ch_client: Any, worker_source_org: Any) -> _Ass
     seed = (org, HOME, SUBJECT, "admin", SUBJECT, 1)
     await grant_rows(get_client(), [dict(zip(GRANT_COLUMNS, seed, strict=True))])
     host = AuthInfo(
-        subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=True
+        subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=False
     )
     token = current_auth_var.set(host)
     try:
-        made = await handle_knowledge_source_worker_assign(
-            KnowledgeSourceWorkerAssignInput(
-                org=org,
-                namespace=HOME,
-                name=NOTES,
-                worker_subject=SUBJECT,
-                reader="pages",
-                ref=f"{HOME}-1",
-                generation=1,
-                profile_digest=DIGEST,
-                selection="listed",
-                changed_since=True,
-                items=[{"id": "space"}],
+        with invocation.bind({"transport": "http"}):  # a person's own call
+            made = await handle_knowledge_source_worker_assign(
+                KnowledgeSourceWorkerAssignInput(
+                    org=org,
+                    namespace=HOME,
+                    name=NOTES,
+                    worker_subject=SUBJECT,
+                    reader="pages",
+                    ref=f"{HOME}-1",
+                    generation=1,
+                    profile_digest=DIGEST,
+                    selection="listed",
+                    changed_since=True,
+                    items=[{"id": "space"}],
+                    upstream_rights="none",
+                )
             )
-        )
     finally:
         current_auth_var.reset(token)
     return _Assigned(org, made.source_id)

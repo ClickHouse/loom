@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.auth.context import admitted, resolve_org_scope
+from server.core import label_scope
 from server.core.errors import LoomServerError
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.label_settings_audit import label_namespaces
@@ -38,6 +39,7 @@ from server.memory.domain.copy_rules import (
     LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
     LEDGER_SOURCE_ORG,
+    RUN_EVENT,
     SOURCE_NAMING_EVENTS,
     unnamed_source,
 )
@@ -101,6 +103,7 @@ async def readable_names(
     op: str,
     ledger_rows: Iterable[Mapping[str, Any]] = (),
     filed_under: Sequence[str] | None = None,
+    notes: bool = True,
 ) -> frozenset[str]:
     """The namespaces of `org` the caller reads among those the audit rows of `rows`
     name (`audit_names`: a copy's source, a label settings change's label namespaces, a
@@ -110,7 +113,8 @@ async def readable_names(
     `ledger_rows` agent_events rows of one read that `op` answers from, all of `org`.
 
     Each distinct name takes one viewer check (`named_namespaces`), and a namespace the
-    caller reads leaves the restricted-access audit row such a read leaves. A check
+    caller reads leaves the restricted-access audit row such a read leaves, unless `notes`
+    is false: for a check that only decides which rows an answer serves. A check
     that cannot be made leaves its namespace out, so its name and counts are withheld.
     Rows of other events, and a name of another org, cost no check. The namespaces an
     account's, a token's or a consent's row lists as held are answered by the caller's
@@ -121,7 +125,7 @@ async def readable_names(
         *(name for event, subject in rows for name in audit_names(event, subject, org)),
         *(source for row in ledger_rows for source in _ledger_sources(row, org)),
     ]
-    readable = await named_namespaces(org, named, op=op, transport="op")
+    readable = await named_namespaces(org, named, op=op, transport="op", notes=notes)
     return readable | await held_names_shown(org, rows, op=op, filed_under=filed_under)
 
 
@@ -176,6 +180,43 @@ async def held_names_shown(
             type(e).__name__,
         )
         return frozenset()
+
+
+async def counted_sources(
+    org: str, rows: Iterable[tuple[str, str]], readable: frozenset[str], *, op: str
+) -> frozenset[str]:
+    """The sources of the copy rule runs among the audit rows of `rows`, `(event_type,
+    subject)` pairs of `org` that `op` answers, whose counts the caller is served
+    (`caller_audit_subject`): those in `readable` (`readable_names`) of which the caller's
+    label scope leaves no row out (`LabelScope.leaves_out`: no removal entry of the source
+    it does not hold, and the removals read).
+
+    The answer is the source's, whatever a run counted: a run's row counts memories that
+    carry a removal without naming them, and an answer that followed what one run
+    counted would tell a reader of the source whether that run matched a memory it does
+    not read. The scope is taken once for each source in `readable` that a run row names,
+    and none of a source the caller does not read, which is served none of the counts. A
+    scope that cannot be read serves none of its source's counts and marks the request,
+    and the rows still go out."""
+    from server.auth.fail_closed import note_answered_unverified
+
+    named = {_audit_source(event, subject) for event, subject in rows if event == RUN_EVENT}
+    counted: set[str] = set()
+    for source in sorted(named & readable):
+        try:
+            scope = await label_scope.scope(org, [source])
+        except LoomServerError as e:
+            note_answered_unverified()
+            log.warning(
+                "%s: the label scope of a copy rule's source could not be read (%s); its "
+                "runs' counts are withheld",
+                op,
+                type(e).__name__,
+            )
+            continue
+        if not scope.leaves_out(source):
+            counted.add(source)
+    return frozenset(counted)
 
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str], org: str) -> dict[str, Any]:

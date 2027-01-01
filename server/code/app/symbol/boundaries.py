@@ -6,6 +6,7 @@ import asyncio
 from itertools import islice
 
 from server.code.app.spans import code_span
+from server.code.app.symbol.dispatch_target import locate
 from server.code.app.symbol.edit_reads import _revision
 from server.code.app.symbol.flow import _Read, _snapshot
 from server.code.app.symbol.resolve import _extent
@@ -22,7 +23,9 @@ _BOUND_S = 0.25  # not a setting: optional diagnostics share the request deadlin
 MAX_OWNERS = 4  # not a setting: body reads shared by seeds and the end of a failed walk
 
 
-async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row:
+async def _sites(
+    read: _Read, seeds: list[Row], frontier: dict[str, str], deadline: float
+) -> Row | None:
     # The parser span can have a different ID. Only use IDs of this definition,
     # never compiler IDs borrowed from another overload.
     groups = [
@@ -44,10 +47,10 @@ async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row
                 or _extent(current) != _extent(seed)
                 or (revision and _revision(current) != revision)
             ):
-                return {}
+                return None
             owners.append(sid)
     if not owners:
-        return {}
+        return None
     for sid, name in frontier.items():
         row = read.nodes.get(sid)
         if row and row["qualified_name"] == name:
@@ -59,9 +62,13 @@ async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row
         await read.evidence.definition_stop(ids)
         or await read.evidence.freshness_stop(read.checked, read.stale)
     ):
-        return {}
+        return None
+    if deadline:
+        await locate(read, sites, deadline)
     return (
-        dict(boundaries=sites[:MAX_SITES], boundaries_more=len(sites[MAX_SITES:])) if sites else {}
+        dict(boundaries=sites[:MAX_SITES], boundaries_more=len(sites[MAX_SITES:]))
+        if sites
+        else None
     )
 
 
@@ -88,7 +95,15 @@ async def dispatch_boundaries(
         with code_span("graph.boundaries"), stops_when_cut():
             async with asyncio.timeout(remaining):
                 read = _Read(repo, org, ns)
-                result = await _snapshot(read, lambda: _sites(read, seeds, leaves))
+                deadline = (
+                    asyncio.get_running_loop().time() + remaining
+                    if op in ("code.callers", "code.callees")
+                    else 0.0
+                )
+                result = await _snapshot(read, lambda: _sites(read, seeds, leaves, deadline))
+                for site in result.get("boundaries", []):
+                    if candidate := site.get("selection", {}).get("candidate"):
+                        candidate["head"] = result["head"]
                 return {k: result[k] for k in ("boundaries", "boundaries_more") if k in result}
     except Exception as err:  # noqa: BLE001 — source hints must never fail a graph answer
         degradations.partial("code_index", "boundaries_unread", err)

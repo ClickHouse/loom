@@ -55,6 +55,8 @@ from server.knowledge.domain.session_refs import (
 )
 from server.knowledge.store import session_lexical
 from server.knowledge.store.session_lexical import Scoring, TurnFilter
+from server.llm import embedding_route
+from server.llm.embedding_route import Reads
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations, metrics
 from server.observability.otel import traced
@@ -218,7 +220,7 @@ def _turn_filter(q: SessionQuery, reach: Reach) -> TurnFilter:
         namespaces=q.namespaces,
         reach=reach,
         mine=q.mine,
-        phrase_tokens=bm25.run_tokens(phrase, min_len=1),
+        phrase_tokens=bm25.run_tokens(phrase, min_len=1, literal=True),
         phrase_re=phrase_pattern(phrase),
         since=q.since,
         until=q.until,
@@ -254,7 +256,7 @@ async def _words(q: SessionQuery, turns: TurnFilter, reach: Reach, window: int) 
     if q.query.strip() and not tokens and q.phrase is None:
         return _NO_WORDS
     # The phrase's indexed words, whose statistics bound the turns holding the phrase.
-    phrase_words = bm25.run_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
+    phrase_words = bm25.run_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN, literal=True)
     stat_tokens = list(dict.fromkeys([*tokens, *phrase_words]))[: bm25_app.MAX_STAT_TOKENS]
     stats = None
     if stat_tokens:
@@ -427,7 +429,8 @@ async def _meaning(
         # Cut from the whole query, as every leg of a search cuts it, then sliced: a cut
         # depends on all of the text.
         text = (await fit_search_query(embedder, q.query))[:EMBEDDED_EXCERPT_CHARS]
-        vector = await embedder.embed(text)
+        with embedding_route.reading(Reads.of(q.org, namespaces)):
+            vector = await embedder.embed(text)
     except Exception as e:  # noqa: BLE001 — the words leg answers without the meaning leg
         log.warning("conversation search: query embedding failed: %s", type(e).__name__)
         degradations.partial("embedder", "conversation_semantic_dropped", e)

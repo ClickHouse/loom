@@ -13,25 +13,27 @@ import functools
 import heapq
 import logging
 import time
-from collections.abc import Collection
-from contextlib import contextmanager, nullcontext, suppress
-from typing import TYPE_CHECKING, Any, NamedTuple
+from collections.abc import Collection, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from server.auth import fanout, reach, sharing
+from server.auth import fanout, namespace_labels, reach, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import private_answer
 from server.auth.fanout import AudienceCut, Split
 from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.evidence import hit_ref, ordered_matches
 from server.core.read_envelope import (
     Applied,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     RerankLeg,
+    SourceNote,
     TrimmedReason,
     audience_marked,
     current_budget,
@@ -62,6 +64,8 @@ from server.knowledge.api.models_live_search import (
 )
 from server.knowledge.app import (
     citation_prior,
+    connections,
+    copy_freshness,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -120,7 +124,8 @@ from server.knowledge.domain.search_order import (
     relevance_key,
 )
 from server.knowledge.store.documents import PageDocument
-from server.llm import endpoint_posture
+from server.llm import embedding_route, endpoint_posture
+from server.llm.embedding_route import Reads
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -224,6 +229,12 @@ class _SearchRenderer:
     preferred: Sequence[str] = ()
     # The weights and k the search's legs fused by, which `prefer` `recent` weighs by too.
     fusion: Fusion = dataclasses.field(kw_only=True)
+    # The sources every render names for the caller to connect to (`connect_notes`).
+    connect: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
+    # The sources every render names as withheld for an acknowledgement (`withheld_notes`),
+    # and those due one with a deadline ahead (`due_applied`).
+    withheld: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
+    due: Sequence[Applied] = dataclasses.field(default=(), kw_only=True)
 
     async def render(
         self,
@@ -234,7 +245,7 @@ class _SearchRenderer:
     ) -> KnowledgeSearchOutput:
         """`edge` is where the reads behind `rows` stopped, for a search ordered by date;
         None for the ordinary pass's own."""
-        with private_work() if self.marked else nullcontext():
+        with private_answer(self.marked):
             return await self._render(rows, dropped, proofs, edge or self.ordinary_edge)
 
     async def _render(
@@ -337,6 +348,7 @@ class _SearchRenderer:
                 *self.vector.applied(),
                 *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
+                *self.due,
             ],
             dedupe_collapsed=hit_copies.folds(top),
         )
@@ -355,6 +367,8 @@ class _SearchRenderer:
             output.next_cursor = _next_cursor(self.input, cut, denied, position)
         output._query_vec, output._missed = self.query_vec, missed
         output._seen_copies = seen
+        output._coverage_notes.add(self.connect)
+        output._coverage_notes.add(self.withheld)
         if self.input.recheck_permissions:
             output._coverage_notes.add(
                 permission_recheck.page_notes(self.input.recheck_permissions, top, current_auth())
@@ -840,13 +854,13 @@ class CheckedSearch:
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> KnowledgeSearchOutput:
         """Return the renewed reply, rebuilding one ordinary fallback after access loss."""
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self.proofs is not None:
@@ -1027,10 +1041,14 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             output = await _ordinary_search(input)
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
+        if input.link_graph and output.results:
+            from server.knowledge.app import link_graph
+
+            output = await link_graph.expand(input, output)
     # After the glossary's passages, and outside the tally: the linked items move no hit,
     # and the copies their reads leave out count nowhere in the answer. A read of mirrored
     # items reads their links and their credits as private work.
-    with private_work() if request_work.mirror_marked() else nullcontext():
+    with private_answer(request_work.mirror_marked()):
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
@@ -1125,7 +1143,7 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         )
         source_publication.retain(checked.proofs)
         found = await task
-        with private_work() if request_work.mirror_marked() else nullcontext():
+        with private_answer(request_work.mirror_marked()):
             found = await live_search.publish(found)
         output = checked.output.model_copy(update={"live": _live_section(found)})
         output._live_legs = () if found is None else found.legs
@@ -1175,11 +1193,14 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
     from server.knowledge.domain.exact_keys import query_keys
 
     embedder = get_embedder()
+    # A worker's search: the embedder's own timeout, not a request's bound.
+    with embedding_route.reading(Reads.of(org, (namespace,))):
+        query_vec = await embedder.embed(query)
     base = HybridSearchQuery(
         org=org,
         namespaces=(namespace,),
         embedding_model=embedder.model_name,
-        query_vec=await embedder.embed(query),
+        query_vec=query_vec,
         top_k=top_k,
         tokens=knowledge_bm25.tokenize(query),
         keys=query_keys(query),
@@ -1443,6 +1464,70 @@ async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut
     return fanned.split(input.namespace), fanned.audience_cut
 
 
+def connect_notes(plan: ReadPlan, selection: SourceSelection | None = None) -> CoverageNotes:
+    """A `connect_to_read` note for each observed source in the search's scope that the
+    caller's person could present to and does not (`ReadPlan.unpresented`), and that the
+    request's source filter `selection` keeps (every one with None): its name, its
+    collection and where to connect an account of its kind, never an item of it or a
+    count of its items."""
+    kept = None if selection is None else selection.named()
+    return CoverageNotes(
+        sources=[
+            (
+                "connect_to_read",
+                SourceNote(
+                    name=src.name, namespace=src.namespace, link=connections.connect_url(src.kind)
+                ),
+            )
+            for src in plan.unpresented()
+            if kept is None or (src.namespace, src.name) in kept
+        ]
+    )
+
+
+def withheld_notes(
+    held: copy_freshness.Withheld, selection: SourceSelection | None = None
+) -> CoverageNotes:
+    """A `source_withheld` note for each source in the search's scope withheld past the
+    deadline of an acknowledgement or a declaration it lacks (`Withheld.ack_sources`), and
+    that the request's source filter `selection` keeps (every one with None): its name and
+    its collection, never an item of it or a count of its items."""
+    kept = None if selection is None else selection.named()
+    return CoverageNotes(
+        sources=[
+            ("source_withheld", SourceNote(name=name, namespace=namespace))
+            for namespace, name in sorted(held.ack_sources)
+            if kept is None or (namespace, name) in kept
+        ]
+    )
+
+
+# The `applied` field and reason of a source due an acknowledgement or a declaration.
+_DUE: Final[Mapping[str, tuple[str, str]]] = {
+    "ack_due": ("collection_wide_ack", "acknowledgement_due"),
+    "declaration_due": ("upstream_rights", "declaration_due"),
+}
+
+
+def due_applied(
+    held: copy_freshness.Withheld, selection: SourceSelection | None = None
+) -> list[Applied]:
+    """An `applied` entry for each source in the search's scope due an acknowledgement or
+    a declaration it lacks whose deadline has not come (`Withheld.due`), and that the
+    request's source filter `selection` keeps (every one with None): `collection_wide_ack`
+    with reason `acknowledgement_due`, or `upstream_rights` with `declaration_due`,
+    `requested` naming the source as `<collection>/<name>` and `served` the deadline from
+    which it serves nothing. Nothing of what it holds is named."""
+    kept = None if selection is None else selection.named()
+    applied = []
+    for d in sorted(held.due):
+        if kept is None or (d.namespace, d.name) in kept:
+            field, reason = _DUE[d.state]
+            source = f"{d.namespace}/{d.name}"
+            applied.append(Applied(field=field, requested=source, served=d.due, reason=reason))
+    return applied
+
+
 async def checked_knowledge_search(
     input: KnowledgeSearchInput, *, gaps: bool = True
 ) -> CheckedSearch:
@@ -1482,7 +1567,7 @@ def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
     follow_link_plans(request.input, plan)
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+    with private_answer(plan.marked), scan_slots.counting(plan.org):
         yield
 
 
@@ -1495,13 +1580,13 @@ def follow_link_plans(input: KnowledgeSearchInput, plan: ReadPlan) -> None:
         plan.follow(links.plans)
 
 
-async def embed_query(embedder: Embedder, query: str) -> list[float]:
-    """The query's vector, bound as in memory search so a stalled provider releases the
-    request."""
+async def embed_query(embedder: Embedder, query: str, *, reads: Reads) -> list[float]:
+    """The query's vector for a search reading `reads` with it, bound as in memory search
+    so a stalled provider releases the request."""
     from server.observability.otel import traced
 
     with traced("embed.compute.query", model=embedder.model_name):
-        return await bounded_embed(embedder, query)
+        return await bounded_embed(embedder, query, reads=reads)
 
 
 async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
@@ -1589,7 +1674,7 @@ async def _ranked_search(
     # source filter that selects nothing reads nothing at all.
     recent = input.order == "recent"
     query_vec, rewrite = await _vector_and_rewrite(
-        request, embedder, recent=recent, nothing=nothing
+        request, embedder, recent=recent, nothing=nothing, reads=search_reads(request, plan)
     )
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
@@ -1656,6 +1741,7 @@ async def _ranked_search(
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
         dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
+    held = None if nothing else await copy_freshness.withheld(input.org, namespaces)
     renderer = _SearchRenderer(
         input,
         embedder,
@@ -1675,6 +1761,9 @@ async def _ranked_search(
         rewrite=rewrite,
         preferred=preferred,
         fusion=fusion,
+        connect=CoverageNotes() if nothing else connect_notes(plan, request.sources),
+        withheld=CoverageNotes() if held is None else withheld_notes(held, request.sources),
+        due=() if held is None else due_applied(held, request.sources),
     )
     lost = False
     try:
@@ -1697,32 +1786,43 @@ async def _ranked_search(
     )
 
 
+def search_reads(request: SearchRequest, plan: ReadPlan) -> Reads:
+    """The namespaces a search reads with its query's vector: its namespaces and those
+    its audience cut, which it counts; no single one when the plan reads mirrored copies,
+    a mirror's text, so its query goes to the deployment's embedder."""
+    if plan.marked:
+        return Reads.unnamed(request.input.org)
+    return Reads.of(request.input.org, (*request.namespaces, *request.audience_cut.names))
+
+
 async def _vector_and_rewrite(
-    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool
+    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool, reads: Reads
 ) -> tuple[list[float], rewrite_leg.Rewrite]:
-    """The query's vector and its rewrite, each the request's own when it carries one. A
-    search ordered by date (`recent`) or whose source filter selects nothing (`nothing`)
-    embeds nothing."""
+    """The query's vector and its rewrite, each the request's own when it carries one, for
+    a search reading `reads` with them. A search ordered by date (`recent`) or whose
+    source filter selects nothing (`nothing`) embeds nothing."""
     input = request.input
 
     async def query_vector() -> list[float]:
         if recent or nothing or request.query_vec:
             return list(request.query_vec)
-        return await embed_query(embedder, input.query)
+        return await embed_query(embedder, input.query, reads=reads)
 
     async def rewritten() -> rewrite_leg.Rewrite:
         if request.rewrite is not None:
             return request.rewrite
         # A source filter that selects nothing reads nothing: no model is asked either,
         # and the answer names no rewrite served otherwise.
-        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
+        if nothing:
+            return rewrite_leg.NOT_ASKED
+        return await rewrite_leg.resolve(input, reads=reads)
 
     # The rewrite's model call runs beside the query's embedding, not after it, and an
     # embedding that fails the search cancels it.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
+    calls: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
     query_vec: list[float]
     rewrite: rewrite_leg.Rewrite
-    query_vec, rewrite = await gather_or_cancel(*reads)
+    query_vec, rewrite = await gather_or_cancel(*calls)
     return query_vec, rewrite
 
 
@@ -2387,6 +2487,10 @@ def _namespaces_search(
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
     not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
     chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    Its vector leg and its legs ranked by words or by date count apart, into the answer
+    alone, the chunks of an assistant answer's cut and the shadow chunks labelled with it
+    (`HybridSearchQuery.answer_cut`), against the page served, in its first fetch alone,
+    in label scopes built once between them (`namespace_labels.counts_share_scopes`).
     `docset`: the request's document-set filter, its facet conditions among them
     (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
@@ -2404,6 +2508,17 @@ def _namespaces_search(
         coverage_tally.note_audience_uncounted()
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
+        # The first fetch alone counts the answer's cut: a deeper fetch
+        # (`pg_serving.served_search`) ranks again the leading rows it was counted against.
+        answer_cut = (
+            coverage_tally.carried(
+                input.org,
+                besides={*namespaces, *audience_cut.names},
+                cap=settings.knowledge_search_max_namespaces,
+            )
+            if top_k == page_k
+            else ()
+        )
         base = scoped_query(
             input,
             namespaces,
@@ -2422,14 +2537,17 @@ def _namespaces_search(
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
             counts_labels=coverage_tally.counting() and reach.narrowed(),
+            answer_cut=answer_cut,
         )
-        return await collect(
-            base,
-            input.search_mode,
-            fusion=fusion,
-            # The pass over a namespace's assigned sources ranks the pools again.
-            pooled_rows=checked is not None,
-        )
+        # The counts of the answer beside the legs share the label scopes they build.
+        with namespace_labels.counts_share_scopes():
+            return await collect(
+                base,
+                input.search_mode,
+                fusion=fusion,
+                # The pass over a namespace's assigned sources ranks the pools again.
+                pooled_rows=checked is not None,
+            )
 
     async def _search(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
         captured: list[LegPools] = []

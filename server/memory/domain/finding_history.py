@@ -33,16 +33,20 @@ class Code:
 def shown_worklist(caller: worklist.Caller) -> list[str] | None:
     """The worklist keys the caller is shown: those of the kinds its role may list, but
     for a kind that counts a caller below admin less than an admin
-    (`worklist.NARROWED_BELOW_ADMIN`), whose stored count is an admin's. None for an
-    admin, who is shown every stored key. A stored kind this build's table does not hold
-    is in no list, so it is withheld below admin: a role that cannot be compared
-    withholds the count."""
+    (`worklist.NARROWED_BELOW_ADMIN`), whose stored count is an admin's, and below writer
+    for one that counts a caller below writer less than a writer
+    (`worklist.NARROWED_BELOW_WRITER`). None for an admin, who is shown every stored key.
+    A stored kind this build's table does not hold is in no list, so it is withheld below
+    admin: a role that cannot be compared withholds the count."""
     if caller.role == worklist.LISTING_ROLES[-1]:
         return None
+    narrowed = worklist.NARROWED_BELOW_ADMIN
+    if not worklist.holds(caller, "writer"):
+        narrowed |= worklist.NARROWED_BELOW_WRITER
     return [
         f"{_WORKLIST}.{k.kind}"
         for k in worklist.KINDS
-        if worklist.may_list(k, caller) and k.kind not in worklist.NARROWED_BELOW_ADMIN
+        if worklist.may_list(k, caller) and k.kind not in narrowed
     ]
 
 

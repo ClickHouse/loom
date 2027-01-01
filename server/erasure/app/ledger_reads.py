@@ -14,7 +14,7 @@ erasures a fence read name one of a set of people (`names_a_person`).
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
 first step and its end after the last; under the ClickHouse authority they read
-`loom.erasure_requests` with sequential consistency."""
+`loom.erasure_requests` with sequential consistency, as decision statements."""
 
 from __future__ import annotations
 
@@ -106,12 +106,17 @@ async def names_a_person(
 ) -> bool:
     """Whether one of `erased`, the lower-cased values of the user erasures a fence read,
     names a spelling of one of `people`: one directory read for each person, lower-cased,
-    and none while `erased` is empty. Raises when the directory cannot be read. Under
-    Postgres a caller inside a transaction passes its connection (`conn`)."""
+    and none while `erased` is empty. A person more pairs name than the read takes
+    (`aliases.TooManySpellings`) counts as named, since the read cannot tell. Raises when
+    the directory cannot be read. Under Postgres a caller inside a transaction passes its
+    connection (`conn`)."""
     if not erased:
         return False
     for person in {p.lower() for p in people}:
-        found = await aliases.spellings(org, person, conn=conn)
+        try:
+            found = await aliases.spellings(org, person, conn=conn)
+        except aliases.TooManySpellings:
+            return True
         if any(s.lower() in erased for s in found):
             return True
     return False

@@ -718,7 +718,7 @@ class _Install:
         if self._config is None:
             self._config = write_loom_config(
                 self.server_url,
-                self.token,
+                self.token or None,
                 label=label,
                 dry_run=self.dry_run,
                 preview=self.preview,
@@ -862,19 +862,20 @@ class _Install:
         if not (stored if answer is None else answer):
             return None
         namespace = _only_namespace(self.token)
+        unnamed = (
+            "the token does not name exactly one namespace"
+            if self.token
+            else "there is no token to name the namespace"
+        )
         if not namespace and stored:
             # The kept capture reads this run's token from config.json, as a kept hook does.
             self.config(label="cursor capture")
-            print(
-                "cursor: transcript capture kept as it is: the token does not name exactly "
-                "one namespace"
-            )
+            print(f"cursor: transcript capture kept as it is: {unnamed}")
             return stored[-1], _read(stored[-1]), []
         if not namespace:
             print(
-                "cursor: transcript capture was not installed: the token does not name exactly "
-                "one namespace, so set LOOM_NAMESPACE in the hook yourself "
-                "(integrations/cursor/README.md)"
+                f"cursor: transcript capture was not installed: {unnamed}, so set "
+                "LOOM_NAMESPACE in the hook yourself (integrations/cursor/README.md)"
             )
             return None
         bundle, _ = self.bundle(label="cursor capture")

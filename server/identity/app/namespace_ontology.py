@@ -51,7 +51,7 @@ from server.auth.fail_closed import answered_unverified
 from server.code.app.repo_scope import repositories_by_id
 from server.code.domain.anchor import names_symbol
 from server.code.domain.index.repos import RegistryUnread
-from server.core.ch import get_client, query_step_tag, sequential_reads
+from server.core.ch import get_client, query_step_tag, sequential_reads, uncounted_in_request
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
@@ -427,10 +427,9 @@ async def register(input: NamespaceRegisterOntologyInput, *, dry_run: bool = Fal
     """A register of `input` in its scope (a namespace, or the org layer), or with
     `dry_run` every check and refusal of one without the scope's claim, writing nothing:
     the answer then holds the row the save would store."""
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    actor = auth.subject if auth is not None and auth.subject else ""
+    actor = caller_in(input.org)
     sent = input.relation_fields()
     _refuse_misplaced(input, sent)
     _check_entity(input)
@@ -3457,12 +3456,14 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     """The namespaces of the org with an accepted spec for entity kind `kind`, by name:
     every alias row an address of the kind can hit lives in one of them. Cached per
     process for `namespace_ontology_cardinality_ttl_s`; past KIND_NAMESPACES_MAX the first
-    ones, noted `entity_namespaces_capped`. A failed read raises and is not cached."""
+    ones, noted `entity_namespaces_capped`. A failed read raises and is not cached. The
+    read is of every namespace of the org, so it is the request's private work
+    (`ch.uncounted_in_request`)."""
     key = (org, kind)
     hit = _kind_namespaces.get(key)
     if hit is None:
         started, generation = time.monotonic(), _kind_namespaces.generation
-        with sequential_reads():
+        with uncounted_in_request(), sequential_reads():
             names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
         hit = (tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX)
         _kind_namespaces.put(key, hit, started=started, generation=generation)
@@ -3503,11 +3504,12 @@ async def person_kinds(org: str) -> tuple[tuple[str, str], ...]:
     (`EntitySpec.person`), by namespace and kind: where a person's records can live.
     Cached per process for `namespace_ontology_cardinality_ttl_s`; past
     KIND_NAMESPACES_MAX the first ones, noted `entity_namespaces_capped`. A failed read
-    raises and is not cached."""
+    raises and is not cached. The read is of every namespace of the org, so it is the
+    request's private work (`ch.uncounted_in_request`)."""
     hit = _person_kinds.get(org)
     if hit is None:
         started, generation = time.monotonic(), _person_kinds.generation
-        with sequential_reads():
+        with uncounted_in_request(), sequential_reads():
             rows = await store.person_kind_specs(org, limit=KIND_NAMESPACES_MAX + 1)
         found = tuple(
             (ns, kind)

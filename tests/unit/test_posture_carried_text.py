@@ -554,7 +554,9 @@ def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
     async def readable(org: str, code_ns: str, *, hides_answer: bool = True) -> list[str]:
         return [world.bound, *world.linked]
 
-    async def no_fix(org: str, tracker_ns: str, number: int, *, repo: Any = None) -> None:
+    async def no_fix(
+        source: Any, org: str, tracker_ns: str, number: int, *, repo: Any = None
+    ) -> None:
         return None
 
     class _Tracker(BisectSource):
@@ -1468,7 +1470,7 @@ async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_repla
         auth = current_auth()
         if auth is None or auth.subject != "alice":
             return {}
-        return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
+        return {e: [(pr_links.issue_address("acme/uploads", 12), ())] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
     entry = SimpleNamespace(remote_repo="acme/uploads")

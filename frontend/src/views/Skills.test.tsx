@@ -11,6 +11,7 @@ import {
   getNamespace,
   getSkill,
   listGrants,
+  listMine,
   listSkills,
   saveSkill,
   skillUsage,
@@ -38,6 +39,7 @@ vi.mock("../components/ConfirmDialog", async (original) => ({
 }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  listMine: vi.fn(),
   listSkills: vi.fn(),
   countListedSkills: vi.fn(),
   getSkill: vi.fn(),
@@ -204,6 +206,7 @@ describe("Skills", () => {
       view: "skills",
     });
     resetNamespaceRoleCache();
+    vi.mocked(listMine).mockReset();
     vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
       const skills = BUILTINS.filter((r) => r.name.includes(opts.query ?? ""));
       return { skills, total: skills.length, next_cursor: "" };
@@ -226,6 +229,36 @@ describe("Skills", () => {
     vi.clearAllMocks();
   });
 
+  it("uses the cursor when a changing total catches up to the loaded skills", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
+      if (opts.cursor === "more") return { skills: [BUILTINS[0]], total: 2, next_cursor: "last" };
+      if (opts.cursor === "last") return { skills: [BUILTINS[1]], total: 2, next_cursor: "" };
+      return { skills: [TEAM[0]], total: 4, next_cursor: "more" };
+    });
+    render(<Skills />);
+    expect(await screen.findByText("1 of 4 skills")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("2 skills loaded")).toBeVisible();
+    expect(screen.getByLabelText("Search and filters")).not.toHaveTextContent(/1 saved skill/);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("3 skills loaded")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("separates saved and built-in skill counts after the last page", async () => {
+    vi.mocked(listSkills)
+      .mockResolvedValueOnce({ skills: [TEAM[0]], total: 4, next_cursor: "more" })
+      .mockResolvedValueOnce({ skills: BUILTINS, total: 4, next_cursor: "" });
+    render(<Skills />);
+    expect(await screen.findByText("1 of 4 skills")).toBeVisible();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    const count = within(screen.getByLabelText("Search and filters"));
+    expect(await count.findByText("1 saved skill")).toBeVisible();
+    expect(count.getByText("3 built-in skills")).toBeVisible();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
+  });
+
   // Fails if the list asks for less than every kind, draws a row without its description or
   // its holder, sends the search or the filter anywhere but the read, or counts its rows
   // instead of printing the server's total.
@@ -244,7 +277,7 @@ describe("Skills", () => {
     expect(within(rows[1]).getByText("Built into this server")).toBeInTheDocument();
     // The heading says what these are and links to the page on installing them.
     expect(screen.getByRole("heading", { name: "Built into this server" })).toBeInTheDocument();
-    expect(screen.getByText(/the skills this server holds/)).toBeInTheDocument();
+    expect(screen.getByText(/skills come with the server/)).toBeInTheDocument();
     const install = screen.getByRole("link", { name: /Install them without the plugin/ });
     expect(install).toHaveAttribute("href", expect.stringContaining("/features/integrations/standalone-skills"));
     // The link is a line of its own: inside the muted sentence, only its colour would tell
@@ -253,17 +286,18 @@ describe("Skills", () => {
     // The count is the server's total, not the number of rows drawn.
     const toolbar = screen.getByLabelText("Search and filters");
     expect(within(toolbar).getByText("3 of 7 skills")).toBeInTheDocument();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
 
     await user.click(screen.getByRole("checkbox", { name: "Built into this server" }));
     await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ kind: "builtin", query: "" }));
-    await waitFor(() => expect(within(toolbar).getByText("3 skills")).toBeInTheDocument());
+    await waitFor(() => expect(within(toolbar).getByText("3 built-in skills")).toBeInTheDocument());
 
     await user.type(screen.getByLabelText("Search skills"), "code");
     await waitFor(() =>
       expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ kind: "builtin", query: "code" }),
     );
-    await waitFor(() => expect(within(toolbar).getByText("1 skill")).toBeInTheDocument());
+    await waitFor(() => expect(within(toolbar).getByText("1 built-in skill")).toBeInTheDocument());
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
 
     // Nothing matches: the row says so, with a way out, and no count is printed.
@@ -414,7 +448,7 @@ describe("Skills", () => {
     at("/skills");
     render(<Skills />);
     // Once the list is read, the page holds the one New skill.
-    expect(await screen.findByText("No skills yet")).toBeInTheDocument();
+    expect(await screen.findByText("No skills saved in this namespace")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     // The starter is checked once the person writes in it.
@@ -433,7 +467,7 @@ describe("Skills", () => {
     const { container } = render(<Skills />);
     expect(await screen.findByText("Couldn't load skills")).toBeInTheDocument();
     expect(screen.queryByText(/\d+ skills?/)).toBeNull();
-    expect(screen.queryByText("No skills yet")).toBeNull();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
@@ -486,6 +520,37 @@ describe("Skills", () => {
     window.history.back();
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("skill")).toBeNull();
+  });
+
+  it("keeps an unavailable skill address out of the access check when both reads fail", async () => {
+    grants([]);
+    useStore.setState({ myNamespaces: null });
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    vi.mocked(getLatestSkill).mockResolvedValue(MISSING);
+    vi.mocked(getSkill).mockResolvedValue(MISSING);
+    at("/skills?skill=private-team/deploy-notes");
+    const { container } = render(<Skills />);
+    expect(await screen.findByText("No skill with this name on this server.")).toBeVisible();
+    expect(listMine).toHaveBeenCalled();
+    expect(container).not.toHaveTextContent(/private-team|deploy-notes/);
+    expect(screen.queryByRole("button", { name: "Retry access check" })).toBeNull();
+  });
+
+  it("offers an access check for the namespace of a skill the caller can open", async () => {
+    grants([]);
+    useStore.setState({ myNamespaces: null });
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeVisible();
+    const retry = await screen.findByRole("button", { name: "Retry access check" });
+    const before = vi.mocked(listMine).mock.calls.length;
+    vi.mocked(listMine).mockResolvedValue([grant("ns", "writer")]);
+    await userEvent.click(retry);
+    expect(listMine).toHaveBeenCalledTimes(before + 1);
+    expect(useStore.getState().myNamespaces).toEqual([grant("ns", "writer")]);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("ns/deploy-notes");
   });
 
   // Fails if a skill the server does not hold draws as an empty page, reads an address that
@@ -727,7 +792,7 @@ describe("Skills", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Check a folder" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText("No skills yet")).toBeNull();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
     cleanup();
 
@@ -800,10 +865,11 @@ describe("Skills", () => {
         summary: "Searched skills partly.",
       },
     });
-    listed([...TEAM, ...BUILTINS], partly(["team-a", "team-b"]));
+    listed(BUILTINS, partly(["team-a", "team-b"]));
     const { unmount } = render(<Skills />);
-    await screen.findByRole("list", { name: "Skills" });
+    await screen.findByRole("list", { name: "Built into this server" });
     expect(screen.getByText("2 of your namespaces are not shown")).toBeInTheDocument();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     // No namespace's name is printed: the caller reads only how many.
     expect(screen.queryByText(/team-a/)).toBeNull();
     unmount();
@@ -812,6 +878,12 @@ describe("Skills", () => {
     const second = render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.getByText("5 of your namespaces are not shown")).toBeInTheDocument();
+    const filter = screen.getByRole("checkbox", { name: "Has draft" });
+    filter.focus();
+    await userEvent.keyboard("[Space]");
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    expect(await screen.findByText("5 of your namespaces are not shown")).toBeVisible();
+    expect(filter).toHaveFocus();
     second.unmount();
 
     listed([...TEAM, ...BUILTINS], {
@@ -976,10 +1048,10 @@ describe("Skills", () => {
     });
     const user = userEvent.setup();
     const { container } = render(<Skills />);
-    // No namespace of the caller holds a skill: the empty state sits above the built-in rows
-    // and holds the one New skill on the page.
-    expect(await screen.findByText("No skills yet")).toBeInTheDocument();
+    // The namespace has no saved skills. Its New skill button sits above the built-ins.
+    expect(await screen.findByText("No skills saved in this namespace")).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Built into this server" })).toBeInTheDocument();
+    expect(within(screen.getByLabelText("Search and filters")).getByText("3 built-in skills")).toBeVisible();
     expect(screen.getAllByRole("button", { name: "New skill" })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Import a folder" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
@@ -1000,9 +1072,70 @@ describe("Skills", () => {
     ]);
     expect(await screen.findByRole("list", { name: "Skills" })).toBeInTheDocument();
     expect(vi.mocked(listSkills).mock.calls.length).toBe(before + 1);
-    expect(screen.queryByText("No skills yet")).toBeNull();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     // With a skill in the list, New skill is the header's.
     expect(screen.getAllByRole("button", { name: "New skill" })).toHaveLength(1);
+  });
+
+  it("lets the empty namespace browse published skills and keeps keyboard focus on the scope", async () => {
+    grants([grant("ns", "writer"), grant("other", "viewer")]);
+    listed(BUILTINS);
+    render(<Skills />);
+    const browse = await screen.findByRole("button", { name: "Browse all namespaces" });
+    listed([{ ...TEAM[0], namespace: "other", open_draft: undefined }]);
+    await userEvent.click(browse);
+    expect(await screen.findByRole("list", { name: "Skills" })).toBeVisible();
+    expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ scope: "all_mine" });
+    expect(screen.getByRole("button", { name: "Namespace" })).toHaveFocus();
+    expect(browse).not.toBeInTheDocument();
+    expect(screen.getByText(/Copy to namespace.*draft/)).toBeInTheDocument();
+    expect(useStore.getState().identity?.namespace).toBe("ns");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for deploy-notes" }));
+    expect(await screen.findByRole("menuitem", { name: "Copy to namespace…" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it.each(["viewer", "writer"] as const)(
+    "explains missing targets in copy guidance for a %s on only the source",
+    async (role) => {
+      grants([grant("ns", role), grant("other", "viewer")]);
+      listed([{ ...TEAM[0], open_draft: null }]);
+      render(<Skills />);
+      await pick("Namespace", "all_mine");
+      await screen.findByRole("button", { name: "Actions for deploy-notes" });
+      expect(screen.queryByText(/open More actions on its row/)).toBeNull();
+      expect(screen.getByText(/writer or admin access in another memory namespace/)).toBeInTheDocument();
+    },
+  );
+
+  it("shows no draft instructions for a rejected revision without a draft", async () => {
+    listed([TEAM[1]]);
+    render(<Skills />);
+    await pick("Namespace", "all_mine");
+    await screen.findByRole("button", { name: "Actions for oncall-handover" });
+    expect(screen.queryByText(/For a draft,.*Import a folder/)).toBeNull();
+  });
+
+  it("explains how to bring over a draft when the list has no published skill", async () => {
+    grants([grant("ns", "writer"), grant("other", "writer")]);
+    listed([{ ...TEAM[1], latest_revision: 3, open_draft: TEAM[0].open_draft }]);
+    render(<Skills />);
+    await pick("Namespace", "all_mine");
+    expect(
+      await screen.findByText(/For a draft, use a browser that supports folder selection\..*Import a folder/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Copy to namespace.*draft/)).toBeNull();
+    listed([]);
+    await pick("Namespace", "this");
+    await screen.findByText("No skills saved in this namespace");
+    expect(screen.queryByText(/For a draft,.*Import a folder/)).toBeNull();
+  });
+
+  it("keeps New skill unavailable while the role is unknown without ruling out drafts", async () => {
+    useStore.setState({ whoami: null });
+    render(<Skills />);
+    expect(await screen.findByText("No published skills in this namespace")).toBeInTheDocument();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
+    expect(screen.getByRole("button", { name: "New skill" })).toHaveAttribute("aria-disabled", "true");
   });
 
   // Fails if a reader is offered New skill as if it would work, if the control disappears
@@ -1010,7 +1143,10 @@ describe("Skills", () => {
   it("keeps New skill in view for a reader, and offers none outside a memory namespace", async () => {
     grants([grant("ns", "viewer")]);
     const { unmount } = render(<Skills />);
-    expect(await screen.findByText("No skills yet")).toBeInTheDocument();
+    expect(await screen.findByText("No published skills in this namespace")).toBeInTheDocument();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
+    expect(screen.getByText(/A writer or admin can copy one into this namespace/)).toBeInTheDocument();
+    expect(screen.queryByText(/You can copy a published skill/)).toBeNull();
     const add = screen.getByRole("button", { name: "New skill" });
     expect(add).toHaveAttribute("aria-disabled", "true");
     expect(add).toHaveAccessibleDescription("Needs writer on ns. An admin of it can grant that.");
@@ -1025,7 +1161,7 @@ describe("Skills", () => {
     await screen.findByRole("list", { name: "Built into this server" });
     expect(screen.queryByRole("button", { name: "New skill" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Import a folder" })).toBeNull();
-    expect(screen.queryByText("No skills yet")).toBeNull();
+    expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -1663,7 +1799,7 @@ describe("Skills", () => {
       operations: [],
     });
     render(<Skills />);
-    expect(await screen.findByText("No skills yet")).toBeInTheDocument();
+    expect(await screen.findByText("No skills saved in this namespace")).toBeInTheDocument();
     const line =
       "This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token.";
     expect(screen.getByText(new RegExp(`${line.replace(/\./g, "\\.")}$`))).toBeInTheDocument();
@@ -2138,7 +2274,7 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
     expect(fork()).toHaveAttribute("aria-disabled", "true");
-    expect(fork()).toHaveAccessibleDescription("You write no other namespace.");
+    expect(fork()).toHaveAccessibleDescription("You need writer or admin access in another memory namespace.");
     await userEvent.click(fork());
     expect(screen.queryByRole("dialog")).toBeNull();
   });

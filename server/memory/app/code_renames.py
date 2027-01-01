@@ -28,6 +28,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
 from server.code.app import memory_links as code
 from server.code.app.anchor_follow import baseline_source
 from server.code.app.anchor_reads import RepoReads
@@ -35,6 +36,7 @@ from server.code.domain.anchor import Definition, bare_name, code_spans, mention
 from server.code.domain.anchor_rows import Former
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, derived_once, repo_for_namespace
+from server.core import label_scope
 from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
@@ -49,6 +51,7 @@ from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import KeyBusy
+from server.memory.store.rows import key_in_namespace
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -68,6 +71,15 @@ _Linked = tuple[dict[str, Any], list[LinkRow]]
 # What the index says of one repository: its definitions under their bare names, and
 # the old paths its head no longer has.
 _Index = tuple[dict[str, list[Definition]], set[str]]
+
+
+def belongs_to(head: dict[str, Any], link: LinkRow) -> bool:
+    """Equal text and file inputs do not identify a restored copy."""
+    return (
+        head["mid"] == link["memory_id"]
+        and head["namespace"] == link["namespace"]
+        and key_in_namespace(head) == key_in_namespace(link)
+    )
 
 
 async def planned(
@@ -92,13 +104,22 @@ async def planned(
     for a in rows:
         if a["code_namespace"] in readable:
             by_memory[a["memory_id"]].append(a)
-    read = {str(h["mid"]): h for h in heads if _quotable(h)}
+    read = {
+        (str(h["mid"]), str(h["namespace"]), key_in_namespace(h)): h for h in heads if _quotable(h)
+    }
     memories: list[_Linked] = []
     with derived_once():  # each memory is asked for its trunk
-        for mid in ids:
-            links = code_link_reads.current(org, read[mid], by_memory[mid]) if mid in read else []
+        for moved_link in moved:
+            mid = str(moved_link["memory_id"])
+            head = read.get(
+                (mid, str(moved_link["stored_namespace"]), key_in_namespace(moved_link))
+            )
+            if head is None:
+                continue
+            mine = [link for link in by_memory[mid] if belongs_to(head, link)]
+            links = code_link_reads.current(org, head, mine)
             if any(a["state"] == "moved" for a in links):
-                memories.append((read[mid], links))
+                memories.append((head, links))
     # planning is CPU work: off the loop
     return await asyncio.to_thread(_rows, memories, await _index(org, memories))
 
@@ -122,15 +143,18 @@ async def revise(
     written and the failure is noted on the worker's pass. Past the commit only that
     read and the insert of the link rows can fail and leave the links to the queue.
     The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
-    makes (the embedding) are for the memory's writer. A revision the write refuses
-    (`_REFUSED`) keeps the text, and so does one the namespace's review rule refuses,
-    counted once under `review_required` in `result`. Any other failure that leaves the
-    text as it was raises, so its memory stays due: a file the memory names that does not parse
-    (`code.ParseFailed`), a model call held for the writer (`customer.HOLDS`), a key
-    whose lock another write kept (`KeyBusy`)."""
+    makes (the embedding) are for the memory's writer. Its peers are judged in the label
+    scope of no principal, only the rows every reader of the namespace reads
+    (`label_scope.peers_judged_as`), and the memory's own row is read as any read with no
+    caller reads it. A revision the write refuses (`_REFUSED`) keeps the text, and so does
+    one the namespace's review rule refuses, counted once under `review_required` in
+    `result`. Any other failure that leaves the text as it was raises, so its memory stays
+    due: a file the memory names that does not parse (`code.ParseFailed`), a model call
+    held for the writer (`customer.HOLDS`), a key whose lock another write kept
+    (`KeyBusy`)."""
     from server.memory.app import update
 
-    current = code_link_reads.current(org, head, list(links))
+    current = code_link_reads.current(org, head, [link for link in links if belongs_to(head, link)])
     followed = any(a["state"] in ("moved", "changed") for a in current)
     if not followed or not _revisable(org, head, current):
         return False
@@ -155,12 +179,14 @@ async def revise(
         org, namespace=namespace, subject=writer, user_id=str(head.get("user_id") or "")
     )
     try:
-        with attribution, pipeline_actor(ACTOR):
+        unattended = label_scope.peers_judged_as(namespace_labels.unattended_loader())
+        with attribution, pipeline_actor(ACTOR), unattended:
             out = await update.revise_as_pipeline(
                 org,
                 namespace,
                 str(head["mid"]),
                 revised,
+                at_key=key_in_namespace(head),
                 if_match_sha256=plan.sha256,
                 if_match_files=read,
                 files=plan.files,
@@ -204,6 +230,7 @@ async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
         str(revised["mid"]),
         org=org,
         namespace=str(revised["namespace"]),
+        at_key=key_in_namespace(revised),
         fresh=True,
         strong=True,
         scope=WHOLE_NAMESPACE,
@@ -234,7 +261,7 @@ async def _relinked(
     cns = links[0]["code_namespace"]
     revised["inputs"] = code_link_reads.memory_inputs(revised, cns)
     made, gone, unparsed = await code_links.link_each(
-        org, cns, [revised], {str(revised["mid"]): list(links)}, files
+        org, cns, [revised], {store.stored_at(revised): list(links)}, files
     )
     if unparsed:
         raise code.ParseFailed(unparsed[0][1], "did not parse")

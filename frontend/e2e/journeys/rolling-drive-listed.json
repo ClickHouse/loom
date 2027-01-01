@@ -27,6 +27,23 @@
         "terms_attested_at": "",
         "removal_purges": true,
         "paused": false,
+        "mine_decisions": false,
+        "mining": {
+          "mine_decisions": false,
+          "origin": "document",
+          "default_reason": "rolling",
+          "select": [],
+          "exclude": [],
+          "daily_budget_usd": 25.0,
+          "daily_budget_default": true,
+          "spent_today_usd": 0.0,
+          "queued": 0,
+          "pending": 0,
+          "discovering": false,
+          "quiet_period_s": 21600,
+          "quiet_period_default": true,
+          "rolling": true
+        },
         "sync": {
           "requested_at": "",
           "last_synced_at": "2026-12-01T09:30:00Z",

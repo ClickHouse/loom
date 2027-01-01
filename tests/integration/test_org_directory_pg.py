@@ -2,9 +2,10 @@
 and 007, Postgres migrations 028 and 029): the feed in commit order, whatever build writes
 a placement; the seed; the name lock; create, its replay and its refusals; backfill of case
 variants an attach placed; the per-cell credentials; a cell's sync worker writing
-loom.orgs, which the gate reads, under the version guard; and owner claims, spent once at
-the router and copied to the cell, with the org admins a redeem makes. The first cell's org ops reach the router's
-routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
+loom.orgs, which the gate reads, under the version guard; owner claims, spent once at
+the router and copied to the cell, with the org admins a redeem makes; and the owner address,
+changed only from the org's cell. The first cell's org ops reach the router's routes
+in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
 org_delete job's run needs LOOM_CH_HOST too."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import tempfile
 import uuid
@@ -43,8 +45,9 @@ from server.identity.api.models_org import (
 from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
 from server.identity.workers import org_directory_sync
+from server.knowledge.app import legal_holds
 from server.operations.base import Role
-from server.router import directory, org_hosts, orgs, routing
+from server.router import directory, moves, org_hosts, orgs, routing
 from server.router.app import Router, build_app, placement_refusal
 from server.settings import settings
 from tests.integration._pg_database import create_database, drop_database, own_database
@@ -131,6 +134,10 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "010_identity_orgs.sql",
             "011_org_domains.sql",
             "012_cell_retired.sql",
+            "013_org_moves.sql",
+            "014_org_move_removal.sql",
+            "015_org_owner_email.sql",
+            "016_org_delete_schedule.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
@@ -404,6 +411,390 @@ async def test_a_configured_reserved_name_backfilled_routes_once_the_setting_cle
         await conn.close()
 
 
+async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
+    router_db: str,
+) -> None:
+    """The router's delete and list for a later cell: it schedules the deletion of an org
+    placed on it, never at once and never another cell's; a resend changes nothing and a
+    reissue replaces only the receipt's hash, of an org with a deletion alone; it lists only
+    its own orgs, the due filter keeping those whose `delete_after` has passed; and its due
+    call moves such an org to `deleting`, keeping who asked. The first cell's reactivation
+    clears a schedule."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await _reconcile(conn, FIRST)
+        await _reconcile(conn, LATER)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1), ('beta', $2)",
+            LATER,
+            FIRST,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1), "
+            "('beta', 'active', 'beta', false, 'admin', 1)"
+        )
+        first, later = (hashlib.sha256(TOKENS[c].encode()).hexdigest() for c in (FIRST, LATER))
+        digest = hashlib.sha256(b"receipt").digest()
+        kw: dict[str, Any] = {
+            "grace_s": 3600,
+            "reason": "",
+            "receipt_sha256": None,
+            "reissue": False,
+        }
+        with pytest.raises(orgs.OrgRefused) as refused:
+            await orgs.delete(
+                LATER, later, name="beta", actor="a", immediate=False, due=False, **kw
+            )
+        assert refused.value.status == 404
+        with pytest.raises(orgs.OrgRefused) as refused:
+            await orgs.delete(
+                LATER,
+                later,
+                name="acme",
+                actor="a",
+                immediate=True,
+                due=False,
+                **{**kw, "reason": "x"},
+            )
+        assert refused.value.status == 403
+        row = await orgs.delete(
+            LATER,
+            later,
+            name="acme",
+            actor="human:ann",
+            immediate=False,
+            due=False,
+            **{**kw, "reason": "moving off", "receipt_sha256": digest},
+        )
+        assert (row["state"], row["version"]) == ("suspended", 2) and row["delete_after"]
+        assert (row["delete_requested_by"], row["delete_reason"]) == ("human:ann", "moving off")
+        assert row["delete_receipt_sha256"] == digest.hex()
+        # A resend keeps the first call's facts; the job's call before the time moves none.
+        for due in (False, True):
+            again = await orgs.delete(
+                LATER, later, name="acme", actor="b", immediate=False, due=due, **kw
+            )
+            assert again["version"] == 2 and again["delete_requested_by"] == "human:ann"
+        # A resend with a receipt keeps the first; a reissue writes only its hash.
+        other = hashlib.sha256(b"another receipt").digest()
+        resend = {**kw, "receipt_sha256": other}
+        again = await orgs.delete(
+            LATER, later, name="acme", actor="b", immediate=False, due=False, **resend
+        )
+        assert (again["version"], again["delete_receipt_sha256"]) == (2, digest.hex())
+        again = await orgs.delete(
+            LATER,
+            later,
+            name="acme",
+            actor="b",
+            immediate=False,
+            due=False,
+            **{**resend, "reissue": True},
+        )
+        assert (again["version"], again["delete_receipt_sha256"]) == (3, other.hex())
+        assert (again["delete_requested_by"], again["delete_after"]) == (
+            "human:ann",
+            row["delete_after"],
+        )
+        listed = {"after": "", "limit": 10, "state": None, "origin": None}
+        assert await orgs.list_orgs(LATER, later, cell=LATER, due=True, **listed) == []
+        for on in (None, FIRST):
+            with pytest.raises(orgs.OrgRefused) as refused:
+                await orgs.list_orgs(LATER, later, cell=on, **listed)
+            assert refused.value.status == 403
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET delete_after = now() - interval '1 second' "
+            "WHERE org = 'acme'"
+        )
+        due = await orgs.list_orgs(LATER, later, cell=LATER, due=True, **listed)
+        assert [o["org"] for o in due] == ["acme"]
+        moved = await orgs.delete(
+            LATER, later, name="acme", actor="worker:org_delete", immediate=False, due=True, **kw
+        )
+        assert (moved["state"], moved["version"]) == ("deleting", 4) and moved["deleting_at"]
+        assert moved["delete_requested_by"] == "human:ann"
+        assert moved["delete_receipt_sha256"] == other.hex()
+        # beta has no deletion, so no receipt to reissue.
+        with pytest.raises(orgs.OrgRefused) as refused:
+            await orgs.delete(
+                FIRST,
+                first,
+                name="beta",
+                actor="a",
+                immediate=False,
+                due=False,
+                **{**kw, "receipt_sha256": digest, "reissue": True},
+            )
+        assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+        # The first cell schedules beta's, then its reactivation clears the schedule.
+        await orgs.delete(
+            FIRST,
+            first,
+            name="beta",
+            actor="a",
+            immediate=False,
+            due=False,
+            **{**kw, "receipt_sha256": digest},
+        )
+        back = await orgs.update(FIRST, first, name="beta", version=2, actor="a", state="active")
+        assert (back["state"], back["delete_after"], back["delete_receipt_sha256"]) == (
+            "active",
+            None,
+            None,
+        )
+        actions = await conn.fetch(
+            "SELECT action, detail FROM loom_router.audit WHERE detail::jsonb ->> 'org' = 'acme' "
+            "ORDER BY id"
+        )
+        assert [a["action"] for a in actions] == [
+            "org_delete",
+            "org_delete_receipt",
+            "org_deleting",
+        ]
+    finally:
+        await conn.close()
+
+
+async def test_an_immediate_start_past_delete_after_records_its_reason(router_db: str) -> None:
+    """A platform admin's immediate start of an org whose `delete_after` has passed writes
+    `org_delete` with the reason it typed, and keeps the first call's requester, reason and
+    receipt; the job's due call on such an org writes `org_deleting`."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _reconcile(conn, FIRST)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1), ('beta', $1)",
+            FIRST,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1), "
+            "('beta', 'active', 'beta', false, 'admin', 1)"
+        )
+        first = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        digest = hashlib.sha256(b"receipt").digest()
+        kw: dict[str, Any] = {"grace_s": 3600, "due": False, "reissue": False}
+        for org in ("acme", "beta"):
+            await orgs.delete(
+                FIRST,
+                first,
+                name=org,
+                actor="human:ann",
+                immediate=False,
+                reason="moving off",
+                receipt_sha256=digest,
+                **kw,
+            )
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET delete_after = now() - interval '1 second'"
+        )
+        started = await orgs.delete(
+            FIRST,
+            first,
+            name="acme",
+            actor="human:ops",
+            immediate=True,
+            reason="legal request",
+            receipt_sha256=hashlib.sha256(b"another receipt").digest(),
+            **kw,
+        )
+        assert started["state"] == "deleting" and started["deleting_at"]
+        assert (started["delete_requested_by"], started["delete_reason"]) == (
+            "human:ann",
+            "moving off",
+        )
+        assert started["delete_receipt_sha256"] == digest.hex()
+        moved = await orgs.delete(
+            FIRST,
+            first,
+            name="beta",
+            actor="worker:org_delete",
+            immediate=False,
+            reason="",
+            receipt_sha256=None,
+            **{**kw, "due": True},
+        )
+        assert moved["state"] == "deleting"
+        actions = await conn.fetch(
+            "SELECT actor, action, detail FROM loom_router.audit "
+            "WHERE action LIKE 'org_delet%' ORDER BY id"
+        )
+        scheduled = {"immediate": False, "reason": "moving off"}
+        assert [(a["actor"], a["action"], json.loads(a["detail"])) for a in actions] == [
+            ("human:ann", "org_delete", {"org": "acme", **scheduled}),
+            ("human:ann", "org_delete", {"org": "beta", **scheduled}),
+            (
+                "human:ops",
+                "org_delete",
+                {"org": "acme", "immediate": True, "reason": "legal request"},
+            ),
+            ("worker:org_delete", "org_deleting", {"org": "beta"}),
+        ]
+    finally:
+        await conn.close()
+
+
+async def test_no_carry_or_suspension_leaves_a_stale_schedule_due(router_db: str) -> None:
+    """A cell's copy holds no scheduled deletion, so a carried active or suspended state
+    clears the directory's, and a suspension of an active org leaves none: a schedule a
+    reactivation cancelled before a directory restore never comes due."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _reconcile(conn, FIRST)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1)", FIRST
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1)"
+        )
+        first = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        # Due at once, so a schedule left anywhere below would be listed.
+        await orgs.delete(
+            FIRST,
+            first,
+            name="acme",
+            actor="human:ann",
+            grace_s=0,
+            immediate=False,
+            reason="moving off",
+            receipt_sha256=hashlib.sha256(b"receipt").digest(),
+            due=False,
+            reissue=False,
+        )
+        scheduled = await conn.fetchrow(
+            "SELECT state, suspended_at, delete_after, delete_requested_by, delete_reason, "
+            "delete_receipt_sha256 FROM loom_router.org_directory"
+        )
+        assert scheduled["delete_after"] is not None
+
+        async def _restore() -> None:
+            """The restore: the directory's row back at version 2, scheduled."""
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = $1, suspended_at = $2, "
+                "delete_after = $3, delete_requested_by = $4, delete_reason = $5, "
+                "delete_receipt_sha256 = $6, version = 2",
+                *scheduled.values(),
+            )
+
+        async def _carry(version: int, state: str) -> dict[str, Any]:
+            claim = {"owner_claim_sha256": None, "owner_claim_expires_at": None}
+            claim |= {"owner_claim_version": 0, "claimed_at": None}
+            body = {"version": version, "display_name": "acme", "legacy_name": False}
+            row = {**body, **claim, "origin": "admin", "state": state}
+            return await orgs.carry(FIRST, first, "acme", row)
+
+        listed: dict[str, Any] = {"after": "", "limit": 10, "state": None, "origin": None}
+        assert len(await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed)) == 1
+        # The operator reactivates it at version 3; the restore rewinds that.
+        await orgs.update(FIRST, first, name="acme", version=2, actor="ops", state="active")
+        await _restore()
+        carried = await _carry(3, "active")
+        assert (carried["state"], carried["version"]) == ("active", 4)
+        assert carried["delete_after"] is None and carried["delete_receipt_sha256"] is None
+        assert (carried["delete_requested_by"], carried["delete_reason"]) == ("", "")
+        suspended = await orgs.update(
+            FIRST, first, name="acme", version=4, actor="ops", state="suspended"
+        )
+        assert suspended["delete_after"] is None
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+        # A carried suspension (reactivated, then suspended again, at version 5) clears it.
+        await _restore()
+        carried = await _carry(5, "suspended")
+        assert carried["state"] == "suspended" and carried["delete_after"] is None
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+        # A suspension of an active row that holds a schedule leaves none.
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET state = 'active', suspended_at = NULL, "
+            "delete_after = now(), delete_requested_by = 'human:ann'"
+        )
+        version = await conn.fetchval("SELECT version FROM loom_router.org_directory")
+        again = await orgs.update(
+            FIRST, first, name="acme", version=version, actor="ops", state="suspended"
+        )
+        assert again["delete_after"] is None and again["delete_requested_by"] == ""
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+    finally:
+        await conn.close()
+
+
+async def test_an_org_in_a_move_refuses_its_deletion_until_the_move_frees_its_cells(
+    router_db: str,
+) -> None:
+    """An org whose move is open, or aborted with its cells still held, refuses a deletion
+    before any write: its own cell's schedule and the first cell's `immediate` answer 409
+    `org_moving` and leave the row as it was. Once the move frees its cells the schedule is
+    written."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await _reconcile(conn, FIRST)
+        await _reconcile(conn, LATER)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1)", LATER
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1)"
+        )
+        first, later = (hashlib.sha256(TOKENS[c].encode()).hexdigest() for c in (FIRST, LATER))
+        run, stopper = (
+            moves.Owner(secrets.token_hex(16), kind, f"loom-participant/{uuid.uuid4().hex}")
+            for kind in ("run", "abort")
+        )
+        move = await moves.open_move("acme", LATER, FIRST, run)
+        kw: dict[str, Any] = {
+            "name": "acme",
+            "actor": "human:ann",
+            "grace_s": 3600,
+            "receipt_sha256": hashlib.sha256(b"receipt").digest(),
+            "due": False,
+            "reissue": False,
+        }
+        calls = (
+            (LATER, later, {"immediate": False, "reason": ""}),
+            (FIRST, first, {"immediate": True, "reason": "closing"}),
+        )
+
+        async def _refused() -> None:
+            for cell_name, presented, how in calls:
+                with pytest.raises(orgs.OrgRefused) as refused:
+                    await orgs.delete(cell_name, presented, **kw, **how)
+                assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+                assert refused.value.extra == {"reason": "org_moving", "move_id": move.move_id}
+            row = await conn.fetchrow(
+                "SELECT state, version, delete_after, delete_receipt_sha256 "
+                "FROM loom_router.org_directory WHERE org = 'acme'"
+            )
+            assert tuple(row.values()) == ("active", 1, None, None)
+
+        await _refused()
+        # An aborted move holds its cells until its abort's owner releases them.
+        await moves.take_over(move.move_id, run.owner, stopper)
+        await moves.abort(move.move_id, stopper.owner)
+        await _refused()
+        await moves.release(move.move_id, stopper.owner)
+        row = await orgs.delete(LATER, later, **kw, immediate=False, reason="")
+        assert (row["state"], row["version"]) == ("suspended", 2) and row["delete_after"]
+        actions = await conn.fetch(
+            "SELECT action FROM loom_router.audit WHERE detail::jsonb ->> 'org' = 'acme' "
+            "AND action LIKE 'org_%' ORDER BY id"
+        )
+        assert [a["action"] for a in actions] == ["org_delete"]
+    finally:
+        await conn.close()
+
+
 async def test_each_route_takes_only_its_cells_credential(router_db: str) -> None:
     await directory.migrate()
     conn = await _connect(router_db)
@@ -489,6 +880,11 @@ async def first_cell(router_db: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     monkeypatch.setattr(settings, "cell_router_url", "http://test")
     monkeypatch.setattr(settings, "cell_router_token", TOKENS[FIRST])
     monkeypatch.setattr(cell, "is_first", lambda: True)
+
+    async def _no_holds(org: str) -> list[tuple[str, str]]:
+        return []  # org.delete names the org's legal holds, which ClickHouse holds
+
+    monkeypatch.setattr(legal_holds, "active_in_org", _no_holds)
     org_registry._reset_for_tests()
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "pg_dsn", dsn)
@@ -977,6 +1373,69 @@ async def test_an_owner_claim_is_spent_once_and_copied_to_the_cell(first_cell: A
     assert not found.admits(made.owner_claim)
 
 
+async def test_an_owner_address_is_stored_at_create_and_changed_only_from_the_orgs_cell(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.api.models_org_owner import OrgOwnerGetInput, OrgOwnerSetInput
+    from server.identity.app import mail, org_owner
+
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    await org_directory_sync.sync(FIRST)
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        made = await handlers.handle_create(
+            OrgCreateInput(name="acme", owner_email="Ann@Example.test")
+        )
+    assert made.owner_claim == "" and [m["to"] for m in sent] == ["ann@example.test"]
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory WHERE org = 'acme'")
+    assert held["owner_email"] == "ann@example.test"
+    claim = sent[0]["claim"]
+    assert bytes(held["owner_claim_sha256"]) == org_admins.stored_hash(
+        claim, "acme", "ann@example.test"
+    )
+    ann = principal(
+        Role.ORG_ADMIN, org="acme", namespaces=("ann",), subject="ann", service_account=False
+    )
+    with acting_as(ann):
+        assert (await org_owner.handle_get(OrgOwnerGetInput(org="acme"))).owner_email == (
+            "ann@example.test"
+        )
+        changed = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="bo@example.test")
+        )
+        again = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="BO@example.test")
+        )
+    assert changed.changed and not again.changed
+    row = await first_cell.fetchrow(
+        "SELECT owner_email, version FROM loom_router.org_directory WHERE org = 'acme'"
+    )
+    assert tuple(row) == ("bo@example.test", held["version"] + 1)
+    audited = await first_cell.fetch("SELECT action, detail::text AS detail FROM loom_router.audit")
+    assert [a["action"] for a in audited].count("org_owner_set") == 1
+    assert not [a for a in audited if "example.test" in a["detail"]]
+    # The router takes the change only from the cell the org is placed on.
+    await _cell_row(first_cell, LATER)
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            LATER,
+            hashlib.sha256(TOKENS[LATER].encode()).hexdigest(),
+            name="acme",
+            owner_email="cy@example.test",
+            actor="cy",
+        )
+    assert refused.value.status == 404
+    assert await first_cell.fetchval(
+        "SELECT owner_email FROM loom_router.org_directory WHERE org = 'acme'"
+    ) == ("bo@example.test")
+
+
 async def test_unclaimed_before_lists_only_created_orgs_whose_claim_expired(
     first_cell: Any,
 ) -> None:
@@ -1164,6 +1623,14 @@ async def test_a_reissue_names_the_claim_version_it_is_not(first_cell: Any) -> N
     }
     with pytest.raises(PreconditionFailedError, match="claim version 1, so a reissue is claim"):
         await org_claims.ask_directory("acme", "org update", "POST", "/update", json=body)
+    # The ask above passes on tenancy's `version` default alone, so the refusal itself must
+    # carry the reason.
+    credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.update(
+            FIRST, credential, name="acme", version=1, actor="admin", claim=(bytes(32), 3, 3600)
+        )
+    assert refused.value.extra == {"reason": "version"}
 
 
 async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cell: Any) -> None:
@@ -1186,6 +1653,11 @@ async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cel
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert held["claimed_at"] is not None and held["owner_claim_version"] == 1
     assert held["owner_claim_sha256"] is None and held["owner_claim_expires_at"] is None
+    # A copy at a version the directory holds is refused for its version, and writes nothing.
+    with pytest.raises(orgs.OrgRefused, match="nothing to carry") as refused:
+        await orgs.carry(FIRST, credential, "acme", {**row, "version": 6})
+    assert refused.value.extra == {"reason": "version"}
+    assert dict(await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")) == dict(held)
 
 
 async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_redeem(
@@ -1195,6 +1667,8 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
 
     await org_directory_sync.sync(FIRST)
     await _create("acme")
+    # The restored address may be one the org's admins replaced since: the carry drops it.
+    await first_cell.execute("UPDATE loom_router.org_directory SET owner_email = 'old@x.test'")
     credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
     expires = (await first_cell.fetchval("SELECT now() + interval '1 hour'")).isoformat()
     claim = {"owner_claim_sha256": "ab" * 32, "owner_claim_expires_at": expires}
@@ -1207,7 +1681,7 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert (held["version"], held["owner_claim_version"]) == (6, 2)
     assert bytes(held["owner_claim_sha256"]) == bytes.fromhex("ab" * 32)
-    assert held["claimed_at"] is None
+    assert held["claimed_at"] is None and held["owner_email"] == ""
     # A redeem the directory recorded stays, whatever the copy says.
     await first_cell.execute("UPDATE loom_router.org_directory SET claimed_at = now()")
     row = org_routes._carried(
@@ -1278,8 +1752,21 @@ async def test_only_an_active_or_suspended_org_changes(first_cell: Any) -> None:
         pytest.raises(PreconditionFailedError),
     ):
         await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
-    row = await first_cell.fetchrow("SELECT state, version FROM loom_router.org_directory")
-    assert tuple(row) == ("deleting", 1)
+    # Nor does an owner address change, even from the org's own cell.
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            FIRST,
+            hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(),
+            name="acme",
+            owner_email="ann@example.test",
+            actor="ann",
+        )
+    assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+    assert refused.value.extra == {"reason": "state"}
+    row = await first_cell.fetchrow(
+        "SELECT state, version, owner_email FROM loom_router.org_directory"
+    )
+    assert tuple(row) == ("deleting", 1, "")
 
 
 async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: Any) -> None:
@@ -1344,10 +1831,8 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
 ) -> None:
     from server.auth import tenancy
     from server.core.errors import (
-        OrgDeleteGraceError,
         OrgNameRetiredError,
         OrgNotFoundError,
-        OrgNotSuspendedError,
         OrgRegistryRequiredError,
         OrgSuspendedError,
         ValidationError,
@@ -1366,22 +1851,33 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
         await pg.execute(
             "INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())"
         )
-        with pytest.raises(OrgNotSuspendedError):
-            await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, state="suspended"))
-        with pytest.raises(OrgDeleteGraceError) as grace:
-            await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert grace.value.extra["deletable_at"]
+        # One call suspends the org and schedules its deletion; a reactivation cancels it.
+        scheduled = await handlers.handle_delete(OrgDeleteInput(name="acme", reason="later"))
+        assert (scheduled.state, scheduled.version) == ("suspended", 2)
+        assert scheduled.delete_after and scheduled.receipt
+        kept = await first_cell.fetchrow(
+            "SELECT delete_requested_by, delete_reason, delete_receipt_sha256 "
+            "FROM loom_router.org_directory WHERE org = 'acme'"
+        )
+        assert kept["delete_reason"] == "later" and kept["delete_requested_by"]
+        assert kept["delete_receipt_sha256"] == hashlib.sha256(scheduled.receipt.encode()).digest()
+        back = await handlers.handle_update(OrgUpdateInput(name="acme", version=2, state="active"))
+        assert (back.state, back.delete_after, back.delete_reason) == ("active", None, "")
         with pytest.raises(ValidationError):
             await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True))
         made = await handlers.handle_delete(
             OrgDeleteInput(name="acme", immediate=True, reason="the owner asked")
         )
-        assert (made.state, made.version) == ("deleting", 3) and made.deleting_at
-        again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
-        assert (again.state, again.version) == ("deleting", 3)
-        with pytest.raises(PreconditionFailedError):
-            await handlers.handle_update(OrgUpdateInput(name="acme", version=3, state="active"))
+        assert (made.state, made.version) == ("deleting", 4) and made.deleting_at
+        # A resend answers the deletion under way with no receipt; a reissue answers a new
+        # one in place of the first, at the next version.
+        resent = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        assert (resent.state, resent.version, resent.receipt) == ("deleting", 4, "")
+        again = await handlers.handle_delete(OrgDeleteInput(name="acme", reissue_receipt=True))
+        assert (again.state, again.version) == ("deleting", 5)
+        assert again.receipt and again.receipt != made.receipt
+        with pytest.raises(PreconditionFailedError, match="only an active or suspended org"):
+            await handlers.handle_update(OrgUpdateInput(name="acme", version=5, state="active"))
         with pytest.raises(OrgNameRetiredError):
             await _create("acme")
     await org_directory_sync.sync(FIRST)
@@ -1400,7 +1896,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert record.step == org_deletions.WAIT
     record.step = org_deletions.PG_BATCHES
     await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
-    assert (record.step, record.cursor) == (org_deletions.ERASE, None)
+    assert (record.step, record.cursor) == (org_deletions.CONTENT_SHARDS, None)
     assert record.quiet_at is not None
     assert await org_scope.pg_counts("acme") == {"pg:loom.audit_outbox": 1}
     # A parked row no longer holds the erase step; the count still names it.
@@ -1412,7 +1908,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert other["pg:loom.memory_usage_counters"] == 3 and "pg:loom.audit_outbox" not in other
     assert other["pg:loom.org_usage_counts"] == 16
     saved = await pg.fetchrow("SELECT step, cursor FROM loom.org_deletions WHERE org = 'acme'")
-    assert (saved["step"], saved["cursor"]) == (org_deletions.ERASE, None)
+    assert (saved["step"], saved["cursor"]) == (org_deletions.CONTENT_SHARDS, None)
 
     # The close: the router moves acme to deleted, frees its slot and keeps its name.
     emitted: list[str] = []
@@ -1428,11 +1924,14 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     await org_delete._close(org_delete._Pass([record], 60, await org_deletions.clock()))
     assert record.step == org_deletions.DONE and emitted == ["org.deleted"]
     row = await first_cell.fetchrow(
-        "SELECT state, display_name, request_hash, deleted_at FROM loom_router.org_directory "
-        "WHERE org = 'acme'"
+        "SELECT state, display_name, request_hash, deleted_at, delete_requested_by, "
+        "delete_reason, delete_receipt_sha256 FROM loom_router.org_directory WHERE org = 'acme'"
     )
     assert (row["state"], row["display_name"], row["request_hash"]) == ("deleted", "", None)
     assert row["deleted_at"] is not None
+    # The tombstone keeps the last receipt's hash, not who asked or why.
+    assert (row["delete_requested_by"], row["delete_reason"]) == ("", "")
+    assert row["delete_receipt_sha256"] == hashlib.sha256(again.receipt.encode()).digest()
     assert (
         await first_cell.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST)
         == placed - 1
@@ -1452,12 +1951,19 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     audit = await first_cell.fetch(
         "SELECT action, detail FROM loom_router.audit WHERE action LIKE 'org_delete%' ORDER BY id"
     )
-    assert [a["action"] for a in audit] == ["org_delete", "org_deleted"]
-    assert json.loads(audit[0]["detail"]) == {
+    assert [a["action"] for a in audit] == [
+        "org_delete",
+        "org_delete",
+        "org_delete_receipt",
+        "org_deleted",
+    ]
+    assert json.loads(audit[0]["detail"]) == {"org": "acme", "immediate": False, "reason": "later"}
+    assert json.loads(audit[1]["detail"]) == {
         "org": "acme",
         "immediate": True,
         "reason": "the owner asked",
     }
+    assert json.loads(audit[2]["detail"]) == {"org": "acme"}
 
 
 async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
@@ -1492,10 +1998,14 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
         await _seed(org, counters=3, audit=encode_audit(owed))
         await ch.insert("loom.namespace_visits", [{"org": org, "namespace": "ns", "subject": "s"}])
 
-        async def _no_deadline() -> float:
+        async def _no_deadlines() -> dict[str, float]:
+            return {}
+
+        async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
             return 0.0
 
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(org_delete, "worker_deadlines", _no_deadlines)
         monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
         monkeypatch.setattr(pg, "insert_bound_s", lambda: 0.0)
         monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
@@ -1532,7 +2042,9 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
 
 async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell: Any) -> None:
     """A deleting org a build before this one made active again after a rollback: its open
-    record is listed to cancel, and a later deletion starts a new record."""
+    record is listed to cancel, and a later deletion starts a new record. `loom org erase`
+    reopens neither the cancelled record nor one still in its stop wait, and a stuck one
+    from the step after the wait."""
     from server.erasure.store import org_deletions
     from server.identity.api.models_org import OrgDeleteInput
 
@@ -1549,14 +2061,92 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell:
     assert (new, open_, [r.org for r in reactivated]) == ([], [], ["acme"])
     first.step, first.completed_at = org_deletions.CANCELLED, await org_deletions.clock()
     await org_deletions.save(first)
-    assert not await org_deletions.reopen("acme", org_deletions.ERASE)
+    assert await org_deletions.reopen("acme", org_deletions.ERASE) is None
     await pg.execute("UPDATE loom.orgs SET state = 'deleting' WHERE org = 'acme'")
     assert await org_deletions.open_deletions() == (["acme"], [], [])
     second = await org_deletions.start("acme", 7.0)
     assert (second.step, second.d_s, second.completed_at) == (org_deletions.WAIT, 7.0, None)
     assert second.stop_from > first.stop_from
+    # `loom org erase` leaves a deletion still in its stop wait to it.
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == org_deletions.WAIT
+    step = await pg.fetchval("SELECT step FROM loom.org_deletions WHERE org = 'acme'")
+    assert step == org_deletions.WAIT
+    # A stuck one runs again from the step after the wait.
+    second.step, second.rounds, second.cursor = org_deletions.STUCK, 3, {"left": {"t": 1}}
+    await org_deletions.save(second)
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == "content_keys"
+    row = await pg.fetchrow(
+        "SELECT step, rounds, cursor FROM loom.org_deletions WHERE org = 'acme'"
+    )
+    assert (row["step"], row["rounds"], row["cursor"]) == ("content_keys", 0, None)
     # Any other record is kept as it is.
     assert (await org_deletions.start("acme", 9.0)).d_s == 7.0
+
+
+async def test_a_start_naming_a_version_the_org_left_changes_no_row(first_cell: Any) -> None:
+    """The dashboard's start of a deletion names the version its row showed: through the
+    router's route, an org another platform admin reactivated since is refused with 409
+    reason `version` and keeps its row and audit trail; at the current version it starts,
+    and a resend answers the deletion under way."""
+    from server.identity.api.models_org import OrgDeleteInput
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await pg.execute("INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        scheduled = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        back = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=scheduled.version, state="active")
+        )
+    rows = "SELECT * FROM loom_router.org_directory WHERE org = 'acme'"
+    audit = "SELECT count(*) FROM loom_router.audit"
+    before, audited = await first_cell.fetchrow(rows), await first_cell.fetchval(audit)
+    start = OrgDeleteInput(
+        name="acme", immediate=True, reason="legal request", version=scheduled.version
+    )
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_delete(start)
+        assert refused.value.extra["reason"] == "version"
+        assert dict(await first_cell.fetchrow(rows)) == dict(before)
+        assert await first_cell.fetchval(audit) == audited
+        assert (before["state"], before["version"]) == ("active", back.version)
+        at = start.model_copy(update={"version": back.version})
+        started = await handlers.handle_delete(at)
+        assert (started.state, started.version) == ("deleting", back.version + 1)
+        assert started.delete_reason == "legal request" and len(started.receipt) == 64
+        again = await handlers.handle_delete(at)
+    assert (again.state, again.version, again.receipt) == ("deleting", started.version, "")
+    last = await first_cell.fetchrow(
+        "SELECT action, detail FROM loom_router.audit ORDER BY id DESC LIMIT 1"
+    )
+    assert last["action"] == "org_delete"
+    assert json.loads(last["detail"]) == {
+        "org": "acme",
+        "immediate": True,
+        "reason": "legal request",
+    }
+
+
+async def test_the_close_of_an_org_not_deleting_is_refused_for_its_state(first_cell: Any) -> None:
+    """The cell's close of an org the router does not hold as deleting reaches the cell
+    with reason `state`, which no resend at another version changes, and writes nothing."""
+    from server.auth import tenancy
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    rows = "SELECT * FROM loom_router.org_directory WHERE org = 'acme'"
+    before = await first_cell.fetchrow(rows)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await tenancy.ask_router(
+            "acme",
+            "org deleted",
+            "POST",
+            f"/cells/v1/cells/{FIRST}/orgs/deleted",
+            json={"org": "acme"},
+        )
+    assert refused.value.extra["reason"] == "state"
+    assert dict(await first_cell.fetchrow(rows)) == dict(before)
 
 
 async def test_a_restore_that_rewound_a_deletion_carries_it_back(first_cell: Any) -> None:

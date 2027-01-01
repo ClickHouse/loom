@@ -38,7 +38,13 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration._resources import (
+    grant_row,
+    register_rows,
+    seed_grants,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     POLL,
@@ -251,7 +257,8 @@ async def sso_group(org: str, group: str, emails: Iterable[str]) -> None:
 
 def bot_exchange_token(org: str, name: str, namespaces: list[str]) -> str:
     """A token as the bot exchange mints one for the bot `name` registered as a viewer of
-    `namespaces`: its namespace roles and no other."""
+    `namespaces`: its namespace roles and no other. It lives as long as a server can set
+    (`auth_delegation_token_ttl_s`), past the time an answer may run."""
     from server.auth.jwt import mint_token
 
     return mint_token(
@@ -260,7 +267,7 @@ def bot_exchange_token(org: str, name: str, namespaces: list[str]) -> str:
         namespaces=namespaces,
         roles=[],
         ns_roles=dict.fromkeys(namespaces, "viewer"),
-        ttl_seconds=600,
+        ttl_seconds=900,
         is_service_account=True,
     )
 
@@ -413,11 +420,7 @@ def session(
                 }
             ],
         )
-        ch_client.insert(
-            "loom.namespace_grants",
-            [[org, namespace, principal.name, principal.roles[0], WORKER, 1]],
-            column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-        )
+        seed_grants(ch_client, [grant_row(org, namespace, principal.name, principal.roles[0])])
         if seeded is not None:
             seeded.add((org, principal.name))
     return mint(

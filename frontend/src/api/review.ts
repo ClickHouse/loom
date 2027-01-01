@@ -1,6 +1,6 @@
 // The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
 // decisions.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { ConflictRow, Identity, MemoryStage, RequestOpts, ReviewCounts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
@@ -126,8 +126,15 @@ export interface MemoryDuplicateCluster {
   canonical_created_at?: string | null;
   /** Absent on servers that do not check the whole group for bulk review. */
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
-  duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
+  duplicates: {
+    memory_id: string;
+    memory_key: string;
+    agent: string;
+    created_at?: string | null;
+    pair_revision?: string;
+  }[];
 }
 
 export async function listMemoryDuplicates(
@@ -151,6 +158,7 @@ export async function resolveMemoryDuplicate(
   duplicateId: string,
   decision: MemoryDuplicateDecision,
 ): Promise<{ canonical_tombstoned: boolean; duplicate_tombstoned: boolean }> {
+  const revision = cluster.duplicates.find((copy) => copy.memory_id === duplicateId)?.pair_revision;
   return post("/v1/memory.dedup_resolve", {
     org: id.org,
     namespace: id.namespace,
@@ -158,6 +166,7 @@ export async function resolveMemoryDuplicate(
     duplicate_id: duplicateId,
     decision,
     confirm_canonical_key: cluster.canonical_key,
+    ...(revision ? { if_match_pair: revision } : {}),
   });
 }
 
@@ -245,7 +254,12 @@ export interface ConsolidationApplyResult {
 /** POST /v1/memory.consolidate as a dry run: one model call per cluster of near-duplicate
  *  memories of one agent, those that belong to `userId` or, when it is empty, to no user;
  *  nothing is written. */
-export async function consolidateMemories(id: Scope, agent: string, userId: string): Promise<ConsolidationPreview> {
+export async function consolidateMemories(
+  id: Scope,
+  agent: string,
+  userId: string,
+  opts: RequestOpts = {},
+): Promise<ConsolidationPreview> {
   // One model call per cluster runs inside the call: the long bound, so a slow preview is
   // not reported as failed while it goes on.
   return post(
@@ -260,7 +274,7 @@ export async function consolidateMemories(id: Scope, agent: string, userId: stri
       min_age_seconds: CONSOLIDATE_MIN_AGE_SECONDS,
       dry_run: true,
     },
-    AbortSignal.timeout(LONG_CALL_MS),
+    longSignal(opts.signal),
   );
 }
 
@@ -273,6 +287,7 @@ export async function consolidateApply(
   agent: string,
   clusters: ConsolidationCluster[],
   userId: string,
+  opts: RequestOpts = {},
 ): Promise<{ clusters: ConsolidationApplyResult[] }> {
   // The server works on one call for most of a minute, which the default bound cuts close.
   return post(
@@ -293,7 +308,7 @@ export async function consolidateApply(
         })),
       })),
     },
-    AbortSignal.timeout(LONG_CALL_MS),
+    longSignal(opts.signal),
   );
 }
 

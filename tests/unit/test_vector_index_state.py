@@ -35,7 +35,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
@@ -86,7 +86,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is and writes the check of a move
     # to a scan or to clusters (`build.rewrite`), the `ivf` builds of the documents' and
-    # memory's copies, the switch of a method, which queues its build before the method
+    # memory's copies and of a memory derived shadow's under its target
+    # (`IndexSpec.shadow_unit`), the switch of a method, which queues its build before the method
     # row, and the build's discovery, which queues the graph of a namespace past the
     # graph minimum; core's state module sends the document index's to
     # Postgres under its authority
@@ -97,16 +98,19 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
+            "server/memory/app/shadow_clusters.py",
             "server/memory/app/vector_ivf_build.py",
         }
     },
-    # a redaction, a refusal cleanup and the erasure of rows labelled with an erased
-    # namespace that deleted search documents or documents with vectors, and the purges of
-    # documents and decisions asked to finish now
+    # a redaction, a refusal cleanup, the erasure of rows labelled with an erased
+    # namespace and the erasure of a session's chunks in its derived shadow that deleted
+    # search documents, documents or chunks with vectors, and the purges of documents and
+    # decisions asked to finish now
     vi.PURGE: {
         "request_purge": {
             "server/erasure/app/hold_waits.py",
             "server/erasure/app/label_reach.py",
+            "server/erasure/store/steps_memory.py",
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
             "server/knowledge/store/document_purge.py",
@@ -691,7 +695,8 @@ def _paired(read: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
 @needs_clickhouse
 async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path) -> None:
     """A read of (org, namespace) pairs gives the rows of those namespaces alone: not a
-    pair's namespace name in another org, nor another slot. No pair reads nothing."""
+    pair's namespace name in another org, nor another slot; a read of their build states
+    gives those units alone. No pair reads nothing."""
     ch = _Local(tmp_path)
     for org, ns, slot, detail in _PAIRED_ROWS:
         ch.run(
@@ -708,6 +713,9 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path)
     read = await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=_PAIRS, ch=kept)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
     assert await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=[], ch=kept) == []
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS, ch=kept)
+    assert [(s.org, s.namespace) for s in states] == _PAIRS
+    assert await index_state.build_states(DOCUMENT_INDEX, pairs=[], ch=kept) == []
 
 
 async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
@@ -718,7 +726,12 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
         db.put(org, ns, slot, vi.READY, json.loads(detail))
     read = await index_state.read_slots(DOCUMENT_INDEX, ["copy/documents"], pairs=_PAIRS)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
-    assert db.statements() == [pg_state.PAIR_SLOT_ROWS]
+    # Postgres gives a state to a namespace with a build slot's row: each one has one.
+    for org, ns, _slot, _detail in _PAIRED_ROWS:
+        db.put(org, ns, vi.METHOD, vi.IVF)
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS)
+    assert sorted((s.org, s.namespace) for s in states) == _PAIRS
+    assert db.statements() == [pg_state.PAIR_SLOT_ROWS, pg_state.BUILD_STATES]
 
 
 @needs_clickhouse
@@ -1332,3 +1345,31 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)
+
+
+async def test_a_forget_drops_every_index_that_reads_the_state_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memory's chunk index reads its methods from the memory index's state table. Fails
+    when a set of a memory scope leaves the process on the chunk index's older rows, or
+    drops the rows of an index of another table."""
+    reads: list[vi.IndexSpec] = []
+
+    async def read_state(spec: vi.IndexSpec, org: str) -> list[dict[str, Any]]:
+        reads.append(spec)
+        return []
+
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr("server.core.ch.get_client", object)  # connected, and never called
+    index_state.reset_cache()
+    specs = (MEMORY_INDEX, MEMORY_CHUNK_INDEX, DOCUMENT_INDEX)
+    try:
+        for spec in specs:
+            await index_state.slot_values(spec, "acme")
+        index_state.forget(MEMORY_INDEX, "acme")
+        reads.clear()
+        for spec in specs:
+            await index_state.slot_values(spec, "acme")
+    finally:
+        index_state.reset_cache()
+    assert reads == [MEMORY_INDEX, MEMORY_CHUNK_INDEX]

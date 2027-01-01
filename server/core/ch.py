@@ -17,14 +17,23 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    Set,
+)
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, Protocol, cast
+from typing import Any, BinaryIO, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -42,6 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -59,6 +69,9 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
+    opened_no_connection,
+    own_throw_if_refusal,
+    refused_at_admission,
     refused_before_it_ran,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
@@ -69,6 +82,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -76,7 +90,9 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.slots import acquire_slot
+from server.core.provider_process import client_name
+from server.core.repo_base import _CHClient
+from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
@@ -86,10 +102,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Every ClickHouse query names the operation that issued it.
-# The transports set this to "<op> <request_id>" per request and the worker
-# supervisor to "worker.<name>" per pass; the client passes it as the
-# `log_comment` setting on every query/command/insert, so system.query_log
-# joins loom's own telemetry by operation and by request. A setting, never
+# The transports set this to "<op> <request_id> <call tag>" per call
+# (`request_ids.bind_request`) and the worker supervisor to "worker.<name>" per
+# pass; the client passes it as the `log_comment` setting on every
+# query/command/insert, so system.query_log joins loom's own telemetry by
+# operation, by request and by the call tag the server minted. A setting, never
 # query text: plans and the normalised query hash are unaffected.
 query_tag_var: ContextVar[str] = ContextVar("ch_query_tag", default="")
 
@@ -121,6 +138,11 @@ def add_statement_guard(fn: StatementGuard) -> None:
         _STATEMENT_GUARDS.append(fn)
 
 
+def has_statement_guard(fn: StatementGuard) -> bool:
+    """Whether `fn` is registered."""
+    return fn in _STATEMENT_GUARDS
+
+
 async def _guard_statement(
     sql: str, table: str | None, extra: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -129,8 +151,9 @@ async def _guard_statement(
     return extra
 
 
-# not a setting: room for the longest op name, a kept 64-character request id, two steps
-_QUERY_TAG_MAX = 200
+# not a setting: room for the longest op name, a kept 64-character request id, a call tag
+# and two steps
+_QUERY_TAG_MAX = 240
 
 
 def set_query_tag(tag: str) -> None:
@@ -153,11 +176,82 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+# Set only by `op_named`: a statement sent under private work names its op in
+# `log_comment` instead of carrying an empty one.
+_op_named_var: ContextVar[bool] = ContextVar("ch_op_named", default=False)
+
+
+@contextmanager
+def op_named() -> Iterator[None]:
+    """Statements in this block that run under private work carry the op of the query tag
+    (its first word: `audit.list`, `worker.<name>`) as their `log_comment`, where private
+    work sends an empty one. For work that runs private only so that the request's counted
+    work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
+    it read from the operator, who reads every row of `system.query_log`: its statements
+    still group under the op there. The request id and the call tag stay off, in
+    `log_comment` and in `query_id`, which private work sends without them
+    (`ch_request_cost.request_query_id`), since the tag would join the statements to the
+    request's ledger row and count their compute in it (`insights.store.usage_measures`),
+    which the caller's org reads. The block's
+    spans are not recorded, as no span of private work is, so `system.query_log` is where
+    its reads are found."""
+    token = _op_named_var.set(True)
+    try:
+        yield
+    finally:
+        _op_named_var.reset(token)
+
+
+def _private_comment() -> str:
+    """The `log_comment` of a statement under private work: empty, or inside `op_named` the
+    op that issued it, with no request id."""
+    return query_tag_var.get().split(" ", 1)[0] if _op_named_var.get() else ""
+
+
+@contextmanager
+def uncounted_in_request(
+    when: bool = True, *, memos_apart: str | None = None, logs_apart: bool = False
+) -> Iterator[None]:
+    """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
+    work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
+    `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
+    first word of the current query tag in `log_comment` (the op, or a tag the read sets
+    itself, such as `labels.sets_by_id`); its spans are not recorded, and the records it
+    logs are logged once it ends (`logs_after`), with `logs_apart` from no request, for
+    work its caller may not learn of. The request's time still includes it. For
+    a read whose cost depends on rows the request's caller may not read, such as a derived
+    shadow's rows read by address under every label and judged after the read. It keeps
+    apart only what the request counts: the request's notes of what it served and of the
+    handler checks a repeat must pass, and the audience cut's notes, are the request's
+    inside it too (`namespace_labels.apart_from_request` keeps those apart), as are its
+    memos unless `memos_apart`. A block already inside private work runs as that work
+    does, so its statements send the `log_comment` the enclosing work chose. Outside a
+    request (a worker pass, a CLI) the read is for no caller and the block runs as
+    written, counted where its pass counts work. With `memos_apart`, a block that runs
+    private also reads and fills copies of the request's memos, those every block of the
+    request under that name shares (`request_work.memos_apart`): a fact it learns, which
+    rows the caller may not read can decide, makes no later read of the request skip a
+    statement."""
+    if not (when and request_work.in_request()) or diagnostics.codes_only():
+        yield
+        return
+    apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
+    logs = diagnostics.private_work(logs_after=not logs_apart, logs_apart=logs_apart)
+    with logs, op_named(), apart:
+        yield
+
+
+async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Start and gather `reads` in one `uncounted_in_request` block: they read past the caller."""
+    with uncounted_in_request():
+        return await gather_or_cancel(*(read() for read in reads))
+
+
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
-    the rest of its request, and the operation and the request id stay first, where
-    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
-    its end rather than `step` its name, which a reader matches whole."""
+    the rest of its request, and the operation, the request id and the call tag stay
+    first, where `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the
+    current tag loses its end rather than `step` its name, which a reader matches whole."""
     head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
     return f"{head} {step}".lstrip()
 
@@ -166,10 +260,28 @@ def query_step_tag(step: str) -> AbstractContextManager[None]:
     return query_tag(step_tag(step))
 
 
+# The step a content statement's tag names the namespaces it reads by: `ns=<id>,<id>`.
+NAMESPACES_STEP = "ns="
+
+
+def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
+    """Name the content namespaces `ns_ids` a block's statements read, a step after the
+    current tag (`NAMESPACES_STEP`), so the content metering worker meters a statement's
+    CPU to them (docs/architecture/content-shards.md#metering). An empty list, or one that
+    does not fit beside the whole current tag, names none: the worker then splits the
+    statement over every namespace of its org on the shard."""
+    named = sorted(set(ns_ids))
+    step = NAMESPACES_STEP + ",".join(str(n) for n in named)
+    if not named or len(current_query_tag()) + 1 + len(step) > _QUERY_TAG_MAX:
+        return nullcontext()
+    return query_step_tag(step)
+
+
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
-# the org's callers share (`org_quota_key`). Never taken from a request body; the
-# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
+# the org's callers share (`org_quota_key`). Never taken from a request body; a write a
+# request moves off its path keeps its request's key (`background.callers_keys`), unless it
+# sends none to share an async-insert buffer (`without_quota_key`).
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 
@@ -179,10 +291,10 @@ def set_quota_key(key: str) -> None:
 
 @contextmanager
 def without_quota_key() -> Iterator[None]:
-    """Statements in this block send no `quota_key`, as a detached task's do: a write of
-    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
-    insert's settings, the quota key among them, so a waited async insert every caller's
-    request sends shares one buffer only without it."""
+    """Statements in this block send no `quota_key`: a write of Loom's own that every
+    caller's requests send. ClickHouse keys an async-insert buffer by the insert's
+    settings, the quota key among them, so such an async insert shares one buffer only
+    without it, whether its request waits on it or not."""
     token = quota_key_var.set("")
     try:
         yield
@@ -248,13 +360,16 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
 # runs every read statement under these ceilings, whatever code issues it. As with
 # the caller-shaped ceilings, each only lowers the statement's own value, and a cap
 # fails the read rather than truncating it.
-_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+_ceilings_var: ContextVar[dict[str, float] | None] = ContextVar(
+    "ch_statement_ceilings", default=None
+)
 
 
 @contextmanager
-def statement_ceilings(**ceilings: int) -> Iterator[None]:
+def statement_ceilings(**ceilings: float) -> Iterator[None]:
     """Every read statement in this block runs at or under `ceilings`, ClickHouse
-    settings such as `max_memory_usage` or `max_result_bytes`."""
+    settings such as `max_memory_usage`, `max_result_bytes` or `max_execution_time` in
+    seconds, a fraction included."""
     token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
     try:
         yield
@@ -544,12 +659,13 @@ def decision_reads() -> Iterator[None]:
 
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
-# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
-# Keeper's default session timeout (30 s), by when a replica that died without a clean
-# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
-# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
-# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
-# inserts, so concurrent removals into one table do not refuse each other.
+# insert: acknowledged once a majority of the table's replicas hold it, where the table has
+# more than one (`removal_quorum`). Its wait ends past Keeper's default session timeout
+# (30 s), by when a replica that died without a clean shutdown has lost its `is_active` node;
+# a quorum the replicas cannot form is retried once with the active ones
+# (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT, TIMEOUT_EXCEEDED),
+# the same block under the same deduplication token. Parallel quorum inserts, so concurrent
+# removals into one table do not refuse each other.
 # not a setting: it must outlast Keeper's session timeout, which `is_active` follows
 QUORUM_TIMEOUT_MS: Final = 35_000
 QUORUM_SETTINGS: Final[dict[str, Any]] = {
@@ -569,6 +685,41 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+# table -> when its last failed-count warning was logged (`time.monotonic()`).
+_UNCOUNTED_WARNED: dict[str, float] = {}
+
+
+async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into `table`, by the replicas
+    `system.replicas` counts of it: a stopped one included, none for a table that is not
+    replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
+    acknowledgement until its timeout, so the quorum is 1. A count that fails keeps
+    `'auto'`, the stricter of the two. Unlike `ch_writes.quorum_insert_settings`, this is
+    for parallel quorum inserts: it promises nothing to a sequentially consistent read, and
+    does not look in Keeper for an earlier quorum's state."""
+    db, name = split_table(table)
+    try:
+        row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
+        now = time.monotonic()
+        if now - _UNCOUNTED_WARNED.get(table, -60.0) >= 60.0:
+            _UNCOUNTED_WARNED[table] = now
+            log.warning(
+                "%s: replicas not counted, removals sent with an automatic quorum: %s",
+                table,
+                error_summary(e),
+            )
+        return QUORUM_SETTINGS
+    alone = row is not None and row["n"] == 1
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
+
+
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -579,13 +730,40 @@ _INACTIVE_WARNED: dict[str, float] = {}
 
 @contextmanager
 def quorum_writes() -> Iterator[None]:
-    """Every insert in this block is a quorum insert, and a mutation every active replica
-    applied answers as done while a replica is down."""
+    """Every insert in this block is a quorum insert (`removal_quorum`), and a mutation
+    every active replica applied answers as done while a replica is down."""
     token = quorum_writes_var.set(True)
     try:
         yield
     finally:
         quorum_writes_var.reset(token)
+
+
+# The mark every mutation of rows a block sends carries (`marked_mutations`), '' for none.
+mutation_mark_var: ContextVar[str] = ContextVar("ch_mutation_mark", default="")
+_MARK_PARAM = "loom_mutation_mark"
+
+
+@contextmanager
+def marked_mutations(mark: str) -> Iterator[None]:
+    """Every mutation of rows this block sends through `CHClient.execute` (an
+    `ALTER TABLE … UPDATE|DELETE`, a lightweight `DELETE FROM`) carries `mark` in its
+    WHERE as a tautology, which system.mutations keeps in the command: a read of
+    system.mutations finds the block's mutations by it, whichever statement sent them."""
+    token = mutation_mark_var.set(mark)
+    try:
+        yield
+    finally:
+        mutation_mark_var.reset(token)
+
+
+def _marked(sql: str, params: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """`sql` and `params` with the block's mark, for a mutation of rows inside
+    `marked_mutations`; as they are otherwise."""
+    mark = mutation_mark_var.get()
+    if not mark or _MUTATION_RE.match(sql) is None:
+        return sql, params
+    return _tagged(sql, _MARK_PARAM), {**(params or {}), _MARK_PARAM: mark}
 
 
 def _mutation_table(sql: str) -> str | None:
@@ -623,6 +801,19 @@ def _written_rows(result: Any) -> int:
         return int(summary.get("written_rows") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+# not a setting: the size of each read of a copied block, which runs off the event loop
+_BLOCK_READ = 1 << 20
+
+
+async def _from_start(block: BinaryIO) -> AsyncIterator[bytes]:
+    """`block` from its start, a chunk at a time. The driver closes a file it is handed once
+    the request ends, so an attempt sends this instead and the file stays open for the
+    next attempt."""
+    await asyncio.to_thread(block.seek, 0)
+    while chunk := await asyncio.to_thread(block.read, _BLOCK_READ):
+        yield chunk
 
 
 # Every statement belongs to a class with its own deadline.
@@ -718,10 +909,10 @@ def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
     aside: how many the client started, and how many of those are known to have written
-    nothing: an attempt of a guarded insert that ended at the driver's read of the column
-    types, before its batch was sent, or one whose batch, sent once, ClickHouse refused
-    before the statement ran (`_count_refusal`). `around` is the tally of the block
-    around this one."""
+    nothing: an attempt that a check of its own ended before its send (`_unsent`), one of
+    a guarded insert that ended at the driver's read of the column types, before its
+    batch was sent, and one whose batch was sent once and of which nothing could run
+    (`_count_refusal`). `around` is the tally of the block around this one."""
 
     started: int = 0
     wrote_nothing: int = 0
@@ -730,8 +921,7 @@ class WriteAttempts:
     def none_may_land(self) -> bool:
         """The block started no attempt, or each one it started wrote nothing, so nothing
         of the block is in force or can still land. An attempt that ended any other way
-        may have written, whatever a later attempt was answered; one that a check of its
-        own ended before the send counts as such an attempt."""
+        may have written, whatever a later attempt was answered."""
         return self.started == self.wrote_nothing
 
 
@@ -744,13 +934,14 @@ def write_attempts() -> Iterator[WriteAttempts]:
     """Count in the tally it yields every attempt the client starts of each insert and
     statement of the block, reads aside: its first, and each one the client makes again.
     A send the driver makes again by itself (after a peer close, or a connection that
-    timed out) starts no attempt. Only an attempt of a guarded insert (one carried, or
-    sent under a lease) can count as having written nothing: `WriteAttempts` says which,
-    and `_count_refusal` what reads as refused. An attempt counts as it starts, in this
-    tally and in that of each block around this one, so a tally read while a block
-    inside it is open holds that block's attempts, and so does one read while a task
-    started in `shared_context()` sends. The attempts of an `uncounted_attempts` block
-    are counted in no block around it."""
+    timed out) starts no attempt. An attempt its own checks ended before the send counts
+    as having written nothing; of the attempts sent, only one of a guarded insert (one
+    carried, or sent under a lease) can: `WriteAttempts` says which, and `_count_refusal`
+    what reads as refused. An attempt counts as it starts, in this tally and in that of
+    each block around this one, so a tally read while a block inside it is open holds
+    that block's attempts, and so does one read while a task started in
+    `shared_context()` sends. The attempts of an `uncounted_attempts` block are counted
+    in no block around it."""
     tally = WriteAttempts(around=_write_attempts.get())
     token = _write_attempts.set(tally)
     try:
@@ -789,10 +980,22 @@ def _count_attempt(cls: str) -> None:
 
 
 def _count_nothing_written() -> None:
-    """One attempt of a guarded insert wrote nothing: counted in each `write_attempts`
-    block around it."""
+    """One attempt wrote nothing: counted in each `write_attempts` block around it."""
     for tally in _tallies():
         tally.wrote_nothing += 1
+
+
+@contextmanager
+def _unsent(cls: str) -> Iterator[None]:
+    """The checks an attempt of class `cls` makes of its own before its send: an attempt
+    one of them ends sent nothing, and counts as having written nothing where its start
+    counted (`_count_attempt`, which leaves reads out)."""
+    try:
+        yield
+    except Exception:
+        if cls != "read":
+            _count_nothing_written()
+        raise
 
 
 def _driver_release() -> str:
@@ -895,14 +1098,46 @@ def _sent_once(resent: int) -> bool:
     return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
+def _note_answered(
+    query_id: str, handed: Sequence[_GuardedBatch], e: BaseException | None = None
+) -> None:
+    """A guarded send `query_id` answered with its rows, or with `e`: ended
+    (`rmt_carry.note_ended`) unless `e` is not the server's own answer (no exception code)
+    or does not end the query (`_NOT_ENDED_CODES`); resent when the driver may have sent a
+    batch of `handed` twice, and unsettled for `_UNKNOWN_STATUS_OF_INSERT`."""
+    from server.core import rmt_carry
+
+    code = None if e is None else error_code(e)
+    if e is not None and code in (None, *_NOT_ENDED_CODES):
+        return
+    rmt_carry.note_ended(
+        query_id,
+        resent=not all(_sent_once(b.resent) for b in handed),
+        unsettled=code == _UNKNOWN_STATUS_OF_INSERT,
+    )
+
+
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
-    only when ClickHouse refused it before the statement ran and the driver had not sent
-    the batch again. After a resend, the answer says nothing of the sends before it."""
+    only when the driver had not sent the batch again and nothing of it could run.
+    ClickHouse refused it before the statement ran (`refused_before_it_ran`) or was too
+    busy to admit it (`refused_at_admission`). Or the guard's own `throwIf` refused it
+    (`FENCE_MESSAGE`, `DEADLINE_MESSAGE`): the guard reads only `now64(3)`, one value per
+    query, and scalar subqueries, so every row of every block gets the same verdict, and
+    the first block is refused before any reaches the table. Each is read from the
+    server's own answer with its exception-code header. Or the driver opened no
+    connection to send it on (`opened_no_connection`), which is no answer at all. After a
+    resend, the answer says nothing of the sends before it."""
     if not _sent_once(resent):
         return
-    if refused_before_it_ran(answer, insert_into=qualify(table)):
+    if (
+        refused_before_it_ran(answer, insert_into=qualify(table))
+        or refused_at_admission(answer)
+        or own_throw_if_refusal(answer, FENCE_MESSAGE)
+        or own_throw_if_refusal(answer, DEADLINE_MESSAGE)
+        or opened_no_connection(answer)
+    ):
         _count_nothing_written()
 
 
@@ -976,6 +1211,14 @@ def _driver_read_timeout_s() -> int:
     bounds = (settings.ch_timeout_read_s, settings.ch_timeout_write_s, settings.ch_timeout_ddl_s)
     t = max(float(b) or _DRIVER_DEFAULT_READ_TIMEOUT_S for b in bounds)
     return math.ceil(max(t, statement_timeout_var.get()))
+
+
+def client_cut_s(cls: str) -> float:
+    """Seconds after which the client gives up on a statement of class `cls` outside a
+    `statement_timeout()` scope: its class deadline, or with none the driver's read timeout.
+    Inside a scope longer than the read timeout the client connected with, that read timeout
+    cuts the statement first."""
+    return class_timeout_s(cls) or float(_driver_read_timeout_s())
 
 
 def _setting_seconds(t: float) -> float:
@@ -1408,6 +1651,23 @@ def statement_settings(
     return _with_request_query_id(out)
 
 
+_ON_CLUSTER: Final = re.compile(r"\bON\s+CLUSTER\b", re.IGNORECASE)
+
+
+def _cluster_ddl_settings(sql: str, extra: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`extra` for a statement `execute` sends: an ON CLUSTER statement runs under the
+    output mode 'none' unless its caller names one, and its answer is read whole."""
+    if not _ON_CLUSTER.search(sql):
+        return extra
+    # 'none' so that a profile's null-status or never-throw mode cannot turn a replica that
+    # did not finish into a success, since `execute` drops the rows; `wait_end_of_query` so
+    # that a mode that sends rows, a caller's own, gets its error as the response status
+    # rather than mid-body, which the client takes for a dropped connection
+    # (`is_transient_network_error`) and sends again. ClickHouse ignores the mode outside
+    # distributed DDL.
+    return {"distributed_ddl_output_mode": "none", **(extra or {}), "wait_end_of_query": 1}
+
+
 def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
     """Append `seq@<site>` to a sequentially consistent statement's `log_comment`: the
     code that entered its scope, or, for a statement that asks for the setting itself,
@@ -1466,7 +1726,7 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     if key:
         out["quota_key"] = key
     if diagnostics.codes_only():
-        out["log_comment"] = ""
+        out["log_comment"] = _private_comment()
     return out
 
 
@@ -1541,6 +1801,10 @@ FENCE_MESSAGE = "rmt carry fence"
 # running (216, a driver re-send after a reset) and the connection's own failures
 # (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR).
 _NOT_ENDED_CODES = frozenset({209, 210, 216})
+# UNKNOWN_STATUS_OF_INSERT ends the query, but not the question of its write: Keeper was
+# lost as the part was committed, and the part may still be served. A claim that keeps a
+# batch the driver may have sent twice keeps this send too (`rmt_carry.note_ended`).
+_UNKNOWN_STATUS_OF_INSERT = 319
 DEADLINE_MESSAGE = "rmt carry deadline"
 # A carried send's server-side limit when the write class sets none: a write the
 # client gave up on must not run on past the barrier.
@@ -2011,6 +2275,15 @@ class CHClient:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
+                except BaseException:
+                    # A retired close waits for its statement, so a cut can land here: it
+                    # leaves no driver open. Forcing a driver that closed does nothing.
+                    for driver in retired:
+                        driver._force_close()
+                    if self._client is not None:
+                        self._client._force_close()
+                        self._client = None
+                    raise
             if self._client is not None:
                 await self._client.close()
                 self._client = None
@@ -2446,17 +2719,6 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
-    async def _acquire_stream_slot(self, key: str) -> None:
-        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
-        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
-        `settings` is the statement's."""
-        wait_ms = int(settings.ch_pool_wait_ms)
-        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
-            raise OverloadedError(
-                "every streaming read of this process is busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
-            )
-
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2464,6 +2726,7 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
@@ -2471,7 +2734,8 @@ class CHClient:
         how long that takes. The slot counts against the tenant key the stream is opened
         under (`current_key`): a request's org where its tenant slot or its route set one,
         else `-`. A stream counts on no scan slot, because it stays open while the rows it
-        yields are checked. `settings` are this statement's own ClickHouse settings."""
+        yields are checked. `settings` are this statement's own ClickHouse settings;
+        `external_data` sends tables in the request's body (`query_all`)."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2479,6 +2743,7 @@ class CHClient:
         bound = driver_params(params)  # refused before the schema guard and the stream slot
         settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
+        tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
 
         async def _open() -> Any:
             # The client and generation this attempt runs on, taken together; the
@@ -2488,6 +2753,7 @@ class CHClient:
                 sql,
                 parameters=bound,
                 settings=self._statement_settings(sql, settings, cls="read"),
+                **tables,
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never
@@ -2499,7 +2765,7 @@ class CHClient:
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
         key = current_key()
-        await self._acquire_stream_slot(key)
+        await enter_slot(self._stream_slots, key, "streaming read")
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2538,13 +2804,17 @@ class CHClient:
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
         (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
-        inactive replicas returns: every active replica applied it.
+        inactive replicas returns: every active replica applied it. An ON CLUSTER statement
+        fails once, with the DDL's error, under the output mode 'none' unless its caller
+        names one (`_cluster_ddl_settings`).
 
         The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
         128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
         instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
-        string); the driver keeps a longer statement's parameters in the URL."""
+        string); the driver keeps a longer statement's parameters in the URL. A mutation
+        of rows inside `marked_mutations` carries the block's mark."""
+        sql, params = _marked(sql, params)
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
@@ -2552,7 +2822,7 @@ class CHClient:
         governance_journal.observe_statement(sql, self.journal_database)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
-        extra: dict[str, Any] | None = dict(settings) if settings else None
+        extra = _cluster_ddl_settings(sql, dict(settings) if settings else None)
         if inserts:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
@@ -2563,9 +2833,10 @@ class CHClient:
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
-            _check_attempt()
-            if inserts:
-                write_deadline.check("a ClickHouse insert")
+            with _unsent(cls):
+                _check_attempt()
+                if inserts:
+                    write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
@@ -2623,13 +2894,13 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        quorum insert (`removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
-        # itself: its column types, carried versions, a quorum retry's replica count.
+        # itself: its column types, carried versions, a quorum insert's replica counts.
         account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
@@ -2681,6 +2952,35 @@ class CHClient:
         await unconfirmed.mark_direct(table, landed)
         if refused:
             raise OrgRowsRefused(table, refused)
+
+    async def insert_native(
+        self, table: str, columns: Sequence[str], block: BinaryIO, *, token: str
+    ) -> int:
+        """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
+        name, as they stand: no stamps, markers or governance journal, which the rows
+        already carry. `block` is a file, sent from its start by every attempt
+        (`_from_start`), under `token` with deduplication on (`dedup_settings`), so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not token:
+            raise ValueError("a copied block needs its own insert_deduplication_token")
+        sql = f"INSERT INTO {table}"
+        wanted = dedup_settings(token, {"async_insert": 0})
+        settings = await _guard_statement(sql, table, wanted) or {}
+
+        async def _q() -> int:
+            with _unsent("write"):
+                _check_attempt()
+            summary = await self._statement_client().raw_insert(
+                table,
+                column_names=list(columns),
+                insert_block=_from_start(block),
+                settings=statement_settings(sql, settings, cls="write"),
+                fmt="Native",
+            )
+            note_result_summary(summary)
+            return _written_rows(summary)
+
+        return int(await self._with_retry("insert_native", _q, cls="write"))
 
     async def _insert_by_org(
         self,
@@ -2816,7 +3116,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await removal_quorum(self, table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2866,10 +3166,11 @@ class CHClient:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
-            _check_attempt()
-            write_deadline.check("a ClickHouse insert")
-            # No attempt starts with stamps older than a writer may keep them.
-            retention_stamps.refuse_late_send(table)
+            with _unsent("write"):
+                _check_attempt()
+                write_deadline.check("a ClickHouse insert")
+                # No attempt starts with stamps older than a writer may keep them.
+                retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
@@ -2900,11 +3201,12 @@ class CHClient:
                 fenced["query_id"] = rmt_carry.carry_query_id(
                     str(fenced.get("query_id") or uuid.uuid4().hex)
                 )
-                deadline = (
-                    rmt_carry.clock_send_deadline(send_clock)
-                    if send_clock is not None
-                    else rmt_carry.send_deadline()
-                )
+                with _unsent("write"):  # a clock not measured yet refuses the send
+                    deadline = (
+                        rmt_carry.clock_send_deadline(send_clock)
+                        if send_clock is not None
+                        else rmt_carry.send_deadline()
+                    )
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
@@ -2913,18 +3215,9 @@ class CHClient:
                     res = await self._fenced_insert(
                         table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(
-                        str(fenced["query_id"]),
-                        resent=not all(_sent_once(b.resent) for b in handed),
-                    )
+                    _note_answered(str(fenced["query_id"]), handed)
                 except Exception as e:
-                    if error_code(e) not in (None, *_NOT_ENDED_CODES):
-                        # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(
-                            str(fenced["query_id"]),
-                            resent=not all(_sent_once(b.resent) for b in handed),
-                        )
-
+                    _note_answered(str(fenced["query_id"]), handed, e)
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
@@ -3113,7 +3406,9 @@ _PROJECTION_WARNED: set[tuple[str, str]] = set()
 
 
 class ExternalCHClient(CHClient):
-    """The statement wrapper for an operator's separately owned record database."""
+    """The statement wrapper for an operator's separately owned record database, or another
+    cell's ClickHouse (`loom cell move`). Its statements carry this process's participant
+    tag as the deployment's do, so a process that takes over another's work can end them."""
 
     def __init__(
         self,
@@ -3135,6 +3430,7 @@ class ExternalCHClient(CHClient):
             database=database,
             username=username,
             password=password,
+            client_name=client_name(),
         )
         self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
@@ -3238,6 +3534,43 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
+# What a read by key of a content table on object storage adds: 64 KiB cache segments and
+# reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
+# blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
+SHARD_KEYED_READ: Final = {
+    "filesystem_cache_boundary_alignment": 65536,
+    "filesystem_cache_prefer_bigger_buffer_size": 0,
+    "max_read_buffer_size_remote_fs": 65536,
+    "remote_read_min_bytes_for_seek": 65536,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 1,
+    "merge_tree_min_read_task_size": 1,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 1,
+    "filesystem_prefetch_step_marks": 1,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
+    "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
+}
+# For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
+# copy, not to the statement, so the client's read deadline would fail a long one.
+UNTIMED: Final = {"max_execution_time": 0}
 
 
 class ContentShardClient(CHClient):
@@ -3315,12 +3648,16 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client at shutdown."""
-    clients = list(_content_shards.values())
+    """Close every content shard client this process reached, all at once: a close that
+    fails or hangs leaves none of the others open, and a cut cancels each close still
+    running, which closes its drivers' connections without waiting for them. The first
+    failure is raised once every close ended."""
+    clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    for client in clients:
-        if client.connected:
-            await client.disconnect()
+    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
+    for result in ended:
+        if isinstance(result, BaseException):
+            raise result
 
 
 def describe_cache_clear() -> None:
@@ -3523,10 +3860,10 @@ def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
     return m.group("table") if asked else ""
 
 
-def _tagged(sql: str) -> str:
-    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+def _tagged(sql: str, param: str = _TAG_PARAM) -> str:
+    """`sql` with the tautology of `param` ANDed to its WHERE, the last clause before any
     SETTINGS."""
-    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    tautology = f"\nAND ({{{param}:String}} = {{{param}:String}})\n"
     if m := _OWN_SETTINGS.search(sql):
         return sql[: m.start()] + tautology + sql[m.start() :]
     return sql + tautology

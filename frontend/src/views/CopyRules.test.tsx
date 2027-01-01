@@ -40,11 +40,18 @@ vi.mock("../api/auditLog", async (importOriginal) => ({
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(async () => []),
+  getNamespace: vi.fn(async ({ namespace }: { namespace: string }) => ({
+    namespace,
+    active: true,
+    kind: "memory",
+    own: namespace === "personal-olga",
+    visibility: "private",
+  })),
 }));
 
 const ABSENT = "Copy rules are not available on this deployment yet.";
 const DESCRIPTION =
-  "A copy rule proposes each new memory it selects in another namespace to team for review: nothing lands until a reviewer approves it, and nobody gets access to the source. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
+  "A copy rule proposes each new memory it selects in another namespace to team for review. Team members get no new access to the source. Only eligible contributions can be published by a team rule. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
 const UNREADABLE = "This server cannot read what this rule selects.";
 const WITHHELD = "withheld";
 const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
@@ -155,6 +162,75 @@ async function menuOf(user: User, rule: string) {
 }
 
 describe("CopyRules", () => {
+  function listedProject() {
+    const rule_id = "project-" + "b".repeat(32);
+    const project = {
+      ...RUNBOOKS,
+      from_namespace: "personal-olga",
+      rule_id,
+      conditions: {
+        memory_type: "semantic",
+        key_prefix: `lessons/${rule_id}/`,
+        tags_all: ["auto-publish", "project-lesson", "project-team:team", "share-with-team"],
+        tags_any: ["decision", "gotcha", "investigation", "limit", "runbook"],
+      },
+      schedule: { live: true, every_hours: 1, revision: 3, consented_at: RUNBOOKS.created_at },
+    };
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [project],
+      project_rule_id: rule_id,
+      unattended_runs_enabled: true,
+    });
+    return project;
+  }
+  it.each(["deletes", "revises"])(
+    "offers sharing again after a member %s their active project rule",
+    async (action) => {
+      const user = userEvent.setup();
+      const project = listedProject();
+      useStore.setState({
+        whoami: { ...person(OLGA), is_service_account: false },
+        myNamespaces: [member("writer"), { ...member("admin"), namespace: project.from_namespace, kind: "memory" }],
+      });
+      page();
+      const menu = await menuOf(user, project.rule_id);
+      if (action === "deletes") {
+        await user.click(menu.remove);
+        const confirm = await screen.findByRole("dialog", { name: `Delete copy rule ${project.rule_id}?` });
+        await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+      } else {
+        await user.click(menu.revise);
+        const dialog = await screen.findByRole("dialog", { name: "Revise copy rule" });
+        await user.type(within(dialog).getByLabelText("Key starts with"), "ops/");
+        await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      }
+      expect(await screen.findByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
+    },
+  );
+  it("does not offer to pause a project rule after its schedule is turned off", async () => {
+    const project = listedProject();
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: { ...project, schedule: null }, revised: false });
+    page();
+    await userEvent.setup().click(await screen.findByRole("switch", { name: `Run on a schedule: ${project.rule_id}` }));
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pause sharing" })).toBeNull();
+  });
+  it("pauses a member’s automatic sharing without deleting any rule", async () => {
+    const project = listedProject();
+    const { rule_id } = project;
+    vi.mocked(setCopyRule).mockResolvedValue({
+      rule: { ...project, enabled: false, schedule: { ...project.schedule, live: false } },
+      revised: false,
+    });
+    render(<CopyRules />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Pause sharing" }));
+    expect(setCopyRule).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: "team" }),
+      expect.objectContaining({ rule_id, enabled: false }),
+    );
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(deleteCopyRule).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetNamespaceRoleCache();
     seed(OLGA, "writer");
@@ -657,7 +733,11 @@ describe("CopyRules: schedule", () => {
     expect(vi.mocked(runCopyRule)).not.toHaveBeenCalled();
     await waitFor(async () => expect(await scheduleSwitch()).not.toBeChecked());
     // The save's answer carries no last run: the row keeps the one it listed, with no due time.
-    expect(await scheduleLines()).toEqual([HINT, `Last run ${listTime(AGO())}: proposed 3`, "Undecided: 7"]);
+    expect(await scheduleLines()).toEqual([
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
+    ]);
 
     // A refused save puts the row back and says why.
     cleanup();
@@ -712,8 +792,8 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       "Runs daily; paused",
       HINT,
-      `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
     ]);
     // A paused rule with no schedule says what its owner does first.
     const off = await scheduleSwitch("idle");
@@ -723,8 +803,8 @@ describe("CopyRules: schedule", () => {
     // Another person's paused rule reads the same in words, and its owner's own run says so.
     expect(await scheduleLines("hourly")).toEqual([
       "Runs every 6 hours; paused",
-      `Last run by hand ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      `Last run by hand ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
     ]);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
     expect(await axeViolations(container)).toEqual([]);
@@ -753,8 +833,8 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines("ran")).toEqual([
       "Runs daily",
       HINT,
-      `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
       "Next run: due now",
     ]);
   });
@@ -776,8 +856,9 @@ describe("CopyRules: schedule", () => {
     expect((await scheduleLines("hourly"))[0]).toBe("Runs every hour");
   });
 
-  // Fails when a run that waited for room reads as one that stopped, or hides the count.
-  it("shows Waiting: 25 proposals undecided", async () => {
+  // Fails when a run that waited for room reads as one that stopped or hides the count:
+  // the bound counts the proposals every reader sees, as the record's count does.
+  it("shows Waiting: the rule holds 25 undecided proposals beside the count every reader sees", async () => {
     const due = AHEAD();
     const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 25 });
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ last_run: waiting, next_due: due })] });
@@ -785,9 +866,9 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       HINT,
-      `Last run ${listTime(AGO())}: proposed 0`,
-      "Undecided: 25",
-      "Waiting: 25 proposals undecided. Decide some and the next run proposes more.",
+      `Last run ${listTime(AGO())}: proposed 0 that every reader here sees`,
+      "Undecided proposals every reader here sees: 25",
+      "Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more.",
       `Next run ${listTime(due)}`,
     ]);
   });
@@ -802,8 +883,8 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       HINT,
-      `Last run ${listTime(AGO())}: proposed 3, 1 could not be written`,
-      "Undecided: 7",
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees, 1 could not be written`,
+      "Undecided proposals every reader here sees: 7",
       `Next run ${listTime(due)}`,
     ]);
     expect(await axeViolations(container)).toEqual([]);
@@ -822,8 +903,8 @@ describe("CopyRules: schedule", () => {
     // In words, with what the last run did and when the next is due, and no owner's hint.
     expect(await scheduleLines()).toEqual([
       "Runs daily",
-      `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
       `Next run ${listTime(due)}`,
     ]);
     // Pavel's own rule, paused and with no schedule, has his switch.
@@ -954,8 +1035,8 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines("ran")).toEqual([
       "Runs daily",
       HINT,
-      `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      `Last run ${listTime(AGO())}: proposed 3 that every reader here sees`,
+      "Undecided proposals every reader here sees: 7",
     ]);
     expect(await axeViolations(container)).toEqual([]);
     // The switch still takes a consent, which takes effect when runs are turned on.
@@ -1069,7 +1150,7 @@ describe("CopyRules: past runs", () => {
 
   // Fails when a withheld count reads as 0 or as a blank cell, or when the cells that
   // record a write into this namespace are lost with the source's counts.
-  it("Past runs prints withheld in the Proposed and Held back cells of a withheld preview", async () => {
+  it("Past runs prints withheld in the Proposed, Held back and Failed cells of a withheld preview", async () => {
     const scoped = {
       rule_id: "runbooks",
       revision: 3,
@@ -1080,8 +1161,8 @@ describe("CopyRules: past runs", () => {
     };
     vi.mocked(listAuditLog).mockResolvedValueOnce({
       rows: [
-        record("2026-03-05T12:00:00", PAVEL, { ...scoped, dry_run: true, applied: 0, failed: 0 }),
-        record("2026-03-05T11:00:00", OLGA, { ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] }),
+        record("2026-03-05T12:00:00", PAVEL, { ...scoped, dry_run: true, applied: 0 }),
+        record("2026-03-05T11:00:00", OLGA, { ...scoped, dry_run: false, applied: 4, applied_rows: [] }),
       ],
       next_cursor: null,
     });
@@ -1089,9 +1170,10 @@ describe("CopyRules: past runs", () => {
     const { container } = page();
     await openPast(user);
     expect(await pastRows()).toEqual([
-      ["runbooks revision 3", PAVEL, "Preview", "withheld", "withheld", "0"],
-      // A run's proposals were written here, so their count stays.
-      ["runbooks revision 3", OLGA, "Run", "4", "withheld", "1"],
+      ["runbooks revision 3", PAVEL, "Preview", "withheld", "withheld", "withheld"],
+      // A run's proposals were written here, so their count stays; its failed writes are
+      // the source's.
+      ["runbooks revision 3", OLGA, "Run", "4", "withheld", "withheld"],
     ]);
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -1210,11 +1292,12 @@ describe("CopyRules: past runs", () => {
       trigger: "request",
       authorized_by: OLGA,
     };
+    const { failed: _, ...withoutFailed } = asked;
     vi.mocked(listAuditLog).mockResolvedValueOnce({
       rows: [
         record("2026-03-05T12:00:00", "svc-sync", { ...SUBJECT, ...asked }),
         // The same record as a reader without the rule's source gets it.
-        record("2026-03-05T11:00:00", "svc-sync", { ...asked, source_counts: "withheld" }),
+        record("2026-03-05T11:00:00", "svc-sync", { ...withoutFailed, source_counts: "withheld" }),
       ],
       next_cursor: null,
     });
@@ -1223,7 +1306,7 @@ describe("CopyRules: past runs", () => {
     await openPast(user);
     expect(await pastRows()).toEqual([
       ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "4", "0"],
-      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "0"],
+      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "withheld"],
     ]);
     // The account is on a line of its own, which starts with its words: the comma closes
     // the owner's line.

@@ -15,13 +15,19 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from string import Formatter
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# The tables `loom cell move` copies or clears (`server/cli/cell_move_inventory.py`), which
+# leave the security mirrors to their heads' deliveries (rule `mirror`).
+_MOVE_COPIES = "the tables a move copies or clears, no security mirror among them"
 
 # `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`, `source`),
 # or why the statement never reads a mirror's rows through the guard.
 SITES = {
     # Declared scopes.
+    "server/cli/cell_move_remove.py::_ch_orgs": "orgs",
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
@@ -34,7 +40,28 @@ SITES = {
     "server/cli/authority_mover.py::_partition_fingerprints": "the tables the authority move copies",
     "server/cli/authority_mover.py::_scope_insert": "a Postgres statement",
     "server/cli/authority_mover.py::copy_scope": "a Postgres statement",
+    "server/cli/cell_move_copy.py::_patch_sets": "system.parts, no mirror",
+    "server/cli/cell_move_copy.py::_sets_at": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::ch_units": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_ch": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_pg": "a Postgres statement",
+    "server/cli/cell_move_copy.py::_write": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::copy_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_staging": "a move's own staging table",
+    "server/cli/cell_move_copy.py::fingerprint_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::pg_units": "a Postgres statement",
+    "server/cli/cell_move_copy.py::read_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::select": "a Postgres statement",
+    "server/cli/cell_move_fence.py::_inserts": "system.processes, no mirror",
+    "server/cli/cell_move_fence.py::add": "a constraint, which writes no row, in `publishing()`",
+    "server/cli/cell_move_fence.py::drop": "a constraint, which writes no row, in `publishing()`",
+    "server/cli/cell_move_fence.py::moves_shown": "system.tables, no mirror",
+    "server/cli/cell_move_fence.py::mutations": "system.mutations, no mirror",
+    "server/cli/cell_move_fence.py::shown": "system.tables, no mirror",
+    "server/cli/cell_move_fence.py::unproved": "system.tables, no mirror",
     "server/cli/backup.py::_cmd_restore": "a message",
+    "server/cli/backup.py::_foreign_refusal": "a message",
     "server/cli/backup.py::_next_steps": "a message",
     "server/cli/backup.py::_print_plan": "a message",
     "server/cli/backup.py::_read_unsure": (
@@ -44,6 +71,14 @@ SITES = {
     "server/cli/backup.py::_take": "SYSTEM SYNC REPLICA reads no rows",
     "server/cli/backup.py::_take_backup_definitions": "a restore, which publishes the mirrors it writes",
     "server/cli/backup.py::restore_refusal": "a message",
+    # Removal at a cell, under the move's org in `loom cell move remove` and behind the
+    # cell's barrier in `loom cell restore`, which runs with the cell stopped.
+    "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
+    "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
+    "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
+    "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
@@ -56,8 +91,12 @@ SITES = {
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/deployment_move.py::forget_moves": "a deployment move's own clients",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/knowledge/store/content_metering.py::_table_bytes_sql": (
+        "a content shard's own tables, no mirror among them"
+    ),
     "server/cli/instance_absorb.py::_abandon_on": "an absorb's own clients",
     "server/cli/instance_absorb.py::_bucket_objects": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_check_rename": "an absorb's own clients",
     "server/cli/instance_absorb.py::_directory_states": "an absorb's own clients",
     "server/cli/instance_absorb.py::_forget_move": "an absorb's own clients",
     "server/cli/instance_absorb.py::_landed_rows": "an absorb's own clients",
@@ -69,6 +108,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
     "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
     "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_wait_for_erasures": "an absorb's own clients",
     "server/cli/instance_absorb.py::write": "an absorb's own clients",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
@@ -114,11 +154,14 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
-    "server/core/schema/staging_tables.py::staging_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
+    "server/core/schema/quorum_parts.py::statement": (
+        "the migration runner's client, or a restore's, which publishes the mirrors it writes"
     ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
+    ),
+    "server/core/schema/staging_tables.py::staging_statement": (
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
     ),
     "server/core/schema/table_rebuild.py::apply": "the migration runner's client",
     "server/core/schema/table_rebuild.py::copy_sql": (
@@ -132,6 +175,7 @@ SITES = {
     "server/core/schema/view_cutover.py::running_sql": "system.view_refreshes",
     "server/erasure/store/org_scope.py::_batch_sql": "a Postgres statement",
     "server/erasure/store/org_scope.py::_next_keys": "a Postgres statement",
+    "server/erasure/store/org_scope.py::delete_content_keys": "a Postgres statement",
     "server/erasure/store/org_scope.py::pg_counts": "a Postgres statement",
     "server/erasure/store/provider_copies.py::copy_residue": "embedding tables",
     "server/insights/store/admin.py::events_tail": "the agent events views",
@@ -247,7 +291,7 @@ def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
 
 
-def _server_modules() -> list[tuple[str, str, ast.AST]]:
+def _server_modules() -> list[tuple[str, str, ast.Module]]:
     out = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -274,6 +318,43 @@ def _built_from_names(fn: ast.AST) -> bool:
         for node in ast.walk(fn)
         if isinstance(node, ast.JoinedStr)
     )
+
+
+def _templates(tree: ast.Module) -> dict[str, str]:
+    """The string constants of `tree`'s module, by name, annotated or not."""
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            out |= {t.id: node.value.value for t in targets if isinstance(t, ast.Name)}
+    return out
+
+
+def _formats_table(fn: ast.AST, templates: dict[str, str]) -> bool:
+    """A named field of a SQL template can take the same table name as an f-string."""
+    for call in ast.walk(fn):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        receiver = call.func.value
+        if call.func.attr != "format" or not isinstance(receiver, ast.Name):
+            continue
+        if receiver.id not in templates:
+            continue
+        dynamic = {
+            kw.arg
+            for kw in call.keywords
+            if kw.arg and not isinstance(kw.value, ast.Constant) and not _constant(kw.value)
+        }
+        # Parse escaped braces as literals: {{orgs:Array(String)}} binds a query parameter.
+        sql = "".join(
+            text + ("" if field is None else _RUN if field in dynamic else _CONSTANT_PART)
+            for text, field, _, _ in Formatter().parse(templates[receiver.id])
+        )
+        if _NAMED_AT_RUN_TIME.search(sql):
+            return True
+    return False
 
 
 def _sends(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
@@ -303,8 +384,9 @@ def _sites() -> set[str]:
     for path, text, tree in _server_modules():
         if "system.tables" not in text:
             continue
+        templates = _templates(tree)
         for fn in _functions(tree):
-            if _built_from_names(fn):
+            if _built_from_names(fn) or _formats_table(fn, templates):
                 found.add(f"{path}::{fn.name}")
     return found
 
@@ -457,6 +539,21 @@ def test_a_table_named_at_run_time_is_found_bare_or_qualified() -> None:
     # A message that says "table" before a value names no table.
     message = 'def f(kind, on):\n    return f"a {kind} table{on}: attach it"\n'
     assert not _built_from_names(_function(message))
+
+
+def test_only_a_template_field_naming_a_table_counts() -> None:
+    templates = {
+        "COUNT": "SELECT count() FROM {table} WHERE org IN {{orgs:Array(String)}}",
+        "BY_KEY": "SELECT key FROM loom.memory WHERE key = {table}",
+    }
+    assert _formats_table(_function("def f(t): return COUNT.format(table=t)"), templates)
+    assert not _formats_table(_function("def f(t): return BY_KEY.format(table=t)"), templates)
+    assert not _formats_table(_function("def f(): return COUNT.format(table=MEMORY)"), templates)
+
+
+def test_a_modules_templates_are_read_annotated_or_not() -> None:
+    tree = ast.parse('A = "x {table}"\nB: Final = "y {table}"\nC: str\nD = 1\nE.f = "z"\n')
+    assert _templates(tree) == {"A": "x {table}", "B": "y {table}"}
 
 
 def test_every_driver_statement_method_is_a_statement_call() -> None:

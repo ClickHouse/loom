@@ -50,7 +50,7 @@ async def test_the_sql_reads_the_folded_score_back(tmp_path: Path) -> None:
         "unfolded": (0, 2, None, 2),
         "pinned": (1, 2, 50, 2),
     }
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_reinforcement"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_folds"))
     ids = {key: f"6b47c9b7-0000-0000-0000-{i:012d}" for i, key in enumerate(rows, start=1)}
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
@@ -61,7 +61,7 @@ async def test_the_sql_reads_the_folded_score_back(tmp_path: Path) -> None:
         )
     )
     await kept.execute(
-        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
+        "INSERT INTO loom.memory_folds (org, namespace, agent, user_id, memory_key, "
         "memory_id, reinforcement_count, version) VALUES "
         + ", ".join(
             f"('o', 'n', 'a', '-', '{key}', '{ids[key]}', {folded}, 1)"

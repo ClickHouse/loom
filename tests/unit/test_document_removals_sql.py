@@ -289,6 +289,42 @@ async def test_a_record_another_writer_moved_since_its_read_is_left(kept: KeptCH
     assert row == {"state": "removed"}
 
 
+@needs_clickhouse
+async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_others(
+    kept: KeptCH,
+) -> None:
+    """A rewrite handed the version of the head read at one record's address writes it on
+    that record alone, which keeps the rule, change and document id it stored. Fails when
+    a handed version lands on every record of the call or on none, or when the record it
+    names loses its rule, change or document id."""
+    await _versions(
+        kept,
+        _row("doc://made-up/one", "deferred", rule_id="r1", change_id="c1"),
+        _row("doc://made-up/two", "deferred", removed_version=7),
+    )
+    records = await store.removals_where(ORG, NS, state="deferred", limit=10, ch=kept)
+    (one,) = [r for r in records if r.source_uri == "doc://made-up/one"]
+    written = await store.rewrite(
+        ORG,
+        NS,
+        records,
+        state="removed",
+        hold_ids=None,
+        pass_id="p2",
+        removed_versions={(one.address_sha256, one.removal_id): 9},
+        ch=kept,
+    )
+    assert written == {(r.address_sha256, r.removal_id) for r in records} and len(written) == 2
+    rows = await kept.query_all(
+        "SELECT source_uri, state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id,"
+        " removed_version FROM loom.document_removals FINAL ORDER BY source_uri"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("doc://made-up/one", "removed", "r1", "c1", "p2", DOC, 9),
+        ("doc://made-up/two", "removed", "", "", "p2", DOC, 7),
+    ]
+
+
 def test_a_rewrite_in_the_same_state_keeps_when_the_record_entered_it() -> None:
     row = _row("doc://a", "removed", days_ago=2)
     assert store.rewritten(row, state="removed", pass_id="p2")["changed_at"] == row["changed_at"]
@@ -615,3 +651,14 @@ async def test_a_thousand_addresses_are_read_a_slice_at_a_time() -> None:
     await store.rewrite(ORG, NS, records, state="purged", hold_ids=None, pass_id="p", ch=ch)
     assert len(ch.calls) > 1
     _within_a_field(ch)
+
+
+async def test_a_stored_head_binds_its_address_hash_as_a_new_record_does() -> None:
+    """The driver reads a FixedString column as bytes and writes one all bytes or all text:
+    a rewritten head beside a new record in one insert is refused unless both are text."""
+    row = _row("doc://a", "candidate")
+    key = (row["address_sha256"], row["removal_id"])
+    read = {**row, "address_sha256": row["address_sha256"].encode()}
+    ch = RecordingCH().on("address_sha256", [read])
+    heads = await store.stored(ORG, NS, [key], ch=ch)
+    assert heads == {key: row}

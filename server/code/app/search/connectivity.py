@@ -33,6 +33,7 @@ from server.code.domain.connectivity import (
     support,
     unique_interior,
 )
+from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.compiler_tiers import TIERS, owns_path
 from server.code.domain.index.graph_stamp import STAMP_KEYS
@@ -57,6 +58,8 @@ _MAX_SITES = 1024  # not a setting: the same bound, in call sites read
 _MAX_NEIGHBORS = 32  # not a setting: the same bound, in calls of one definition
 _MAX_READS = 16  # not a setting: the same bound, in read attempts
 _MAX_SECONDS = 0.15  # not a setting: the same bound, in time
+# The named call verifies the source and revision of each definition after following it.
+_HELPER_SECONDS = 0.35  # not a setting: one short path, including source verification
 _PAGE_RESERVE_MS = 50  # not a setting: the time the page needs after the walk
 
 
@@ -75,6 +78,7 @@ _GapReason = Literal[
     "stale definition",
     "stale seed",
     "unknown index head",
+    "unavailable",
 ]
 
 
@@ -139,7 +143,7 @@ def _named_skeletons(
 
 def _roots(
     query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
-) -> tuple[dict[str, CodeUnit], set[str]]:
+) -> tuple[dict[str, CodeUnit], set[str], bool]:
     # A compound identifier contributes one concept, even when several definitions
     # match its parts. Two overloads of a spelling cannot start a walk.
     terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
@@ -165,7 +169,7 @@ def _roots(
         if sid and unit.kind == "function":
             (literal if named else partial).append((name, sid, unit))
     for name, sid, unit in literal + partial:
-        if len(seeds) == _MAX_SEEDS:
+        if len(used) == len(whole):
             break
         if sid in seeds or name.lower() in names or not allowed(unit.path):
             continue
@@ -183,6 +187,9 @@ def _roots(
             )
         )
         if concept and concept not in used:
+            # A full batch is partial only if another eligible concept was omitted.
+            if len(seeds) == _MAX_SEEDS:
+                return seeds, exact, True
             seeds[sid] = unit
             # A prose word can also name unrelated classes, methods and test fixtures.
             # Only the selected whole-name match earns a slot for this concept.
@@ -195,7 +202,7 @@ def _roots(
                     concepts.pop(token, None)
             used.add(concept)
             names.add(name.lower())
-    return seeds, exact
+    return seeds, exact, False
 
 
 async def _edges(
@@ -256,7 +263,9 @@ async def _definitions(
     return {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
 
 
-async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]) -> None:
+async def _verify_files(
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]
+) -> dict[str, _Row]:
     # Both hops can land in the same file. Check every extent against one live
     # row for that path, including definitions that sampling removed from the graph.
     files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in nodes.values()}))
@@ -270,6 +279,7 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
             or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
         ):
             raise _Gap("stale definition")
+    return files
 
 
 @dataclass
@@ -486,6 +496,7 @@ def _helpers(
     nodes: dict[str, _Row],
     seeds: dict[str, CodeUnit],
     exact: set[str],
+    scores: dict[str, float],
 ) -> tuple[str, ...]:
     if evidence is None or len(seeds) != 2 or exact != {u.unit_id for u in seeds.values()}:
         return ()
@@ -509,9 +520,27 @@ def _helpers(
     ):
         return ()
     path = unique_interior(graph, calls, source, target)
-    if path and evidence.conflicts((source, *path, target), calls, nodes):
+    # A retrieved step can rank below unrelated callers if only one seed
+    # reaches it. Keep the ordinary blend when every step has graph support.
+    if all(s in scores for s in path):
+        return ()
+    if evidence.conflicts((source, *path, target), calls, nodes):
         return ()
     return path
+
+
+async def annotate_added(repo: CodeRepo, org: str, ns: str, added: dict[str, CodeUnit]) -> None:
+    # Keep this read inside the walk so a failed or capped read drops the graph.
+    if added:
+        stats = await fan_in.stats_for(repo, org, ns, list(added))
+        await fan_in.annotate_units(
+            repo,
+            org,
+            ns,
+            list(added.values()),
+            {unit.unit_id: [sid] for sid, unit in added.items()},
+            stats=stats,
+        )
 
 
 async def _candidates(
@@ -556,17 +585,7 @@ async def _candidates(
         if not needed.intersection(known) or not set(path).issubset(known):
             known = {sid: unit for sid, unit in known.items() if sid in scores}
         added = {sid: known[sid] for sid in missing if sid in known}
-        if added:
-            # Keep this read inside the walk so a failed or capped read drops the graph.
-            stats = await fan_in.stats_for(repo, org, ns, list(added))
-            await fan_in.annotate_units(
-                repo,
-                org,
-                ns,
-                list(added.values()),
-                {unit.unit_id: [sid] for sid, unit in added.items()},
-                stats=stats,
-            )
+        await annotate_added(repo, org, ns, added)
     return known
 
 
@@ -620,7 +639,7 @@ async def rank_connected(
         return ranked
     allowed = _eligible(org, ns, path_prefix, query)
     ids = {key: values[0] for key, values in symbol_ids.items() if len(values) == 1}
-    seeds, exact = _roots(query, ranked, ids, allowed)
+    seeds, exact, clipped = _roots(query, ranked, ids, allowed)
     if len(seeds) < 2:
         return ranked
     exact.update(str(row["chunk_id"]) for row in st.definition_rows)
@@ -650,10 +669,7 @@ async def rank_connected(
         if scores and method != "support":
             walk = personalized(graph, weighted=method == "weighted")
             scores = {u: walk[u] for u in scores}
-        path = _helpers(evidence, graph, calls, nodes, seeds, exact)
-        # Preserve each method's blend when it already has all the path candidates.
-        if path and not set(path).difference(scores, ids.values()):
-            path = ()
+        path = _helpers(evidence, graph, calls, nodes, seeds, exact, scores)
         units = await _candidates(repo, org, ns, st.model, nodes, scores, ranked, ids, path)
         values = {
             u.unit_id: scores[s] for s, u in units.items() if s in scores and u.unit_id not in exact
@@ -676,7 +692,7 @@ async def rank_connected(
         work["connectivity_candidates"] = len(values.keys() | set(helpers))
         return [by_id[u] for u in order], frozenset(exact.union(values, helpers))
 
-    return await _bounded_ranking(repo, org, ns, st, ranked, method, build)
+    return await _bounded_ranking(repo, org, ns, st, ranked, method, build, seeds_clipped=clipped)
 
 
 def _pin(state: IndexState | None) -> IndexState:
@@ -716,31 +732,48 @@ async def _stable_walk(repo: CodeRepo, org: str, ns: str, build: _Build) -> _Ord
     return order
 
 
-async def _bounded_ranking(
+def walk_budget_ms(
+    remaining_ms: int | None, *, metric: Literal["connectivity", "called_helpers"]
+) -> float:
+    """Time for graph ranking after leaving room to render the search page."""
+    limit = (_HELPER_SECONDS if metric == "called_helpers" else _MAX_SECONDS) * 1000
+    if remaining_ms is None:
+        return limit
+    return min(limit, max(0.0, remaining_ms - _PAGE_RESERVE_MS))
+
+
+async def bounded_walk(
     repo: CodeRepo,
     org: str,
     ns: str,
     st: _SearchState,
-    ranked: list[CodeUnit],
-    method: str,
     build: _Build,
-) -> list[CodeUnit]:
+    *,
+    metric: Literal["connectivity", "called_helpers"],
+) -> _Order:
+    """Bound reads, elapsed time and index movement for either kind of call lookup."""
     result, work = st.result, st.work
-    seconds = _MAX_SECONDS
-    if result.budget is not None:
-        seconds = min(seconds, (result.budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+    read_key = f"{metric}_reads"
+    remaining = result.budget.left_ms() if result.budget is not None else None
+    seconds = walk_budget_ms(remaining, metric=metric) / 1000
     started = time.monotonic()
+    # A source check in a worker thread must stop waiting when this walk expires.
+    parent = bounded_parse.LOCK_WAIT.get()
+    wait = bounded_parse.LockWait(seconds)
+    token = bounded_parse.LOCK_WAIT.set(
+        parent if parent and parent.deadline < wait.deadline else wait
+    )
 
     def check() -> None:
-        if work.get("connectivity_reads", 0) >= _MAX_READS:
+        if work.get(read_key, 0) >= _MAX_READS:
             raise _Gap("read limit")
-        work["connectivity_reads"] = work.get("connectivity_reads", 0) + 1
+        work[read_key] = work.get(read_key, 0) + 1
 
     try:
         if seconds <= 0:
             raise TimeoutError
         with (
-            code_span("search.connectivity"),
+            code_span(f"search.{metric}"),
             ch.stops_when_cut(),
             ch.sequential_reads(),
             ch.checked_read_attempts(check),
@@ -756,27 +789,50 @@ async def _bounded_ranking(
                 order, protected = await _stable_walk(repo, org, ns, build)
         if time.monotonic() - started >= seconds:
             raise _Gap("deadline")
-        # File saturation re-sorts by fusion score. A graph-only hit has no such score.
-        st.reranked = protected
-        work[f"connectivity_{method}"] = 1
-        if not work.get("connectivity_sampled"):
-            return order
-        ranked = order
-        reason = "neighbors sampled"
-    except _Gap as exc:
-        reason = exc.reason
-    except TimeoutError:
-        reason = "deadline"
+        return order, protected
+    except _Gap:
+        raise
+    except TimeoutError as exc:
+        raise _Gap("deadline") from exc
     except Exception as exc:
         # An unavailable optional graph keeps the baseline. A refusal must reach the caller.
         if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
-        degradations.partial("code_index", "connectivity_unavailable", exc)
-        reason = "unavailable"
+        degradations.partial("code_index", f"{metric}_unavailable", exc)
+        raise _Gap("unavailable") from exc
     finally:
-        work["connectivity_ms"] = int((time.monotonic() - started) * 1000)
+        bounded_parse.LOCK_WAIT.reset(token)
+        work[f"{metric}_ms"] = int((time.monotonic() - started) * 1000)
+
+
+async def _bounded_ranking(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    method: str,
+    build: _Build,
+    *,
+    seeds_clipped: bool,
+) -> list[CodeUnit]:
+    result, work = st.result, st.work
+    try:
+        order, protected = await bounded_walk(repo, org, ns, st, build, metric="connectivity")
+        # File saturation re-sorts by fusion score. A graph-only hit has no such score.
+        st.reranked = protected
+        work[f"connectivity_{method}"] = 1
+        if work.get("connectivity_sampled"):
+            reason = "seed limit, neighbors sampled" if seeds_clipped else "neighbors sampled"
+        elif seeds_clipped:
+            reason = "seed limit"
+        else:
+            return order
+        ranked = order
+    except _Gap as exc:
+        reason = exc.reason
     result.epistemic = "partial"
     result.connectivity_gap = f"connectivity: {reason}"
     work["connectivity_partial"] = 1

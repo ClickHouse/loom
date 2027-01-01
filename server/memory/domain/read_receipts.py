@@ -68,7 +68,9 @@ class Item(NamedTuple):
     the read that produced it held none (a passage of the row, not the row), None when
     the answer names the row without a version. `source_id` names the source the item
     came from; a live operation's leg carries the digest of its operation and parameters
-    (`op_digest`) and the size of its result, never a value. `sha256` is a content hash
+    (`op_digest`) and the size of its result, never a value, and a mirrored copy a bot's
+    read admitted under a bound group audience carries the digest of the group's member
+    set there (`audience_admission.members_digest`). `sha256` is a content hash
     the answer itself carries (a code unit's body hash), recorded where no note of the
     item's version holds one."""
 
@@ -231,8 +233,9 @@ def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:
     """The items of the live legs an answer served from: for each leg that answered, one
     item of its operation with the rows and bytes it returned, and one item for each
     item-shaped hit it served, all under the leg's source, credential and digest. A digest
-    names the operation and its parameters, never a value; a leg that answered nothing
-    (refused, skipped, cut off) read nothing."""
+    names the operation and its parameters, or for an ad hoc leg the statement with its
+    literals, not the values it returned; a leg that answered nothing (refused, skipped,
+    cut off) read nothing."""
     items: list[Item] = []
     for leg in legs:
         if leg.state not in SERVED_STATES:

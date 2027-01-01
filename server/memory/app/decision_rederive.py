@@ -19,6 +19,12 @@ again or purged, leaves an audit row with the removal's counts
 (`decision_rederivations.receipt`), read from its rows, which a decision purge leaves
 once ended, and counts one `loom.decision.rederive`.
 
+A narrowing of a source queues the versions of its collection's kept decisions that the
+collection's other sources support while a narrowing item gave their words
+(`for_change`), each row with `on_fail` `move`: the version's copy, with those words, is
+in the mirror already, so a version not stated again by its deadline, or past the cap, is
+purged from the collection the same way and its row ends `moved`, never `purged`.
+
 Every write over a pending row runs under the decision's review lease, after a read of the
 row under it that finds it pending as it was read (`_unmoved`): a copy of the worker
 holding an older read leaves the row to the copy that moved it.
@@ -38,17 +44,24 @@ from typing import Any, Final
 import httpx
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.auth import namespace_labels
+from server.core import label_scope, org_registry
 from server.core import source_context as turns
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError, PreconditionFailedError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.domain.removals import privacy_removal, removal_id_for
+from server.knowledge.domain.removals import TERMS_CAUSES, privacy_removal, removal_id_for
 from server.knowledge.domain.slack import channel_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.llm import customer
-from server.memory.app import decision_current, decision_gates, decision_purge, labels
+from server.memory.app import (
+    decision_current,
+    decision_gates,
+    decision_lineage,
+    decision_purge,
+    labels,
+)
 from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.decision_review import review_lease
@@ -60,7 +73,10 @@ from server.memory.domain.decision_rederive import (
     DEADLINE,
     DELETED,
     DONE,
+    MOVED,
     NOTICE,
+    ON_FAIL_MOVE,
+    ON_FAIL_PURGE,
     OPERATION,
     PENDING,
     PROVIDER,
@@ -73,6 +89,7 @@ from server.memory.domain.decision_rederive import (
     WRITE,
     address_of,
     due_at,
+    ended_state,
     retry_after,
     sources_text,
     was_queued,
@@ -139,8 +156,9 @@ class Queueing:
     `REMOVAL_CAP`, the reason of the row an earlier pass of the removal purged it with, or
     `GONE` for one an earlier pass queued that this plan purges otherwise or that has no
     told remaining source left); the versions an earlier pass queued that their remaining
-    sources stated again already (`restated`), which stay as they are; and the decision's
-    rows of the removal so far, by record id (`prior`), which a replay keeps."""
+    sources stated again already (`restated`), which stay as they are; the decision's
+    rows of the removal so far, by record id (`prior`), which a replay keeps; and what a
+    version not stated again becomes (`on_fail`: `move` for a narrowing's)."""
 
     removal_id: str
     due_at: datetime
@@ -148,6 +166,7 @@ class Queueing:
     purged: Mapping[str, str]
     restated: frozenset[str] = frozenset()
     prior: Mapping[str, Rederivation] = field(default_factory=dict)
+    on_fail: str = ON_FAIL_PURGE
 
     @property
     def scrub(self) -> frozenset[int]:
@@ -164,21 +183,16 @@ async def rederivable(
     removed: Mapping[DocRef, datetime | None],
 ) -> Queueing | None:
     """Which versions of the decision `key` that `plan` names restatable (each with its
-    remaining sources) are queued, and why the others are purged: a version is queued
-    when one of its remaining sources' people were told that a model reads it (the notice
-    mining reads), while the removal stays under its cap of queued versions. A replay of
-    the removal's pass keeps what an earlier one did: a version it queued stays queued, one
-    stated again since stays as it is, one it purged is purged again, and one it queued
-    that `plan` purges otherwise, or whose told remaining sources went since, is purged
-    `GONE`. `edges` are the decision's own edges, which name each document's source;
-    `removed` holds each removed document with the time its privacy record was written
-    (None when unknown). A row of the removal shows that a pass past the gate wrote it, so
-    a replay keeps the removal's rows whatever the gate answers now; the gate
-    (`decision_gates.rederive_ready`, closed while a build that lacks the table runs or
-    the fleet cannot be read) decides only whether a version with no row is queued. None
-    with no row of the removal and no candidate or the gate closed: each such version is
-    purged. A plan that neither restates nor purges a version reads no row: none of the
-    removal's rows could change it."""
+    remaining sources) are queued, and why the others are purged (`_sorted`). `edges`
+    are the decision's own edges, which name each document's source; `removed` holds each
+    removed document with the time its privacy record was written (None when unknown). A
+    row of the removal shows that a pass past the gate wrote it, so a replay keeps the
+    removal's rows whatever the gate answers now; the gate (`decision_gates.rederive_ready`,
+    closed while a build that lacks the table runs or the fleet cannot be read) decides
+    only whether a version with no row is queued. None with no row of the removal and no
+    candidate or the gate closed: each such version is purged. A plan that neither
+    restates nor purges a version reads no row: none of the removal's rows could change
+    it."""
     candidates = plan.restatable_steps
     if not removed or not (candidates or plan.purged):
         return None
@@ -191,12 +205,68 @@ async def rederivable(
     if not opened and not prior:
         return None
     # With the gate closed, a version with no row is purged with none, as before the gate.
-    steps = [s for s in candidates if opened or s.record_id in prior]
+    remaining = {s.record_id: s.remaining for s in candidates if opened or s.record_id in prior}
+    sources, purged, restated = await _sorted(
+        org, removal_id, remaining, prior, edges, purging=plan.purged, opened=opened
+    )
+    return Queueing(removal_id, due_at(removed_at), sources, purged, restated, prior)
+
+
+async def for_change(
+    org: str,
+    key: MemoryKey,
+    candidates: Mapping[str, tuple[DocRef, ...]],
+    edges: Sequence[LineageEdge],
+    change_id: str,
+    *,
+    purging: Collection[str] = (),
+) -> Queueing | None:
+    """What a narrowing, the change `change_id`, does with the versions of the decision
+    `key` that the collection's other sources may state again (`candidates`, each with
+    those sources' documents), as a removal's pass does with its own (`_sorted`), each
+    queued with `on_fail` `move`; each other one is named for the pass to purge from the
+    collection, since the mirror holds its copy. `purging` names the versions the
+    narrowing purges otherwise, whose pending rows of the change end `GONE`. `edges` are
+    the decision's own edges, which name each document's source. Reads only: `queue` and
+    `after_purge` write. None while the gate is closed (`rederive_ready`): every
+    candidate is then purged from the collection with no row."""
+    if not candidates or not await decision_gates.rederive_ready():
+        return None
+    prior = {d.record_id: d for d in await store.of_key(org, key) if d.removal_id == change_id}
+    sources, purged, restated = await _sorted(
+        org, change_id, candidates, prior, edges, purging=purging
+    )
+    return Queueing(
+        change_id, due_at(utc_now()), sources, purged, restated, prior, on_fail=ON_FAIL_MOVE
+    )
+
+
+async def _sorted(
+    org: str,
+    removal_id: str,
+    candidates: Mapping[str, tuple[DocRef, ...]],
+    prior: Mapping[str, Rederivation],
+    edges: Sequence[LineageEdge],
+    *,
+    purging: Collection[str],
+    opened: bool = True,
+) -> tuple[dict[str, tuple[DocRef, ...]], dict[str, str], frozenset[str]]:
+    """The versions of `candidates` (record id -> its remaining sources) the removal
+    `removal_id` queues, each with its told remaining sources; why each other one is
+    purged; and those stated again already. A version is queued while one of its
+    remaining sources' people were told that a model reads it (the notice mining reads)
+    and the removal stays under its cap of queued versions
+    (`memory_decision_rederive_max_per_removal`; none with the gate closed, `opened`).
+    A replay keeps what an earlier pass of the removal did (`prior`, its rows of the
+    decision by record id): a version it queued stays queued, one stated again since stays
+    as it is (`restated`), one it purged is purged again, and one it queued that the pass
+    purges otherwise (`purging`), or whose told remaining sources went since, is purged
+    `GONE`. `edges` name each document's source."""
     # A version an earlier pass of the removal ended stays as it ended: no notice is read.
     ended = {rid for rid, d in prior.items() if d.state != PENDING}
     names = {e.address: e.source_name for e in edges}
     told = await _told(
-        org, {r for s in steps if s.record_id not in ended for r in s.remaining}, names
+        org, {r for rid, refs in candidates.items() if rid not in ended for r in refs}, names
     )
     # This decision's queued rows of the removal (a replay's) count once, as this pass's.
     taken = sum(was_queued(d.state, d.reason) for d in prior.values())
@@ -205,15 +275,15 @@ async def rederivable(
     sources: dict[str, tuple[DocRef, ...]] = {}
     purged: dict[str, str] = {}
     restated: set[str] = set()
-    for step in sorted(steps, key=lambda s: s.record_id):
-        rid, had = step.record_id, prior.get(step.record_id)
+    for rid in sorted(candidates):
+        had = prior.get(rid)
         if had is not None and had.state != PENDING:
             if had.state == DONE:
                 restated.add(rid)
             else:
                 purged[rid] = had.reason
             continue
-        left = tuple(r for r in step.remaining if told[r])
+        left = tuple(r for r in candidates[rid] if told[r])
         if not left:
             # Queued by an earlier pass: its told sources went since, as in the replay below.
             purged[rid] = NOTICE if had is None else GONE
@@ -222,11 +292,10 @@ async def rederivable(
         else:
             sources[rid] = left
             taken += had is None
-    judged = {s.record_id for s in candidates}
     for rid, had in prior.items():
-        if had.state == PENDING and rid not in judged and rid in plan.purged:
+        if had.state == PENDING and rid not in candidates and rid in purging:
             purged[rid] = GONE
-    return Queueing(removal_id, due_at(removed_at), sources, purged, frozenset(restated), prior)
+    return sources, purged, frozenset(restated)
 
 
 async def _removal(
@@ -275,18 +344,32 @@ async def _told(
     return {ref: told for part in found for ref, told in part.items()}
 
 
-async def queue(org: str, key: MemoryKey, plan: VersionPlan, q: Queueing, cause: str) -> None:
+async def queue(
+    org: str,
+    key: MemoryKey,
+    plan: VersionPlan,
+    q: Queueing,
+    cause: str,
+    *,
+    held: Mapping[str, Collection[int]] | None = None,
+) -> None:
     """Queue each version `plan` strips (`plan.rederived`), before the strip lands: a
     pending row with its told remaining sources, due at the removal's deadline, left by
     the worker until the removal's purge releases it (`after_purge`), and with the memory
     versions the plan redacts (`plan.scrub`), read while the version still states its
     words: once the strip changed its statement, no read maps those memory versions to
-    it, so a replay or an expiry redacts them from the row. A version an earlier pass of
-    the removal queued keeps its row, with its tries, next try and spend, the memory
-    versions this read finds added. The caller holds the decision's review lease."""
-    scrub = set(plan.scrub)
+    it, so a replay or an expiry redacts them from the row. A narrowing names the memory
+    versions each version held as read (`held`, by record id), and its row keeps only
+    those of them: their content hashes are what a person who confirmed the version
+    confirmed, which the Review queue names its confirmer by (`returned`). A version an
+    earlier pass of the removal queued keeps its row, with its tries, next try and spend,
+    the memory versions this read finds added. The caller holds the decision's review
+    lease."""
     rows: list[Rederivation] = []
     for s in plan.rederived:
+        scrub = set(plan.scrub)
+        if held is not None:
+            scrub.intersection_update(held.get(s.record_id, ()))
         had = q.prior.get(s.record_id)
         if had is None:
             rows.append(
@@ -299,6 +382,7 @@ async def queue(org: str, key: MemoryKey, plan: VersionPlan, q: Queueing, cause:
                     sources=q.sources[s.record_id],
                     state=PENDING,
                     scrub=tuple(sorted(scrub)),
+                    on_fail=q.on_fail,
                 )
             )
         elif not scrub.issubset(had.scrub):
@@ -306,12 +390,15 @@ async def queue(org: str, key: MemoryKey, plan: VersionPlan, q: Queueing, cause:
     await store.write(org, rows)
 
 
-async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime) -> None:
+async def after_purge(
+    org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime, *, head: object | None
+) -> None:
     """Once the removal's pass purged what its plan purges: each version `q.purged` names
     noted purged with why, so the removal's receipt counts it, and each version queued
     released to the worker, its next try `now`. Until then the worker leaves it (`queue`),
     so it never states a version again before the memory versions that held the removed
-    words are redacted. The caller holds the decision's review lease."""
+    words are redacted. The caller holds the decision's review lease. The receipt carries
+    the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     ended = _ending(key, q, cause, stored, q.purged)
     released = [
@@ -320,21 +407,24 @@ async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: da
         if (d := stored.get(rid)) is not None and d.state == PENDING and not d.released
     ]
     await store.write(org, [*ended, *released])
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
-async def purged_whole(org: str, key: MemoryKey, q: Queueing, cause: str) -> None:
+async def purged_whole(
+    org: str, key: MemoryKey, q: Queueing, cause: str, *, head: object | None
+) -> None:
     """The versions of `q` once the delete of the whole decision took it out of every
     read, so the removal's receipt counts them: each version `q.purged` names noted
     purged with why, each queued one as gone (`GONE`), and each one never queued, the
     decision gone whole before any write (no version left, or a lock), as `DELETED`, which
     takes no room under the removal's cap. Written with no lease, as the worker ends a row
-    of a decision gone: no read serves the decision, and no try starts on it."""
+    of a decision gone: no read serves the decision, and no try starts on it. The receipt
+    carries the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     left = {rid: GONE if rid in stored else DELETED for rid in q.sources}
     ended = _ending(key, q, cause, stored, {**left, **q.purged})
     await store.write(org, ended)
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
 async def _of_removal(org: str, key: MemoryKey, removal_id: str) -> dict[str, Rederivation]:
@@ -349,8 +439,10 @@ def _ending(
     stored: Mapping[str, Rederivation],
     reasons: Mapping[str, str],
 ) -> list[Rederivation]:
-    """Each version of `reasons` turned `purged` with its reason: a new row, or its pending
-    row moved; a row an earlier pass ended stays as it is."""
+    """Each version of `reasons` ended with its reason, `purged` (`moved` for a
+    narrowing's, `ended_state`): a new row, or its pending row moved; a row an earlier
+    pass ended stays as it is."""
+    state = ended_state(q.on_fail)
     ended: list[Rederivation] = []
     for rid, reason in sorted(reasons.items()):
         had = stored.get(rid)
@@ -363,12 +455,13 @@ def _ending(
                     cause=cause,
                     due_at=q.due_at,
                     sources=(),
-                    state=PURGED,
+                    state=state,
                     reason=reason,
+                    on_fail=q.on_fail,
                 )
             )
         elif had.state == PENDING:
-            ended.append(had.moved(state=PURGED, reason=reason))
+            ended.append(had.moved(state=state, reason=reason))
     return ended
 
 
@@ -389,38 +482,42 @@ async def run_pass(deadline_s: float) -> PassResult:
     try first (`decision_rederivations.due`), so a row that waited goes behind the rows
     whose try came before it; no try starts with less than `call_seconds()` left. Each
     kind is read apart, at most PASS_ROWS of each, so rows whose purge keeps waiting never
-    crowd out a try. The orgs the cell refuses are left as they are."""
+    crowd out a try. The orgs the cell refuses are left as they are. The pass has no
+    caller: each write of a version judges its peers as no principal
+    (`label_scope.peers_judged_as`), and reads the decision's own row, held to its hash,
+    as it would outside."""
     result = PassResult()
     deadline = time.monotonic() + deadline_s
     refused = await org_registry.work_refused()
     if refused is None:
         return result
-    now = utc_now()
-    late = [
-        (org, row)
-        for org, row in await store.late(now, PASS_ROWS, refused=refused)
-        if org_registry.takes_work(org, refused)
-    ]
-    await expire(late, result, deadline=deadline)
-    for org, row in await store.due(now, PASS_ROWS, refused=refused):
-        if not org_registry.takes_work(org, refused):
-            continue
-        if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
-            break
-        try:
-            outcome = await run_one(org, row, deadline=deadline)
-        except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-            log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
-            result.errors.append(f"{row.key[0]}: {type(e).__name__}")
-            continue
-        if outcome == DONE:
-            result.done += 1
-        elif outcome == PURGED:
-            result.purged += 1
-        elif outcome == WAIT:
-            result.waiting += 1
-        else:
-            result.failed += 1
+    with label_scope.peers_judged_as(namespace_labels.unattended_loader()):
+        now = utc_now()
+        late = [
+            (org, row)
+            for org, row in await store.late(now, PASS_ROWS, refused=refused)
+            if org_registry.takes_work(org, refused)
+        ]
+        await expire(late, result, deadline=deadline)
+        for org, row in await store.due(now, PASS_ROWS, refused=refused):
+            if not org_registry.takes_work(org, refused):
+                continue
+            if deadline - time.monotonic() < call_seconds() or pass_context.stop_requested():
+                break
+            try:
+                outcome = await run_one(org, row, deadline=deadline)
+            except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
+                log.warning("%s: %s of %s failed: %s", WORKER, row.record_id, row.key[4], e)
+                result.errors.append(f"{row.key[0]}: {type(e).__name__}")
+                continue
+            if outcome == DONE:
+                result.done += 1
+            elif outcome in (PURGED, MOVED):
+                result.purged += 1
+            elif outcome == WAIT:
+                result.waiting += 1
+            else:
+                result.failed += 1
     return result
 
 
@@ -513,9 +610,7 @@ async def _rederive(
         "rederived_from": sources_text({e.address for e in edges}),
     }
     try:
-        await _write_back(
-            org, row, stored.version, restated, move_row=head.value == "", label=label
-        )
+        await _write_back(org, row, stored.version, restated, label=label, head=head)
     except _MOVED as e:
         raise _Stop(WRITE) from e
     except Exception as e:
@@ -533,13 +628,14 @@ async def _write_back(
     read_version: int,
     restated: Mapping[str, Any],
     *,
-    move_row: bool,
     label: LabelSet | None,
+    head: MemoryRow,
 ) -> None:
     """The restated record written in place over the record version read, its record id
     and every other field kept (no scrub, so the decision schema checks the write), and
-    the memory row moved to it with `label` when `move_row`. A record moved since the
-    read raises PreconditionFailedError."""
+    the memory row moved to it with `label` when `head`, the decision's row the worker
+    read, stands empty; the settle's audit row carries the label of `head`. A record moved
+    since the read raises PreconditionFailedError."""
     namespace, memory_key = row.key[0], row.key[4]
     change = {row.record_id: RecordChange(dict(restated), read_version=read_version)}
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -548,7 +644,7 @@ async def _write_back(
                 f"decision {memory_key!r} changed while its version was stated again"
             )
         await decision_current.retire_versions(
-            org, namespace, memory_key, (), move_row=move_row, label=label
+            org, namespace, memory_key, (), move_row=head.value == "", label=label, row=head
         )
 
 
@@ -739,19 +835,33 @@ async def _later(
 
 
 async def _end(org: str, row: Rederivation, state: str, reason: str, spent: float = 0.0) -> None:
-    """The row turned `state` with `reason`, and the removal's receipt written."""
+    """The row turned `state` with `reason` (`purged` read as the row's own ending,
+    `ended_state`), and the removal's receipt written."""
+    if state == PURGED:
+        state = ended_state(row.on_fail)
     ended = row.moved(state=state, reason=reason, spent_usd=row.spent_usd + spent)
     await store.write(org, [ended])
     await _receipt(org, row.key, row.removal_id, [ended])
 
 
+# The audit action of a row that ended, by its state.
+_RECEIPT_ACTIONS: Final = {DONE: "rederived", MOVED: "rederive_moved"}
+
+
 async def _receipt(
-    org: str, key: MemoryKey, removal_id: str, ended: Sequence[Rederivation]
+    org: str,
+    key: MemoryKey,
+    removal_id: str,
+    ended: Sequence[Rederivation],
+    *,
+    head: object | None = None,
 ) -> None:
     """The audit row of each version that ended (`decision.version`), with the removal's
     counts as its rows hold them now: the versions stated again, purged and still
     pending, and what the calls cost; and one `loom.decision.rederive` each, by its
-    state."""
+    state. With `head`, the decision's row a removal's pass or a narrowing read without
+    noting it, each row carries its label (`decision_current.audit_version`); the
+    worker's own receipts take the note its read of the head left (`_head`)."""
     if not ended:
         return
     with own_write_reads():
@@ -763,7 +873,7 @@ async def _receipt(
             key[0],
             {
                 "memory_key": key[4],
-                "action": "rederived" if row.state == DONE else "rederive_purged",
+                "action": _RECEIPT_ACTIONS.get(row.state, "rederive_purged"),
                 "record_id": row.record_id,
                 "removal_id": removal_id,
                 "reason": row.reason,
@@ -772,6 +882,7 @@ async def _receipt(
                 "decision_versions_pending": counts.pending,
                 "decision_rederive_usd": round(counts.spent_usd, 6),
             },
+            row=head,
         )
 
 
@@ -812,7 +923,10 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     those still pending as read, with the memory versions their rows say held the words
     the removal took (`Rederivation.scrub`); how many rows turned `purged`. A decision
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
-    move to the version left (`_settled`), is purged whole; once that purge deleted its
+    move to the version left (`_settled`), is purged whole, under both names of its key
+    unless a person or a process stands behind its row under the other name
+    (`_kept_under_other_name`), whose history first loses the decision's texts as before
+    the cascade's delete under such a row (`_redacted_there`); once that purge deleted its
     pending rows, they are written again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
@@ -841,12 +955,74 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         )
         if plan.current is not None and await _settled(org, key, head, plan):
             return await _purged(org, key, left)
+    kept, there = await _kept_under_other_name(org, key, left[0].cause)
+    if kept is None:
+        return 0  # the author of the row under the other name not read: a later pass
+    if there is not None and not await _redacted_there(org, key, there):
+        return 0  # a version of the kept row's history left: tried again by a later pass
     await decision_purge.purge_decisions(
-        org, [key], cause=left[0].cause, pass_id=f"{WORKER}:{left[0].removal_id}", vectors="now"
+        org,
+        [key],
+        cause=left[0].cause,
+        pass_id=f"{WORKER}:{left[0].removal_id}",
+        vectors="now",
+        other_name=not kept,
     )
     if await _unmoved(org, key, left):
         return 0  # the purge did not reach the rows yet: tried again by a later pass
     return await _purged(org, key, left)
+
+
+async def _kept_under_other_name(
+    org: str, key: MemoryKey, cause: str
+) -> tuple[bool | None, MemoryRow | None]:
+    """Whether a person or a process stands behind the served row of the decision `key`
+    under the key's other name, where a labelled write stored it (`frozen_by`), for a
+    removal whose `cause` is not a provider's terms, with that row when one does. The plan
+    the expiry's rows came from may have read the namespace's row alone (a build that read
+    no other name, or a freeze written since), so the expiry's purge leaves that row, as
+    the cascade keeps it (R8). None when the author of the row's content was not read: the
+    frozen rule is never guessed."""
+    if cause in TERMS_CAUSES:
+        return False, None
+    ident = (org, *key)
+    row = (await decision_purge.heads_under_other_name([ident])).get(ident)
+    if row is None or not decision_lineage.served(row):
+        return False, None
+    author = (await decision_lineage.content_authors_of(org, key[0], [row])).get(key[4])
+    if author is None:
+        return None, None
+    edges = await decision_current.key_edges(org, key, str(row.memory_id))
+    kept = next((e for e in edges if e.state == "kept"), None)
+    if decision_lineage.frozen_by(row, kept, content_author=author) == "":
+        return False, None
+    return True, row
+
+
+async def _redacted_there(org: str, key: MemoryKey, row: MemoryRow) -> bool:
+    """Whether the purge of the whole decision `key` may take the namespace's name alone
+    under `row`, the row a person or a process keeps under the key's other name: the memory
+    versions of that row's history that state a text the purge takes
+    (`decision_purge.whole_texts`) redacted, none left. A strip an earlier build queued,
+    which read no other name, or a plan's redaction there still waiting at the deadline,
+    leaves such a version. A version the redaction refuses as the row's live head, which
+    only a head written there since the read can be, ends the wait, logged and noted a
+    failure of the pass, as in the cascade's redaction
+    (`decision_cascade_acts._redact_there`)."""
+    texts = await decision_purge.whole_texts(org, key, row)
+    found = await decision_purge.stating_under_other_name(
+        org, key, texts.goes, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    out = await decision_purge.redact_other_name(
+        org, key, texts.goes, found=found, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    if out.refused:
+        log.warning(
+            "%s: %d version(s) of %s refused under the other name", WORKER, out.refused, key[4]
+        )
+        pass_context.note_failure(RuntimeError("HEAD_REFUSED"), "redact_other_name")
+        return True
+    return not out.left
 
 
 async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan) -> bool:
@@ -862,7 +1038,7 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
         return False
     try:
         with pipeline_actor(SYNC_WORKER_ACTOR):
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=head)
             await decision_purge.purge_versions(org, key, plan)
     except (LoomServerError, HTTPException) as e:
         if decision_current.row_refusal(e) is None:
@@ -874,9 +1050,11 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
 
 
 def _expired(rows: Sequence[Rederivation], reason: str = "") -> list[Rederivation]:
-    """`rows` turned `purged` with `reason`, else the reason their last try failed or
-    waited for, else `deadline`."""
-    return [r.moved(state=PURGED, reason=reason or r.reason or DEADLINE) for r in rows]
+    """`rows` turned `purged` (`moved` for a narrowing's, `ended_state`) with `reason`,
+    else the reason their last try failed or waited for, else `deadline`."""
+    return [
+        r.moved(state=ended_state(r.on_fail), reason=reason or r.reason or DEADLINE) for r in rows
+    ]
 
 
 async def _purged(
@@ -902,6 +1080,7 @@ __all__ = [
     "after_purge",
     "call_seconds",
     "expire",
+    "for_change",
     "purged_whole",
     "queue",
     "rederivable",

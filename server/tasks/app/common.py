@@ -72,12 +72,9 @@ def _err(status: int, code: str, message: str, **extra: Any) -> HTTPException:
     return HTTPException(status_code=status, detail=detail)
 
 
-async def _role_refused(message: str, role: Role, org: str, namespace: str) -> HTTPException:
-    """`authz.scope_refusal` as the tasks plane answers: an HTTPException."""
-    from server.auth.authz import scope_refusal
-
-    refused = await scope_refusal(message, role, org, namespace)
-    return _err(403, "AUTH_INSUFFICIENT", refused.message)
+def _role_refused(message: str) -> HTTPException:
+    """A role refusal as the tasks plane answers: an HTTPException."""
+    return _err(403, "AUTH_INSUFFICIENT", message)
 
 
 def _not_found() -> HTTPException:
@@ -208,13 +205,11 @@ def _naive(dt: datetime | None) -> datetime | None:
     return min(dt, _DATETIME_MAX)
 
 
-def _caller_subject(fallback: str = "") -> str:
-    from server.auth.context import current_auth
+def _caller_subject(org: str, fallback: str = "") -> str:
+    """Who the caller is in `org` (`context.caller_in`); `fallback` with no token."""
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return str(auth.subject)
-    return fallback
+    return caller_in(org) or fallback
 
 
 def _warning_read_filters() -> ReadFilters | None:
@@ -236,7 +231,8 @@ def _actor(fallback: str) -> str:
 
 
 def _caller_is_human() -> bool:
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None:
@@ -276,7 +272,7 @@ async def _in_scope(org: str, namespace: str, *, write: bool, hides_answer: bool
 async def _require_owner_side(org: str, namespace: str) -> None:
     if not await _in_scope(org, namespace, write=True):
         message = "not a writer on the inbox's owner namespace"
-        raise await _role_refused(message, Role.WRITER, org, namespace)
+        raise _role_refused(message)
 
 
 async def _require_admin_side(org: str, namespace: str) -> None:
@@ -284,7 +280,7 @@ async def _require_admin_side(org: str, namespace: str) -> None:
 
     if not await row_in_scope(org, namespace, Role.ADMIN):
         message = "not an admin of the inbox's owner namespace"
-        raise await _role_refused(message, Role.ADMIN, org, namespace)
+        raise _role_refused(message)
 
 
 def _is_poster(task: TaskRow, subject: str) -> bool:
@@ -295,11 +291,11 @@ def _is_poster(task: TaskRow, subject: str) -> bool:
     return bool(subject) and task.get("from_subject") == subject
 
 
-def _poster_cursor_subject(fallback: str = "") -> str:
-    """The subject whose posted tasks a poster cursor follows. The cursor is keyed by the
-    subject alone and an event names no kind, so the reminder process's subject has none:
-    it would hold the events of every reminder in the org."""
-    subject = _caller_subject(fallback)
+def _poster_cursor_subject(org: str, fallback: str = "") -> str:
+    """The subject whose posted tasks a poster cursor in `org` follows. The cursor is keyed
+    by the subject alone and an event names no kind, so the reminder process's subject has
+    none: it would hold the events of every reminder in the org."""
+    subject = _caller_subject(org, fallback)
     if not subject:
         raise _invalid("no caller subject; name from_subject in dev mode")
     if subject == REMINDER_SUBJECT:
@@ -698,7 +694,7 @@ def owner_subject(inbox: InboxRow) -> str:
     """The subject that registered the inbox, read from ``created_by``
     (``human:<subject>`` / ``process:<subject>``, stamped from the token).
     "" for a row of neither kind: an unattributed one, or a default question inbox."""
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+    from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 
     created_by = str(inbox.get("created_by") or "")
     for prefix in (HUMAN_PREFIX, PROCESS_PREFIX):
@@ -781,6 +777,6 @@ async def _readable(task: TaskRow) -> bool:
     if _hidden_by_scope(task) or await per_item.left_out(task["org"], task):
         return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
-    if _is_poster(task, _caller_subject()):
+    if _is_poster(task, _caller_subject(task["org"])):
         return True
     return await _in_scope(task["org"], task["namespace"], write=False)

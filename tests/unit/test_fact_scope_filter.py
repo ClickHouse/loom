@@ -5,7 +5,7 @@ serve every row with its scope label. The statements are checked as they are sen
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -26,6 +26,9 @@ from server.memory.domain.request_repo import (
 from server.observability import degradations
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.ch_fake import RecordingCH
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 REPO = "0123456789"
 OWNER = "human:dana@example.com"
@@ -223,7 +226,8 @@ async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: Serv
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
@@ -755,7 +759,8 @@ async def test_stack_entries_carry_their_scope_label(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     async def no_guidance(
@@ -764,7 +769,7 @@ async def test_stack_entries_carry_their_scope_label(
         return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
     def stored(key: str, tags: list[str]) -> dict[str, Any]:
-        ident = {"memory_id": f"id-{key}", "session_id": "s-abc"}
+        ident = {"namespace": "ns", "memory_id": f"id-{key}", "session_id": "s-abc"}
         return {"memory_key": key, "value": '"text"', "tags": tags, **ident}
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
@@ -850,10 +855,9 @@ def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
 
 
 @pytest.fixture
-def list_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
-    from server.memory.app.query import reset_list_counts_cache
-
-    reset_list_counts_cache()
+def list_reads(
+    monkeypatch: pytest.MonkeyPatch, list_counts_day: datetime
+) -> dict[str, list[dict[str, Any]]]:
     seen: dict[str, list[dict[str, Any]]] = {"list": [], "count": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:

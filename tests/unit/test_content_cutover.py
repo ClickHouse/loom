@@ -1,0 +1,555 @@
+"""The content tier's cutover copy of one document, pure
+(server/knowledge/domain/content_cutover.py): the source it is sealed under, the version its
+head serves and each version's state, its segments cut from its text or rebuilt from its
+chunks with its hidden passages kept, its vector of record cut from the provider's vector,
+its head's plain columns and sealed metadata, main's content hash, and the verify's
+checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every namespace
+tried, each refusal logged as it is found and the refused namespaces counted and listed
+within a bound in one error, a copy started again logged by the quoted namespace, and a
+directory row a stopped copy made that names anything but the run's model alone set to the
+run's model alone, or the run ended when another writer changed the row."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+from server.core import content_directory, content_placement, pg
+from server.core.content_directory import Entry
+from server.core.hashing import sha256_document_text
+from server.core.listed_names import LISTED_BYTES, quoted_scope
+from server.knowledge.app import content_cutover
+from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_cutover as cc
+from server.knowledge.domain import content_postings, segments
+from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
+from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+from server.knowledge.store import content_cutover as cutover_store
+from server.settings import settings
+
+AT = datetime(2026, 3, 4, 5, 6, 7)
+KEY = doc_address("doc://a")
+
+
+def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
+    out, at = [], 0
+    for i, line in enumerate(text.splitlines(keepends=True)):
+        out.append(cc.OldChunk(i, line, start=at if starts else None))
+        at += len(line)
+    return out
+
+
+def test_the_head_is_live_or_deleted_and_every_earlier_version_superseded() -> None:
+    assert cc.copied_versions([1, 5, 9, 12], 9, None, deleted=False) == {
+        1: ("superseded", 1),
+        5: ("superseded", 5),
+        9: ("live", 9),
+    }
+    assert cc.copied_versions([5, 9], 9, 9, deleted=True) == {
+        5: ("superseded", 5),
+        9: ("deleted", 9),
+    }
+    # A head with no chunk rows still has its head, holding none.
+    assert cc.copied_versions([], 3, None, deleted=False) == {3: ("live", None)}
+
+
+def test_a_head_holds_the_chunks_its_commit_recorded_else_the_newest_below_it() -> None:
+    """Fails when a metadata edit, a list refresh or a delete's tombstone, which commit a
+    version that keeps an earlier one's chunks, is copied as a head with no chunks."""
+    # Recorded for the head's revision: that version, even below a newer one with chunks.
+    assert cc.served([5, 9, 12], 15, 9) == 9
+    # A commit at 15 that recorded none serves the newest at or below it.
+    assert cc.served([5, 9, 20], 15, None) == 9
+    # Main keeps none of the recorded version, or none at all: no chunks.
+    assert cc.served([5], 15, 9) is None
+    assert cc.served([], 15, None) is None
+    # A metadata edit at 15 over the chunks of 9: the head keeps its own version and holds
+    # 9's chunks; 9 is no head of its own, and 12, never served, is left out.
+    assert cc.copied_versions([5, 9, 12], 15, 9, deleted=False) == {
+        5: ("superseded", 5),
+        15: ("live", 9),
+    }
+    # A tombstone at 15 over the chunks of 9: the deleted head holds them.
+    assert cc.copied_versions([5, 9], 15, 9, deleted=True) == {
+        5: ("superseded", 5),
+        15: ("deleted", 9),
+    }
+
+
+def test_a_document_is_sealed_under_the_source_its_tags_or_address_name() -> None:
+    """Fails when a mirrored copy, tagged `source-id:<id>` in its namespace's mirror, or an
+    inactive source's document is filed under the direct writes' source."""
+    wiki, drive, crawl = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sources = cc.Sources(
+        by_name={"wiki": (wiki, False), "crawl": (crawl, False)},
+        by_id={str(wiki): (wiki, False), str(drive): (drive, True), str(crawl): (crawl, False)},
+    )
+    assert cc.source_of([source_tag("wiki")], "doc://a", sources) == (wiki, False)
+    copy = mirror_uri("gdrive://file/1", str(drive))
+    assert cc.source_of([source_id_tag(str(drive)), "kb"], copy, sources) == (drive, True)
+    # A copy with no tag is known by its address's end.
+    assert cc.source_of([], copy, sources) == (drive, True)
+    assert cc.source_of([source_tag("gone")], "doc://b", sources) == (DIRECT, False)
+    assert cc.source_of([source_id_tag(str(uuid.uuid4()))], "doc://c#x", sources) == (
+        DIRECT,
+        False,
+    )
+    assert cc.source_of([], "doc://d", sources) == (DIRECT, False)
+
+
+def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
+    text = "alpha line\nbeta line\ngamma\n"
+    found = cc.version_segments(_chunks(text), text)
+    assert segments.join(found) == text
+    assert [(s.window_start, s.window_end) for s in found] == [(0, 11), (11, 21), (21, 27)]
+    # Chunks with no stored start are found in the text in order.
+    assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
+
+
+def test_a_segment_keeps_its_chunks_heading_level_index_and_noise_label() -> None:
+    """Fails when the copy drops what main's outline and the stack's noise filter read
+    from a chunk's metadata: its heading's level and index, and its noise label."""
+    text = "## Setup\nfirst\n## Setup\nsecond\n"
+    chunks = [
+        cc.OldChunk(0, "first\n", start=9, path=("Setup",), depth=2),
+        cc.OldChunk(1, "second\n", start=24, path=("Setup",), depth=2, section_idx=1, noise=True),
+    ]
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        kept = [(s.path, s.depth, s.section_idx, s.noise) for s in found]
+        assert kept == [(("Setup",), 2, 0, False), (("Setup",), 2, 1, True)]
+
+
+def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
+    """Fails when the copy parses a chunk's metadata apart from `read_structure`: a bool or
+    negative level, index or start reads as none, an empty heading is no part of the path,
+    and metadata that does not parse reads empty."""
+    row = {"chunk_idx": 2, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
+           "hidden_passage": ""}  # fmt: skip
+    meta = {"section_path": ["Ops", ""], "section_depth": True, "section_idx": -1,
+            "char_start": True, "speakers": ["Ana"], "noise": True}  # fmt: skip
+    c = cutover_store._chunk({**row, "chunk_metadata": json.dumps(meta)})
+    assert (c.start, c.path, c.depth, c.section_idx, c.speakers, c.noise) == (
+        None,
+        ("Ops",),
+        0,
+        0,
+        ("Ana",),
+        True,
+    )
+    assert cutover_store._chunk({**row, "chunk_metadata": "not json"}) == cc.OldChunk(2, "x")
+
+
+def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
+    text = "one\ntwo\nthree\n"
+    assert segments.join(cc.version_segments(_chunks(text))) == text
+    # Chunks the text does not hold rebuild the version from the chunks too.
+    assert segments.join(cc.version_segments(_chunks(text), "other text")) == text
+    # Overlapping windows at their starts; a gap before a chunk reads as spaces.
+    overlapping = [cc.OldChunk(0, "abcdef", start=0), cc.OldChunk(1, "defgh", start=3)]
+    assert cc.rebuilt(overlapping) == ("abcdefgh", [0, 3])
+    assert cc.rebuilt([cc.OldChunk(0, "ab", start=0), cc.OldChunk(1, "cd", start=4)]) == (
+        "ab  cd",
+        [0, 4],
+    )
+    # Blocks with no start are joined a line apart, as main joins a file's blocks.
+    blocks = [cc.OldChunk(0, "first block"), cc.OldChunk(1, "second block")]
+    assert cc.rebuilt(blocks) == ("first block\nsecond block", [0, 12])
+
+
+def test_a_hidden_passage_stays_hidden() -> None:
+    secret = "the code is 1234"
+    text = f"intro\n{secret}\noutro\n"
+    mark = ChunkMark("secret", passage_sha256(secret), 1)
+    chunks = _chunks(text)
+    chunks[1] = cc.OldChunk(1, chunks[1].text, start=chunks[1].start, mark=mark)
+    start = text.index(secret)
+    span = HiddenSpan(passage_sha256(secret), "secret", "", start, start + len(secret))
+    with_text = cc.version_segments(chunks, text, [span])
+    assert [s.hidden for s in with_text] == [0, 1, 0]
+    assert with_text[1].spans == (span,)
+    # Rebuilt, the hidden chunk's passage covers its whole window.
+    rebuilt = cc.version_segments(chunks)
+    [kept] = rebuilt[1].spans
+    assert (kept.passage_sha256, kept.start, kept.end) == (mark.passage, 6, 23)
+    # Two hidden chunks in a row keep their passages apart.
+    both = [
+        cc.OldChunk(0, "abcdef", start=0, mark=ChunkMark("secret", passage_sha256("p0"), 1)),
+        cc.OldChunk(1, "defgh", start=3, mark=ChunkMark("secret", passage_sha256("p1"), 1)),
+    ]
+    spans = [(h.start, h.end) for s in cc.version_segments(both) for h in s.spans]
+    assert spans == [(0, 3), (3, 8)]
+
+
+def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
+    """The copy indexes a live version as a write does: the postings, pairs and
+    `chunk_terms` rows of its segments under its group's index, a hidden chunk's rows with
+    its passage."""
+    secret = "the vault code"
+    text = f"quarterly numbers\n{secret}\n"
+    mark = ChunkMark("secret", passage_sha256(secret), 1)
+    chunks = _chunks(text)
+    chunks[1] = cc.OldChunk(1, chunks[1].text, start=chunks[1].start, mark=mark)
+    start = text.index(secret)
+    span = HiddenSpan(passage_sha256(secret), "secret", "", start, start + len(secret))
+    found = cc.version_segments(chunks, text, [span])
+    passage = found[1].hidden_passage
+    assert passage
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024)
+    content_cutover._index(out, KEY, 5, found, ["", ""], 3)
+    term_id = content_postings.term_id
+    assert {
+        (p["term"], p["content_version"], p["group_index"], p["hidden"], p["hidden_passage"])
+        for p in out.rows["pair_postings"]
+    } == {
+        (term_id("quarterly numbers"), 5, 3, 0, 0),
+        (term_id("the vault"), 5, 3, 1, passage),
+        (term_id("vault code"), 5, 3, 1, passage),
+    }
+    words = [content_postings.Posting(**p) for p in out.rows["postings"]]
+    assert {p.term for p in words} == {
+        content_postings.CORPUS_TERM,
+        *(term_id(w) for w in ("quarterly", "numbers", "the", "vault", "code")),
+    }
+    assert out.rows["chunk_terms"] == cb.chunk_terms(KEY, words)
+
+
+def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:
+    assert cc.vector_of_record((), 4) is None
+    vector = cc.vector_of_record([3.0, 4.0, 100.0], 2)
+    assert vector is not None
+    assert vector.values.tolist() == [95, 127]
+    assert math.isclose(vector.scale, 0.8 / 127, rel_tol=1e-6)
+    with pytest.raises(ValueError):
+        cc.vector_of_record([1.0], 2)
+
+
+def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
+    passage = passage_sha256("seen")
+    row = {
+        "title": "T",
+        "tags": ["a", "b"],
+        "user_id": "ana",
+        "retention_days": 7,
+        "hidden_visible": [passage],
+        "protected_at": datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=2))),
+        "hidden_checked": True,
+        "access_json": "{}",
+        "content": "the text",
+        "metadata": '{"k": 1}',
+        "superseded_at": AT,
+        "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
+        "hidden_json": "[]",
+    }
+    plain = cc.head_columns(row)
+    assert plain == {
+        "title": "T",
+        "tags": ["a", "b"],
+        "user_id": "ana",
+        "retention_days": 7,
+        "hidden_visible": [segments.passage_id(passage)],
+        "protected_at": datetime(2026, 1, 1, 10),
+        "hidden_checked": 1,
+    }
+    # The description and the change note, which no segment holds, are sealed too.
+    assert cc.sealed_fields(row) == {
+        "metadata": '{"k": 1}',
+        "superseded_at": AT.isoformat(),
+        "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
+    }
+    assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
+        "protected_at": datetime(2026, 1, 1, 10)
+    }
+
+
+def test_the_content_hash_is_mains_of_the_title_and_text() -> None:
+    assert cc.text_hash({"title": "T"}, "body\n") == sha256_document_text("T\nbody\n")
+    assert cc.text_hash({}, "") == sha256_document_text("\n")
+
+
+def test_a_head_hashes_its_copied_text_only_where_it_is_mains() -> None:
+    """Fails when a live head with no chunks or one rebuilt from its chunks gets a hash, or
+    when a purged tombstone or a head stored without a hash is hashed from its segments."""
+    copied = sha256_document_text("T\nbody\n")
+    row = {"title": "T", "content": "body\n", "content_sha256": copied}
+    assert cc.head_hash(row, "body\n", purged=False) == copied
+    # Segments that hold main's text are hashed as copied, so a stored hash of other text
+    # shows as a verify difference.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "body\n", purged=False) == copied
+    assert cc.head_hash({**row, "content_sha256": ""}, "body\n", purged=False) == ""
+    # A purged tombstone keeps main's hash as stored.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "", purged=True) == "f" * 64
+    # Any other head whose segments are not main's text gets none: no chunks, or rebuilt.
+    assert cc.head_hash(row, "", purged=False) is None
+    assert cc.head_hash(row, "body\nrebuilt\n", purged=False) is None
+    assert cc.head_hash({**row, "content_sha256": ""}, "", purged=False) is None
+
+
+def test_the_checksum_sums_each_rows_digest() -> None:
+    row = (b"k" * 16, 7, "live", "sha")
+    digest = hashlib.sha256(b"k" * 16 + b"\x1f7\x1flive\x1fsha").digest()
+    one = int.from_bytes(digest[:8], "little")
+    assert cc.checksum([row]) == one
+    assert cc.checksum([row, row]) == (2 * one) % 2**64
+    assert cc.checksum([]) == 0
+
+
+# -- an org's cutover ---------------------------------------------------------------------
+
+
+def _org(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: Mapping[str, Exception],
+    registered: Sequence[str] = ("a", "c"),
+    synced: Sequence[str] = ("a", "b"),
+) -> list[str]:
+    """An org of the namespaces `registered` and `synced` name, each copied but those
+    `fails` names, which raise what it holds; the namespaces `cutover_org` tries, in
+    order."""
+    tried: list[str] = []
+
+    async def registered_namespaces(_org: str) -> list[str]:
+        return list(registered)
+
+    async def synced_namespaces(_consumer: str, _org: str) -> list[str]:
+        return list(synced)
+
+    async def cutover_namespace(_org: str, namespace: str) -> bool:
+        tried.append(namespace)
+        if namespace in fails:
+            raise fails[namespace]
+        return True
+
+    monkeypatch.setattr(content_cutover.store, "namespaces", registered_namespaces)
+    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced_namespaces)
+    monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
+    return tried
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == content_cutover.__name__]
+
+
+async def test_an_orgs_cutover_tries_every_namespace_and_names_each_refusal(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the first namespace that does not verify ends the org's cutover: an org
+    with refusals in N namespaces would take N full-stop boots to find them all. Each
+    refusal is logged whole, and the error after the last names the namespaces."""
+    first = content_cutover.CutoverMismatch("'acme/a' did not verify: (main, shard) {}")
+    last = content_cutover.CutoverMismatch("'acme/c': no sealing key for source x")
+    tried = _org(monkeypatch, {"a": first, "c": last})
+    caplog.set_level(logging.WARNING, logger=content_cutover.__name__)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a", "b", "c"]
+    assert _logged(caplog) == [f"content cutover: {first}", f"content cutover: {last}"]
+    assert str(refused.value) == (
+        "namespaces that did not verify, 2 in all, each refusal logged: 'acme/a', 'acme/c'"
+    )
+
+
+async def test_an_orgs_refused_namespaces_are_listed_within_the_bound_on_listed_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the error after the last namespace lists every refused namespace with no
+    bound, so an org of thousands of namespaces raises an error of megabytes, or ends its
+    list with no sign that more were left out: three namespaces, each of whose quoted
+    names fits the bound alone but no two together."""
+    names = [f"{c}-" + "x" * (LISTED_BYTES // 2) for c in "abc"]
+    fails = {n: content_cutover.CutoverMismatch(f"{quoted_scope('acme', n)}: x") for n in names}
+    _org(monkeypatch, fails, registered=names, synced=())
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org("acme")
+    assert str(refused.value) == (
+        "namespaces that did not verify, 3 in all, each refusal logged: "
+        f"{quoted_scope('acme', names[0])}, ..."
+    )
+
+
+async def test_an_orgs_cutover_stops_at_a_failure_that_is_no_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure that is no refusal, such as a shard that does not answer, ends the org's
+    cutover at once; the rest of its namespaces wait for the next run."""
+    tried = _org(monkeypatch, {"a": OSError("shard 3 does not answer")})
+    with pytest.raises(OSError, match="does not answer"):
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a"]
+
+
+async def test_a_refusal_before_a_failure_that_ends_the_run_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a namespace's refusal is kept only for the error after the last
+    namespace, so a later failure that ends the run, such as a shard that does not answer,
+    loses it and the next run copies that namespace again to find it."""
+    refusal = content_cutover.CutoverMismatch("'acme/a' did not verify: (main, shard) {}")
+    tried = _org(monkeypatch, {"a": refusal, "b": OSError("shard 3 does not answer")})
+    caplog.set_level(logging.WARNING, logger=content_cutover.__name__)
+    with pytest.raises(OSError, match="does not answer"):
+        await content_cutover.cutover_org("acme")
+    assert tried == ["a", "b"]
+    assert _logged(caplog) == [f"content cutover: {refusal}"]
+
+
+# -- a directory row a stopped copy made --------------------------------------------------
+
+RUN_MODEL = "prefix:1024:new"
+
+
+def _row(models: tuple[str, ...], retired: tuple[str, ...] = ()) -> Entry:
+    return Entry(
+        "acme",
+        "it's\nteam",
+        org_id=7,
+        ns_id=11,
+        shards=content_directory.one_entry(3, 1),
+        state="active",
+        generation=1,
+        writer_buckets=1,
+        models=models,
+        retired=retired,
+    )
+
+
+async def test_a_restarted_copy_logs_its_namespace_quoted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a copy started again from the start names the namespace and
+    org bare, where a quote mark or a line break in the name reads as other text."""
+    entry = _row(())
+    namespace = entry.namespace
+
+    class Stop(Exception):
+        pass
+
+    async def not_done(_org: str, _namespace: str) -> bool:
+        return False
+
+    async def made_before(_org: str, _namespace: str) -> tuple[Entry, bool]:
+        return entry, False
+
+    async def writer_client(shard: int) -> object:
+        assert shard == 3
+        return object()
+
+    async def delete_pairs(*_: Any) -> None:
+        raise Stop
+
+    monkeypatch.setattr(content_cutover.store, "done", not_done)
+    monkeypatch.setattr(content_cutover, "_place", made_before)
+    monkeypatch.setattr(content_cutover.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_cutover.content_restores, "delete_pairs", delete_pairs)
+    caplog.set_level(logging.INFO, logger=content_cutover.__name__)
+    with pytest.raises(Stop):
+        await content_cutover.cutover_namespace("acme", namespace)
+    assert _logged(caplog) == [
+        "content cutover: copying 'acme/it\\x27s\\nteam' again from the start"
+    ]
+
+
+def _made_before(
+    monkeypatch: pytest.MonkeyPatch, row: Entry, written: Entry | None
+) -> dict[str, list[Any]]:
+    """A namespace whose directory row `row` a stopped copy made, which `set_models` answers
+    with `written`; the calls `_place` makes to `set_models` and `insert_placement`."""
+    calls: dict[str, list[Any]] = {"set_models": [], "insert_placement": []}
+    w = object()
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield w
+
+    async def place(_conn: object, org: str, names: list[str], *, models: Any) -> list[Entry]:
+        assert (org, names, models) == ("acme", [row.namespace], (RUN_MODEL,))
+        return []
+
+    async def read_for_write(org: str, namespace: str) -> Entry:
+        assert (org, namespace) == ("acme", row.namespace)
+        return row
+
+    async def set_models(
+        at: object, entry: Entry, models: list[str], retired: list[str]
+    ) -> Entry | None:
+        assert at is w
+        calls["set_models"].append((entry, models, retired))
+        return written
+
+    async def insert_placement(entries: list[Entry]) -> None:
+        calls["insert_placement"].append(entries)
+
+    monkeypatch.setattr(type(settings), "content_provider_model", lambda _self: RUN_MODEL)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "place", place)
+    monkeypatch.setattr(content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_models", set_models)
+    monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("models", "retired"),
+    [
+        (("prefix:1024:old",), ()),
+        ((RUN_MODEL,), ("prefix:1024:old",)),
+        ((RUN_MODEL, "prefix:1024:old"), ()),
+    ],
+    ids=("another model", "retires one", "switches to another"),
+)
+async def test_a_stopped_copys_row_is_set_to_the_runs_model_alone(
+    monkeypatch: pytest.MonkeyPatch, models: tuple[str, ...], retired: tuple[str, ...]
+) -> None:
+    """Fails when a namespace refused under one served model keeps that model in its
+    directory row once the served embedder changes, so every later run reads main under
+    the old model and refuses again: a row under another model, one under the run's that
+    retires another, and one switching to another are each set to the run's model alone."""
+    row = _row(models, retired)
+    written = replace(row, models=(RUN_MODEL,), retired=(), generation=2)
+    calls = _made_before(monkeypatch, row, written)
+    assert await content_cutover._place("acme", row.namespace) == (written, False)
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": [[written]]}
+
+
+async def test_a_row_under_the_runs_model_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row that already names the run's model alone is written again, which
+    tells every reader of the org's directory to read it again for nothing."""
+    row = _row((RUN_MODEL,))
+    calls = _made_before(monkeypatch, row, None)
+    assert await content_cutover._place("acme", row.namespace) == (row, False)
+    assert calls == {"set_models": [], "insert_placement": [[row]]}
+
+
+async def test_a_row_another_writer_changed_ends_the_cutover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row another writer changed since the cutover read it is copied under
+    the model it read, or placed: the compare-and-set's refusal ends the run."""
+    row = _row(("prefix:1024:old",))
+    calls = _made_before(monkeypatch, row, None)
+    with pytest.raises(RuntimeError) as changed:
+        await content_cutover._place("acme", row.namespace)
+    assert not isinstance(changed.value, content_cutover.CutoverMismatch)
+    assert str(changed.value) == (
+        "'acme/it\\x27s\\nteam': its directory row changed since the cutover read it"
+    )
+    assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": []}

@@ -1,13 +1,14 @@
 """Slots a process hands out: a semaphore per event loop, a bounded wait for one of its
-slots, and an org's share of them.
+slots or for a unit of a `TenantPool`, and an org's share of them.
 
 A module-level `asyncio.Semaphore` binds to the first loop that waits on it, and a later
 loop (a test's own loop, a worker started with `asyncio.run`) then fails with "bound to a
 different event loop": each loop gets its own semaphore, or its own value of any kind
 (`loop_value`). A semaphore a task has waited on refers to its loop, so that loop's entry
 stays for the life of the process. A wait for a slot that runs out answers 503 OVERLOADED
-(`acquire_slot`), and an org's share caps the slots one org holds at once, so that one org
-cannot take them all (`org_shared_slot`).
+(`acquire_slot`, and `enter_slot` for a pool that keeps the tenant reserve), and an org's
+share caps the slots one org holds at once, so that one org cannot take them all
+(`org_shared_slot`).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from server.core.errors import OverloadedError, RateLimitedError
+from server.core.tenant_pool import TenantPool
 from server.settings import settings
 
 LoopSemaphores = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]
@@ -59,11 +61,28 @@ async def acquire_slot(
         async with asyncio.timeout(wait_s):
             await slots.acquire()
     except TimeoutError:
-        raise OverloadedError(
-            f"every {what} of this process is busy; retry shortly",
-            retry_after_s=_RETRY_AFTER_S,
-            **extra,
-        ) from None
+        raise _busy(what, **extra) from None
+
+
+def _busy(what: str, **extra: Any) -> OverloadedError:
+    return OverloadedError(
+        f"every {what} of this process is busy; retry shortly",
+        retry_after_s=_RETRY_AFTER_S,
+        **extra,
+    )
+
+
+async def enter_slot(
+    pool: TenantPool, key: str, what: str, *, wait_s: float | None = None, **extra: Any
+) -> None:
+    """One unit of `pool` for the tenant key `key`, or 503 OVERLOADED after `wait_s`
+    seconds (`ch_pool_wait_ms` when None; at 0 there, it waits until one is free). A
+    unit the key may take is taken even at a `wait_s` of 0. Named `what` as
+    `acquire_slot` names its slots; the error carries `extra` (a `reason`)."""
+    if wait_s is None and (wait_ms := int(settings.ch_pool_wait_ms)) > 0:
+        wait_s = wait_ms / 1000.0
+    if not await pool.enter(wait_s, key):
+        raise _busy(what, **extra)
 
 
 @asynccontextmanager

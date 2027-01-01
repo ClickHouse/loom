@@ -85,7 +85,7 @@ from loom.cli_proposals import _age
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
 from loom.errors import LoomError, NotAppliedError
-from loom.token import TokenClaims, role_on, role_satisfies
+from loom.token import TokenClaims
 
 OP = "namespace.list_mine"
 # Every namespace of the org, for an org admin (`list --all`).
@@ -187,12 +187,12 @@ _ASSIST_NOTE = (
     "provider; `loom curator mode --help` lists what is sent."
 )
 # `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
-# count of 0 the policy changes nothing.
+# count of 0 it rejects nothing. Publication has its own rule.
 _AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: a person who administers the namespace does, with "
-    "`loom proposals accept`."
+    "An admin can accept a proposal with `loom proposals accept`. A separate "
+    "proposal_policy.promotion rule can publish eligible team copies."
 )
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
@@ -243,10 +243,10 @@ standard error says so, and names `--all` for a token that may run it and
 `loom namespace show NAMESPACE` for any other.
 
 `--all` lists every namespace of the org instead, from `namespace.list`, which needs an
-org admin of that org (a token of the org itself, not `*`) or a platform admin: one line
-each with its kind, its visibility and its owner, in name order, collections and the
-restricted namespaces you cannot read left out. What a page could not read is printed
-on standard error after the list.
+org admin of that org (a token of the org itself, not `*`): one line each with its kind,
+its visibility and its owner, in name order, collections and the restricted namespaces
+you cannot read left out. What a page could not read is printed on standard error after
+the list.
 
 `--json` prints the rows as the server answered them; what goes to standard error is
 the same.
@@ -321,7 +321,8 @@ What the settings `loom namespace show` prints first take:
   proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,
                     `.max_fails` and `.reject_after_fails`; `auto` rejects a
                     proposal at `.reject_after_fails` failed graded runs, so it
-                    needs a count above 0, and no mode accepts one
+                    needs a count above 0. A separate .promotion rule can publish
+                    eligible team copies after passing grades
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
   link_suggestions  `link_suggestions=false` makes no link or kind suggestion from
@@ -916,18 +917,10 @@ def _own_roles(claims: TokenClaims | None, answer: Mapping[str, Any]) -> bool:
 
 def _star_note(claims: TokenClaims, org: str, session: Sequence[str]) -> str:
     """What a list leaves out for a token with a flat `*` claim, and the step it can run:
-    `--all` where `namespace.list` admits it (a platform admin that wields the role, or an
-    org admin of a token of one org), else reading one namespace by name."""
-    role = role_on(claims)
-    if role == "platform_admin" and (
-        claims.parents or (claims.session_id and not claims.first_party)
-    ):
-        # Held, not wielded: the server counts it as a sign-in's writer (`wielded_roles`).
-        role = "writer"
-    lists = role_satisfies(role, "platform_admin") or (
-        role_satisfies(role, "org_admin") and claims.org not in (None, "", "*")
-    )
-    if lists:
+    `--all` where `namespace.list` admits it (an org admin on a token of one org), else
+    reading one namespace by name. `platform_admin` counts at no tenant check, so
+    `namespace.list` refuses it."""
+    if "org_admin" in claims.roles and claims.org not in (None, "", "*"):
         listing = cli_output.printed_command(["loom", "namespace", "list", "--all"], session)
         return _STAR_LISTS.format(listing=listing)
     show = cli_output.printed_command(["loom", "namespace", "show", "NAMESPACE"], session)

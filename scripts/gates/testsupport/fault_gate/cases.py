@@ -2,7 +2,8 @@
 and lands with that change's code: `PLAN` names every case and its one owner, and
 `registry` refuses a case registered twice, one its owner's plan does not hold and one that
 does not name what its fault acts on. The census (census.py) counts the content-shard
-tables, lease kinds and workers a case lists as covered.
+tables, lease kinds and workers a case lists as covered. `faults_section` reads a content
+run's report as the content scale ladder's faults section.
 
 Pure: no I/O.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 
@@ -141,6 +143,12 @@ OWNED: Mapping[tuple[str, str], str] = {
     ("table", "vector_centres"): "resident-vector-search",
     ("table", "access_principal_groups"): "resident-vector-search",
     ("lease", "content-writer"): "content-writers",
+    ("lease", "content-drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-model-switch"): "ingest-pipeline-at-scale",
+    ("worker", "content_embed_drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-turn-slot"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_sync"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_requests"): "ingest-pipeline-at-scale",
     ("lease", "content-warm"): "resident-vector-search",
     ("worker", "content_warmth"): "resident-vector-search",
     ("worker", "content_recount"): "postings-per-namespace",
@@ -191,6 +199,7 @@ _CHILD_CASES: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "directory": ("content-directory", ("placement",)),  # directory_cases.py
     "access": ("access-groups", ("access_groups", "access_members")),  # access_cases.py
     "recount": ("postings-per-namespace", ("postings", "term_df")),  # recount_cases.py
+    "feed": ("permission-feed-evidence", ("heads", "access_groups")),  # feed_cases.py
 }
 
 
@@ -250,5 +259,54 @@ CASES: Mapping[str, Case] = registry(
             ("process",),
             workers=("content_recount",),
         ),
+        _child_case(
+            "feed",
+            "feed-gap",
+            "a Drive cursor with no token of a shared drive the source now reads is a gap: the"
+            " source's mirrored reads admit nobody until a permissions listing that started"
+            " after it completes",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "feed-cursor-reset",
+            "a cursor the stub upstream no longer honours is a gap: the source's mirrored reads"
+            " admit nobody until a permissions listing completes, and the feed resumes from the"
+            " cursor the listing took before its first page",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "lease-lost-during-revocation",
+            "a revocation whose head row the writer did not acknowledge leaves the feed's cursor"
+            " and drained time; the next drain applies it and the revoked reader is refused",
+            ("process",),
+        ),
     )
 )
+
+
+def faults_section(report: Mapping[str, Any]) -> dict[str, Any]:
+    """A content run's report as the content scale ladder's faults section
+    (`bench/content_scale_gates.py` `faults`): `{"cases": {name: {"held", "warm_s"}}}` for
+    each registered case. A case records its problems under its own name in its phase, as
+    `Runner.child_case` does, each also a violation that names the case. It is held when
+    it recorded none and the run's oracle judged it: a run that did not reach its end (an
+    error or an interrupt, so no `elapsed_min`), or whose oracle named a violation no case
+    names, leaves no case held. `warm_s` is the seconds a case that restarts or adds a
+    replica records its searches took to reach the warm figures (cold_reads.py), else
+    None."""
+    oracles = report.get("oracles") or []
+    violations = [v for o in oracles for v in o["violations"]]
+    # A violation reads "<invariant> <ref>: <detail>", and a case's ref is its name.
+    placed = [v for v in violations if v.split(" ", 1)[-1].split(": ", 1)[0] in CASES]
+    judged = "elapsed_min" in report and bool(oracles) and len(placed) == len(violations)
+    facts = report.get("faults") or {}
+    section: dict[str, dict[str, Any]] = {}
+    for name, case in CASES.items():
+        recorded = facts.get(case.phase.name, {})
+        section[name] = {
+            "held": judged and recorded.get(name) == [],
+            "warm_s": recorded.get("warm_s"),
+        }
+    return {"cases": section}

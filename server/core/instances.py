@@ -33,7 +33,8 @@ requests never ages a row out of the live window. The leader deletes both tables
 hour past their last beat, but the newest instance row of each schema version. Under the
 ClickHouse authority no cell can run and no process writes a cell row. A workers child,
 which writes no instance row, runs only that cell heartbeat, pooled, in its own loop
-(`start_cell_heartbeat`), under the Postgres authority whatever `LOOM_CELL` says: the
+(`start_cell_heartbeat`), under the Postgres authority whatever `LOOM_CELL` says, and
+under either authority reads the live rows every interval (`start_live_reads`): the
 commands judge heartbeats by instance row, and read a child's row only for the provider
 participant id it carries (`read_carried_participants`), which counts the child as writing
 from this Postgres.
@@ -69,10 +70,16 @@ from server.core import (
 )
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
+from server.core.ch import (
+    get_client,
+    heartbeat_slot,
+    query_tag,
+    set_query_tag,
+    uncounted_in_request,
+)
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
-from server.core.ttl_cache import MISS, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -314,6 +321,33 @@ async def start_cell_heartbeat(*, required: bool) -> asyncio.Task[None]:
     return asyncio.create_task(_cell_loop(), name="loom-worker-cell-heartbeat")
 
 
+async def _logged_live_read(ch: Any) -> None:
+    try:
+        if pg.enabled():  # pooled, as the child's cell heartbeat is
+            await read_live(ch)
+        else:
+            with heartbeat_slot():
+                await read_live(ch)
+    except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
+        log.warning("live replicas not read: %s: %s", type(e).__name__, e)
+
+
+async def _live_loop(ch: Any) -> None:
+    set_query_tag(QUERY_TAG)
+    while True:
+        await asyncio.sleep(float(settings.instance_heartbeat_seconds))
+        await _logged_live_read(ch)
+
+
+async def start_live_reads(ch: Any) -> asyncio.Task[None]:
+    """Read the live replicas once and then every interval, as a serving process's beat
+    does, in a process that writes no instance row: the workers child, whose passes ask
+    `every_live_replica_at`."""
+    with query_tag(QUERY_TAG):
+        await _logged_live_read(ch)
+    return asyncio.create_task(_live_loop(ch), name="loom-live-replica-reads")
+
+
 async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str, Any]]:
     """The cell rows of these processes by instance id (`cell`, `tenancy_mode`,
     `fingerprint`), on `conn` or else the pool."""
@@ -418,6 +452,12 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     return below.age_ms, below.live(migration)
 
 
+def older_build_margin_s() -> float:
+    """How long after its newest beat (`read_below`) a process may still write: a live
+    window while its beats fail, then the shutdown drains that run after its stop beat."""
+    return live_window_s() + SHUTDOWN_DRAIN_BUDGET_S
+
+
 class Below(NamedTuple):
     """The processes below two migrations, from one read of their beats on the store's
     clock (`read_below_both`)."""
@@ -467,40 +507,58 @@ async def read_below_both(ch: Any, migration: int, later: int) -> Below:
     )
 
 
+async def fleet_schema_version(ch: Any) -> int | None:
+    """The lowest schema version a live replica of any deployment runs, a replica
+    without one counted at 0; None when the heartbeats cannot be read or name no live
+    replica. Every rollout gate is a comparison with it."""
+    try:
+        live = await read_live(ch, all_deployments=True)
+        return min(map(_version, live), default=None)
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
+        log.warning("fleet read failed: %s", type(e).__name__)
+        return None
+
+
 async def fleet_state(ch: Any, migration: int) -> bool | None:
     """Whether every live replica, in every deployment, runs `migration` or later; None
     when the heartbeats cannot be read or name no live replica. For a caller that must
     tell a fleet that cannot be read from one that is behind: one that decides what to
     retire."""
-    try:
-        live = await read_live(ch, all_deployments=True)
-        return every_row_at(live, migration) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
+    lowest = await fleet_schema_version(ch)
+    return None if lowest is None else lowest >= migration
 
 
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
+# How long a process keeps the fleet's lowest schema version (`fleet_schema_version`),
+# counted from the start of its read: every cached gate (`fleet_state_cached`) answers its
+# migration from it, so those gates of a process read the heartbeats once per period
+# between them.
 FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=64)
+_fleet: TtlCache[str, int] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=1)
 
 
 async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
-    process; None, a fleet that cannot be read, is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is not None:
-            _fleet.put(migration, ready)
-    return ready
+    """`fleet_state`'s answer from the fleet's lowest schema version, which this process
+    keeps `FLEET_CACHE_S` and answers every migration from; None, a fleet that cannot be
+    read, is kept for no later call. The read is of every process sharing the store, made
+    by whichever request finds no version kept, so it is that request's private work
+    (`ch.uncounted_in_request`)."""
+    lowest = _fleet.get("lowest")
+    if lowest is None:
+        started = time.monotonic()
+        with uncounted_in_request():
+            lowest = await fleet_schema_version(get_client())
+        if lowest is None:
+            return None
+        # from the read's start: no answer outlives the period, and an older read that
+        # lands after a newer one is kept only until its own period ends
+        _fleet.put("lowest", lowest, started=started)
+    return lowest >= migration
 
 
 async def fleet_at_cached(migration: int) -> bool:
-    """Whether every live replica runs `migration` or later (`fleet_state`), kept
-    `FLEET_CACHE_S` per migration in this process. A fleet that cannot be read answers
-    False and is kept for no later call."""
+    """Whether every live replica runs `migration` or later (`fleet_state`), answered from
+    the lowest schema version this process keeps `FLEET_CACHE_S`. A fleet that cannot be
+    read answers False and is kept for no later call."""
     return await fleet_state_cached(migration) is True
 
 
@@ -523,15 +581,20 @@ def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mappin
 
 
 def _below(row: Mapping[str, Any], migration: int) -> bool:
-    return int(row["schema_version"] or 0) < migration
+    return _version(row) < migration
+
+
+def _version(row: Mapping[str, Any]) -> int:
+    """A live row's schema version; a row without one counts as 0."""
+    return int(row["schema_version"] or 0)
 
 
 def build_started_s() -> float | None:
     """Unix seconds of the first start of this build (`settings.build_commit`) among the
     live processes of this deployment as of the last read. It moves later when the build's
     oldest live process leaves, so a restart can read as a build change. None without such
-    a read: a process that writes no instance row (the workers child), one before its first
-    beat, or one whose read is older than the live window, whose own start is no change.
+    a read: a process before its first one, or one whose read is older than the live
+    window, whose own start is no change.
     Reads no store."""
     starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
     return min((s for s in starts if s is not None), default=None)
@@ -550,7 +613,7 @@ def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | No
     the last read, or of `live`, a caller's own read. A table that migration adds is
     written only then: an older replica's erasure has no step for it, so a row written
     while one serves could outlive an erasure it runs. Unknown (no recent heartbeat
-    read) counts as no."""
+    read) counts as no: a process with no beat reads them in `start_live_reads`."""
     live = live_rows() if live is None else live
     return bool(live) and every_row_at(live, migration)
 
@@ -795,6 +858,7 @@ __all__ = [
     "schema_version",
     "start",
     "start_cell_heartbeat",
+    "start_live_reads",
     "stop",
     "tick",
 ]

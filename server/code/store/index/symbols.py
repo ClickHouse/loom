@@ -14,6 +14,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 from server.code.domain.index.compiler_tiers import TIERS
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
+from server.code.domain.python_names import root_qualified_name
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex, like_contains
 from server.code.store.index.symbol_rank import (
@@ -30,6 +31,47 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_wi
 from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
+PendingSymbols = dict[str, list[dict[str, Any]]]
+
+
+class UnorderedSymbols(Exception):
+    """Only the store can settle a collision at the same version."""
+
+
+def _live_groups(
+    rows: list[dict[str, Any]], pending: PendingSymbols, keys: list[str], *, by_name: bool
+) -> list[dict[str, Any]]:
+    """Use the statement's grouping key and version order before dropping tombstones."""
+
+    def group(r: dict[str, Any]) -> tuple[str, ...]:
+        if by_name:
+            return (r["name"], r["tier"], r["qualified_name"], r["symbol_id"])
+        return (r["qualified_name"],)
+
+    latest = {group(r): r for r in rows}
+    for key in set(keys):
+        for row in pending.get(key, ()):
+            if not by_name and row["tier"] != "treesitter":
+                continue
+            identity = group(row)
+            version = int(row["version"])
+            current = latest.get(identity)
+            if current is not None:
+                previous = int(current["latest_version"])
+                if version < previous:
+                    continue
+                if version == previous:
+                    raise UnorderedSymbols
+            latest[identity] = {
+                **row,
+                "latest_version": version,
+                "is_live": row.get("tombstoned_at") is None,
+                "rt": row.get("return_type"),
+                "sig": row.get("signature"),
+            }
+    return [r for r in latest.values() if r["is_live"]]
+
+
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # not a setting: the paths one `functions_for_paths` call reads; it drops the rest
@@ -82,6 +124,8 @@ _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 # type and parameter lists (empty for `def total: Long`), and the compiler tier's a JVM
 # descriptor
 _DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
+# `name_scope.root_python_path` on the first segment of a qualified name.
+_PYTHON_ROOT_RE = r"^/[^./:\\]+\.py::"
 
 
 def _marks_in_force(keys: str) -> str:
@@ -146,7 +190,12 @@ class SymbolsMixin(CodeRepoBase):
     """Symbol definitions, both tiers."""
 
     async def return_types_for_qualified(
-        self, org: str, ns: str, qualified_names: list[str]
+        self,
+        org: str,
+        ns: str,
+        qualified_names: list[str],
+        *,
+        pending: PendingSymbols | None = None,
     ) -> dict[str, str]:
         """qualified_name -> the type the function returns: the
         `return_type` column when the parser wrote one, else the return
@@ -158,7 +207,7 @@ class SymbolsMixin(CodeRepoBase):
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT qualified_name,
+            SELECT qualified_name, max(version) AS latest_version,
                    argMax(return_type, version) AS rt,
                    argMax(signature, version) AS sig,
                    argMax(tombstoned_at IS NULL, version) AS is_live
@@ -167,10 +216,12 @@ class SymbolsMixin(CodeRepoBase):
               AND tier = 'treesitter'
               AND qualified_name IN {qns:Array(String)}
             GROUP BY qualified_name
-            HAVING is_live = 1
+            HAVING is_live = 1 OR {buffered:Bool}
             """,
-            {"org": org, "ns": ns, "qns": sorted(set(qualified_names))},
+            {"org": org, "ns": ns, "qns": sorted(set(qualified_names)), "buffered": bool(pending)},
         )
+        if pending:
+            rows = _live_groups(rows, pending, qualified_names, by_name=False)
         out: dict[str, str] = {}
         for r in rows:
             rt = str(r["rt"] or "") or return_type_from_signature(str(r["sig"] or ""))
@@ -379,12 +430,14 @@ class SymbolsMixin(CodeRepoBase):
         return merged
 
     async def name_candidate_views(
-        self, org: str, ns: str, names: list[str]
+        self, org: str, ns: str, names: list[str], *, pending: PendingSymbols | None = None
     ) -> tuple[NameCandidates, NameCandidates]:
-        """Return merged and parser-preferred candidates from one name-keyed read."""
+        """Return merged and parser-preferred candidates from one name-keyed read, sent in
+        parts that each fit one HTTP form field (`chunks`). A name's rows are grouped within
+        its part, so the parts' rows are the one read's."""
         if not names:
             return {}, {}
-        # One statement over `code_symbol_names`. The key (name, tier,
+        # Each part is one statement over `code_symbol_names`. The key (name, tier,
         # qualified_name, symbol_id) mirrors every version the main table ever
         # wrote for it, so the newest version decides: kind by argMax, liveness
         # by `argMax(tombstoned_at IS NULL, version)` (a NULL-skipping argMax
@@ -392,19 +445,23 @@ class SymbolsMixin(CodeRepoBase):
         # dead). No FINAL: the ReplacingMergeTree collapse is an optimization
         # here, never what the answer depends on. The two tiers are folded
         # app-side.
-        rows = await self._ch.query_all(
-            """
-            SELECT name, tier, qualified_name, symbol_id,
-                   argMax(kind, version) AS kind,
-                   argMax(tombstoned_at IS NULL, version) AS is_live
-            FROM loom.code_symbol_names
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND name IN {names:Array(String)}
-            GROUP BY name, tier, qualified_name, symbol_id
-            HAVING is_live = 1
-            """,
-            {"org": org, "ns": ns, "names": names},
-        )
+        rows: list[dict[str, Any]] = []
+        for part in chunks(list(dict.fromkeys(names))):
+            rows += await self._ch.query_all(
+                """
+                SELECT name, tier, qualified_name, symbol_id, max(version) AS latest_version,
+                       argMax(kind, version) AS kind,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_symbol_names
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND name IN {names:Array(String)}
+                GROUP BY name, tier, qualified_name, symbol_id
+                HAVING is_live = 1 OR {buffered:Bool}
+                """,
+                {"org": org, "ns": ns, "names": part, "buffered": bool(pending)},
+            )
+        if pending:
+            rows = _live_groups(rows, pending, names, by_name=True)
         merged: dict[str, set[tuple[str, str, str]]] = {}
         parser: dict[str, set[tuple[str, str, str]]] = {}
         for r in rows:
@@ -456,7 +513,13 @@ class SymbolsMixin(CodeRepoBase):
         # qualified lookup (IColumn::insert) must not also match unscoped
         # symbols that happen to share the method name (found on the real
         # ClickHouse corpus: example binaries' free insert() functions).
-        bare_clause = "OR qualified_name = {bare:String}" if "::" not in name else ""
+        # A Python import and a native namespace can have the same spelling.
+        # Read both exact keys before the limit, including in the prefix probe.
+        alternate = (
+            "OR qualified_name = {bare:String}"
+            if "::" not in name
+            else "OR qualified_name = {python_root:String}"
+        )
         # A SQL object is stored schema-qualified with a DOT inside its last
         # component (`mod::test.xml_dictionary_table`), so a bare
         # `xml_dictionary_table` matches on `.bare` and the written
@@ -495,6 +558,7 @@ class SymbolsMixin(CodeRepoBase):
             "names": sorted(names),
             "bare": bare,
             "full": name,
+            "python_root": root_qualified_name(name) or name,
             "suffix": "::" + name,
             "sql_suffix": "::" + written,
             "dot_suffix": "." + bare,
@@ -518,7 +582,7 @@ class SymbolsMixin(CodeRepoBase):
                   AND (qualified_name = {{full:String}}
                        OR endsWith(qualified_name, {{suffix:String}})
                        OR endsWith(qualified_name, {{sql_suffix:String}})
-                       {bare_clause} {sql_clause})
+                       {alternate} {sql_clause})
             """
 
         # The name index has no path. A prefix needs path-scoped key discovery
@@ -634,8 +698,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """Every live declaration of the requested kinds in ONE file, in source order — the
         read behind code.outline ("what is in this file?"). One statement, which reads the
-        file's keys first (`keyed_by_index`) as `functions_for_paths` does; plain WHERE,
-        as everywhere in the code plane.
+        file's keys first (`keyed_by_index`) as `functions_for_paths` does.
 
         Two-tier collapse, per declaration (qualified_name, start_line): the
         compiler tier records a one-line span for classes and for functions
@@ -980,7 +1043,12 @@ class SymbolsMixin(CodeRepoBase):
                       HAVING is_live = 1
                       LIMIT {per_name:UInt32} BY name, arrayMap(
                           spelling -> endsWith(
-                              concat('.', replaceAll(qualified_name, '::', '.')),
+                              concat('.', replaceAll(
+                                  if(startsWith(qualified_name, '/')
+                                     AND match(qualified_name, {python_root_re:String}),
+                                     replaceOne(substring(qualified_name, 2), '.py::', '::'),
+                                     qualified_name),
+                                  '::', '.')),
                               concat('.', spelling)
                           ),
                           {qualified:Array(String)}
@@ -989,7 +1057,14 @@ class SymbolsMixin(CodeRepoBase):
               )
               AND tombstoned_at IS NULL
             """,
-            {"org": org, "ns": ns, "names": names, "qualified": qualified, "per_name": per_name},
+            {
+                "org": org,
+                "ns": ns,
+                "names": names,
+                "qualified": qualified,
+                "per_name": per_name,
+                "python_root_re": _PYTHON_ROOT_RE,
+            },
         )
         return rows
 
@@ -1151,6 +1226,11 @@ class SymbolsMixin(CodeRepoBase):
         dotted = mention.replace("::", ".")
         rows = await self._ch.query_all(
             """
+            WITH if(startsWith(qualified_name, '/')
+                    AND match(qualified_name, {python_root_re:String}),
+                    if(startsWith(qualified_name, concat('/', path, '::')),
+                       replaceOne(substring(qualified_name, 2), '.py::', '::'), ''),
+                    qualified_name) AS import_name
             SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
@@ -1159,10 +1239,11 @@ class SymbolsMixin(CodeRepoBase):
                        SELECT qualified_name, symbol_id FROM loom.code_symbol_names
                        WHERE org = {org:String} AND namespace = {ns:String}
                          AND tier = 'treesitter' AND name = {name:String}))
-              AND (endsWith(concat('.', replaceAll(qualified_name, '::', '.')), {suffix:String})
+              AND (replaceAll(qualified_name, '::', '.') = {dotted:String}
+                   OR endsWith(concat('.', replaceAll(import_name, '::', '.')), {suffix:String})
                    OR (endsWith(path, '/__init__.py')
                        AND endsWith(concat('.', replaceAll(
-                           replaceOne(qualified_name, '.__init__::', '::'), '::', '.')),
+                           replaceOne(import_name, '.__init__::', '::'), '::', '.')),
                            {suffix:String})))
               AND ({file:String} = '' OR path = {file:String}
                    OR endsWith(path, concat('/', {file:String}))
@@ -1175,6 +1256,8 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "qn": mention,
+                "dotted": dotted,
+                "python_root_re": _PYTHON_ROOT_RE,
                 "name": dotted.rsplit(".", 1)[-1],
                 "suffix": "." + dotted,
                 "file": file,

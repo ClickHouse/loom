@@ -1200,11 +1200,11 @@ path (`no_repo` or `no_paths` otherwise). So such a brief's `verdict` is never
 `covered_no_gaps` or `nothing_to_check`: where it would otherwise be one of the two it is
 `unsettled`, with `rationale:unknown` in `verdict_causes`; `gaps` for another reason and
 `no_source_change` are unchanged. A namespace with no repository configured lists no run
-either. A failed read, and a read
-before the server has loaded the repository registry, serves the rows and the brief
-without runs and names `runs_unread` in `degraded`; a failed read of the checks or the
-decisions leaves that part out of each run and names `code_runs: checks_unread` or
-`code_runs: decisions_unread`.
+either. A failed read serves the rows and the brief without runs and names `runs_unread`
+in `degraded`, and so does a `code.history` read before the server has loaded the
+repository registry; a `code.review_brief` call answers the registry's retryable 503
+until then. A failed read of the checks or the decisions leaves that part out of each run
+and names `code_runs: checks_unread` or `code_runs: decisions_unread`.
 
 ### Scoring the regression record against confirmed bugs
 
@@ -1667,7 +1667,7 @@ on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table
 `wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
 before it is read, failing closed. The worker skips a trunk bound to a
 [tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
-caller, so such a trunk has no rows.
+caller, and the op reads no row of such a trunk: it answers none, with `stale: true`.
 
 ## Branch diff
 
@@ -1741,10 +1741,19 @@ differing paths are read (`definitions_complete` says when more differ).
 ## First build
 
 `code.first_build` takes a commit `sha` or a merged PR's `pr_number` and answers which CI
-build first carried it. It needs the linked tracker's `version_history` table: a run
-naming the sha is exact; otherwise the bases of the runs after the merge are checked on
-the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest descendant, and
-the answer is a lower bound.
+build first carried it. The linked tracker must list the repository used for PR history
+in `repos`. For a GitHub entry whose remote names a different repository, the remote
+decides. A binding on Loom's store uses the spelling of its item addresses. An external
+tracker keeps the exact repository spelling.
+A standard namespace reads `version_history`. A restricted namespace reads
+`version_history_private` and must also list the repository in `audience.containers`.
+Both read only runs whose [`repo` column](../tracker/record-contract.md) names the
+indexed repository. Without that column or the required scope, the build lookup answers
+`unknown` with `tracker_unavailable`.
+
+A run naming the sha is exact. Otherwise Loom checks the bases of the runs after the
+merge on the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest
+descendant, and the answer is a lower bound.
 
 When no run names the commit and no base descends from it, the builds of the PR's own
 head answer, with the cause `pr_not_merged` unless the commit is known to be merged: the

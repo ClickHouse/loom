@@ -74,10 +74,10 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import fail_closed, namespace_labels, org_host, reach
-from server.auth.context import current_auth, org_quota_key, set_current_auth
+from server.auth.context import current_auth, set_current_auth, set_org_keys
 from server.auth.jwt import AuthInfo
-from server.core import ch, cut_deadline, label_scope, scan_slots
-from server.core.background import create_deferred_task, outside_request
+from server.core import ch, label_scope
+from server.core.background import create_deferred_task, shared_load_context
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
@@ -132,7 +132,7 @@ FAILURE_TTL_SECONDS = 300
 # body's fields change (rules read a missing fact as 0) or a fact counts something else, as
 # when a label condition admits other rows under an unchanged scope digest; a test pins the
 # shape.
-KIND = "mentor_read/1"
+KIND = "mentor_read/3"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 # The hint that quotes the `code.*` calls beside the repository count.
@@ -602,10 +602,11 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     made with no scope and one under a scope that left out every row carrying a removal it
     does not hold (`summary_unread`: the org holds more than `label_removals_max`): those
     are this process's own and, like a failed one, remembered for `FAILURE_TTL_SECONDS` at
-    most. Its statements carry their own tag and the org's quota key. Never raises."""
+    most. Its statements carry their own tag, the org's quota key and the org's key in the
+    pools' tenant reserve. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
-    ch.set_quota_key(org_quota_key(org))
+    set_org_keys(org)
     started = time.monotonic()
     ttl = _ttl()
     retry_s = min(ttl, FAILURE_TTL_SECONDS)
@@ -743,8 +744,10 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
 
     bound = reach.current()
     assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
+    # Not kept through private work, nor by a block that keeps its checks' marks there: the
+    # count reads unknown, and the listing keeps what its checks note off the request in hand.
     with reach.bound(bound, metered=False):
-        readable = await known_readable_namespaces(auth, org)
+        readable = await fail_closed.unkept_in_private_work(known_readable_namespaces(auth, org))
     if readable is None:
         return None
     held = set(readable)
@@ -851,15 +854,13 @@ async def mentor_profile(
     hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
-    # The caller's context, for its host (`_profile_key`), quota key, statement timeout and
-    # label scope; without its request blocks or cut, since the read outlives the caller,
-    # and without its scan slot account, since every caller of the key takes the answer.
-    context = cut_deadline.leave_cuts(outside_request())
-    context.run(scan_slots.ACCOUNT.set, None)
+    # The caller's context keeps its host (`_profile_key`), quota key, statement timeout and
+    # label scope. The read runs as no request's work, since it outlives the caller and
+    # every caller of the key takes the answer.
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),
-        context=context,
+        context=shared_load_context(),
     )
 
 

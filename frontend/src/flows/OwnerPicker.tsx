@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { listStewardship } from "../api/stewardship";
-import { reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
+import { BACKUP_OWNER_HINT, reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { fieldError } from "../components/ui/fieldError";
 import { allGrants } from "../lib/grantPages";
@@ -170,7 +170,7 @@ export function OwnerPicker({
       <div className="relative">
         <TextField
           id="steward-name"
-          label="Review owner"
+          label={allowGroup ? "Review owner" : "Backup owner"}
           placeholder={allowGroup ? "Choose a person or group" : "Choose a person or type an account"}
           role="combobox"
           aria-expanded={open}
@@ -205,7 +205,7 @@ export function OwnerPicker({
         id={id}
         // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: combobox popup, focus stays on the input
         role="listbox"
-        aria-label="Review owners"
+        aria-label={allowGroup ? "Review owners" : "Backup owners"}
         hidden={!open}
         className="m-0 max-h-44 list-none overflow-auto rounded border border-border p-0 text-sm"
       >
@@ -248,7 +248,7 @@ export function OwnerPicker({
           allowGroup ? (
             "A group names a team. Only the backup owner sees this item under Mine. Choose a person for direct follow-up."
           ) : (
-            "Choose a person as the backup owner."
+            BACKUP_OWNER_HINT
           )
         ) : (
           <>

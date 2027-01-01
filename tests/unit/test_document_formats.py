@@ -25,6 +25,21 @@ def test_a_transcript_is_named_by_its_name_media_type_or_declared_format(
     assert df.format_of(name, media_type, declared) in df.SERVER_FORMATS
 
 
+@pytest.mark.parametrize(
+    ("name", "media_type"),
+    [
+        ("thread.eml", ""),
+        ("Archive.MBOX", ""),
+        ("thread", "message/rfc822"),
+        ("box", "application/mbox"),
+    ],
+)
+def test_a_mail_file_is_named_by_its_name_or_media_type(name: str, media_type: str) -> None:
+    assert df.format_of(name, media_type) == df.MAIL_FORMAT
+    assert df.MAIL_FORMAT in df.SERVER_FORMATS and df.route_key(df.MAIL_FORMAT) == ""
+    assert df.names_of(df.MAIL_FORMAT) == (["eml", "mbox"], ["application/mbox", "message/rfc822"])
+
+
 def test_other_names_keep_their_formats() -> None:
     assert df.format_of("call.json") == df.DEFAULT_FORMAT
     assert df.format_of("notes.md", "text/vtt") == "markdown"

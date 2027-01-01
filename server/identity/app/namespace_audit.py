@@ -9,14 +9,16 @@ table consistent and recall useless. Each of those facts is derivable from `loom
 `loom.agent_events` with SQL; this op says it, so the namespace owner can run it and the
 optimize skill can act on it.
 
-Fourteen checks (thirteen while `namespace_scan_ceiling_rows` is 0), each one read over
-existing tables scoped to (org, namespace). No mutation, no new storage. A check that fails
-to run is reported in `skipped` and the rest still return. Samples carry keys and counts
+Fourteen checks (thirteen while `namespace_scan_ceiling_rows` is 0, or under a label scope
+that leaves rows of the namespace out, `_Audit.codes`), each one read over existing tables
+scoped to (org, namespace). No mutation, no new storage. A check that fails to run is
+reported in `skipped` and the rest still return. Samples carry keys and counts
 only, never a value. Under Postgres the checks start once ClickHouse holds what the
-namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
-another writer's lapsed deliveries), a sample read from the memory tables is listed only
-while the authority holds a head under its key (`drop_unheld_samples`), and a sample is
-cited only while the authority serves its row at the version read.
+namespace committed that the caller's label scope admits (`pg_validation.published_reads`;
+as for a search, the wait may publish another writer's lapsed deliveries), a sample read
+from the memory tables is listed only while the authority holds a head under its key
+(`drop_unheld_samples`), and a sample is cited only while the authority serves its row at
+the version read.
 
 There is no query-shape check: the ledger keeps no query text
 (`server/observability/event_args.py` replaces every free-text argument with
@@ -26,8 +28,8 @@ There is no query-shape check: the ledger keeps no query text
 Severity is graded per finding from the thresholds below: `critical` when
 the namespace is being used as something other than a memory (recall cannot
 work), `warning` when a pattern costs recall or storage on part of it,
-`info` when the check ran and found little or nothing. `healthy` is "no
-critical".
+`info` when the check ran and found little or nothing. `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.identity.api.models_namespace_catalog import (
@@ -477,7 +479,8 @@ _CONTRACT: dict[str, RuleContract] = {
             "Every memory vector row of the namespace counts, the most the fact leg's scan "
             "reads: both scopes, tombstoned rows, versions not yet merged away and another "
             "model's rows included. Chunk vectors, which the chunk leg scans beside it, "
-            "are not counted. 0 in the setting turns the check off."
+            "are not counted. 0 in the setting turns the check off, and a caller whose label "
+            "scope leaves rows of the namespace out gets no count: the check does not apply."
         ),
         uncertainty=(
             "A namespace searched only by agent scans mostly that agent's share of the "
@@ -593,12 +596,21 @@ class _Audit:
         }
         # The memory tables' namespace condition, from the request's label scope `label`: a
         # row it leaves out is neither counted nor sampled. The call ledger keeps the plain
-        # namespace filter. Then the live rows and the live vector rows under it.
+        # namespace filter. Then the live rows and the live vector rows under it, each
+        # under its table's condition (the rows and their history name their writer, the
+        # vectors find it on their row).
         self.label = label
-        self.scope = f"org = {{org:String}} AND {label_scope.namespaces_sql(label, self.params)}"
+        rows = label_scope.namespaces_sql(label, self.params, table="loom.memory")
+        vectors = label_scope.namespaces_sql(
+            label, self.params, prefix="lv", table="loom.memory_embeddings"
+        )
+        self.scope = f"org = {{org:String}} AND {rows}"
         self.live_where = f"{self.scope} AND tombstoned_at IS NULL"
         self.live = f"FROM loom.memory FINAL WHERE {self.live_where}"
-        self.vectors = f"FROM loom.memory_embeddings FINAL WHERE {self.live_where}"
+        self.vectors = (
+            f"FROM loom.memory_embeddings FINAL WHERE org = {{org:String}} AND {vectors}"
+            " AND tombstoned_at IS NULL"
+        )
         self.summary = NamespaceAuditSummary()
         self.searchable_rows = 0
         self.episodic_rows = 0
@@ -618,10 +630,17 @@ class _Audit:
     def codes(self) -> tuple[str, ...]:
         """The checks a full report runs: the scan-ceiling check only while the report's
         ceiling is set. One switched off is not run and not listed, as a report missing it
-        is not incomplete."""
-        if self.ceiling_rows > 0:
-            return FINDING_CODES
-        return tuple(c for c in FINDING_CODES if c != "namespace_over_scan_ceiling")
+        is not incomplete. The check counts every vector row of the namespace, what the
+        write's flag counts, so under a scope that leaves rows of the namespace out its
+        count would take rows the caller is not served: it is not run there, and is named
+        in `skipped` as not applying (`label_scoped`), decided by the scope alone."""
+        without = tuple(c for c in FINDING_CODES if c != "namespace_over_scan_ceiling")
+        if self.ceiling_rows <= 0:
+            return without
+        if self.label.leaves_out(self.inp.namespace):
+            self.rules.not_applicable("namespace_over_scan_ceiling", "label_scoped")
+            return without
+        return FINDING_CODES
 
     def measured(self, step: str, population: int) -> int | None:
         """`population` when the summary read it comes from ran; None when it was never
@@ -806,17 +825,21 @@ class _Audit:
                    memory_key, memory_id, age_seconds
             FROM (SELECT a.memory_key AS memory_key, toString(a.memory_id) AS memory_id,
                          dateDiff('second', a.updated_at, now()) AS age_seconds
-                  FROM (SELECT agent, user_id, session_id, memory_key, memory_id, updated_at
+                  FROM (SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+                               updated_at
                         {self.live} AND {_SEARCHABLE} AND sensitivity != 'high'
                           AND value_len > 0) AS a
                   -- reached: a vector, or an error of its own the worker gave up on (a held,
-                  -- unbilled or still-retrying model call is the deployment's, and waiting)
-                  LEFT ANTI JOIN (SELECT agent, user_id, session_id, memory_key
+                  -- unbilled or still-retrying model call is the deployment's, and waiting).
+                  -- Both sides read the target and its readable shadows: a row is reached
+                  -- only by a vector of its own namespace.
+                  LEFT ANTI JOIN (SELECT namespace, agent, user_id, session_id, memory_key
                                   {self.vectors}
                                     AND (embedding_dim > 0 OR ({_GIVEN_UP}))
                                  ) AS b
-                    ON a.agent = b.agent AND a.user_id = b.user_id
-                   AND a.session_id = b.session_id AND a.memory_key = b.memory_key)
+                    ON a.namespace = b.namespace AND a.agent = b.agent
+                   AND a.user_id = b.user_id AND a.session_id = b.session_id
+                   AND a.memory_key = b.memory_key)
             ORDER BY age_seconds DESC, memory_key
             LIMIT {{lim:UInt32}}
             """
@@ -1113,6 +1136,17 @@ class _Audit:
 # reads; a skipped one leaves the population null.
 _SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_embeddings", "summary_ledger")
 
+# The rules `healthy` rests on: the two checks that can grade critical, the summary reads
+# their counts and shares come from, and the wait for the projection. One of them skipped
+# is a verdict not reached, so the report does not answer healthy.
+VERDICT_RULES: tuple[str, ...] = (
+    "summary_live",
+    "summary_ledger",
+    "exact_key_store",
+    "double_encoded_values",
+    pg_validation.PROJECTION,
+)
+
 
 # The sample read's name in the report's skipped lines.
 SAMPLES = "samples"
@@ -1152,7 +1186,10 @@ async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     # The ceiling is read once: the setting is live, and the code list and the check judge
     # one value.
     ceiling = int(settings.namespace_scan_ceiling_rows)
-    label = await label_scope.scope(inp.org, [inp.namespace])
+    # The checks prune by the names and apply the condition to the rows they read: the
+    # request's scope and the org decide the store figures before the first read.
+    scope = await request_work.scope_and_withhold(inp.org, [inp.namespace])
+    label = label_scope.without_requested(scope)
     return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
 
 
@@ -1179,8 +1216,9 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     audit = await new_audit(input)
     published = pg_validation.published_reads(
         input.org,
-        label_scope.read_names(audit.label),
+        label_scope.read_names(audit.label, table="loom.memory"),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
+        scope=audit.label,
     )
     async with published:
         await run_checks(audit, audit.codes())
@@ -1199,7 +1237,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         findings=audit.findings,
         skipped=audit.rules.skipped,
         coverage=audit.rules.coverage,
-        healthy=criticals == 0,
+        healthy=criticals == 0 and not any(audit.rules.was_skipped(rule) for rule in VERDICT_RULES),
         criticals=criticals,
         warnings=warnings,
         infos=infos,
@@ -1215,11 +1253,12 @@ _KIND_LABEL = {
 
 def render_table(out: NamespaceAuditOutput) -> str:
     """The CLI table: summary line, one row per finding (code, severity, kind,
-    count, share, first sample), then the skipped rules."""
+    count, share, first sample), then the skipped rules. The verdict word is NOT JUDGED
+    for a report with no critical finding that skipped a rule of `VERDICT_RULES`."""
     s = out.summary
     lines = [
         f"namespace.audit {out.org}/{out.namespace} — window {out.window_seconds // 86400}d, "
-        f"{'healthy' if out.healthy else 'UNHEALTHY'} "
+        f"{'healthy' if out.healthy else 'UNHEALTHY' if out.criticals else 'NOT JUDGED'} "
         f"({out.criticals} critical, {out.warnings} warning, {out.infos} info)",
         f"  live {s.live_rows} rows / {s.live_bytes:,} B; versions {s.version_rows} rows / "
         f"{s.version_bytes:,} B; excerpts {s.excerpt_bytes:,} B; unembedded {s.unembedded_rows}; "

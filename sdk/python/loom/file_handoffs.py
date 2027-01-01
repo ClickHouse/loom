@@ -9,16 +9,18 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom import (
     file_call_defaults,
+    file_call_values,
     file_conflicts,
     file_encoded_fields,
     file_flow_roles,
     file_keyed_records,
+    file_local_calls,
     file_result_uses,
     file_version_aliases,
 )
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
-from loom.file_tail import TailIndex, tail_request
+from loom.file_tail import Retained, TailIndex, tail_request
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -121,21 +123,50 @@ def _default_candidate(catalog: FileCatalog, link: Link) -> bool:
 
 
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
-    if catalog._links and file_call_defaults.request(query):
-        return any(_default_candidate(catalog, e) for e in catalog._links)
+    if (catalog._links or catalog._links_omitted) and file_call_defaults.request(query):
+        return any(
+            _default_candidate(catalog, e)
+            for e in catalog._links or file_local_calls.probes(catalog)
+        )
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
-        name = choice[0]
-        return len(catalog._owners.get(name, ())) == 1 and any(
-            link.kind == "calls"
-            and link.caller.name == name
-            and link.target.kind in ("function", "method")
-            and link.target.path != link.caller.path
-            for link in catalog._links
+        return len(catalog._owners.get(choice.caller or choice.owner, ())) == 1 and any(
+            choice.candidate(link) for link in catalog._links
         )
-    if catalog._links and (flow := file_result_uses.request(query, terms)):
-        return any(file_result_uses.candidate(link, flow, terms) for link in catalog._links)
+    if (catalog._links or catalog._links_omitted) and (
+        flow := file_result_uses.request(query, terms)
+    ):
+        if catalog._links_omitted and isinstance(flow, file_version_aliases.Request):
+            return any(
+                file_local_calls.probes(
+                    catalog,
+                    unique=False,
+                    scope="function",
+                    caller_ok=lambda row: row.name.strip("_") == flow.caller,
+                    target_name=lambda name: name.strip("_") == flow.target,
+                )
+            )
+        if catalog._links_omitted and isinstance(
+            flow, (file_result_uses.Request, file_result_uses.Encoding)
+        ):
+            return any(
+                file_local_calls.probes(
+                    catalog,
+                    scope="method" if isinstance(flow, file_result_uses.Encoding) else "either",
+                    target_name=lambda name: flow.names(name, terms),
+                )
+            )
+        return any(
+            file_result_uses.candidate(link, flow, terms)
+            for link in catalog._links
+            or file_local_calls.probes(
+                catalog,
+                scope="method"
+                if isinstance(flow, (file_flow_roles.Request, file_keyed_records.Request))
+                else "either",
+            )
+        )
     if not catalog._links or not (req := _request(query, terms)):
         return False
     words = req.report | req.first | req.second
@@ -161,9 +192,15 @@ class _Span(NamedTuple):
 class Handoff(NamedTuple):
     caller: _Span
     target: _Span
-    retained: bytes = b""
+    retained: Retained | None = None
     conflicts: tuple[bytes, ...] = ()
-    use: file_result_uses.Evidence | None = None
+
+
+class _Result(NamedTuple):
+    caller: _Span
+    target: _Span
+    use: file_result_uses.Evidence
+    link: Link
 
 
 def _body(
@@ -232,16 +269,22 @@ def _inspect(
 
 class Calls(NamedTuple):
     handoffs: tuple[Handoff, ...] = ()
+    verified: tuple[_Result, ...] = ()
     defaults: tuple[tuple[file_call_defaults.Default, tuple[str, str]], ...] = ()
+    routes: tuple[file_call_values.Route, ...] = ()
 
 
 def handoffs(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    terms: _Terms,
+    local_calls: tuple[Link, ...] = (),
 ) -> Calls:
     """Bound total parse work and overlapping spans separately, without retaining syntax trees."""
-    if not sources or not catalog._links:
+    if not sources or not (catalog._links or local_calls):
         return Calls()
-    links = [e for e in catalog._links if e.kind == "calls"]
+    links = [e for e in catalog._links or local_calls if e.kind == "calls"]
     endpoints = {
         (d.path, d.start, d.end, d.name): d for link in links for d in (link.caller, link.target)
     }
@@ -251,11 +294,11 @@ def handoffs(
     spans = {}
     tails = TailIndex(catalog)
     conflicts = file_conflicts.ConflictIndex(catalog)
-    returns = file_result_uses.ResultIndex(catalog, sources, terms)
+    returns = file_result_uses.ResultIndex(catalog, sources, terms, trees)
     budget = 384 * 1024
     for path in sorted(paths):
         try:
-            tree = trees.get(path) or ast.parse(sources[path])
+            tree = file_local_calls.source_tree(path, sources, trees)
         except (ValueError, SyntaxError, OverflowError, RecursionError):
             return Calls()
         conflicts.scope(path, tree)
@@ -292,22 +335,36 @@ def handoffs(
                 calls,
             )
     result = []
+    verified = []
     defaults = []
+    routes = tuple(r for link in links if catalog._links and (r := returns.value_route(link)))
     for link in links:
         a, b = link.caller, link.target
         if _default_candidate(catalog, link) and (default := returns.default(link)):
             defaults.append((default, (b.path, a.path)))
-        src = (a.path, a.start, a.end, a.name)
-        dest = (b.path, b.start, b.end, b.name)
-        origin = spans.get(src)
-        target = spans.get(dest)
+        origin = spans.get((a.path, a.start, a.end, a.name))
+        target = spans.get((b.path, b.start, b.end, b.name))
         if origin and target and b.name in origin[1]:
-            result.append(
-                Handoff(
-                    origin[0], target[0], tails.field(a, b), conflicts.keys(a, b), returns.use(link)
+            if (use := returns.use(link)) is not None:
+                verified.append(_Result(origin[0], target[0], use, link))
+            # A word match, conflict or slice always needs a server link.
+            if catalog._links:
+                result.append(
+                    Handoff(origin[0], target[0], tails.field(a, b), conflicts.keys(a, b))
                 )
-            )
-    return Calls(tuple(result), tuple(defaults))
+    return Calls(tuple(result), tuple(verified), tuple(defaults), routes)
+
+
+def result_link(request: file_result_uses.Request, evidence: Calls, terms: _Terms) -> Link | None:
+    matches = [
+        row.link
+        for row in evidence.verified
+        if isinstance(row.use, file_result_uses.Use)
+        and request.names(row.target.declaration, terms)
+        and (not request.owner or row.link.caller.qualified.split("::")[1:-1] == [request.owner])
+        and request.matches(row.use)
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _supports(a: _Span, b: _Span, req: _Request) -> bool:
@@ -352,21 +409,25 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         pair = order.pop()
         return _locations(query, pair[::-1] if example.reverse else pair)
     if links and (trail := tail_request(query)):
-        choices = {
+        matched = [
             (e.caller.path, e.target.path)
             for e in links
-            if e.retained == trail[1] and e.caller.declaration == trail[0]
-        }
-        return _locations(query, choices.pop()) if len(choices) == 1 else ()
-    if links and (flow := file_result_uses.request(query, terms)):
+            if trail.matches(e.caller.declaration, e.retained)
+        ]
+        return _locations(query, matched[0]) if len(matched) == 1 else ()
+    if (links or evidence.verified) and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_result_uses.Request):
+            if link := result_link(flow, evidence, terms):
+                return _locations(query, (link.target.path, link.caller.path))
+            return ()
         if isinstance(flow, file_encoded_fields.Field):
-            choices = {(e.target.path, e.caller.path) for e in links if e.use is flow}
+            choices = {(e.target.path, e.caller.path) for e in evidence.verified if e.use is flow}
             return _locations(query, choices.pop()) if len(choices) == 1 else ()
 
         if isinstance(flow, file_version_aliases.Request):
             choices = {
                 (e.target.path, e.caller.path)
-                for e in links
+                for e in evidence.verified
                 if isinstance(e.use, file_version_aliases.Aliases)
                 and flow.names(e.caller.declaration, e.target.declaration)
                 and flow.key in e.use.values
@@ -378,20 +439,20 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         if isinstance(flow, file_flow_roles.Request):
             choices = {
                 (e.target.path, e.caller.path)
-                for e in links
+                for e in evidence.verified
                 if isinstance(e.use, file_flow_roles.Use) and flow.matches(e.use)
             }
             return _locations(query, choices.pop()) if len(choices) == 1 else ()
         if isinstance(flow, file_keyed_records.Request):
             pairs = {
                 (e.target.path, e.caller.path)
-                for e in links
+                for e in evidence.verified
                 if isinstance(e.use, file_keyed_records.Records) and flow.matches(e.use)
             }
             return _locations(flow.query, pairs.pop()) if len(pairs) == 1 else ()
         matches = {
             (e.target.path, e.caller.path)
-            for e in links
+            for e in evidence.verified
             if isinstance(e.use, file_result_uses.Use)
             and flow.names(e.target.declaration, terms)
             and flow.matches(e.use)

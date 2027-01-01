@@ -1,7 +1,6 @@
 """The security canary: how an answer is judged and stored, the problems Health lists, the
 worker pass, one round against a fake server, the principal and namespaces a round
-provisions and `remove` takes away, the routes' refusals, and the evidence pack's
-`canaries` section."""
+provisions and `remove` takes away, and the routes' refusals."""
 
 from __future__ import annotations
 
@@ -22,14 +21,13 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from scripts.gates import check_no_secrets
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
-from server.insights.app import compliance as pack
-from server.insights.app import compliance_sections as sections
 from server.insights.app import security_canary as app
-from server.insights.domain import compliance
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer
 from server.insights.workers import security_canary as worker
@@ -37,6 +35,7 @@ from server.knowledge.domain import screen
 from server.memory.domain import refusals
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -45,11 +44,29 @@ A, B = "loom-canary-a", "loom-canary-b"
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECRET = "unit-test-signing-secret-0123456789abcdef"
 ROUND = "0123456789abcdef0123456789abcdef"
+# A row of `absorbs_here.unlanded`'s read: an absorb begun here that brings ORG.
+CLAIM = {"move_id": "absorb:d2:x", "orgs": f'["{ORG}"]', "source": ""}
 
 
 async def _no_refused() -> list[str]:
     """`org_registry.work_refused` on a deployment that refuses no org."""
     return []
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch) -> dict[str, Any]:
+    """The rows `absorbs_here.unlanded`'s read answers, absorbs begun here and not landed
+    (none unless a test says so), and how many times it was read."""
+    seen: dict[str, Any] = {"absorbs": [], "reads": 0}
+
+    class _Claims:
+        async def query_all(self, sql, params=None, **_):
+            assert "loom.move_partitions" in sql
+            seen["reads"] += 1
+            return seen["absorbs"]
+
+    monkeypatch.setattr(app.org_admins, "get_client", _Claims)
+    return seen
 
 
 # ---------------------------------------------------------------- judging an answer
@@ -433,6 +450,22 @@ async def test_a_due_pass_starts_a_round(pass_env) -> None:
     assert pass_env["started"] == 2
 
 
+async def test_a_pass_while_an_absorb_brings_the_org_says_so(pass_env, monkeypatch) -> None:
+    """The worker's row names why no round started, beside the last round before it."""
+
+    async def absorbing(org):
+        raise app.OrgAbsorbing
+
+    monkeypatch.setattr(app, "start_or_attach", absorbing)
+    pass_env["latest"] = {
+        "round_id": "f" * 32,
+        "started_at": NOW - timedelta(days=2),
+        "ended_at": NOW - timedelta(days=2),
+    }
+    out = await worker.run_pass()
+    assert out["skipped"] == "absorb_unlanded" and out["last_round"] == "f" * 32
+
+
 async def test_a_pass_shows_callers_who_are_not_platform_admins_nothing(
     pass_env, monkeypatch
 ) -> None:
@@ -500,6 +533,39 @@ async def test_a_started_round_belongs_to_no_request(monkeypatch) -> None:
     round_id, started = await app.start_or_attach(ORG)
     assert started and app._held_round(f"host#{round_id}") == round_id
     assert spawned == [{"name": "security_canary.round", "detached": True}]
+
+
+async def test_no_round_starts_while_an_absorb_brings_the_canary_org(claims, monkeypatch) -> None:
+    """Fails when a start takes the round's lease while an absorb begun here brings the
+    org: the absorb's next pass would delete what the round made and stored. An absorb of
+    another org starts the round, and under the Postgres authority or on a cell no claim is
+    read."""
+    from server.core import org_admins
+
+    taken: list[str] = []
+
+    async def takes(org):
+        return True
+
+    async def take(name, **kw):
+        taken.append(name)
+        return object()
+
+    def spawn(coro, **kw):
+        coro.close()
+
+    monkeypatch.setattr(app, "takes_org", takes)
+    monkeypatch.setattr(app.leases, "take", take)
+    monkeypatch.setattr(app._tasks, "spawn", spawn)
+    claims["absorbs"] = [CLAIM]
+    with pytest.raises(app.OrgAbsorbing):
+        await app.start_or_attach(ORG)
+    assert taken == [] and claims["reads"] == 1
+    claims["absorbs"] = [{**CLAIM, "orgs": '["globex"]'}]
+    assert (await app.start_or_attach(ORG))[1] and taken == [app.LEASE]
+    claims["absorbs"] = [CLAIM]
+    monkeypatch.setattr(org_admins, "local", lambda: False)
+    assert (await app.start_or_attach(ORG))[1] and claims["reads"] == 2
 
 
 async def test_a_cell_that_does_not_take_the_org_starts_no_round(monkeypatch) -> None:
@@ -1287,6 +1353,8 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     erased = {"status": "completed"}
 
     async def erase(org, names, *, requester, external):
+        # The canary's own act: no caller's token is bound, so no tenant check applies.
+        assert current_auth() is None
         done.append(("erase", org, list(names), requester, external))
         return type("Out", (), {"erasure_id": "e-1", "status": erased["status"]})()
 
@@ -1301,7 +1369,19 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     monkeypatch.setattr(namespace, "delete_namespace", delete)
     monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     _free_lease(monkeypatch, done)
-    out = await app.remove(ORG, "ops@example.com")
+    operator = AuthInfo(
+        subject="ops@example.com",
+        org="ops",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(operator)
+    try:
+        out = await app.remove(ORG, "ops@example.com")
+        assert current_auth() is operator
+    finally:
+        current_auth_var.reset(bound)
     assert out.model_dump() == {
         "principal_disabled": True,
         "namespaces_removed": [A],
@@ -1463,87 +1543,66 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
         assert "this cell (eu-1)" in refused.value.message
 
 
-# ---------------------------------------------------------------- the evidence pack
+async def test_a_run_while_an_absorb_brings_the_org_answers_409(monkeypatch) -> None:
+    """`loom doctor --security` prints the reason at once, and no round starts."""
+    from server.insights.app import admin_routes
 
+    async def admin(request):
+        return None
 
-WINDOW = compliance.Window(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
-
-
-def test_canaries_is_the_last_section_and_keeps_six_fields() -> None:
-    assert compliance.SECTIONS[-1] == "canaries"
-    row = {
-        "org": ORG,
-        "round_id": ROUND,
-        "check": "mirror_name",
-        "result": "fail",
-        "detail": "200",
-        "started_at": "2026-01-02T00:00:00+00:00",
-        "ended_at": "2026-01-02T00:01:00+00:00",
-    }
-    assert set(sections.project("canaries", row)) == {
-        "round_id",
-        "check",
-        "result",
-        "detail",
-        "started_at",
-        "ended_at",
-    }
-
-
-async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) -> None:
-    rows = [
-        {
-            "round_id": ROUND,
-            "check": check,
-            "result": "pass",
-            "detail": "401",
-            "started_at": datetime(2026, 1, 2),
-            "ended_at": datetime(2026, 1, 2, 0, 1),
-        }
-        for check in ("expired_token", "forged_token", "revoked_token")
-    ]
-    asked: list[Any] = []
-
-    async def results_between(org, since, until, *, after, limit):
-        asked.append(after)
-        start = (
-            0
-            if after is None
-            else next(i for i, r in enumerate(rows) if r["check"] == after[2]) + 1
-        )
-        return rows[start : start + limit]
-
-    async def count_between(org, since, until):
-        return len(rows)
-
-    monkeypatch.setattr(sections, "PAGE_CANARIES", 2)
-    monkeypatch.setattr(sections.canary_store, "results_between", results_between)
-    monkeypatch.setattr(sections.canary_store, "count_between", count_between)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)  # auth off: the single user
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-    reader = sections.READERS["canaries"]
-    pages = [p async for p in reader.pages("any-org", WINDOW)]
-    listed = [r["check"] for p in pages for r in p]
-    assert listed == ["expired_token", "forged_token", "revoked_token"]
-    assert asked == [None, (datetime(2026, 1, 2), ROUND, "forged_token")]
-    # Written as the pack writes every time: milliseconds, UTC, a Z.
-    assert b'"started_at":"2026-01-02T00:00:00.000Z"' in pack.json_line(pages[0][0])
-    assert await reader.estimate("any-org", WINDOW) == 3 * compliance.ROW_BYTES["canaries"]
-
-
-async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
-    class _OrgAdmin:
-        def has_role(self, role: Any) -> bool:
-            return role != sections.Role.PLATFORM_ADMIN
-
-    monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    async def absorbing(org):
+        raise app.OrgAbsorbing
 
     async def never(*a, **k):
-        raise AssertionError("an org admin reads no canary row")
+        raise AssertionError("nothing is audited")
 
-    monkeypatch.setattr(sections.canary_store, "results_between", never)
-    monkeypatch.setattr(sections.canary_store, "count_between", never)
-    reader = sections.READERS["canaries"]
-    assert [p async for p in reader.pages(ORG, WINDOW)] == [[]]
-    assert await reader.estimate(ORG, WINDOW) == 0
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", absorbing)
+    monkeypatch.setattr(admin_routes.audit, "emit", never)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+    assert refused.value.status_code == 409
+    assert refused.value.to_detail()["reason"] == "canary_org_absorbing"
+    assert "no round runs until it lands" in refused.value.message
+
+
+async def test_an_operator_from_another_org_is_named_in_the_canary_org_as_itself(
+    monkeypatch,
+) -> None:
+    """The canary's rows are its org's: an operator from another org starts and removes it
+    as `platform:<subject>`, never the member of the canary org who shares its handle."""
+    from server.insights.app import admin_routes
+    from server.insights.app.admin_models import CanaryRemoveOutput
+    from tests.unit.principals import acting_as, principal
+
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="kim@example.com")
+    named: list[tuple[str, str, str]] = []
+
+    async def admin(request):
+        return operator
+
+    async def start(org):
+        return ROUND, True
+
+    async def remove(org, actor):
+        named.append(("remove", org, actor))
+        return CanaryRemoveOutput(principal_disabled=True, namespaces_removed=[])
+
+    async def emit(op, **kw):
+        named.append((op, kw["org"], kw["actor"]))
+
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", start)
+    monkeypatch.setattr(app, "remove", remove)
+    monkeypatch.setattr(admin_routes.audit, "emit", emit)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    with acting_as(None):  # the removal binds the caller for its erasures
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+        await admin_routes.admin_security_canary_remove(object())  # type: ignore[arg-type]
+    away = "platform:kim@example.com"
+    assert named == [
+        ("security_canary.run", ORG, away),
+        ("remove", ORG, away),
+        ("security_canary.removed", ORG, away),
+    ]

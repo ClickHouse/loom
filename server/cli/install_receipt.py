@@ -833,7 +833,9 @@ class ReceiptRecorder:
             change["fingerprint"] = previous["fingerprint"]
         return previous is not None or mutated
 
-    def _managed(self, change: dict[str, Any], *, client: str) -> bool:
+    def _managed(
+        self, change: dict[str, Any], *, client: str, replace_claude_env: bool = False
+    ) -> bool:
         identity = _identity(change)
         previous = self._inherit_ownership(change, identity)
         path = Path(change["path"])
@@ -890,11 +892,18 @@ class ReceiptRecorder:
             and value is not _MISSING
             and kind in ("mcp_entry", "cli_server", "env_key", "config_key")
         ):
-            if kind not in ("env_key", "config_key") or change.get("key") in (
-                "url",
-                "token",
-                "LOOM_BASE_URL",
-                "LOOM_API_KEY",
+            replaceable = False
+            if (
+                replace_claude_env
+                and kind == "env_key"
+                and change.get("key") in ("LOOM_BASE_URL", "LOOM_API_KEY")
+            ):
+                from server.cli._install_common import claude_settings_path
+
+                replaceable = path == claude_settings_path()
+            if not replaceable and (
+                kind not in ("env_key", "config_key")
+                or change.get("key") in ("url", "token", "LOOM_BASE_URL", "LOOM_API_KEY")
             ):
                 self.conflicts.append(
                     f"{path}: conflicting unowned entry; preserve it or move it before installing"
@@ -1027,6 +1036,7 @@ class ReceiptRecorder:
         hook_failed: set[str],
         record_sessions: bool | None = None,
         force: bool = False,
+        replace_claude_env: bool = False,
     ) -> None:
         from server.cli._install_common import (
             claude_settings_path,
@@ -1091,7 +1101,15 @@ class ReceiptRecorder:
             changes.extend(dict(change) for change in config_changes)
             if client in HOOK_INSTALL_CLIENTS:
                 changes.extend(self._resource_changes())
-            changes = [change for change in changes if self._managed(change, client=client)]
+            changes = [
+                change
+                for change in changes
+                if self._managed(
+                    change,
+                    client=client,
+                    replace_claude_env=replace_claude_env and client == "claude-code",
+                )
+            ]
             self._record_created_dirs(changes)
             changed = self._refresh_fingerprints(client, name, changes) or changed
             if changes:

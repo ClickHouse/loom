@@ -93,6 +93,12 @@ def _hits(op: str, out: dict[str, Any]) -> list[dict[str, Any]]:
     return list(out["memory"]["results"] if op == "search.query" else out["results"])
 
 
+def _memory_gaps(out: dict) -> list[dict]:
+    """The answer's gaps but those of documents: the namespace holds none, so a read that
+    covers them says their history starts after the time asked."""
+    return [g for g in out["coverage"]["gaps"] if g["kind"] != "documents"]
+
+
 def _keys(out: dict[str, Any]) -> list[str]:
     return [h["memory_key"] for h in out["results"]]
 
@@ -280,7 +286,7 @@ async def test_refused_text_withheld(client, me) -> None:
         if op == "memory.ask":
             # No hit has a text to answer from: an abstention, and no model is called.
             assert (out["source"], out["abstain"], out["answer"]) == ("abstained", True, "")
-            assert out["synth_model"] == "" and out["memory_keys"] == ["copy"]
+            assert out["synth_model"] == "" and out["memory_keys"] == []
 
 
 # ---------------------------------------------------------------- filters and the rule
@@ -733,6 +739,11 @@ async def test_basis_knowledge_time_equals_known_as_of(client, me, ch_client) ->
     a = await _search(client, me, "launch Tuesday", known_as_of=k)
     b = await _search(client, me, "launch Tuesday", as_of=k, as_of_basis="knowledge_time")
     assert a["results"] == b["results"] and _keys(a) == ["plan"]
+    # Each process picks the scan by its last reading of the table's patch parts.
+    for block in (a["coverage"], b["coverage"]):
+        for leg in block["legs"]:
+            for scope in leg["vector"]:
+                assert scope.pop("method") in {"exact", "codes_first"}, leg
     assert a["coverage"] == b["coverage"]
 
 
@@ -920,7 +931,7 @@ async def test_search_during_running_erasure_drops_scope(
             keys = [h["memory_key"] for h in _hits(op, out)]
             assert keys == (["other"] if scope_type == "user_id" else []), (op, keys)
             assert "being erased" not in str(out), op
-            assert out["coverage"]["gaps"] == [], op
+            assert _memory_gaps(out) == [], op
     finally:
         _ledger_version(ch_client, me, erasure_id, scope_type, value, "completed", 2)
 
@@ -958,7 +969,7 @@ async def test_search_user_erasure_then_search_before_it(
             out = r.json()
             assert "theirs" not in [h["memory_key"] for h in _hits(op, out)], (op, mode)
             assert all("alice" not in h["content_excerpt"] for h in _hits(op, out)), (op, mode)
-            assert out["coverage"]["gaps"] == [], (op, mode)
+            assert _memory_gaps(out) == [], (op, mode)
     own = await _search(client, me, "Osaka office note", user_id=user, known_as_of=k)
     never = await _search(
         client, me, "Osaka office note", user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k

@@ -1,10 +1,10 @@
 """`audit.reads`: read receipts, newest first, to whoever administers the namespace read.
 
-A namespace's admin reads its ordinary receipts; an org-wide admin those of every
-namespace its org-wide view administers; a platform admin also the org's private receipts,
-as codes and ids. Filters narrow that view and never widen it. Reading receipts writes no
-audit row, as reading the audit log writes none: a call admitted to a restricted namespace
-leaves the access row the transport writes for every such call.
+A namespace's admin reads its ordinary receipts; an org-wide admin those of every namespace
+its org-wide view administers; with auth off, also the org's private receipts, as codes and
+ids. Filters narrow that view and never widen it. Reading receipts writes no audit row, as
+reading the audit log writes none: a call admitted to a restricted namespace leaves the
+access row the transport writes for every such call.
 
 `reads_scope` is the one rule for which receipts a caller sees, and `receipt_filters` the
 call's filters as bound terms; the store reads the rows they admit newest first a page at
@@ -33,9 +33,9 @@ from server.core.datetimes import (
     to_naive_utc,
     utc_now,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.naming import is_mirror_name, present
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput, ReceiptRow
@@ -112,12 +112,12 @@ async def _refused(gate: authz.CachedGate, names: Sequence[str], role: Role) -> 
 
 def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` the token's `ns_write` claim keeps its admin check to, as it
-    keeps every check at writer and above, a platform or org admin's reach and a `*` claim
-    included (`AuthorizationClaims.can_write`): None where nothing keeps it, with no such
-    claim or one of `*` in the token's org; none in another org."""
+    keeps every check at writer and above, an org admin's reach and a `*` claim included
+    (`AuthorizationClaims.can_write`): None where nothing keeps it, with no such claim or
+    one of `*` in the token's org; none in another org (`claims_org`)."""
     if not auth.write_namespaces:
         return None
-    if auth.org not in ("*", org):
+    if not auth.claims_org(org):
         return []
     if "*" in auth.write_namespaces:
         return None
@@ -165,15 +165,15 @@ async def _administered_collections(auth: AuthInfo, org: str, readable: list[str
 
 
 async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | None:
-    """The receipts the request's caller reads in `org`. A named namespace the caller
-    cannot read answers None (an empty page, which confirms nothing), one it reads without
-    being its admin a 403. With none named: a platform admin's view of every namespace
-    `audit.list` shows it, with the org's private store; the view of a caller the gate
-    admits at admin on the org whole by an org admin's reach or a `*` claim
-    (`_admin_on_the_org`) less the restricted namespaces, repositories, claimed namespaces
-    and collections it does not administer; anyone else's view of the namespaces it
-    administers among its own and those its write claim names, a 403 when there are none.
-    A write claim keeps a platform or org admin's token to that view too (`_write_claim`)."""
+    """The receipts the request's caller reads in `org`. A named namespace the caller cannot
+    read answers None (an empty page, which confirms nothing), one it reads without being
+    its admin a 403. With none named: with auth off, every namespace `audit.list` shows,
+    with the org's private store; the view of a caller the gate admits at admin on the org
+    whole by an org admin's reach or a `*` claim (`_admin_on_the_org`) less the restricted
+    namespaces, repositories, claimed namespaces and collections it does not administer;
+    anyone else's view of the namespaces it administers among its own and those its write
+    claim names, a 403 when there are none. A write claim keeps an org admin's token to that
+    view too (`_write_claim`)."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -185,7 +185,7 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
         return receipts.ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
     auth = context.current_auth()
     claim = None if auth is None else _write_claim(auth, org)
-    if auth is None or (claim is None and auth.has_role(Role.PLATFORM_ADMIN)):
+    if auth is None:
         view = await context.every_namespace_scope(org)
         if not view.accessible:
             return None
@@ -231,13 +231,19 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
-    directory ties to it; a directory that cannot be read raises, so the read never
-    guesses."""
-    person = (
-        sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
-        if input.person
-        else None
-    )
+    directory ties to it; a directory that cannot be read raises, and a person more pairs
+    name than `aliases.spellings` reads is refused with 409, so the read never guesses."""
+    person = None
+    if input.person:
+        try:
+            person = sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
+        except aliases.TooManySpellings as e:
+            raise PreconditionFailedError(
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "person, more than the read matches: filter by the exact readers in `actor`; "
+                "no filter matches the other places a read names such a person",
+                reason="too_many_spellings",
+            ) from e
     return receipts.filter_where(
         actor=input.actor,
         bot=input.bot,
@@ -270,7 +276,8 @@ def _cursor_scope(
     """What a continuation is bound to: the caller, the org and namespace, the filters and
     the window as resolved."""
     digest = filters_digest({**filters, "since": since, "until": until})
-    return [OP, auth.subject if auth else "", input.org, input.namespace or "", digest]
+    caller = subject_in(auth, input.org) if auth else ""
+    return [OP, caller, input.org, input.namespace or "", digest]
 
 
 def _next_call(

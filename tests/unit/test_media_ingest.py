@@ -193,7 +193,6 @@ def stt(
     settings_override(document_extractors_json='{"audio": "http://stt", "video": "http://stt"}')
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
     @contextlib.asynccontextmanager
     async def stream(org: str, ns: str, sha: str, **_: Any) -> AsyncIterator[AsyncIterator[bytes]]:
@@ -241,7 +240,11 @@ def stt(
     # The transcript fixture forbids extractor calls; a media job makes one, to its route.
     monkeypatch.setattr(ingest_run, "extract", extractors.extract)
     monkeypatch.setattr(blobs, "stream", stream)
+    # Under `machines.require_fleet` and the cached gates alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(
+        instances, "fleet_state_cached", lambda m: fleet_state(instances.get_client(), m)
+    )
     monkeypatch.setattr(transcribed_audio, "seconds_today", seconds_today)
     monkeypatch.setattr(app_media, "write_worker_event", write_worker_event)
     monkeypatch.setattr(ingest_jobs, "running_in_lane", running_in_lane)
@@ -251,7 +254,6 @@ def stt(
     yield t
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
 
 def _media_upload(w: World, data: bytes = AUDIO, filename: str = "standup.mp3", **over: Any) -> str:
@@ -445,6 +447,15 @@ def test_options_for_another_format_are_named_ignored(world: World, stt: Transcr
     out = _ingest(world, upload, transcription=KnowledgeIngestTranscription(language="en"))
     assert (out.state, out.ignored_args) == ("pending", ["transcription"])
     assert _job(world, out.ingestion_id)["media"] == ""
+
+
+def test_the_mailbox_fields_sent_with_a_recording_are_named_ignored(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+) -> None:
+    out = _ingest(world, _media_upload(world), mailbox="help@example.com", mail_source="help")
+    assert (out.state, out.ignored_args) == ("pending", ["mailbox", "mail_source"])
+    assert "mail" not in json.loads(_job(world, out.ingestion_id)["options"])
 
 
 def test_until_every_replica_transcribes_an_audio_ingest_writes_no_job(

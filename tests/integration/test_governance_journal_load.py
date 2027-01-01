@@ -14,8 +14,7 @@ with LOOM_GOVERNANCE_JOURNAL_LOAD_S=600, and it skips without that setting):
 
 On the document bucket (`two_replica_shape`, with an object-lock bucket of its own on
 LOOM_TEST_S3_ENDPOINT) the outbox is ClickHouse's. In Postgres (`two_replica_shape_pg`) the
-outbox and the journal are Postgres's, no replica is behind, and the stack's server drains
-beside the two.
+outbox and the journal are Postgres's, and no replica is behind.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ import yaml
 from server.core import governance_journal_store as journal_store
 from server.core import pg
 from server.core.store import governance_outbox as outbox
+from tests.integration._journal_drainer import INTERVAL_S
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import ReplicaStack
 
@@ -248,6 +248,21 @@ def _alert_threshold() -> float:
     return float(expr.rsplit(">", 1)[1])
 
 
+def _slow_passes(run: _Run, waited: Mapping[str, float]) -> str:
+    """The passes longer than the worker's interval, and the change that waited longest: a
+    pass under the lease keeps the other drainer out for as long as it runs."""
+    late = max(run.written, key=waited.__getitem__)
+    lines = [f"{late} waited {waited[late]:.1f} s"]
+    for name, passes in run.passes.items():
+        lines += [
+            f"{name} began {p['began']}, took {p['took_s']} s, leased {p['leased']}, "
+            f"undrained {p['undrained']}, replica delay {p['replica_delay_s']}, {p['error']}"
+            for p in passes
+            if p["took_s"] > INTERVAL_S or p["error"]
+        ]
+    return "\n".join(lines)
+
+
 def _check(run: _Run, outbox_ids: set[str], capsys: pytest.CaptureFixture[str]) -> None:
     """The journal the run left, and what each drainer read while it ran."""
     threshold = _alert_threshold()
@@ -283,7 +298,7 @@ def _check(run: _Run, outbox_ids: set[str], capsys: pytest.CaptureFixture[str]) 
                 for name, lines in run.passes.items()
             )
         )
-    assert worst <= threshold
+    assert worst <= threshold, _slow_passes(run, waited)
     assert readings and max(readings) <= threshold  # the alert's expression stays false
     for name, lines in run.passes.items():
         assert any(line["leased"] for line in lines), (name, lines[-5:])

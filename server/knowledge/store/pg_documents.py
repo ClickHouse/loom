@@ -51,6 +51,7 @@ from server.knowledge.domain.sealed_documents import (
 )
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
+from server.knowledge.store import erasure_hold
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -258,6 +259,10 @@ async def commit(
             settings.pg_erasure_evidence_hours,
         ):
             raise DocumentErased()
+        # After the namespace lock, which the erasure's knowledge step takes alone: a
+        # source with no head, or a row with a new id, is none that step saw, and a commit
+        # this read lets through commits before the step deletes (`erasure_hold`).
+        await erasure_hold.hold(org, namespace, what=erasure_hold.DOCUMENT_WRITE, conn=conn)
         for uri in uris:
             # A head past what the writer read moved since; one behind it is older than
             # a row the writer read from ClickHouse (a build that commits no heads
@@ -932,23 +937,40 @@ async def owed_prefixes(org: str, namespace: str, prefixes: list[str], actor: st
     return {str(r["lo"]) for r in rows}
 
 
-async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
-    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
-    writer, whose own delivery is owed or parked, in address order and at most `limit`:
-    the deliveries in primary-key order, and for each the head at its address."""
-    if pg.unstorable([org, namespace]):
+async def owed_heads_among(
+    org: str, namespaces: Sequence[str], *, limit: int
+) -> list[tuple[str, str, int, bool]]:
+    """(namespace, address, revision, deleted) of the heads of `namespaces`, live and
+    tombstone, any writer, whose own delivery is owed or parked, in (namespace, address)
+    order and at most `limit` over them all, in one statement. For each namespace in turn
+    it reads the deliveries of its range of the primary key in address order, as
+    `owed_prefixes` reads a range a prefix, and for each the head at its address, and it
+    stops at `limit` owed heads over them all, past the settled deliveries not yet swept
+    and the older versions' deliveries in a range. Which heads it answers when more are
+    owed is not decided, and every caller refuses there. A filter of the namespaces with
+    `= ANY` is no ordered read of the key on Postgres 16, and a sort of the answer in the
+    statement would read every namespace's range to the limit first."""
+    names = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if pg.unstorable(org) or not names:
         return []
     rows = await pg.fetch(
-        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
-        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "SELECT o.namespace, o.source_uri, o.revision, o.deleted "
+        "FROM unnest($2::text[]) AS n(namespace) CROSS JOIN LATERAL ("
+        "SELECT d.namespace, d.source_uri, h.revision, h.deleted "
+        "FROM loom.knowledge_deliveries d CROSS JOIN LATERAL ("
+        "SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
         "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
         "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
-        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = n.namespace "
+        "ORDER BY d.source_uri LIMIT $3) o LIMIT $3",
         org,
-        namespace,
+        names,
         limit,
     )
-    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
+    return sorted(
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"]), bool(r["deleted"]))
+        for r in rows
+    )
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:

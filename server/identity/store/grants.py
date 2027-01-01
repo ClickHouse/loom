@@ -16,9 +16,10 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
-from server.core.ch import decision_reads, own_write_reads, query_tag
+from server.core.ch import decision_reads, own_write_reads, query_tag, uncounted_in_request
 from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.errors import ValidationError
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
     LIVE_GRANT,
@@ -26,11 +27,20 @@ from server.core.grant_sql import (
     VERIFIED_EMAIL_SQL,
     grant_rank_sql,
     has_aliases_sql,
+    platform_row_refusal,
     refuse_undecided,
     unended_grant,
 )
 from server.core.pg_registry import folded_or_wide
-from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
+from server.core.principals import (
+    AGENT,
+    EVERYONE,
+    GROUP,
+    PLATFORM,
+    PUBLIC,
+    SERVICE_ACCOUNT,
+    has_aliases,
+)
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
 
@@ -76,13 +86,18 @@ async def _governed(
 ) -> None:
     """The rows, each with its field classes (`with_classes`), through the governance
     journal (`governed_write`): a revocation's record before it, a grant's after it. A row
-    that leaves out its expiry or reason (`refuse_undecided`), and under Postgres one the
-    head cannot store, is refused before the journal reads or records anything.
-    `keep_date` as `insert_row` reads it."""
+    that leaves out its expiry or reason (`refuse_undecided`), a platform grant out of its
+    shape (`platform_row_refusal`: an erasure's rewrite, `keep_date`, only blanks text in a
+    row already checked), and under Postgres one the head cannot store, is refused before
+    the journal reads or records anything. `keep_date` as `insert_row` reads it."""
     if pg.enabled():
         pg_grants.refuse(rows)  # refuses an undecided row too
     else:
         refuse_undecided(rows)
+    if not keep_date:
+        for row in rows:
+            if reason := platform_row_refusal(row):
+                raise ValidationError(reason)
     rows = await with_classes(rows, ch=ch)
 
     async def write() -> None:
@@ -419,7 +434,12 @@ ORDER BY granted_at DESC, subject DESC
 # spelling (`gate`). `shared` is 1 when two accounts hold the spelling. A verified alias has
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
-# `grants.list`, its member count and `grants.resolve` fold by this one map.
+# `grants.list`, its member count and `grants.resolve` fold by this one map. Under
+# ClickHouse-only it reads every account of the org, `loom.namespaces` being sorted by
+# `(org, namespace)`, and through its verified-email check the org's SSO links
+# (`VERIFIED_EMAIL_SQL`). So a statement that folds by it is private work inside a request
+# (`ch.uncounted_in_request`), as the account registry's other reads for one subject are
+# (`server.auth.aliases._rows`), and the request counts none of that statement.
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
@@ -559,6 +579,10 @@ async def people_page(
     the gate reads name the person and set the role and status; a row stored under an
     address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
     is listed in `also`, and a person with no other row is listed by it.
+
+    Under ClickHouse-only the page is one statement that folds by every account of the org
+    and the org's SSO links (`_PERSON_OF`), so inside a request it is private work and
+    the request counts none of it; a failure still raises.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
@@ -588,7 +612,7 @@ async def people_page(
         "lim": int(limit),
     }
     sql = _PEOPLE_PAGE.replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
         rows = await ch.query_all(sql, params=params)
     return [GrantPerson.from_row(r) for r in rows]
 
@@ -609,7 +633,9 @@ async def covering(
     one, as the gate's grant map holds no such address; a spelling two accounts hold, and
     one no such row covers, are left out. One decision statement under ClickHouse-only,
     read past a grant another replica just wrote, as the caller's next grant write follows
-    the answer; raises when the grants or the directory cannot be read."""
+    the answer, and private work inside a request, as it folds by every account of the org
+    and the org's SSO links (`_PERSON_OF`); raises when the grants or the directory
+    cannot be read."""
     if not spellings:
         return {}
     if pg.enabled():
@@ -619,7 +645,12 @@ async def covering(
         params, "asked", ("asked",), ("String",), [(s,) for s in spellings]
     )
     sql = _COVERING.replace("{asked}", asked).replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads(), ch_sequential_reads():
+    with (
+        pg_mirrors.reading(pg_mirrors.orgs([org])),
+        decision_reads(),
+        ch_sequential_reads(),
+        uncounted_in_request(),
+    ):
         rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(s): GrantCover.from_row(r) for r in rows for s in r["asks"]}
 
@@ -710,9 +741,13 @@ async def _person_of(
     accounts: dict[str, set[str]] = {}
     holders: dict[str, set[str]] = {}
     if lowered:
+        # Private work inside a request, as the fold is under ClickHouse-only
+        # (`_PERSON_OF`): the rows it finds follow whether the spellings' accounts exist.
+        with uncounted_in_request():
+            found = await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered))
         # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
         # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
-        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered)):
+        for r in found:
             handle = str(r["owner_email"]).lower()
             for spelling in {handle, str(r["contact_email"]).lower()} & lowered:
                 accounts.setdefault(spelling, set()).add(handle)
@@ -817,21 +852,27 @@ def _with_also(row: dict[str, Any]) -> dict[str, Any]:
 
 # Grants that open a collection to more people than they name: the org (`everyone`, `*`),
 # every caller (`public`), a group, and an agent (every end user signed in under it). With
-# service accounts, they are the subjects that are not one person; `user:<id>` is an end
-# user, so a person.
+# service accounts and operators (`platform:`, no member of the org), they are the subjects
+# that are not one of the org's people; `user:<id>` is an end user, so a person.
 _SHARED_WIDER = (
     f"lowerUTF8(subject) IN ('{EVERYONE}', '{PUBLIC}', '*') "
     f"OR startsWith(lowerUTF8(subject), '{GROUP}') "
     f"OR startsWith(lowerUTF8(subject), '{AGENT}')"
 )
-_NOT_A_PERSON = f"{_SHARED_WIDER} OR startsWith(lowerUTF8(subject), '{SERVICE_ACCOUNT}')"
+_NOT_A_PERSON = (
+    f"{_SHARED_WIDER} OR startsWith(lowerUTF8(subject), '{SERVICE_ACCOUNT}') "
+    f"OR startsWith(lowerUTF8(subject), '{PLATFORM}')"
+)
 # The same on the Postgres head: the prefixes are ASCII, so lower() folds them alike.
 _PG_SHARED_WIDER = (
     f"lower(subject) IN ('{EVERYONE}', '{PUBLIC}', '*') "
     f"OR starts_with(lower(subject), '{GROUP}') "
     f"OR starts_with(lower(subject), '{AGENT}')"
 )
-_PG_NOT_A_PERSON = f"{_PG_SHARED_WIDER} OR starts_with(lower(subject), '{SERVICE_ACCOUNT}')"
+_PG_NOT_A_PERSON = (
+    f"{_PG_SHARED_WIDER} OR starts_with(lower(subject), '{SERVICE_ACCOUNT}') "
+    f"OR starts_with(lower(subject), '{PLATFORM}')"
+)
 
 
 # `_PEOPLE_PAGE` over a collection's lineage (it and its ancestors): a parent's grant
@@ -846,9 +887,10 @@ async def member_count(
 ) -> tuple[int, int]:
     """Returns `(people, shared)`. `people` is the people holding an active grant on any
     namespace of `lineage` (a namespace and, for a collection, its ancestors), folded as
-    `people_page` folds them with `held`; `shared` is the active grants to everyone, a
-    group or an agent, whose members are not listed. A pending request alone is not
-    counted."""
+    `people_page` folds them with `held`, less service accounts and operators; `shared` is
+    the active grants to everyone, a group or an agent, whose members are not listed. A
+    pending request alone is not counted. Under ClickHouse-only one statement, private work
+    inside a request as `people_page`'s is; a failure still raises."""
     ch = ch or _default_client()
     if pg.enabled():
         subjects, folds = await _persons(org, lineage, held)
@@ -872,7 +914,7 @@ async def member_count(
         "lim": 2**32 - 1,
     }
     folded = _LINEAGE_PEOPLE.replace("{held}", held_table(params, held))
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
         row = await ch.query_one(
             f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
             f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "
@@ -883,21 +925,26 @@ async def member_count(
 
 
 async def reader_counts(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, public: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """For each of `namespaces` that holds one, its live, active grants whose subject is not
-    a service account: a person, everyone, a group or an agent. A namespace with none has
-    no entry. The sum over a lineage is zero exactly when `member_count` answers (0, 0).
-    One statement for the names one parameter carries (`ch_params`), and one more for
-    each further such list."""
+    a service account or an operator: a person, everyone, a group or an agent, and the
+    public when `public` holds, which the caller sets from the org's public grants switch.
+    A namespace with none has no entry. With `public`, the sum over a lineage is zero
+    exactly when `member_count` answers (0, 0). One statement for the names one parameter
+    carries (`ch_params`), and one more for each further such list."""
     if pg.enabled():
         found = await pg.fetch_rows(
             "SELECT namespace, count(*) AS readers FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}"
-            " AND NOT starts_with(lower(subject), $3) GROUP BY namespace",
+            " AND NOT starts_with(lower(subject), $3) AND NOT starts_with(lower(subject), $4)"
+            " AND ($5::boolean OR lower(subject) <> $6) GROUP BY namespace",
             org,
             namespaces,
             SERVICE_ACCOUNT,
+            PLATFORM,
+            public,
+            PUBLIC,
         )
         return {str(r["namespace"]): int(r["readers"]) for r in found}
     client = ch or _default_client()
@@ -907,8 +954,17 @@ async def reader_counts(
             "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
             f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
+            "AND NOT startsWith(lowerUTF8(subject), {platform:String}) "
+            "AND ({public:Bool} OR lowerUTF8(subject) != {pub:String}) "
             "GROUP BY namespace",
-            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT},
+            params={
+                "org": org,
+                "names": names,
+                "sa": SERVICE_ACCOUNT,
+                "platform": PLATFORM,
+                "public": public,
+                "pub": PUBLIC,
+            },
         )
         counts.update((str(r["namespace"]), int(r["readers"])) for r in rows)
     return counts
@@ -968,6 +1024,42 @@ async def granted_spelling(org: str, subject: str, *, ch: _CHClient | None = Non
             params={"org": org, "sub": subject},
         )
     return None if row is None else str(row["subject"])
+
+
+# `grant_spellings_in_org` on the grants' head: per spelling, one probe of the subject index.
+_PG_GRANT_SPELLINGS = (
+    f"SELECT DISTINCT subject FROM {pg_grants.person_grants('subject', 'revoked_at IS NULL')}"
+    " AS g ORDER BY subject"
+)
+
+
+async def grant_spellings_in_org(
+    org: str, subjects: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Each subject, as stored, of an unrevoked grant on any namespace of `org` that matches
+    one of `subjects` in any case, ASCII letters folded as the grant reads fold them, in
+    order: what a revocation of a person's grants rewrites (`live_rows_of` matches one
+    exactly). Read past a grant another replica just wrote."""
+    from server.core.ascii_case import ascii_lower
+    from server.core.ch import own_write_reads
+
+    wanted = sorted({ascii_lower(s) for s in subjects})
+    if not wanted:
+        return []
+    if pg.enabled():
+        rows = await pg.fetch_rows(_PG_GRANT_SPELLINGS, org, wanted)
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT DISTINCT subject FROM loom.namespace_grants FINAL
+                WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)}
+                  AND revoked_at IS NULL
+                ORDER BY subject
+                """,
+                params={"org": org, "subs": wanted},
+            )
+    return [str(r["subject"]) for r in rows]
 
 
 async def live_rows_of(
@@ -1043,6 +1135,39 @@ async def rows_granted_by(
             WHERE org = {org:String} AND granted_by = {by:String}
             """,
             params={"org": org, "by": granter},
+        )
+
+
+_PLATFORM_COLUMNS = "namespace, subject, role, granted_by, granted_at, expires_at, reason"
+
+
+async def live_platform_grants(
+    org: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live platform grants of `org`, soonest expiry first, at most `limit` rows: those
+    to `platform:` in any case, as the gate reads a subject (`principals.is_platform`)."""
+    from server.core.ch import own_write_reads
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            f"SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants"
+            f" WHERE org = $1 AND starts_with(lower(subject), 'platform:') AND {LIVE_GRANT}"
+            " ORDER BY expires_at, namespace, subject LIMIT $2",
+            org,
+            limit,
+        )
+
+    ch = ch or _default_client()
+    with own_write_reads():  # an admin lists right after granting, on any replica
+        return await ch.query_all(
+            f"""
+            SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants FINAL
+            WHERE org = {{org:String}} AND startsWith(lowerUTF8(subject), 'platform:')
+              AND {LIVE_GRANT}
+            ORDER BY expires_at, namespace, subject
+            LIMIT {{limit:UInt32}}
+            """,
+            params={"org": org, "limit": limit},
         )
 
 
@@ -1257,6 +1382,37 @@ async def ranked_live_grants(
         params={"org": org, "subs": [s.lower() for s in subjects], "lim": int(limit)},
     )
     return list(rows or [])
+
+
+async def org_people_among(
+    org: str, candidates: Sequence[str], *, ch: _CHClient | None = None
+) -> tuple[int, frozenset[str]]:
+    """How many people hold a live grant in `org`, each spelling lower-cased (no group,
+    agent, service account, operator, `everyone` or `public`), and which of `candidates`,
+    lower-cased, are among them: what a grant to `everyone` admits, read without listing
+    the org's people. Read past every write a replica acknowledged."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT count(*) AS people,"
+            " coalesce(array_agg(subject) FILTER (WHERE subject = ANY($2::text[])), '{}') AS among"
+            " FROM (SELECT DISTINCT lower(subject) AS subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND {LIVE_GRANT} AND NOT ({_PG_NOT_A_PERSON})) AS people",
+            org,
+            list(candidates),
+        )
+    else:
+        with ch_sequential_reads():
+            rows = await (ch or _default_client()).query_all(
+                "SELECT count() AS people,"
+                " groupArrayIf(subject, has({among:Array(String)}, subject)) AS among"
+                " FROM (SELECT DISTINCT lowerUTF8(subject) AS subject"
+                " FROM loom.namespace_grants FINAL"
+                f" WHERE org = {{org:String}} AND {LIVE_GRANT} AND NOT ({_NOT_A_PERSON}))",
+                params={"org": org, "among": list(candidates)},
+            )
+    if not rows:
+        return 0, frozenset()
+    return int(rows[0]["people"]), frozenset(str(s) for s in rows[0]["among"] or ())
 
 
 async def lineage_grants(

@@ -1,13 +1,15 @@
 """A memory.pin that restates the live value keeps each source field of the row its
 request does not change: the trace, the class and the resource id, and the grade and the
-evidence that go with the trace and the resource id. A field sent back as the row holds
-it is kept, not named. A pin of another value and a memory.set store what their request
-says."""
+evidence that go with the trace and the resource id. A field a request may carry, sent
+back as the row holds it, is kept, not named, and so is the class a read of a decision
+row names with the people of its record. A pin of another value and a memory.set store
+what their request says."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +21,7 @@ from server.live.domain.proven import ProvenValue, record_key, record_tags, tabl
 from server.live.store import proven as proven_store
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_user_corrections import UserCorrectionsAcceptInput
-from server.memory.app import user_corrections_ops
+from server.memory.app import decision_trust, get_output, user_corrections_ops
 from server.memory.app import write as write_mod
 from server.memory.app.handlers import handle_memory_pin
 from server.memory.domain.delete_marks import (
@@ -33,8 +35,10 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.grounding import CITED, VERBATIM
 from server.memory.domain.memory_types import PROVEN_QUERY
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import MemoryStore, Recorded, wire_memory_store
+from tests.unit.test_decision_trust import _classed_record, records  # noqa: F401 — the fixture
 
 KEY, VALUE = "runbook/deploy", "Deploys freeze on Friday."
 RULE = copy_rule_trace("r1", 1)
@@ -59,8 +63,10 @@ CITATIONS = citation_pointer.wrap(
         }
     ]
 )
-# The columns a pin that restates an unpinned row writes anew; every other column of the
-# new version holds what the live row held.
+# The columns a pin that restates an unpinned row writes anew. A pin is a revision, so it
+# also resets the columns of `REVISION_RESETS` its write does not set, `temporal_anchor`
+# and `temporal_confidence` among them, which the rows of these cases hold at their reset
+# values. Every other column of the new version holds what the live row held.
 PIN_MOVES = {
     "version",
     "updated_at",
@@ -268,6 +274,33 @@ async def test_a_pin_that_sends_back_the_rows_trace_keeps_the_class_and_the_grad
     assert _moved(before, after) == PIN_MOVES
 
 
+async def test_a_pin_that_sends_back_the_rows_source_and_names_a_class_keeps_the_grade(
+    store: MemoryStore,
+) -> None:
+    """The grade and the evidence are about the trace and the resource id, which the pin
+    stores as the row holds them: the class the request names changes neither."""
+    before = await _published(store, NOTES, "imported")
+    sent = {"source_trace": NOTES, "source_resource_id": "doc-1", "source_class": "external"}
+    await handle_memory_pin(_input(**sent))
+    after = _head(store)
+    assert _source(after) == (NOTES, "external", "doc-1")
+    assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+
+
+async def test_a_pin_that_sends_back_the_rows_trace_with_another_resource_id_stores_no_grade(
+    store: MemoryStore,
+) -> None:
+    """The trace sent back names no other, so the class is the stored one; the grade and
+    the evidence are about the resource the pin replaces."""
+    before = await _published(store, NOTES, "imported")
+    await handle_memory_pin(_input(source_trace=NOTES, source_resource_id="doc-2"))
+    after = _head(store)
+    assert _source(after) == (NOTES, "imported", "doc-2")
+    assert (after["grounding"], after["evidence"]) == ("", "")
+    assert _moved(before, after) == PIN_MOVES | {"source_resource_id", "grounding", "evidence"}
+
+
 @pytest.mark.parametrize(
     ("named", "source"),
     [
@@ -430,6 +463,266 @@ async def test_a_pin_of_a_row_that_stores_no_class_stores_none(store: MemoryStor
     store.versions[-1]["source_class"] = ""
     await handle_memory_pin(_input())
     assert _source(_head(store)) == (RULE, "", "doc-1")
+
+
+def _record(read: SimpleNamespace, source_class: str | None) -> None:
+    """The active record the read `read` finds for the decision at `KEY`, its writer's,
+    which stores `source_class`: '' for a record that stores none, None for no record."""
+    writer = {"memory_key": KEY, "agent": "a", "user_id": "u", "session_id": "-"}
+    read.by_ns = {} if source_class is None else {"n": [_classed_record(writer, source_class)]}
+
+
+async def _decision(store: MemoryStore, row_class: str) -> dict[str, Any]:
+    """The live decision row at `KEY`, stored with `row_class`: a model's inference, or
+    '' for a row that stores no class."""
+    before = await _stored(store, "", source_class="derived", memory_type="decision")
+    assert (before["memory_type"], before["source_class"]) == ("decision", "derived")
+    store.versions[-1]["source_class"] = row_class
+    return _head(store)
+
+
+async def _class_a_get_names(store: MemoryStore, stored: dict[str, Any]) -> str:
+    """The class memory.get names for the `stored` row read with its record's people."""
+    row = await store.get_by_id(stored["memory_id"], org="o", namespace="n")
+    assert row is not None
+    out = get_output.row_output(row, sha="", canonical_key=None, duplicate_of="", superseded_by="")
+    read = await decision_trust.row_trust("o", row, ["owner"])
+    decision_trust.apply_row_trust(out, read, upstream_state="not_applicable")
+    return out.source_class
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "sent", "pin_reads"),
+    [
+        ("derived", "external", "external", 1),
+        ("derived", "imported", "imported", 1),
+        # A row that stores no class is read as copied text, `imported` under any record
+        # and under none: the pin knows it from the row.
+        ("", "external", "imported", 0),
+        ("", "derived", "imported", 0),
+        ("", "", "imported", 0),
+        ("", None, "imported", 0),
+        # A row that stores `external` under a record that stores `imported`: the pin
+        # keeps `external`, and with it the row's hold, with no record read.
+        ("external", "imported", "imported", 0),
+    ],
+)
+async def test_a_pin_that_sends_back_the_class_a_read_names_keeps_the_stored_one(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    record_class: str | None,
+    sent: str,
+    pin_reads: int,
+) -> None:
+    """memory.get names, on a decision row read with its record's people, the copied
+    class that record is read by, and a caller that pins the row it read sends that class
+    back. Fails when the pin stores the class the read named, so that a row written in
+    Loom is stored as copied text and a held row as one that is not held, or changes any
+    other column a pin keeps."""
+    _record(records, record_class)
+    before = await _decision(store, row_class)
+    assert await _class_a_get_names(store, before) == sent != row_class
+    out = await handle_memory_pin(_input(memory_type="decision", source_class=sent))
+    after = _head(store)
+    assert out.pinned and after["version"] > before["version"]
+    assert after["source_class"] == row_class
+    assert _moved(before, after) == PIN_MOVES
+    # The read's own record read, then the pin's where the row does not tell the class.
+    assert records.calls == [("n", [KEY])] * (1 + pin_reads)
+
+
+@pytest.mark.parametrize("record_class", ["external", "derived", "", None, "unread"])
+async def test_a_pin_that_restates_an_external_decision_row_and_names_imported_keeps_it(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+    record_class: str | None,
+) -> None:
+    """A read names `imported` for an `external` decision row only under a record that
+    stores it, and the record a pin finds can be another, or unread. Fails when a pin
+    that names `imported` then stores it: the row would leave memory.ask's hold on a
+    class a read may have named. The pin reads no record, so it notes no failed read."""
+    _record(records, None if record_class == "unread" else record_class)
+    before = await _decision(store, "external")
+    if record_class == "unread":
+        records.error = ConnectionError("records")
+    with degradations.scoped():
+        await handle_memory_pin(_input(memory_type="decision", source_class="imported"))
+        notes = degradations.current()
+    after = _head(store)
+    assert after["source_class"] == "external"
+    assert _moved(before, after) == PIN_MOVES
+    assert (records.calls, notes) == ([], [])
+
+
+async def test_a_pin_that_sends_imported_for_a_row_of_no_class_keeps_none(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Every read names a row that stores no class `imported`, a row of any type. Fails
+    when a pin that sends that class back stores it on a row that is no decision, or
+    reads a decision record to tell."""
+    _record(records, "external")
+    await _stored(store, "", source_class="derived", memory_type="semantic")
+    store.versions[-1]["source_class"] = ""
+    before = _head(store)
+    await handle_memory_pin(_input(memory_type="semantic", source_class="imported"))
+    after = _head(store)
+    assert after["source_class"] == ""
+    assert _moved(before, after) == PIN_MOVES
+    assert records.calls == []
+
+
+async def test_a_pin_that_names_imported_for_an_external_row_of_another_type_stores_it(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """A read names `imported` over a stored `external` only with a decision record's
+    people, so the rule that keeps `external` is a decision row's. Fails when a pin of a
+    row of another type that names `imported` keeps `external`, or reads a record."""
+    _record(records, "imported")
+    before = await _stored(store, "", source_class="external", memory_type="semantic")
+    await handle_memory_pin(_input(memory_type="semantic", source_class="imported"))
+    after = _head(store)
+    assert after["source_class"] == "imported"
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+    assert records.calls == []
+
+
+async def test_a_pin_that_names_imported_and_another_trace_stores_it_over_external(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Another trace is the caller's word on where the text came from, so the class the
+    request names is stored, as on any write: the way a caller that means `imported`
+    says so. Fails when the rule that keeps a decision row's `external` is read before
+    the trace."""
+    _record(records, "imported")
+    await _decision(store, "external")
+    await handle_memory_pin(
+        _input(memory_type="decision", source_class="imported", source_trace=NOTES)
+    )
+    assert _source(_head(store)) == (NOTES, "imported", "")
+    assert records.calls == []
+
+
+@pytest.mark.parametrize(
+    ("record_class", "sent"),
+    [
+        # The read names `external`: `imported` is the request's own.
+        ("external", "imported"),
+        ("imported", "external"),
+        # A record written in Loom, one that stores no class, and no record: the read
+        # names the row's class.
+        ("derived", "external"),
+        ("", "imported"),
+        (None, "external"),
+    ],
+)
+async def test_a_pin_that_names_a_class_the_read_does_not_name_stores_it(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+    record_class: str | None,
+    sent: str,
+) -> None:
+    """Fails when a pin of a decision row that names a class no read of the row names
+    keeps the stored one: a class the request names is stored, as on any write."""
+    _record(records, record_class)
+    before = await _decision(store, "derived")
+    assert await _class_a_get_names(store, before) != sent
+    await handle_memory_pin(_input(memory_type="decision", source_class=sent))
+    after = _head(store)
+    assert after["source_class"] == sent
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+    # The read's own record read, then the pin's.
+    assert records.calls == [("n", [KEY])] * 2
+
+
+async def test_a_pin_whose_record_read_fails_stores_the_class_it_names(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Fails when a pin that could not read the record keeps the stored class: without
+    that read the class it sends is not known to be a read's, so it is stored, as on any
+    write, and the answer says the people were not read."""
+    _record(records, "external")
+    before = await _decision(store, "derived")
+    records.error = ConnectionError("records")
+    with degradations.scoped():
+        await handle_memory_pin(_input(memory_type="decision", source_class="external"))
+        notes = degradations.current()
+    after = _head(store)
+    assert after["source_class"] == "external"
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+    assert notes == ["decision_trust: people_unread (ConnectionError)"]
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "sent", "stored"),
+    [
+        # A row of another type: the class it names is stored.
+        ("semantic", "external", "external"),
+        # A decision whose pin names no class, or the stored one.
+        ("decision", None, "derived"),
+        ("decision", "derived", "derived"),
+    ],
+    ids=["another-type", "no-class", "stored-class"],
+)
+async def test_only_a_decisions_pin_that_names_another_class_reads_the_record(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+    memory_type: str,
+    sent: str | None,
+    stored: str,
+) -> None:
+    """Fails when a pin of a row that is no decision, or one that names no class or the
+    class the row stores, reads a decision record."""
+    _record(records, "external")
+    await _stored(store, "", source_class="derived", memory_type=memory_type)
+    await handle_memory_pin(_input(memory_type=memory_type, source_class=sent))
+    assert _head(store)["source_class"] == stored
+    assert records.calls == []
+
+
+@pytest.mark.parametrize(
+    ("row_class", "sent"),
+    [
+        # A record adds a copied class to a read and no other.
+        ("asserted", "derived"),
+        # A row read as `imported` is read so under any record.
+        ("imported", "external"),
+        ("", "external"),
+    ],
+    ids=["names-derived", "imported-row", "row-of-no-class"],
+)
+async def test_a_pin_that_names_a_class_no_record_adds_to_a_read_stores_it_and_reads_none(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    sent: str,
+) -> None:
+    """Fails when a pin of a decision row reads its record for a class no record adds to
+    a read of the row, or keeps the stored class: the request names it, as on any write."""
+    _record(records, "external")
+    before = await _decision(store, row_class)
+    await handle_memory_pin(_input(memory_type="decision", source_class=sent))
+    after = _head(store)
+    assert after["source_class"] == sent
+    assert _moved(before, after) == PIN_MOVES | {"source_class"}
+    assert records.calls == []
+
+
+async def test_a_set_that_sends_the_class_a_read_names_stores_it(
+    store: MemoryStore,
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Fails when a memory.set of the live value, which states where its text came from,
+    keeps the stored class or reads a decision record."""
+    _record(records, "external")
+    await _decision(store, "derived")
+    await write_mod.handle_memory_set(_input(memory_type="decision", source_class="external"))
+    assert _head(store)["source_class"] == "external"
+    assert records.calls == []
 
 
 async def test_a_pin_of_another_value_stores_what_its_request_says(store: MemoryStore) -> None:

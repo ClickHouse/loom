@@ -170,8 +170,11 @@ def require_safe_bind(
 
 async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
-    collection's reserved prefix (`col-`) without being one: a `col-` name not in
-    the collection tree admits only a platform admin. Returns the names."""
+    collection's reserved prefix (`col-`) without being one: with sign-in on a `col-`
+    name not in the collection tree admits no one, and with sign-in off the gate admits
+    it as any name, so only a process with sign-in off can copy its data out. A cell
+    runs no such process (`cell.settings_problem`); elsewhere it starts with the settings
+    that need sign-in on left unset, org hosts and SCIM among them. Returns the names."""
     from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
@@ -201,12 +204,23 @@ async def warn_collection_named_namespaces() -> list[str]:
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
         return []
     names = [str(r["namespace"]) for r in rows]
-    if names:
-        logging.getLogger(__name__).warning(
-            "namespaces named like collections admit only a platform admin (the first 20): %s "
-            "(move their data to a new name, or recreate them with collection.create)",
-            ", ".join(names),
+    if not names:
+        return names
+    if settings.cell:
+        way = "a cell runs no process with sign-in off, so nothing on it reaches them"
+    else:
+        way = (
+            "a process with sign-in off, bound to 127.0.0.1, reads and writes them as any "
+            "name, so copy what they hold to a new name there; a setting that needs sign-in, "
+            "such as LOOM_ORG_HOST_SUFFIX or LOOM_SCIM_TOKEN, refuses to start it, so leave "
+            "such a setting unset in that process only"
         )
+    logging.getLogger(__name__).warning(
+        "namespaces named like collections admit no one while sign-in is on (the first 20): "
+        "%s (collection.create refuses a name in use and an export leaves them out; %s)",
+        ", ".join(names),
+        way,
+    )
     return names
 
 
@@ -608,15 +622,24 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
     return capture_boot.mode_step(ch)
 
 
-async def start_model_switches() -> None:
-    """Under the Postgres authority, the content namespaces that serve another embedding
-    model than `content_embedding_model` names switch to it, a few at a time, and those
-    switching to another model switch to it instead (`model_switch.start_at_boot`). A
-    previous model the settings refuse stops the boot, and so does a content model they
-    refuse in a cell with content namespaces; a namespace serving a model this process
-    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
-    from server.knowledge.app import model_switch
+async def start_content_plane() -> None:
+    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
+    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
+    no API key to read its backup configuration with, and log a Cloud configuration that
+    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
+    another embedding model than `content_embedding_model` names switch to it, a few at a
+    time, and those switching to another model switch to it instead
+    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
+    so does a content model they refuse in a cell with content namespaces; a namespace
+    serving a model this process cannot embed with switches too, and is logged. Under
+    ClickHouse-only, nothing, and no backup setting is read."""
+    from server.core import pg
 
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_backups, model_switch
+
+    await content_backups.check_at_boot()
     await model_switch.start_at_boot()
 
 
@@ -1019,6 +1042,22 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
     )
 
 
+# Each org's embedding route (`server.core.embedding_routes`), whose ClickHouse rows stay.
+COPY_ROUTES = "table_copied:org_embedding_endpoints"
+
+
+def _copy_embedding_routes(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import embedding_routes, pg_embedding_routes
+
+    return _org_copy(
+        ch,
+        embedding_routes.TABLE,
+        ("org", "role"),
+        embedding_routes.COLUMNS,
+        pg_embedding_routes.copy_rows,
+    )
+
+
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     from server.core import pg_namespace_types
 
@@ -1169,6 +1208,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_ROUTES: _copy_embedding_routes,
     COPY_TYPES: _copy_types,
     COPY_ORG_RETENTION: _copy_org_retention,
     COPY_SQL_ACCESS: _copy_sql_access,
@@ -1203,9 +1243,11 @@ async def carry_moved_queues(ch: Any) -> list[str]:
     sagas not completed are read once and handed to each step, which leaves their scopes'
     rows out unless it orders itself against erasure another way or says why it copies
     them. Every open step is made before the first runs, so a step that refuses those
-    scopes stops the boot before any step has copied or cleared a row. The names of the
-    steps it ran: none under the ClickHouse authority."""
-    from server.core import mode_steps, pg
+    scopes stops the boot before any step has copied or cleared a row. The steps run inside
+    `shard_replaced_tables.migrating()`: `state_copied:chunk_vector_state` reads a cell
+    table content shards replace. The names of the steps it ran: none under the ClickHouse
+    authority."""
+    from server.core import mode_steps, pg, shard_replaced_tables
     from server.core.ch import query_tag
 
     if not pg.enabled() or not MODE_STEPS:
@@ -1220,14 +1262,15 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
     steps: dict[str, Step | Split] = {}
     try:
-        for name in pending:
-            steps[name] = MODE_STEPS[name](ch, left_out)
-        for name, step in steps.items():
-            with query_tag(f"boot.{name}"):
-                if isinstance(step, mode_steps.Split):
-                    await mode_steps.run_split(name, step)
-                else:
-                    await mode_steps.run_once(name, step)
+        with shard_replaced_tables.migrating():
+            for name in pending:
+                steps[name] = MODE_STEPS[name](ch, left_out)
+            for name, step in steps.items():
+                with query_tag(f"boot.{name}"):
+                    if isinstance(step, mode_steps.Split):
+                        await mode_steps.run_split(name, step)
+                    else:
+                        await mode_steps.run_once(name, step)
     except Exception as e:
         # Neither a driver's error nor a step's refusal names the step: the note does, in a
         # boot's traceback and in `loom migrate`'s error.
@@ -1885,8 +1928,14 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting, org-limit and org in-flight overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
+    setting, org-limit, org in-flight and org embedding overrides."""
+    from server.core import (
+        embed_controls,
+        org_quota,
+        runtime_overrides,
+        settings_overrides,
+        tenant_slots,
+    )
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -1896,6 +1945,7 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+    embed_controls.adopt(snapshot)
 
 
 def start_health_snapshots() -> list[asyncio.Task[None]]:
@@ -2131,6 +2181,17 @@ async def _disconnect(ch: Any) -> None:
     await disconnect_content_shard_clients()
 
 
+def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse` startup gate: `SELECT 1` answers 1."""
+    from server.core import readiness
+
+    async def check() -> readiness.CheckResult:
+        row = await ch.query_one("SELECT 1 AS one")
+        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
+
+    return check
+
+
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     """The `clickhouse_floor` readiness check: unready while a replica below the floor
     serves, one downgraded or one that joined after boot. A read that fails or is slow
@@ -2201,12 +2262,9 @@ def register_readiness_checks(ch: Any) -> None:
         readiness,
         restore_state,
     )
+    from server.insights.app import capacity_class as capacity_class_app
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
-
-    async def _clickhouse() -> readiness.CheckResult:
-        row = await ch.query_one("SELECT 1 AS one")
-        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
 
     async def _migrations() -> readiness.CheckResult:
         from server.core.schema.status import schema_status
@@ -2228,7 +2286,7 @@ def register_readiness_checks(ch: Any) -> None:
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("clickhouse", _clickhouse_check(ch), ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
@@ -2236,6 +2294,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
     readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
+    # Reported, not required: a deployment past its capacity class still serves, and
+    # ops.incidents lists the failing check as the class-bound incident.
+    readiness.register(
+        "capacity_class", capacity_class_app.readiness_check, required=False, ttl_s=300.0
+    )
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
     readiness.register("code_audience_config", audience_config.readiness_check, required=False)

@@ -7,10 +7,11 @@ at most `KIND_HEADS_PER_KEY` a key, the calling writer's row always among them),
 active record of the writer of each hypothesis row read, which holds the status that
 writer stated. Each live hypothesis row gets the status of its latest assessment
 (`record_kinds.status_from`) as its `kind-status*` tags. An experiment assesses a row only
-when every reader of the row can read the experiment, by its user and session and by the
-removal entries it carries (`record_kinds.assesses`), so no tag names an experiment its
-reader cannot read, and the status is the same whoever asks. The caller's answer names only
-the rows its label scope keeps: a read answers the others as missing.
+when every reader of the row can read the experiment, by its user and session, the name and
+label set it is stored under and the removal entries it carries (`record_kinds.assesses`),
+so no tag names an experiment its reader cannot read, and the status is the same whoever
+asks. The caller's answer names only the rows its label scope keeps: a read answers the
+others as missing.
 
 An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
 outcome edges of a planned one stand and set nothing until it is recorded done.
@@ -48,7 +49,7 @@ from server.core import label_scope
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, LoomServerError
 from server.memory.api.models_kinds import StatusSet
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.record_kinds import (
@@ -328,7 +329,7 @@ async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
             )
             if retry is None and isinstance(e, LoomServerError) and e.status_code == 503:
                 retry = e
-    if isinstance(retry, refusals.ErasureUnfinished):
+    if isinstance(retry, ErasureUnfinished):
         raise WaitsForErasure(str(retry)) from retry
     if retry is not None:
         raise retry

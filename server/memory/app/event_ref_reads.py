@@ -5,8 +5,11 @@ out-of-date revision (`guidance_event_flags`), `memory.get`'s `events`,
 session-start context.pack carries (`out_of_date_slot`).
 
 The reads that list a namespace's out-of-date memories (`marked_memories`, and the slot's
-gap check) stay inside the request's read scope: under a request narrowed to one user or
-session, the refs and the heads are that user's, or that session's.
+gap check) and the repositories its refs name (`_coverage_tags`) stay inside the request's
+read scope: under a request narrowed to one user or session, the refs and the heads are
+that user's, or that session's. They count no ref of a memory the request's labels hide
+(`event_refs.cued_in_namespace`), so the gap line, the coverage listed and the bound on
+the refs read never depend on a memory the caller cannot read.
 
 A memory is out of date when a PR or issue its current text calls unfinished merged or
 closed after the text was written, or a PR from a branch it calls unfinished merged then
@@ -179,29 +182,40 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     candidates = guidance_candidates(org, rows, ["unknown"] * len(rows))
     if not candidates:
         return {}
-    inputs_of = {mid: inputs for mid, _, _, inputs in candidates.values()}
-    memories = sorted({(ns, mid) for mid, ns, _, _ in candidates.values()})
+    # By the memory's name and id and the inputs hash of the revision read, as
+    # `guidance_code_states` reads links: the rows a guidance read serves need not carry
+    # their writer, and the refs two stored rows of one id under one name made from the
+    # same inputs say the same of the same items.
+    inputs_of: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for mid, ns, _, inputs in candidates.values():
+        inputs_of[ns, mid].add(inputs)
     refs = [
         r
-        for r in await store.cued_for_memories(org, memories)
-        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(r["memory_id"])
+        for r in await store.cued_for_memories(org, sorted(inputs_of))
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] in inputs_of.get(_named(r), ())
     ]
     if not refs:
         return {}
     readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
     refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
-    refs_of: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    refs_of: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in refs:
-        refs_of[r["memory_id"]].append(r)
+        refs_of[*_named(r), str(r["inputs_hash"])].append(r)
     flags: dict[int, EventFlag] = {}
-    for i, (mid, _, _, inputs) in candidates.items():
-        marking = [r for r in refs_of[mid] if marks(r, _item_of(items, r), rows[i], inputs)]
+    for i, (mid, ns, _, inputs) in candidates.items():
+        mine = refs_of.get((ns, mid, inputs), [])
+        marking = [r for r in mine if marks(r, _item_of(items, r), rows[i], inputs)]
         if marking:
             ref = max(marking, key=lambda r: _event_at(r, items))  # the newest event
             writer = others_writer(str(rows[i].get("actor") or ""))
             flags[i] = to_flag(ref, _item_of(items, ref), writer=writer)
     return flags
+
+
+def _named(ref: Mapping[str, Any]) -> tuple[str, str]:
+    """The namespace and memory id of `ref`."""
+    return str(ref["namespace"]), str(ref["memory_id"])
 
 
 class Marked(NamedTuple):
@@ -233,10 +247,11 @@ async def marked_memories(
     """Up to `limit` of the namespace's out-of-date memories inside the request's read
     scope (of the code namespace `cns` and the keys `keys` when given) whose head `where`
     keeps, newest event first, each with the newest event that marks it. Only
-    repositories the caller may read count. The bool is True when more may exist: the
-    refs read was full, or memories were left unread past `limit`. A failed read raises,
-    `RegistryUnread` included, and so does a read scope that does not resolve, before any
-    ref or memory is read."""
+    repositories the caller may read count, and only refs of memories the request's
+    labels do not hide, which the refs read leaves out before its bound. The bool is True
+    when more may exist: the refs read was full, or memories were left unread past
+    `limit`. A failed read raises, `RegistryUnread` included, and so does a read scope
+    that does not resolve, before any ref or memory is read."""
     scope = request_scope()
     refs = await store.cued_in_namespace(
         org, ns, scope=scope, cns=cns, keys=keys, limit=_NAMESPACE_REFS
@@ -249,10 +264,7 @@ async def marked_memories(
 
     # Each memory's refs whose item closed after its text was written, newest event
     # first, and the memories by their newest such event. The heads decide the rest.
-    by_memory: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in refs:
-        if closed_after_write(r, _item_of(items, r)):
-            by_memory[str(r["memory_id"])].append(r)
+    by_memory = link_store.by_stored(r for r in refs if closed_after_write(r, _item_of(items, r)))
     candidates = [
         sorted(rs, key=lambda r: _event_at(r, items), reverse=True) for rs in by_memory.values()
     ]
@@ -262,13 +274,13 @@ async def marked_memories(
     for start in range(0, len(candidates), _MARKED_PAGE):
         page = candidates[start : start + _MARKED_PAGE]
         heads = await link_store.heads_by_identity(
-            org, [_memory_of(rs[0]) for rs in page], scope=scope
+            org, [link_store.stored_at(rs[0]) for rs in page], scope=scope
         )
-        head_by_id = {str(h["mid"]): h for h in heads}
+        head_at = {link_store.stored_at(h): h for h in heads}
         with derived_once():  # each head is asked for its trunk
             # `walked`: the candidates read so far, this one included
             for walked, rs in enumerate(page, start + 1):
-                head = head_by_id.get(str(rs[0]["memory_id"]))
+                head = head_at.get(link_store.stored_at(rs[0]))
                 if head is None or (where is not None and not where(head)):
                     continue
                 now = inputs_now(org, head)
@@ -279,18 +291,6 @@ async def marked_memories(
                 if len(kept) >= limit:
                     return kept, more or walked < len(candidates)
     return kept, more
-
-
-def _memory_of(ref: Mapping[str, Any]) -> link_store.LinkedMemory:
-    """The memory a ref belongs to, as `heads_by_identity` reads it."""
-    return (
-        str(ref["namespace"]),
-        str(ref["agent"]),
-        str(ref["user_id"]),
-        str(ref["session_id"]),
-        str(ref["memory_key"]),
-        str(ref["memory_id"]),
-    )
 
 
 def sample_of(m: Marked) -> EventStaleSample:
@@ -321,7 +321,7 @@ async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
             cns = code_namespace_for(org, str(head["namespace"]), tags)
         if not cns:
             return []  # only tag rows can exist, and they are not served
-        refs = await store.refs_for_memories(org, [(str(head["namespace"]), str(head["mid"]))])
+        refs = await store.refs_for_memories(org, [link_store.stored_at(head)])
         now = memory_inputs(head, cns)
         refs = [
             r
@@ -367,13 +367,14 @@ async def _coverage_tags(
 ) -> list[tuple[str, RepoConfig | None]]:
     """The repositories whose coverage the caller may see for this namespace, as (`repo:`
     tag, trunk entry or None), at most 20: `repo_tag` (the request's X-Loom-Repo) first,
-    then those the namespace's refs name. An entry whose trunk the caller may not read is
+    then those named by the refs of the namespace's memories inside the request's read
+    scope that its labels do not hide. An entry whose trunk the caller may not read is
     left out, since its coverage names the repository and its forge host; a repository
     not indexed here is kept, its tag being all that is shown. `repo_tag` is always kept:
     the header is the client's, so an entry the caller may not read answers as a
     repository no entry names (None), which shows only the tag."""
     entries = code.trunk_entries(org)  # first: an unread registry raises before any read
-    named = await store.code_namespaces_of(org, ns, limit=_COVERAGE_REPOS)
+    named = await store.code_namespaces_of(org, ns, scope=request_scope(), limit=_COVERAGE_REPOS)
     tag_of_trunk = {
         cfg.namespace: remote.entry_tag(cfg.git_remote, cfg.repo) for cfg in entries.values()
     }
@@ -458,6 +459,7 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
     the caller's grant on the repository could not be read: then no memory leaves the
     pack. Any other failed read raises."""
     from server.auth.authz import row_reach
+    from server.auth.fail_closed import keeping_unverified
     from server.operations.base import Role
 
     if not repo_tag:
@@ -467,7 +469,8 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
         if cfg is not None:
             # The header is the client's: an entry the caller may not read answers as a
             # repository no entry names, so neither its name nor its host is shown.
-            reach = await row_reach(org, cfg.namespace, Role.VIEWER)
+            with keeping_unverified():
+                reach = await row_reach(org, cfg.namespace, Role.VIEWER)
             if reach is None:  # never a false "not indexed" line for one who may read it
                 degradations.partial("identity", "code_links_unverified")
                 return None
@@ -538,11 +541,11 @@ async def _slot_gap(
 ) -> OutOfDateGap | None:
     """The slot's coverage gap when nothing is listed: only for a coverage that is not on
     and whose cause someone can fix, and only when a memory here, inside the request's
-    read scope, names this repository's PRs or issues, since otherwise nothing would be
-    checked anyway. Where no such ref can exist yet (the org indexes no repository, or
-    the link worker, which writes every ref, is off), it is shown once per namespace and
-    cause instead. `code_namespaces`: the repository's readable trunk and its tag, where
-    those refs would be."""
+    read scope and not hidden by its labels, names this repository's PRs or issues, since
+    otherwise nothing would be checked anyway. Where no such ref can exist yet (the org
+    indexes no repository, or the link worker, which writes every ref, is off), it is
+    shown once per namespace and cause instead. `code_namespaces`: the repository's
+    readable trunk and its tag, where those refs would be."""
     gap = gap_of(coverage)
     if gap is None:
         return None

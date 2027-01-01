@@ -6,11 +6,13 @@ valid UTF-8 or is past the bound on listed names is written `NAME_NOT_SHOWN`, ne
 each quote mark, backslash, control character, separator and character that renders as
 nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`), and lists several names together or not at all
-(`quoted_names`). The transports bound the argument names an answer lists with the same
-rule (`names_fit`), and write them in its header one way (`header_names`). An error's
-place in a call's arguments ends at the parent of a key that cannot be listed, and its
-message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line that holds a place within a
-bound ends it the same way (`line_place`).
+(`quoted_names`). A log line, which no caller reads, lists the leading names of a list
+within the same bound and counts the rest (`leading_names`). The transports bound the
+argument names an answer lists with the same rule (`names_fit`), and write them in its
+header one way (`header_names`). An error's place in a call's arguments ends at the
+parent of a key that cannot be listed, and its message then says so (`shown_loc`,
+`KEY_NOT_SHOWN`); a line that holds a place within a bound ends it the same way
+(`line_place`).
 """
 
 from __future__ import annotations
@@ -22,13 +24,6 @@ from typing import Any
 from urllib.parse import quote
 
 from server.core.invisible_chars import backslash_escape_invisible
-
-# The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
-# answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
-# measured with the headers the app and the ASGI server set on every answer, the
-# `Content-Encoding` and `Vary` of a compressed answer, and the transport's own at their
-# largest (`tests/unit/test_argument_names_listed.py`).
-_LISTED_NAME_BYTES = 2048
 
 
 def bounded_json_string_size(value: str, budget: int) -> int | None:
@@ -43,22 +38,31 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
     return size if size <= budget else None
 
 
-# The ", " between echoed names, counted for each name.
+# The ", " between listed names.
 _NAME_SEPARATOR_BYTES = 2
+
+# The bytes of the longest list of names an answer lists, as it is written: the names and
+# the separators between them, one name alone included. A response head then fits one
+# 4,096-byte page for an answer that lists 2,046 bytes of unread names after 900 of the
+# op's own unapplied fields: measured with the headers the app and the ASGI server set on
+# every answer, the `Content-Encoding` and `Vary` of a compressed answer, and the
+# transport's own at their largest (`tests/unit/test_argument_names_listed.py`).
+LISTED_BYTES = 2046
 
 
 def names_fit(names: Iterable[str]) -> bool:
-    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and together
-    they stay within `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON
-    form and its percent-encoded header form. An empty name has no header form: a header
-    of it alone is no header. It reads no name after the first that does not fit."""
-    budget = _LISTED_NAME_BYTES
+    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and written
+    with the separators between them they stay within `LISTED_BYTES`, a name counted as the
+    longer of its escaped JSON form and its percent-encoded header form. An empty name has
+    no header form: a header of it alone is no header. It reads no name after the first
+    that does not fit."""
+    budget = LISTED_BYTES
     for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES) if name else None
+        size = bounded_json_string_size(name, budget) if name else None
         if size is None:
             return False
         size = max(size, len(quote(name, safe="")))
-        if size > budget - _NAME_SEPARATOR_BYTES:
+        if size > budget:
             return False
         budget -= size + _NAME_SEPARATOR_BYTES
     return True
@@ -161,7 +165,7 @@ def quoted_name(name: Any) -> str:
     if shown is None:
         return NAME_NOT_SHOWN
     quoted = f"'{_escaped(shown)}'"
-    fits = len(quoted.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    fits = len(quoted.encode()) <= LISTED_BYTES
     return quoted if fits else NAME_NOT_SHOWN
 
 
@@ -170,14 +174,39 @@ def quoted_names(names: Iterable[Any]) -> str | None:
     it, with `, ` between them. None when one of them is written `NAME_NOT_SHOWN`, when
     they cannot be listed together (`names_fit`) or when the list as written is past the
     bound `quoted_name` holds one name to: names are listed together or not at all, and
-    an answer that cannot list them counts them."""
+    an answer that cannot list them counts them. Names that cannot be listed together are
+    not quoted."""
     named = list(names)
+    # A value that is no string is written `NAME_NOT_SHOWN`, and `names_fit` reads strings.
+    if not all(isinstance(name, str) for name in named) or not names_fit(named):
+        return None
     quoted = [quoted_name(name) for name in named]
-    if NAME_NOT_SHOWN in quoted or not names_fit(named):
+    if NAME_NOT_SHOWN in quoted:
         return None
     listed = ", ".join(quoted)
-    fits = len(listed.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    fits = len(listed.encode()) <= LISTED_BYTES
     return listed if fits else None
+
+
+def leading_names(written: Iterable[str]) -> tuple[str, int]:
+    """What a log line lists of `written`, each a name as `quoted_name` writes it or
+    several such names written as one address: the leading ones, with `, ` between them,
+    and how many follow them unlisted. The list as written is within the bound
+    `quoted_name` holds one name to and ends between two entries, never inside one. An
+    entry that is past the bound alone ends the list before it, so as the first entry it
+    leaves the list empty and every entry counted. An answer lists names together or not
+    at all (`quoted_names`); a log line, whose list has no other bound, names the first
+    of them and counts the rest."""
+    entries = list(written)
+    listed: list[str] = []
+    left = LISTED_BYTES
+    for entry in entries:
+        size = len(entry.encode()) + (_NAME_SEPARATOR_BYTES if listed else 0)
+        if size > left:
+            break
+        left -= size
+        listed.append(entry)
+    return ", ".join(listed), len(entries) - len(listed)
 
 
 def quoted_scope(org: str, namespace: str | None) -> str:

@@ -9,7 +9,8 @@ import type { UpstreamChange } from "../api/upstream";
 import { formatValue } from "./format";
 import { sharedTurn } from "./inTurn";
 import { shared } from "./sharedReads";
-import { dayOf, isStateChange, writerName } from "./upstream";
+import { dayOf, isStateChange, writerName, memoryLabel } from "./upstream";
+import { matchesUpstream, upstreamIdentity } from "./useMemoryById";
 
 export const KINDS: readonly Kind[] = ["requirement", "hypothesis", "experiment", "decision"];
 
@@ -91,50 +92,51 @@ export function kindLabel(state?: KindState | null): string {
 
 // The longest excerpt a note line quotes.
 const EXCERPT_CHARS = 80;
-
-const excerptId = (org: string, memoryId: string) => `excerpt:${org}:${memoryId}`;
 // A tab of 100 groups asks for up to 100 excerpts: a few reads out at once.
 const excerptTurn = sharedTurn(4);
 
-/** The upstream's text as a note line quotes it, or null when it cannot be read or comes
- *  without its value (a high row): one read per row for 30 s, whoever asks. */
-const readExcerpt = (org: string, memoryId: string): Promise<string | null> =>
-  shared(excerptId(org, memoryId), 30_000, () =>
-    excerptTurn(() => getMemoryById(org, memoryId, { omit_high_value: true })),
+const readExcerpt = (org: string, namespace: string, c: UpstreamChange): Promise<string | null> =>
+  shared("excerpt:" + upstreamIdentity(org, namespace, c), 30_000, () =>
+    excerptTurn(() => getMemoryById(org, c.memory_id, { omit_high_value: true })),
   )
-    .then((r) => (r.found && r.value != null ? firstWords(formatValue(r.value), EXCERPT_CHARS) : null))
+    .then((r) =>
+      matchesUpstream(r, namespace, c) && r.value != null ? firstWords(formatValue(r.value), EXCERPT_CHARS) : null,
+    )
     .catch(() => null);
 
-/** The excerpts of the refuted, set-aside and reinstated upstreams of `changes`, by upstream
- *  `memory_id`; an id still reading is absent. */
-export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string, string | null> {
-  const ids = [...new Set(changes.filter((c) => isStateChange(c.change)).map((c) => c.memory_id))];
-  const wanted = ids.join("\n");
-  // Every answer so far, by `excerptId`, so a new org never shows another's.
+type Excerpts = Map<UpstreamChange, string | null>;
+
+/** A missing entry is loading. An unreadable row has no quote. */
+export function useExcerpts(org: string, namespace: string, changes: UpstreamChange[]): Excerpts {
+  const rows = changes.filter((c) => isStateChange(c.change));
+  const requests = new Map(rows.map((c) => [upstreamIdentity(org, namespace, c), c]));
+  // Rebuilding the list with the same rows needs no new reads.
+  const wanted = JSON.stringify([...requests.keys()]);
   const [read, setRead] = useState<ReadonlyMap<string, string | null>>(new Map());
   useEffect(() => {
     let live = true;
-    for (const id of wanted ? wanted.split("\n") : [])
-      void readExcerpt(org, id).then((text) => {
-        if (live) setRead((prev) => new Map(prev).set(excerptId(org, id), text));
+    for (const [key, c] of requests)
+      void readExcerpt(org, namespace, c).then((text) => {
+        if (live) setRead((prev) => new Map(prev).set(key, text));
       });
     return () => {
       live = false;
     };
-  }, [org, wanted]);
-  return new Map(
-    ids.flatMap((id) => (read.has(excerptId(org, id)) ? [[id, read.get(excerptId(org, id)) ?? null]] : [])),
-  );
+  }, [org, namespace, wanted]);
+  const excerpts: Excerpts = new Map();
+  for (const row of rows) {
+    const text = read.get(upstreamIdentity(org, namespace, row));
+    if (text !== undefined) excerpts.set(row, text);
+  }
+  return excerpts;
 }
 
-/** Whether a note line waits for `c`'s excerpt: its change quotes one not read yet. */
-export const excerptPending = (c: UpstreamChange, excerpts: Map<string, string | null>) =>
-  isStateChange(c.change) && !excerpts.has(c.memory_id);
+export const excerptPending = (c: UpstreamChange, excerpts: Excerpts) => isStateChange(c.change) && !excerpts.has(c);
 
 /** The note under a refuted or set-aside upstream, or one that holds again under a row set
  *  aside for it, quoting `excerpt` (the key when it is null); null under every other change. */
 export function noteLine(c: UpstreamChange, excerpt: string | null): string | null {
-  const up = excerpt === null ? c.key : `"${excerpt}"`;
+  const up = excerpt === null ? memoryLabel(c.key, c.memory_id) : `"${excerpt}"`;
   const day = dayOf(c.changed_at);
   if (c.change === "refuted")
     return `Rests on ${up}, refuted by ${c.cause?.experiment_key || "its writer"} on ${day}. Does this still hold?`;

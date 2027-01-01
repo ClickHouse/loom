@@ -20,7 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
-import { ORIGIN_WORDS } from "../../../lib/decisionWords";
+import { ORIGIN_WORDS, ORPHANS_MAX } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -38,13 +38,18 @@ import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
+  CHANGES_ASKED,
+  countIncludes,
   DECLINED,
   ITEMS_GONE,
   KEPT_FOR_PEOPLE_WHO_LEFT,
   keptCount,
   LIST_ALL,
   listAllName,
+  LOOM_SUGGESTED,
+  newestNotShown,
   NOTHING_IN_WHAT_WAS_READ,
+  OPEN_SUGGESTIONS,
   openSuiteName,
   PERSON_LEFT,
   PUBLICATION_DECLINED,
@@ -55,6 +60,7 @@ import {
   retryName,
   showing,
   showingFirst,
+  SUGGESTIONS_NOT_SHOWN,
   SUITE_DRAFTS,
   totalWords,
   WAITING_FOR_REVIEW,
@@ -70,7 +76,12 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer: the card adds, subtracts and compares none, and shows a null as words, never 0.
+ * answer but four: the rows the card shows of a kind and those it holds back, which it
+ * counts, the scan of the suggestions' list read (below), named where a read lists none
+ * of a count above it, and the most orphaned decisions a purge takes, named where their
+ * count is capped. The card compares only the suggestions' count and the limit of its own
+ * List all with the number of that kind's rows, and that count with the scan, and shows a
+ * null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -91,7 +102,9 @@ import { useCardSection } from "./section";
  * never reads as empty. A kind that holds more than the card read says how many of it show
  * and offers List all, one read of that kind alone at the op's largest limit: its answer
  * replaces the section's rows and is kept in the section, never with the conversation, whose
- * stored card is bounded.
+ * stored card is bounded. The suggestions' count holds some no list shows the caller, so
+ * under its rows that kind says what its count includes, what of the rest settling its
+ * rows does not list, or where the suggestions its list read did not reach are read.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name, and the
@@ -108,8 +121,9 @@ interface EntryLink {
  *  its label, an entry's label in words when the label is a wire word, its state in words
  *  and a fact shown before the state. An entry named otherwise shows its label after the
  *  state. A question is named by its text (`questionText`), which the section reads once
- *  per inbox. A kind added later shows by its words, with rows that open nothing, until it
- *  is named here. `namespace` is the one the worklist was read in. */
+ *  per inbox. A kind whose count holds what no list shows the caller says what that is
+ *  (`unlisted`). A kind added later shows by its words, with rows that open nothing, until
+ *  it is named here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal" | "duplicate";
@@ -119,6 +133,7 @@ interface KindSpec {
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
+  unlisted?: string;
 }
 
 /** A dispute's state in words. `suspected` reads as the Definitions tab's badge for a name
@@ -147,7 +162,6 @@ const itemState = (state: string | undefined): string | null =>
 /** Why an extractor version's links serve as leads, in words; a state a later server
  *  answers shows as its own words. */
 const AUDIT_STATE: Record<string, string> = {
-  too_few_labels: "Too few labels",
   below_floor: "Below the precision floor",
   undecided: "Undecided",
 };
@@ -164,7 +178,55 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
+/** A due source's state in words: due before its deadline, withheld from it. */
+const ACK_STATE: Record<string, string> = {
+  ack_due: "Acknowledgement due",
+  declaration_due: "Declaration due",
+  withheld: "Withheld",
+};
+
+/** A source due an acknowledgement or a declaration: the Library's document sources, where
+ *  an admin renews the acknowledgement on the source's card or declares in its Edit
+ *  assignment. Its label names the deadline. */
+const dueSource = (label: string, act: string): KindSpec => ({
+  label,
+  link: (e) => ({
+    view: "knowledge",
+    query: { sources: "open" },
+    name: `Open Document sources to ${act} ${e.target_key}`,
+  }),
+  stateWords: (state) => ACK_STATE[state] ?? state,
+  fact: (e) => `source ${e.target_key}`,
+});
+
 const KINDS: Record<string, KindSpec> = {
+  // A bot's binding to a team on a source, whose accountable person is no active person of
+  // the org, named by the team: the Library's document sources, where an admin names
+  // another accountable person in the source's details, or removes the binding.
+  accountable_person_needed: {
+    label: "Bindings that need an accountable person",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to name an accountable person for ${e.label} on ${e.target_key}`,
+    }),
+    name: (e) => e.label,
+    fact: (e) => `bot ${e.ref} on source ${e.target_key}`,
+  },
+  acknowledgement_due: dueSource("Sources due an acknowledgement", "acknowledge"),
+  // A memory agents ask a person to change, named by its key, with the newest change asked
+  // for after its state: the Review queue's Suggestions tab, where a writer accepts or
+  // rejects each change. The tab has no address for one memory.
+  change_request: {
+    label: CHANGES_ASKED,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "suggestions" },
+      name: `Open the change request for ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => e.target_key,
+    stateWords: () => "Waiting for a person",
+  },
   // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
@@ -242,6 +304,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: decisionState,
   },
+  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   // A person who left with open decisions they own, named by the entry's label: the
   // Decisions tab filtered to every decision whose owner left.
   decision_owner_inactive: {
@@ -255,6 +318,39 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => "Owner left",
     fact: (e) =>
       e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
+  },
+  // A collection whose per-item decisions no one can read, the item each came from no longer
+  // listed: the Decisions tab, where an admin deletes them. A purge takes at most
+  // ORPHANS_MAX.
+  decision_orphaned: {
+    label: "Orphaned decisions to delete",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat" },
+      name: "Open the orphaned decisions in the Review queue",
+    }),
+    stateWords: () => "No one can read them",
+    fact: (e) =>
+      e.state === "capped"
+        ? `More than ${fmtInt(ORPHANS_MAX)} decisions`
+        : e.open_count === undefined
+          ? null
+          : `${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
+  },
+  // A collection's private decisions whose owner its item's list no longer admits, named by
+  // no one: the Decisions tab filtered to them, where a reviewer reassigns each owner.
+  decision_owner_unadmitted: {
+    label: "Decisions whose owner lost access",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_unadmitted" },
+      name: "Open the decisions whose owner lost access in the Review queue",
+    }),
+    stateWords: () => "Owner can't read them",
+    fact: (e) =>
+      e.open_count === undefined
+        ? null
+        : `${e.state === "capped" ? "At least " : ""}${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
@@ -317,6 +413,23 @@ const KINDS: Record<string, KindSpec> = {
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
   },
+  // A kind or a link Loom suggested for a memory, named by the memory's key, with what is
+  // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
+  // or rejects it. The tab lists a memory's suggestions together and has no address for one.
+  // The count holds the pending suggestions, one on a memory held for review only for a
+  // caller who sees every held row, and the rows those whose memories the caller reads as
+  // they were when suggested, so a kind read whole can count more than it lists.
+  link_suggestion: {
+    label: LOOM_SUGGESTED,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "suggestions" },
+      name: `Open the suggestions for ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => e.target_key,
+    stateWords: () => WAITING_FOR_REVIEW,
+    unlisted: SUGGESTIONS_NOT_SHOWN,
+  },
   live_operation: {
     label: "Proposed operations",
     // The Definitions tab, whose Proposed operations section shows each one with the
@@ -347,6 +460,18 @@ const KINDS: Record<string, KindSpec> = {
       arriveFocus: `clean-up:misleading:${e.ref}`,
     }),
     stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // An observed source whose rate cannot list everyone who presented to it at its cadence:
+  // the Library's document sources, where an admin raises the source's listing cadence.
+  observed_waiting: {
+    label: "People waiting on observed sources",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to change the listing cadence of ${e.target_key}`,
+    }),
+    stateWords: () => "Waiting to be listed",
+    fact: (e) => `source ${e.target_key}`,
   },
   proposal: { label: "Proposals", opens: "proposal" },
   // A person's request to publish a memory kept for them, naming the caller: the Review
@@ -440,6 +565,21 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the draft of ${e.label} on its Changes tab`,
           },
     // The Skills page's word for a draft.
+    stateWords: (state) => revisionState(state).label,
+    fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
+  },
+  skill_evidence_changed: {
+    label: "Stale skill evidence",
+    // Open the published revision by `namespace/name` + `revision` so a newer draft cannot
+    // open in its place.
+    link: (e, namespace) => ({
+      view: "skills",
+      query: {
+        skill: `${namespace}/${e.target_key}`,
+        ...(e.revision === null ? {} : { revision: String(e.revision) }),
+      },
+      name: `Open ${e.label} to review changed evidence`,
+    }),
     stateWords: (state) => revisionState(state).label,
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
@@ -541,6 +681,10 @@ function openLink({ view, query, arriveFocus }: EntryLink) {
  *  a kind the card read whole; List all reads the rest of one it did not. */
 const FIRST_ROWS = 5;
 
+/** The pending suggestions one list read examines, newest first: the server's `LIST_SCAN`.
+ *  Of a count above it, one the caller may be shown can wait past the rows a read lists. */
+const SUGGESTIONS_SCAN = 500;
+
 /** One row of a kind: a memory row, keyed by its id, or an entry, keyed by its whole
  *  address (a memory and a document can share a key). */
 type KindRow = { key: string; item: WorklistItem } | { key: string; entry: WorklistEntry };
@@ -564,13 +708,15 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
   return listOf(answer.entries)
     .filter((e) => e.kind === kind)
     .map((entry) => ({
-      // An `upstream_changed` row has an entry per upstream and relation it rests on.
+      // An `upstream_changed` row has an entry per upstream and relation it rests on, and a
+      // bot's bindings on one source an entry per group, which the label alone names.
       key: JSON.stringify([
         entry.kind,
         entry.target_kind,
         entry.ref,
         entry.agent,
         entry.target_key,
+        entry.label,
         entry.upstream?.key,
         entry.upstream?.relation,
       ]),
@@ -581,25 +727,19 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
 /** The window an answer's served counts cover, in words. */
 const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} days`;
 
-/** Who looks after a row, in the Stewardship tab's words; null for an answer without the
- *  field. An empty steward is "none", and a null one was not read. */
-function stewardLine(
-  row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
-  answer: NamespaceWorklist,
-): string | null {
+/** Match Owners & review dates. A missing field, an unread owner and an unassigned
+ *  item are three different answers. */
+function stewardLine(row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">): string | null {
   const { steward, responsible, steward_problem: problem } = row;
   if (steward === undefined) return null;
-  if (steward === null) return "Steward: not available";
+  if (steward === null) return "Review owner unavailable";
   if (steward === "") {
-    const fallback = answer.fallback_steward;
-    return fallback && !answer.fallback_problem
-      ? `No steward; the namespace's fallback is ${stewardName(fallback)}`
-      : "No steward";
+    return responsible ? `No review owner · Backup owner ${stewardName(responsible)}` : "No review owner";
   }
-  const said = [`Steward ${stewardName(steward)}`];
+  const said = [`Review owner ${stewardName(steward)}`];
   if (problem) said.push(problemLabel(problem));
-  if (!responsible) said.push("nobody can act");
-  else if (responsible !== steward) said.push(`falls to ${stewardName(responsible)}`);
+  if (!responsible) said.push("No available owner");
+  else if (responsible !== steward) said.push(`Backup owner ${stewardName(responsible)}`);
   return said.join(" · ");
 }
 
@@ -659,7 +799,7 @@ export function WorklistBody({
         <>
           {!result.served_recorded && (
             <p className="text-xs text-text-muted">
-              No agent read is recorded in this namespace in {periodOf(result)}; the order is by last write.
+              No agent read of a row you can read is recorded in {periodOf(result)}; the order is by last write.
             </p>
           )}
           {waiting.map((k) => (
@@ -763,7 +903,9 @@ function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
 /** What stands beside a kind's heading: its count, or its floor in words when the kind's
  *  read stopped at a scan cap. How many of it show is the line under its rows. */
 function countOf(k: WorklistKind): { count?: number; caption?: string } {
-  return k.capped ? { caption: totalWords(k) } : { count: k.total };
+  if (k.capped) return { caption: totalWords(k) };
+  if (k.total === 1) return { caption: "1 item" };
+  return { count: k.total };
 }
 
 /** The text of the questions `asked` names (an inbox and a task id each), by task id: one
@@ -836,7 +978,8 @@ function useQuestionTexts(
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
- *  and is stopped when the section leaves. */
+ *  and is stopped when the section leaves. Suggestions of which the answer lists none have
+ *  no List all, which would examine the same ones: the section says what the count holds. */
 export function KindSection({
   kind: first,
   namespace,
@@ -846,13 +989,14 @@ export function KindSection({
 }: {
   kind: WorklistKind;
   namespace: string;
-  /** The card's answer: a row reads the fallback steward and the run evidence from it. */
+  /** The card's answer includes evidence from runs. */
   answer: NamespaceWorklist;
   /** The notes the card already shows above its sections. */
   shownNotes: string[];
   blocked: string | null;
 }) {
   const { prefix, level } = useCardSection();
+  const linked = useCardLinked();
   // The List all answer that holds the kind, once one landed.
   const [all, setAll] = useState<NamespaceWorklist | null>(null);
   const [busy, setBusy] = useState(false);
@@ -875,7 +1019,8 @@ export function KindSection({
   // With no served read recorded, a count of 0 is not the row's own.
   const served = answer.served_recorded ? periodOf(answer) : null;
   const more = useShowMore(rows, FIRST_ROWS, ROWS);
-  // List all, or Retry, stands under the rows until an answer lands.
+  // List all, or Retry, stands under the rows until an answer lands, but for suggestions
+  // of which the answer lists none (below).
   const offered = k.truncated && all === null;
   // The five-row fold opens where List all cannot bring the rest: a failed read, or a
   // reason that is settled. A role still loading keeps the fold, so a card restored at
@@ -921,9 +1066,42 @@ export function KindSection({
     );
   };
   const total = totalWords(k);
+  // What stands under the suggestions, the kind whose count holds what no list shows the
+  // caller. A read examines the newest suggestions, up to the scan, and lists the first the
+  // caller may be shown, up to its limit. One that lists none examined them all, at any
+  // limit. One that lists some ended before its limit only where the card knows the limit:
+  // List all asked for the op's largest, and the first answer names none.
+  // - Ended, under a count the list read scans whole: the rows are every one a read shows
+  //   the caller, and the kind says what else its count includes.
+  // - No row, under a count above the scan: the read examined its newest suggestions and
+  //   may show none, and one the caller may be shown can wait past them. The kind says so
+  //   and links to the tab, which reads on. The cut line would name rows to settle, and
+  //   List all would examine the same suggestions.
+  // - Any other answer with more counted is cut: settling its rows lists the rest.
+  const suggestionsKind = !!spec?.unlisted;
+  const ended = rows.length === 0 || (all !== null && rows.length < WORKLIST_MAX_LIMIT);
+  const scannedWhole = k.total <= SUGGESTIONS_SCAN;
+  const shortWithinScan = suggestionsKind && ended && scannedWhole;
+  const noRowAboveScan = suggestionsKind && rows.length === 0 && !scannedWhole;
+  // Every row a read shows the caller is listed: what else the count holds.
+  const countLine =
+    spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
+  // The one line a kind draws on what its count holds that no list shows. The heading is
+  // read with it: a List all answer of no row takes the region that said how many rows show
+  // and hands the focus to the heading. An answer of no row over a count above the scan is
+  // cut while the op's largest limit stays within the scan, so the two lines never stand
+  // together (tests/unit/test_worklist_card_kinds.py holds the limit).
+  const unlistedId = `${id}-unlisted`;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
-      <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
+      <SectionHeading
+        id={id}
+        level={level}
+        label={label}
+        {...countOf(k)}
+        focusable
+        describedBy={countLine || noRowAboveScan ? unlistedId : undefined}
+      />
       <p className="text-xs text-text-muted">{k.reason}</p>
       {/* What the List all answer left out, where the card does not already say it. */}
       {all !== null && <DegradedNotes notes={listOf(all.degraded).filter((note) => !shownNotes.includes(note))} />}
@@ -945,7 +1123,6 @@ export function KindSection({
               entry={row.entry}
               spec={spec}
               namespace={namespace}
-              answer={answer}
               title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
@@ -956,12 +1133,37 @@ export function KindSection({
           Show the other {rows.length - shown.length} listed
         </Link>
       )}
-      {k.truncated && (
+      {countLine && (
+        <p id={unlistedId} className="text-xs text-text-muted" data-unlisted>
+          {countLine}
+        </p>
+      )}
+      {/* Where the suggestions past the scan are read. The sentence names the tab, for a card
+          whose links are off. */}
+      {noRowAboveScan && (
+        <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-past-scan>
+          <p id={unlistedId} data-unlisted>
+            {newestNotShown(SUGGESTIONS_SCAN)}
+          </p>
+          {linked && (
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              className="min-h-9 pointer-coarse:min-h-11"
+              onClick={() => openQueue({ tab: "suggestions" })}
+            >
+              {OPEN_SUGGESTIONS}
+            </Link>
+          )}
+        </div>
+      )}
+      {k.truncated && !shortWithinScan && !noRowAboveScan && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-cut>
           <p role="status">
             {offered
               ? `${showing(shown.length, total)}${failed ? `. ${REST_UNREAD}` : ""}`
-              : showingFirst(shown.length, total)}
+              : showingFirst(shown.length, total, spec?.unlisted)}
           </p>
           {offered && (
             <Unavailable reason={blocked}>
@@ -1020,12 +1222,12 @@ function Row({
         ? `No agent read in ${served}`
         : total == null
           ? `Served ${item.served_count.toLocaleString()}× ${to} in ${served}`
-          : `Served ${item.served_count.toLocaleString()}× ${to}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
+          : `Served ${item.served_count.toLocaleString()}× ${to}, of the ${total.toLocaleString()} reads of rows you can read in ${served}`,
     );
   }
   const runs = runsPart(item, answer.runs_evidence);
   if (runs !== null) windowed.push(runs);
-  const steward = stewardLine(item, answer);
+  const steward = stewardLine(item);
   // What the kind found on the row: it starts the line that holds the row's own facts.
   const state = itemState(item.state);
   const found: ReactNode[] = state === null ? [] : [state];
@@ -1139,21 +1341,18 @@ function EntryRow({
   entry,
   spec,
   namespace,
-  answer,
   title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
-  answer: NamespaceWorklist;
   /** The text of the task the entry names, once its section read it. */
   title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
-  const steward =
-    entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
+  const steward = entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
   const named = title ?? spec?.name?.(entry);

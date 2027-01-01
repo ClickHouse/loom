@@ -50,7 +50,6 @@ comparison waits for the next mining."""
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -432,7 +431,7 @@ class CandidateHits:
     placement's, of which the extractor's restatement check takes the frozen ones and the
     placement the extractor's (`extractors`), so a candidate is searched once unless
     other writers' decisions fill that search. `rolling`: the candidate was mined from a
-    document that may be a rolling source's copy (`rolling.may_be_rolling`), so the
+    rolling source's copy (`rolling.marked`, or the source's window the run read), so the
     search's trace row and query node keep none of its words."""
 
     org: str
@@ -543,14 +542,16 @@ async def place_candidate(
     hits: CandidateHits,
     reads: CandidateReads,
     *,
+    key: str,
     names: Sequence[str] = (),
 ) -> Placed | None:
     """Place the candidate `inp` (its located `quotes`, outcome first, the `people` the
     extractor checked against them and the entity `names` they write) among the
-    extractor's decisions of its scope, those of its `hits`; None when it is new: the
-    caller writes it under its own key, with the label of `reads`. The decisions found that
-    the model is shown (`_shown`) join the candidate's label first (`_joined`), and the
-    candidate is placed only onto one whose row carries every removal it owes (`_owed`):
+    extractor's decisions of its scope, the one at its `key` and those of its `hits`; None
+    when it is new: the caller writes it under `key`, with the label of `reads`. The
+    decisions found that the model is shown (`_shown`) join the candidate's label first
+    (`_joined`), and the candidate is placed only onto one whose row carries every removal
+    it owes (`_owed`):
     a label that cannot be derived or kept yet defers the candidate as a label wait, and
     one a decision cannot carry leaves it compared with none, new. When the model names
     none of them as the target, a second call shows it the farther decisions `_shown` left
@@ -562,7 +563,7 @@ async def place_candidate(
     classify = ctx.classify
     if not ctx.widened or classify is None:
         return None
-    found = await _search(ctx, inp, hits)
+    found = await _search(ctx, key, hits)
     if not found:
         return _counted(None)
     if held := await _rederiving(ctx.org, found):
@@ -619,9 +620,14 @@ async def link_scopes(org: str, scope: Scope) -> list[str] | None:
     namespace, never checked against the writer's reach, so a namespace is a link scope
     only when the admins of both chose each other. Two reads, once a run; None when they
     could not be read, which leaves every comparison to a later mining. They decide where
-    links are written: decision statements."""
+    links are written: decision statements. A per-item decision has none: a link it owned
+    would show a reader of its item a decision of another scope, and one owned by the
+    other decision would name the per-item one to readers its item's list does not
+    admit."""
     from server.identity.app import answer_defaults
 
+    if scope.per_item:
+        return []
     home = scope.store
     try:
         with decision_reads():
@@ -1036,12 +1042,11 @@ def _with_edge(kind: PlacedKind, key: str, *, landed: bool) -> Placed:
     return Placed(kind, key) if landed else Placed("deferred", key, _EDGE_MOVED)
 
 
-async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHits) -> list[_Found]:
+async def _search(ctx: PlaceContext, own: str, hits: CandidateHits) -> list[_Found]:
     """The extractor's decisions of the candidate's scope that may be it (`_found_in`):
-    the row under the candidate's own key, then the closest by meaning among the
+    the row under the candidate's key `own`, then the closest by meaning among the
     extractor's `hits`, each at its own row's similarity. A key this document holds an
     edge on is left out, and so is a row that lacks one of the source's removals."""
-    own = svc.decision_key(inp.category, inp.scenario)
     similarity = {own: 1.0}
     for h in await hits.extractors(ctx.cited):
         similarity.setdefault(h.memory_key, h.similarity)
@@ -1168,7 +1173,7 @@ async def _prepared(target: _Target, *, ordered: bool) -> _Target | None:
     if authored is None:
         return target
     said = await decision_current.stamp_said(
-        org, target.row.namespace, target.key, target.record_id, authored
+        org, target.row.namespace, target.key, target.record_id, authored, row=target.row
     )
     if said is None:
         return None
@@ -1206,20 +1211,21 @@ async def _audited(
 ) -> None:
     """The audit row of a version or a proposal this document placed onto the target, and
     whether this document's edge on it landed. The document is named by its address's
-    hash, as `decision.cascade` names one: an audit row outlives the document's erasure."""
-    await decision_current.audit_version(
-        ctx.org,
-        target.row.namespace,
-        {
-            "memory_key": target.key,
-            "action": where,
-            "record_id": record_id,
-            "base_record_id": target.record_id,
-            "doc_namespace": ctx.doc_namespace,
-            "address_sha256": address_sha256(ctx.source_uri),
-            "edge_landed": edge_landed,
-        },
-    )
+    hash, as `decision.cascade` names one: an audit row outlives the document's erasure.
+    It carries the label of the target's row as `_reread` read it, which holds every
+    removal entry of the document's label (`decision_current.audit_version`), so only a
+    reader of the decision is served it, in a run outside a request or worker pass too
+    (`loom decisions extract`), where no read or write notes the row."""
+    subject = {
+        "memory_key": target.key,
+        "action": where,
+        "record_id": record_id,
+        "base_record_id": target.record_id,
+        "doc_namespace": ctx.doc_namespace,
+        "address_sha256": address_sha256(ctx.source_uri),
+        "edge_landed": edge_landed,
+    }
+    await decision_current.audit_version(ctx.org, target.row.namespace, subject, row=target.row)
 
 
 async def _propose(
@@ -1235,13 +1241,18 @@ async def _propose(
     time breaking a tie), which turn `superseded` first, so the key never holds two; else
     `superseded` at once. Answers its id; None, with nothing stored, when a pending
     proposal moved since its read (the caller reads the target again). A record the
-    blacklist refuses raises before anything is written, as its current version would.
-    The proposal stores the class its statement declares (`source_class`, '' for none),
-    so an accept stores its version as `write_version` stores one the statement writes."""
+    blacklist refuses raises before anything is written, as its current version would,
+    and so does one that holds a value a field refuses (`svc.check_values`): the proposal
+    stores a record a version can be written from, in a text written as a record's is
+    (`stored_record_json`). It stores the class its statement declares (`source_class`,
+    '' for none), so an accept stores its version as `write_version` stores one the
+    statement writes."""
     from server.memory.app.decision import check_version_blacklist
+    from server.memory.app.records import stored_record_json
 
     org = ctx.org
     await check_version_blacklist(org, target.row.namespace, payload)
+    svc.check_values(payload)
     pending = await _pending(org, target.memory_key)
     now = utc_now()
     later = [
@@ -1250,10 +1261,10 @@ async def _propose(
     if not later and not await _superseded(org, pending):
         return None
     proposal = Proposal(
-        key=target.memory_key,
+        key=decision_proposals.stored_key(target.memory_key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
-        record_json=json.dumps(payload, sort_keys=True, default=str),
+        record_json=stored_record_json(payload),
         source_class=source_class or "",
         said_at=said,
         doc_namespace=ctx.doc_namespace,
@@ -1272,7 +1283,9 @@ async def _propose(
 
 async def _pending(org: str, key: MemoryKey) -> list[Proposal]:
     """The pending proposals of the decision `key`, which a new proposal supersedes or
-    joins as superseded, and the decision's delete supersedes."""
+    joins as superseded, and the decision's delete supersedes: under the key's namespace
+    for a row of its derived shadow too (`decision_proposals.stored_key`)."""
+    key = decision_proposals.stored_key(key)
     namespace, memory_key = key[0], key[4]
     with decision_reads(), own_write_reads():
         pending = await decision_proposals.pending_of(org, namespace, [memory_key])

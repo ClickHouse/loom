@@ -17,7 +17,9 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core import label_scope, request_work
 from server.core.errors import LoomServerError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceInspectInput,
@@ -26,7 +28,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256, requester_hmac
+from server.knowledge.app.removal_audit import address_hmac, address_sha256, requester_hmac
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -57,11 +59,18 @@ _READ, _WRITE = exclusion_store.read, exclusion_store.write
 @pytest.fixture
 def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> None:
     """The one read of the op that the turn ops' fakes lack: the live copies at named
-    addresses that are one source's own, each with its title and the upstream's id."""
+    addresses that are one source's own and that the label scope passed keeps, each with
+    its title, the upstream's id and whether it carries a label column."""
 
     async def copies_named(
-        org: str, namespace: str, uris: list[str], *, tag: str = "", prefix: str = ""
-    ) -> dict[str, tuple[str, str]]:
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        tag: str = "",
+        prefix: str = "",
+        scope: LabelScope | None,
+    ) -> dict[str, source_store.NamedCopy]:
         found = {}
         for uri in uris:
             row = library.docs.get(uri)
@@ -69,7 +78,13 @@ def copies(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyP
                 continue
             if not uri.startswith(prefix) or (tag and tag not in row["tags"]):
                 continue
-            found[uri] = (row["title"], json.loads(row["metadata"]).get("source_document_id", ""))
+            if scope is not None and not label_scope.admits({**row, "namespace": namespace}, scope):
+                continue
+            found[uri] = source_store.NamedCopy(
+                row["title"],
+                json.loads(row["metadata"]).get("source_document_id", ""),
+                labelled=bool(row.get("label_set_id") or row.get("reach_removed")),
+            )
         return found
 
     async def no_mirror(org: str, namespace: str) -> str:
@@ -174,7 +189,7 @@ def test_excluding_retires_the_copy_at_once(
     assert library.copies(src.source_id) == [kept]
     assert library.deletes == [[gone]] and wrote == [1]
     # One audit row for the retirement: the source, the count, why and the address's
-    # hash, which a document check matches; no address.
+    # keyed hash, which a document check matches; no address.
     (row,) = library.audits
     assert row["event_type"] == "knowledge.delete"
     assert row["subject"].pop("pass_id").startswith("p_")
@@ -185,7 +200,7 @@ def test_excluding_retires_the_copy_at_once(
         "reason": "excluded",
         "mechanism": "privacy_exclusion",
         "profile_digest": ops.DIGEST,
-        "address_sha256s": [address_sha256(gone)],
+        "address_hmacs": [address_hmac(ORG, HOME, gone)],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])
@@ -331,6 +346,126 @@ def test_an_address_of_another_source_is_refused(
     as_admin = principal("admin", subject="ada", namespaces=(HOME,))
     assert _reason(lambda: _exclude(as_admin, name="private", add=[own])) == "not_a_copy"
     assert exclusion_rows.writes == []
+
+
+# A removal entry of another namespace, which the caller's labels do not hold once it
+# lapsed (`label_scope.removals_admit`).
+LAPSED = "elsewhere#0:dropped"
+
+
+def hiding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every request's label scope of HOME leaves out a row that carries `LAPSED`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={HOME: (LAPSED,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _answer(call: Any) -> tuple[Any, ...]:
+    """What a call of the op tells its caller: its answer, or its refusal's status, code,
+    message and reason; and whether it held its store figures back."""
+
+    async def bound() -> tuple[Any, ...]:
+        with request_work.bind(request_work.RequestWork()):
+            try:
+                out: tuple[Any, ...] = ((await call()).model_dump(mode="json"),)
+            except LoomServerError as e:
+                out = (e.status_code, e.to_detail())
+            return (*out, request_work.store_parts_withheld())
+
+    return asyncio.run(bound())
+
+
+def _exclude_call(**fields: Any) -> Any:
+    body = {"org": ORG, "namespace": HOME, "name": "notes", **fields}
+
+    async def call() -> Any:
+        with acting_as(_host()):
+            return await app.handle_knowledge_source_exclude(KnowledgeSourceExcludeInput(**body))
+
+    return call
+
+
+def test_a_copy_the_caller_s_labels_hide_answers_as_no_copy(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an address whose copy carries a removal entry the caller does not hold,
+    which every read of the caller leaves out, is answered otherwise than the same address
+    with no copy: listed with the copy's title or upstream id, retired, or refused with
+    another status, message or reason; or when the call tells the two apart by its store
+    figures."""
+    src = world.assign()
+    kept = library.seed(src.source_id, "page-1", title="Tide tables")
+    hidden = assigned_uri(src.source_id, "page-2")
+    hiding(monkeypatch)
+    absent = _answer(_exclude_call(add=[kept, hidden]))
+    library.seed(src.source_id, "page-2", title="Payroll review", reach_removed=[LAPSED])
+    present = _answer(_exclude_call(add=[kept, hidden]))
+    assert present == absent
+    status, detail, withheld = present
+    assert (status, detail["reason"], withheld) == (422, "not_a_copy", True)
+    assert exclusion_rows.writes == [] and library.deletes == []
+    assert library.copies(src.source_id) == [kept, hidden]
+    # Named alone, as with no copy: nothing is listed or retired.
+    alone = _answer(_exclude_call(add=[hidden]))
+    del library.docs[hidden]
+    assert alone == _answer(_exclude_call(add=[hidden]))
+    assert exclusion_rows.writes == [] and library.deletes == []
+
+
+def test_a_copy_a_reader_may_not_be_served_is_listed_by_its_address_alone(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exclusion of a copy that carries a removal entry, which a reader of
+    the namespace who does not hold it is not served, stores the copy's title or upstream
+    id in the list every reader of the namespace reads, or when list or inspect shows them
+    to a viewer: the entry keeps the address alone, as a mirrored copy's does, and the
+    copy is still retired. Also when a claim names that entry's upstream id to the worker,
+    or an upload of its document stores anything: the list keeps it out by address."""
+    src = world.assign()
+    plain = library.seed(src.source_id, "page-1", title="Tide tables")
+    marked = library.seed(src.source_id, "page/2", title="Payroll review", reach_removed=[LAPSED])
+    answer = _exclude(add=[plain, marked])
+    assert (answer.excluded, sorted(answer.retired)) == (2, sorted([plain, marked]))
+    assert _stored(exclusion_rows) == (
+        Exclusion(plain, "page-1", "Tide tables"),
+        Exclusion(marked, "", ""),
+    )
+    assert library.copies(src.source_id) == []
+
+    async def inspected() -> Any:
+        async def accepts(org: str, namespace: str) -> None:
+            return None
+
+        async def no_plan(org: str, namespaces: list[str]) -> Any:
+            return SimpleNamespace(marked=False)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(source_ops, "place_refusal", accepts)
+            patch.setattr(source_ops.source_access, "prepare", no_plan)
+            with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
+                return await source_ops.handle_knowledge_source_inspect(
+                    KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+                )
+
+    shown = json.dumps(asyncio.run(inspected()).model_dump(mode="json"))
+    assert "Payroll review" not in shown and "page/2" not in shown
+    assert "Tide tables" in shown
+    turn = ops._claim()
+    assert turn.status == "claimed" and turn.source.excluded == ["page-1"]
+    writes = library.writes
+    answer = ops._put(turn.claim, ops._upload("page/2"))
+    assert (answer.status, answer.source_uri) == ("unchanged", marked)
+    assert library.writes == writes and library.copies(src.source_id) == []
 
 
 def test_removing_the_entry_requests_a_full_turn(
@@ -525,9 +660,10 @@ def test_only_who_may_remove_the_source_changes_its_list(
 
 
 def test_the_op_is_audited() -> None:
-    """Fails when the op writes no audit row, its subject carries an address, an upstream
-    id or a title, or it leaves out the hashes of the addresses excluded and let back in
-    (a document check finds the row by them)."""
+    """Fails when the op writes no audit row, its subject carries an address, an unkeyed
+    hash of one, an upstream id or a title, or it leaves out the keyed hashes of the
+    addresses excluded (a document check finds the row by them). Those let back in are
+    keyed only as the handler noted them, which no call here did."""
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     assert op.audit is True and op.required_role.name == "WRITER" and not op.idempotent
     uri = assigned_uri("11111111-2222-4333-8444-000000000005", "page-1")
@@ -546,10 +682,38 @@ def test_the_op_is_audited() -> None:
         "remove": 1,
         "excluded": 4,
         "retired": 1,
-        "address_sha256s": [address_sha256(uri)],
-        "released_sha256s": [address_sha256("source-doc:gone")],
+        "address_hmacs": [address_hmac(ORG, HOME, uri)],
+        "released_hmacs": [],
     }
-    assert uri not in json.dumps(subject) and "source-doc" not in json.dumps(subject)
+    stored = json.dumps(subject)
+    assert uri not in stored and "source-doc" not in stored
+    assert address_sha256(uri) not in stored and address_sha256("source-doc:gone") not in stored
+
+
+def test_a_remove_keys_only_the_entries_the_list_held(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when the audit row of a call that lets entries back in keys an address the
+    list did not hold, or leaves out one it held: whoever may change a connected source's
+    list could otherwise have the server key any address they guess, and a document
+    check would not find the entry let back in."""
+    src = world.assign()
+    uri = library.seed(src.source_id, "page-1")
+    _exclude(add=[uri])
+    guess = assigned_uri(src.source_id, "page-7")
+    op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
+    input = KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="notes", remove=[uri, guess])
+
+    async def call() -> dict[str, Any]:
+        request_work.begin()
+        with acting_as(_host()):
+            answer = await app.handle_knowledge_source_exclude(input)
+        return op.audit_subject(input, answer.model_dump(mode="json"))
+
+    subject = asyncio.run(call())
+    assert _stored(exclusion_rows) == ()
+    assert (subject["remove"], subject["released_hmacs"]) == (2, [address_hmac(ORG, HOME, uri)])
+    assert address_hmac(ORG, HOME, guess) not in json.dumps(subject)
 
 
 def _mirrored(
@@ -1151,18 +1315,30 @@ def test_the_list_is_one_row_read_by_key() -> None:
 def test_the_named_copies_are_read_at_their_addresses() -> None:
     """Fails when the read of the copies an exclusion names leaves `(org, namespace)`,
     the sync's actor, the live rows or the source's own range or tag, reads a document's
-    text, or reads with no `LIMIT`."""
+    text, reads with no `LIMIT`, does not read the label columns that say whether a copy
+    is labelled, or keeps a copy the caller's label scope leaves out."""
     prefix = assigned_prefix("00000000-0000-0000-0000-000000000001")
     held = prefix + "a" * 64
     ch = RecordingCH().on(
         "FROM loom.documents",
-        [{"source_uri": held, "title": "Tide tables", "document_id": "page-1"}],
+        [
+            {
+                "source_uri": held,
+                "title": "Tide tables",
+                "document_id": "page-1",
+                "label_set_id": 0,
+                "reach_removed": [],
+            }
+        ],
     )
     found = asyncio.run(
-        source_store.copies_named(ORG, HOME, [held, prefix + "b" * 64, held], prefix=prefix, ch=ch)
+        source_store.copies_named(
+            ORG, HOME, [held, prefix + "b" * 64, held], prefix=prefix, scope=None, ch=ch
+        )
     )
-    assert found == {held: ("Tide tables", "page-1")}
+    assert found == {held: source_store.NamedCopy("Tide tables", "page-1", labelled=False)}
     (statement,) = ch.statements()
+    assert "label_set_id, reach_removed" in statement.sql
     assert "content" not in statement.sql.replace("content_sha256", "")
     documents = statement.sql.split("FROM loom.documents FINAL", 1)[1]
     for predicate in (
@@ -1183,8 +1359,36 @@ def test_the_named_copies_are_read_at_their_addresses() -> None:
         "actor": domain.SYNC_WORKER_ACTOR,
         "limit": 2,
     }
-    assert asyncio.run(source_store.copies_named(ORG, HOME, [], tag="source:decks", ch=ch)) == {}
+    assert (
+        asyncio.run(source_store.copies_named(ORG, HOME, [], tag="source:decks", scope=None, ch=ch))
+        == {}
+    )
     assert len(ch.statements()) == 1
+    # A copy that carries a removal entry: labelled, kept by a scope that holds the entry
+    # and left out by one that does not, judged as a row of the namespace read.
+    marked = RecordingCH().on(
+        "FROM loom.documents",
+        [
+            {
+                "source_uri": held,
+                "title": "Tide tables",
+                "document_id": "page-1",
+                "label_set_id": 0,
+                "reach_removed": [LAPSED],
+            }
+        ],
+    )
+
+    def named(scope: LabelScope) -> dict[str, source_store.NamedCopy]:
+        return asyncio.run(
+            source_store.copies_named(ORG, HOME, [held], prefix=prefix, scope=scope, ch=marked)
+        )
+
+    assert named(LabelScope(targets=(HOME,))) == {
+        held: source_store.NamedCopy("Tide tables", "page-1", labelled=True)
+    }
+    assert named(LabelScope(targets=(HOME,), unheld={HOME: (LAPSED,)})) == {}
+    assert named(LabelScope(targets=("other",), unheld={"other": (LAPSED,)})) == {}
 
 
 def test_the_decoder_refuses_what_the_encoder_does_not_write() -> None:

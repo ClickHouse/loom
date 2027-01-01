@@ -52,9 +52,11 @@ EVENT_COLUMNS = (
 )
 
 
-def event_source(db: str = "loom") -> str:
-    """Both physical streams; `db` is a quoted internal database, never caller SQL."""
-    selected = ", ".join(EVENT_COLUMNS)
+def event_source(db: str = "loom", *, extra: tuple[str, ...] = ()) -> str:
+    """Both physical streams; `db` is a quoted internal database, never caller SQL. `extra`
+    names columns past `EVENT_COLUMNS` a reader that classified them selects too, such as
+    the `call_tag` `cost.summary`'s compute joins by."""
+    selected = ", ".join((*EVENT_COLUMNS, *extra))
     return (
         f"(SELECT {selected} FROM {db}.agent_events UNION ALL "
         f"SELECT {selected} FROM {db}.agent_events_private)"
@@ -65,10 +67,18 @@ ALL_EVENTS = event_source()
 
 # The `args` entry, valued "true", of a request's row whose arguments are withheld
 # (`request_work.args_withheld`, `ledger.emit_agent_event`): its call touched a labelled
-# row or repeats one that did, or it was refused before anything could tell. A history
-# policy leaf that compares arguments counts such rows in its window as calls it may ask
-# about (`policy_rules.compile_leaf`).
+# row or repeats one that did, it was refused before anything could tell, or its arguments,
+# the answer fields it copies or its error message hold a per-item decision's key
+# (`withhold_args`). A history policy leaf that compares arguments counts such rows in its
+# window as calls it may ask about (`policy_rules.compile_leaf`).
 ARGS_WITHHELD = "args_withheld"
+
+# The `args` entry, valued "true", of a request's row whose request held its store parts
+# back (`request_work.withhold_store_parts`): its statements' cost depends on rows its
+# caller may not be admitted to, so the row keeps none of their figures
+# (`event_args.request_work_columns`) and `cost.summary` counts their compute only for an
+# org admin (`insights.store.usage_measures.compute_sql`).
+STORE_PARTS_WITHHELD = "store_parts_withheld"
 
 
 def not_egress_sql(column: str = "kind") -> str:

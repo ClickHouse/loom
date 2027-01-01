@@ -4,7 +4,8 @@ source worker profile; account authority lives in knowledge."""
 from __future__ import annotations
 
 import asyncio
-from urllib.parse import urlsplit
+import json
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -20,9 +21,16 @@ from server.core import request_work, write_deadline
 from server.core.diagnostics import private_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_authorize as worker_accounts
+from server.knowledge.domain.connected_accounts import ProviderRefusal
 from server.settings import settings
 
 router = APIRouter()
+
+# The dashboard's Connected accounts page, where a browser's callback returns.
+_PAGE = "/settings/connected-accounts"
+# Read by that page's list and cleared once it mounts: a refusal shown once, on its provider's row.
+REFUSAL_COOKIE = "loom_connection_refusal"
+_REFUSAL_COOKIE_TTL = 120  # not a setting: the redirect it rides is followed at once
 
 
 def _cookie(state: str) -> str:
@@ -98,7 +106,7 @@ def _prefers_html(accept: str) -> bool:
 
 async def _callback(kind: str, request: Request) -> Response:
     query = request.query_params
-    if any(len(query.getlist(key)) > 1 for key in ("state", "code", "error")):
+    if any(len(query.getlist(key)) > 1 for key in ("state", "code", "error", "error_description")):
         raise accounts.unavailable()
     state = query.get("state", "")
     binding = request.cookies.get(_cookie(state), "")
@@ -107,24 +115,55 @@ async def _callback(kind: str, request: Request) -> Response:
         raise accounts.unavailable()
     write_deadline.start()  # before the check that admits the org
     await tenancy.check_registry(pending["org"])  # no tokens stored for a refused org
-    await accounts.callback(
-        kind,
-        state,
-        binding,
-        query.get("code", ""),
-        denied=bool(query.get("error")),
-    )
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Vary": "Accept"}
-    response: Response
-    if _prefers_html(request.headers.get("accept", "")):
-        response = RedirectResponse(
-            "/settings/connected-accounts", status_code=302, headers=headers
-        )
-    else:
-        response = JSONResponse({"connected": True}, headers=headers)
+    browser = _prefers_html(request.headers.get("accept", ""))
     redirect = urlsplit(accounts.client(kind).redirect_uri)
+    response: Response
+    try:
+        await accounts.callback(
+            kind,
+            state,
+            binding,
+            query.get("code", ""),
+            error=query.get("error", ""),
+            error_description=query.get("error_description", ""),
+        )
+    except accounts.ProviderRefused as refused:
+        if not browser:
+            raise  # 422 with the reason
+        response = RedirectResponse(
+            _PAGE + "?" + urlencode({"kind": kind}), status_code=302, headers=headers
+        )
+        _leave_refusal(response, kind, refused.refusal, secure=redirect.scheme == "https")
+    else:
+        if browser:
+            response = RedirectResponse(_PAGE, status_code=302, headers=headers)
+        else:
+            response = JSONResponse({"connected": True}, headers=headers)
     response.delete_cookie(_cookie(state), path=redirect.path)
     return response
+
+
+def _leave_refusal(
+    response: Response, kind: str, refusal: ProviderRefusal, *, secure: bool
+) -> None:
+    """Hand the page the provider's refusal in a short-lived cookie of the page's path,
+    never in its address: a link cannot plant text on the page, and no access log or
+    referrer carries it. The value is percent-encoded JSON of the bounded plain-text
+    reason, which the page reads as text."""
+    value = json.dumps(
+        {"kind": kind, "error": refusal.error, "description": refusal.description},
+        separators=(",", ":"),
+    )
+    response.set_cookie(
+        REFUSAL_COOKIE,
+        quote(value, safe=""),
+        max_age=_REFUSAL_COOKIE_TTL,
+        path=_PAGE,
+        secure=secure,
+        httponly=False,  # the page reads it
+        samesite="lax",
+    )
 
 
 _WORKER_FINISH_PATH = "/v1/worker-connect/finish"

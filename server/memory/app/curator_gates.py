@@ -39,7 +39,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as store
 from server.memory.store import learnings
 from server.observability import capture_consent, degradations
-from server.observability.budget import budget_snapshot, namespace_over_cap
+from server.observability.budget import budget_snapshot, operation_over_share
 from server.settings import settings
 from server.workers.registry import enabled_worker_names
 
@@ -56,7 +56,11 @@ RESTRICTED = "restricted"
 async def deployment_on(org: str = "", namespace: str = "") -> bool:
     """The worker supervisor starts the curator: its row of the worker registry is
     enabled, which the operator's switch decides."""
-    return "curator" in enabled_worker_names()
+    if "curator" not in enabled_worker_names():
+        return False
+    if settings.curator_enabled == "findings" and namespace:
+        return await store.pass_mode(org, namespace) in (codes.MODE_OFF, codes.MODE_FINDINGS)
+    return True
 
 
 async def fleet_ready(org: str = "", namespace: str = "") -> bool:
@@ -106,13 +110,13 @@ async def model_on(org: str, namespace: str) -> bool:
 
 async def under_cap(org: str, namespace: str) -> bool:
     """The curator's own spend in the namespace is under its share of the daily cost
-    cap, and the whole cap is unspent; a spend that cannot be read counts as spent."""
-    return not await namespace_over_cap(
+    cap, and the whole cap is unspent. Let the caller report an unreadable spend."""
+    return not await operation_over_share(
         org,
         namespace,
         operation=OPERATION,
         share=float(settings.curator_cap_share),
-        fail_open=False,
+        serve="uncached",
     )
 
 
@@ -154,11 +158,11 @@ async def shared_documents(org: str, namespace: str) -> bool:
 
 
 async def mirrored_source(org: str, namespace: str) -> bool:
-    """An active document source of the namespace is mirrored: the question walk then
-    counts a person only through a miss recorded under the mirror rule. No entry of
-    `GATES`: it stops nothing. A registration that cannot be read raises, and its
-    callers count the namespace as mirrored."""
-    return await source_access.has_active_mirrored_sources(org, [namespace])
+    """An active document source of the namespace is read per item, mirrored or
+    observed: the question walk then counts a person only through a miss recorded under
+    the mirror rule. No entry of `GATES`: it stops nothing. A registration that cannot be
+    read raises, and its callers count the namespace as mirrored."""
+    return await source_access.has_active_per_item_sources(org, [namespace])
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:

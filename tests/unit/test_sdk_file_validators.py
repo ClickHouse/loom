@@ -2,6 +2,7 @@
 
 import ast
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import from_files
@@ -365,11 +366,10 @@ def test_neither_text_matching_nor_a_direct_call_proves_the_bypass(changes):
 def test_unlinked_constructors_do_not_parse_any_source(monkeypatch):
     catalog, texts = _catalog(mode="absent")
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Checking ordinary source needs no candidate class syntax")
-
-    monkeypatch.setattr(ast, "parse", unexpected)
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
     assert catalog.with_sources(texts, expected_commit=_SHA)
+    parse.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1173,3 +1173,8 @@ def test_writes_in_attribute_receivers_still_bind_in_the_surrounding_scope() -> 
     variables = {"entry": 1, "cache": 1, "send": 1, "hint": 1}
     assert _bindings(module) == {**variables, "name": 1, "key": 1}
     assert _bindings(module, namespace_only=True) == variables
+
+
+def test_annotation_targets_can_evaluate_assignments_without_binding_a_bare_name() -> None:
+    module = ast.parse("name: str\n(other := value).tag: int\nitems[(index := 0)]: str\n")
+    assert _bindings(module, namespace_only=True) == {"other": 1, "index": 1}

@@ -25,10 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
 from server.auth.jwt import mint_token
+from server.core.request_tail import RequestTailMiddleware
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport import mcp_op
+from server.transport.lean_results import STRUCTURED_POINTER
 from server.transport.mcp_tools import _tools_descriptor
 
 
@@ -53,6 +55,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, authed: bool) -> TestClient:
         monkeypatch.setattr(settings, "identity_provider", "single-user")
     app = FastAPI()
     mcp.attach(app)
+    app.add_middleware(RequestTailMiddleware)  # as the server mounts it: a marked call needs it
     return TestClient(app)
 
 
@@ -76,6 +79,45 @@ def test_help_lists_matching_ops_name_matches_first_and_never_a_hidden_one() -> 
     assert listed and not (listed & _MCP_HIDDEN_OPS)
     flaky = next(r for r in mcp_op.catalog("tracker.flaky")["ops"])
     assert flaky["required"] == ["namespace", "test_name"] and flaky["purpose"]
+
+
+@pytest.mark.parametrize(
+    ("client_name", "headers", "meta", "pointer"),
+    [
+        ("codex-mcp-client", {}, {}, True),
+        ("codex", {}, {}, True),
+        ("codex-mcp-client", {"x-loom-caller-type": "sdk"}, {}, False),
+        ("codex-mcp-client", {}, {"loom": {"caller_type": "sdk"}}, False),
+        ("other-client", {}, {}, False),
+    ],
+)
+def test_help_sends_the_catalog_once_to_a_single_channel_client(
+    monkeypatch: pytest.MonkeyPatch,
+    client_name: str,
+    headers: dict[str, str],
+    meta: dict[str, Any],
+    pointer: bool,
+) -> None:
+    call = _call("help", query="tracker.flaky")
+    call["params"]["clientInfo"] = {"name": client_name}
+    call["params"]["_meta"] = meta
+    response = _client(monkeypatch, authed=False).post("/mcp", json=call, headers=headers)
+    result = response.json()["result"]
+    assert result["structuredContent"] == mcp_op.catalog("tracker.flaky")
+    if pointer:
+        assert result["content"] == [{"type": "text", "text": STRUCTURED_POINTER}]
+    else:
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+
+def test_a_single_channel_client_keeps_the_help_refusal_in_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = _call("help", query="memory " * 300)
+    call["params"]["clientInfo"] = {"name": "codex-mcp-client"}
+    result = _client(monkeypatch, authed=False).post("/mcp", json=call).json()["result"]
+    assert result["isError"] and result["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
 
 def test_loom_op_runs_the_target_through_the_listed_tool_path(
@@ -227,12 +269,36 @@ def test_knowledge_search_is_called_by_name_on_every_listing_and_listed_on_all_a
     assert "known_as_of" in row["optional"]
 
 
-def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidden(
+@pytest.mark.parametrize("toolset", ["coding", "readonly"])
+def test_an_agent_can_ask_for_suggestions_before_settling_a_conflict(toolset: str) -> None:
+    from server.transport.mcp_tools import _tool_annotations
+
+    name = "conflicts.propose_revision"
+    pair = {"namespace": "team", "memory_id": "left", "peer_id": "right"}
+    routed, error = mcp_op.route(_call(name, pair), toolset=toolset, auth=None)
+    assert error is None, error
+    assert routed["params"] == {"name": "loom_conflicts_propose_revision", "arguments": pair}
+    row = next(r for r in mcp_op.catalog(name, toolset=toolset)["ops"] if r["op"] == name)
+    assert "memory_id" in row["required"] and "peer_id" in row["optional"]
+    assert "suggestion" in row["purpose"] and "without" in row["purpose"]
+    assert all(term in row["purpose"] for term in ("peer_id", "sources", "dates"))
+    assert name in {r["op"] for r in mcp_op.catalog("conflict suggestion", toolset=toolset)["ops"]}
+    assert _tool_annotations(OPERATIONS_BY_NAME[name]) == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+    }
+    for roster in (toolset, "all"):
+        listed = asyncio.run(_tools_descriptor(toolset=roster))
+        assert "loom_conflicts_propose_revision" not in {t["name"] for t in listed}
+
+
+def test_an_agent_settles_a_conflict_over_mcp_and_the_allowlist_stays_hidden(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With auth on, the agent that owns the namespace runs conflicts.resolve through
     loom_op with its writer's token, and is refused once its owner grant is lowered.
-    The Review queue's suggestions and allowlist stay off MCP."""
+    The allowlist and bulk decisions stay off MCP."""
     import time
 
     from server.core import grant_cache
@@ -297,7 +363,11 @@ def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidd
     assert {"conflicts.list", "conflicts.resolve"} <= by_name
     listed = {t["name"] for t in asyncio.run(_tools_descriptor(toolset="all"))}
     assert {"loom_conflicts_list", "loom_conflicts_resolve"} <= listed
-    for hidden in ("conflicts.propose_revision", "conflicts.allowlist_remove"):
+    for hidden in (
+        "conflicts.allowlist_list",
+        "conflicts.allowlist_remove",
+        "conflicts.bulk_accept",
+    ):
         refused = post(hidden)
         assert refused["isError"] and refused["structuredContent"]["code"] == "OP_NOT_ON_MCP"
 

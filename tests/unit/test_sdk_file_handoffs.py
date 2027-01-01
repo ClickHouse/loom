@@ -33,12 +33,13 @@ def _catalog(
     *,
     kind: str = "calls",
     function_kind: str = "function",
+    nested: bool = False,
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
         decls = []
         for node in ast.parse(text).body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 decls.append(
                     {
                         "name": node.name,
@@ -53,11 +54,11 @@ def _catalog(
                         "end_line": node.end_lineno,
                     }
                 )
-                if isinstance(node, ast.ClassDef):
+                if isinstance(node, ast.ClassDef) or nested:
                     owner = decls[-1]["qualified_name"]
                     assert isinstance(owner, str)
                     for method in node.body:
-                        if isinstance(method, ast.FunctionDef):
+                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             decls.append(
                                 dict(
                                     name=method.name,
@@ -117,6 +118,23 @@ def test_a_report_can_identify_two_parts_of_a_cross_file_operation():
         _SOURCE,
         "A shipment contains fragile items. Which helper validates the delivery zone and where does the shipment prepare the label?",
         _FILES[::-1],
+    )
+
+
+@pytest.mark.parametrize(
+    "symptom",
+    [
+        "A shipment of fragile items keeps timing out.",
+        "A shipment with fragile items fails outside its delivery zone.",
+        "A shipment with fragile items keeps failing.",
+    ],
+)
+def test_an_observed_failure_keeps_the_verified_handoff(symptom):
+    _check(
+        _SOURCE,
+        symptom
+        + " Where does the shipment prepare the label and which helper validates the delivery zone?",
+        _FILES,
     )
 
 
@@ -1105,3 +1123,77 @@ def test_fixture_links_do_not_supply_a_default_to_either_reader() -> None:
     catalog = _catalog(src, function_kind="fixture")
     assert catalog._links and not catalog.source_paths_for(_SETTING, expected_commit=_REV)
     _check(src, _SETTING, (), function_kind="fixture")
+
+
+_ENV_REPORT = "With ORDER_TRACE=1 in my environment, a message is sent. "
+_READ_OPTION = (
+    "Where is that setting parsed, and what does the mail do with the result "
+    "if I leave out the audit flag?"
+)
+_UNREAD = (
+    "I haven't read the payload yet and the receipt already shows ITEM-24, "
+    "even though the sender sent text/html with no style. "
+)
+_APPLY = "Where is this default selected, and where is it set on the new receipt?"
+
+
+@pytest.mark.parametrize(
+    "sources,query",
+    [
+        (_CONFIG, _ENV_REPORT + _READ_OPTION),
+        (
+            _CONFIG,
+            _ENV_REPORT
+            + _READ_OPTION.replace("what does the mail do with", "where does the caller apply"),
+        ),
+        (_CONFIG, _ENV_REPORT.replace(", a message is sent", "") + _READ_OPTION),
+        (_CONFIG, _SETTING.replace("when", "if")),
+        (_FORMAT, _UNREAD + _APPLY),
+        (_FORMAT, _UNREAD + _APPLY.replace("set on", "on")),
+        (
+            _FORMAT,
+            _UNREAD.replace("I haven't", "We have not").replace("even though", "although") + _APPLY,
+        ),
+        (_FORMAT, _DEFAULT_VALUE.split(". ")[0] + ". " + _APPLY),
+    ],
+)
+def test_the_report_can_supply_the_environment_or_place_the_default_before_the_input(
+    sources: dict[str, str], query: str
+) -> None:
+    _check(sources, query, _FILES[::-1])
+    _check(sources, query, (), links=())
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _READ_OPTION,
+        "I set ORDER_TRACE=1. " + _READ_OPTION,
+        _ENV_REPORT.replace("environment", "profile") + _READ_OPTION,
+        _ENV_REPORT.replace("a message is sent", "find every caller") + _READ_OPTION,
+        _ENV_REPORT.replace("a message", "another module") + _READ_OPTION,
+        _ENV_REPORT.replace("ORDER_TRACE", "PAYMENT_TRACE") + _READ_OPTION,
+        _ENV_REPORT + _READ_OPTION.replace("mail", "ledger"),
+        _ENV_REPORT + _READ_OPTION.replace("audit", "other"),
+        _ENV_REPORT + _READ_OPTION.replace("leave out", "set"),
+    ],
+)
+def test_the_environment_must_match_the_named_option_and_its_use(question: str) -> None:
+    _check(_CONFIG, question, ())
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _APPLY,
+        _UNREAD.replace("already shows", "doesn't show") + _APPLY,
+        _UNREAD.replace("payload", "tests") + _APPLY,
+        _UNREAD.replace("ITEM-24", "ITEM-25") + _APPLY,
+        _UNREAD.replace("with no", "with some") + _APPLY,
+        _UNREAD.replace("style", "color") + _APPLY,
+        _UNREAD + _APPLY.replace("receipt", "invoice"),
+        _UNREAD + _APPLY.replace("set on", "erased from"),
+    ],
+)
+def test_an_observation_before_the_read_still_needs_a_positive_assignment(question: str) -> None:
+    _check(_FORMAT, question, ())

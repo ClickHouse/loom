@@ -1,8 +1,8 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { CollectionEntry, Identity, KnowledgeFormats } from "../api";
+import { type CollectionEntry, type Identity, type KnowledgeFormats, isAuthDisabled } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
@@ -30,7 +30,7 @@ import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { newCollectionReaders } from "../lib/collections";
 import { inTurn } from "../lib/inTurn";
 import { errorLine } from "../lib/errorWords";
-import { tagsFrom } from "../lib/fileIngest";
+import { fileVerdict, tagsFrom } from "../lib/fileIngest";
 import { formatBytesShort } from "../lib/format";
 import {
   afterPlacing,
@@ -44,7 +44,7 @@ import {
   placeFolders,
 } from "../lib/folderUpload";
 import { FailedJob } from "./FailedJob";
-import { AllowPartial } from "./FileIngest";
+import { AllowPartial, MAIL_FORMAT, MAIL_UPLOAD_WORDS, MailTargetPicker, mailFields, useMailPick } from "./FileIngest";
 import { useFolderPlan } from "./useFolderPlan";
 
 /** Collections read only in part, in words. */
@@ -177,6 +177,7 @@ function FolderPreview({
   place: string;
   label: (path: string) => string;
 }) {
+  const readersId = useId();
   const made = plans.filter((p) => !p.existing).length;
   // At the top level only the dropped folders sit there; the folders inside them nest.
   const tops = plans.filter((p) => !p.existing && !p.parentPath).length;
@@ -189,12 +190,21 @@ function FolderPreview({
           ? `Creates ${made} collection${made === 1 ? "" : "s"}${where}:`
           : `Adds the files to collections already ${place || "at the top level"}:`}
       </p>
-      <ul aria-label="Collections the folders go to" className="space-y-0.5 text-text-muted">
+      <ul
+        aria-label="Collections the folders go to"
+        aria-describedby={place ? readersId : undefined}
+        className="space-y-0.5 text-text-muted"
+      >
         {shown.map((p) => (
           <li key={p.path}>{previewLine(p, label)}</li>
         ))}
         {plans.length > PREVIEW_LINES && <li>{`and ${plans.length - PREVIEW_LINES} more`}</li>}
       </ul>
+      {place && (
+        <p id={readersId} className="text-xs text-text-muted">
+          {newCollectionReaders(true, "", isAuthDisabled())}
+        </p>
+      )}
     </div>
   );
 }
@@ -222,6 +232,7 @@ export function BatchUpload({
   onDestination,
   closeWith,
   tree: treeProp,
+  forMailbox = false,
   onClose,
 }: {
   identity: Pick<Identity, "org" | "namespace">;
@@ -255,6 +266,9 @@ export function BatchUpload({
   /** The collections the person reads and the one shown (null for a namespace), for
    *  picked folders to become collections; none means folders keep only their paths. */
   tree?: { rows: CollectionEntry[]; shown: CollectionEntry | null };
+  /** Opened from a mail source's Upload: the mail files are for its first mailbox until
+   *  the person picks another or their own. */
+  forMailbox?: boolean;
   onClose: () => void;
 }) {
   // Where the files go, as it was when the dialog opened: the Library reads its list
@@ -311,6 +325,11 @@ export function BatchUpload({
   const [page, setPage] = useState(1);
   const [tagsInput, setTagsInput] = useState(tags);
   const [allowPartial, setAllowPartial] = useState(partial);
+  // The mail files' threads go to a mailbox of a mail source, or are the uploader's own; a
+  // thread not written leaves a mail job partial whatever the box says.
+  const isMail = (r: BatchRow) => fileVerdict(r.file, plannedWith).format === MAIL_FORMAT;
+  const mailShown = rows.some((r) => r.state !== "skipped" && isMail(r));
+  const mail = useMailPick(identity, mailShown, forMailbox);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
@@ -565,6 +584,7 @@ export function BatchUpload({
     const final = new Map(begin.map((r) => [r.id, r]));
     await runBatch(begin, {
       fields: { tags, allow_partial: allowPartial },
+      fieldsOf: (r) => (isMail(r) ? { ...mailFields(mail.choice), allow_partial: false } : {}),
       signal: c.signal,
       cancelling: () => cancelling.current,
       onRow: (row) => {
@@ -652,6 +672,9 @@ export function BatchUpload({
   const madePlans = useMemo(() => collectionsMade(plans), [plans]);
   const making = madePlans.filter((p) => !p.existing).length;
   const refused = deep.length > 0 || making > MAX_FOLDERS || badNames.length > 0;
+  // A mailbox is picked from this namespace's mail sources: a mail file that a folder takes
+  // to its collection, where that source is not, waits for another pick.
+  const mailAway = !!mail.choice && asCollections && rows.some((r) => r.folder && r.state !== "skipped" && isMail(r));
   // Where the button says the files go: the place shown, or, for folders that become new
   // top-level collections, those collections.
   const destination =
@@ -693,10 +716,10 @@ export function BatchUpload({
           options={[
             {
               value: "collections",
-              hint: newCollectionReaders(false, tree?.shown ? "" : place),
+              hint: newCollectionReaders(false, tree?.shown ? "" : place, isAuthDisabled()),
               label:
                 topPlans.length !== 1
-                  ? "Make each dropped folder a top-level collection, its folders inside it"
+                  ? "Use one top-level collection per folder and nest its subfolders"
                   : topPlans[0].existing
                     ? `Add the files to ${folderLabel(topPlans[0], treeRows, repeated)}, its folders inside it`
                     : `Make ${topPlans[0].title} a top-level collection`,
@@ -795,6 +818,16 @@ export function BatchUpload({
             onChange={setTagsInput}
             placeholder="reference, work"
           />
+          {mailShown && (
+            <MailTargetPicker targets={mail.targets} role={mail.role} value={mail.choice} onChange={mail.pick} />
+          )}
+          {mailAway && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={`The mailbox applies only to mail files added to ${place}, and the mail files in folders go to the folders' collections. Pick ${MAIL_UPLOAD_WORDS.own}, or upload those files without their folders.`}
+            />
+          )}
           <AllowPartial checked={allowPartial} onChange={setAllowPartial} />
         </>
       )}
@@ -856,7 +889,9 @@ export function BatchUpload({
                       ? "No file to send: every one is left out or skipped."
                       : refused
                         ? "These folders can't be uploaded as they are: see above."
-                        : null
+                        : mailAway
+                          ? "Pick who the mail threads are for: see above."
+                          : null
             }
           >
             {upload}

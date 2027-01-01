@@ -108,7 +108,7 @@ def test_memory_chunks_user_scope_walks_parent_keys() -> None:
     sql, params = ch.execute_calls[0]
     assert sql.lstrip().startswith("DELETE FROM loom.memory_chunks") and "SELECT" not in sql
     assert params["uid"] == "alice"
-    assert params["keys"] == [("ns-a", "user_employer")]
+    assert params["target_keys"] == [("ns-a", "user_employer")]
 
 
 def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
@@ -130,9 +130,12 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     assert chunks.user_pred.startswith(f"({erasure_predicates.USER_CHUNKS} OR ")
     # and a summary's chunks, by its identity
     assert "(namespace, agent, user_id, parent_memory_key) IN (SELECT" in chunks.user_pred
+    # Both sides under their targets: a labelled row is stored in its target's shadow.
+    target = "replaceRegexpOne(namespace, '~derived$', '')"
     assert erasure_predicates.USER_CHUNKS == (
         "(user_id = {uid:String} OR (user_id = '-' AND "
-        f"(namespace, parent_memory_key) IN {erasure_predicates.USER_KEYS_SUBQ}))"
+        f"({target}, parent_memory_key) IN (SELECT {target}, memory_key FROM loom.memory "
+        "WHERE org = {org:String} AND user_id = {uid:String})))"
     )
 
 
@@ -164,6 +167,7 @@ def test_both_sagas_run_the_raw_steps_after_the_memory_tombstone(
 
     monkeypatch.setattr(erasure, "_do_step", _fake_step)
     monkeypatch.setattr(erasure, "pin_person_hashes", _no_pin)  # no directory to read
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_pin)  # no write mark
     monkeypatch.setattr("server.erasure.app.backends.all_backends", lambda: [])
     if scope == "user_id":
         asyncio.run(erasure._saga_user_id("o", "alice", completed=set(), row={}))

@@ -28,6 +28,7 @@ from server.identity.app import namespace_classification
 from server.identity.domain import join_policy
 from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
+from server.knowledge.domain import exposure
 from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import EVIDENCE_MODES, MIRRORED_ACCESS, NAMESPACE_ACCESS
@@ -774,6 +775,24 @@ def test_moving_a_source_to_observed_access_restricts(old: str) -> None:
     assert not found.widening and not found.unlisted
 
 
+@pytest.mark.parametrize("rights", exposure.RIGHTS)
+def test_removing_a_sources_upstream_rights_declaration_restricts(rights: str) -> None:
+    table = "loom.knowledge_sources"
+    field = "upstream_rights"
+    declared = {**_source({}), "options_json": json.dumps({field: {"value": rights}})}
+    absent = {**_source({}), "options_json": "{}"}
+    removed = classify(table, declared, absent)
+    assert removed.restrictive == {field: {"old": rights, "new": None}}
+    assert not removed.widening and not removed.unlisted and not removed.unclassified
+    assert not classify(table, None, absent).unlisted
+
+
+def test_an_empty_upstream_rights_value_is_not_a_missing_declaration() -> None:
+    empty = {**_source({}), "options_json": json.dumps({"upstream_rights": {"value": ""}})}
+    found = classify("loom.knowledge_sources", _source({}), empty)
+    assert found.unlisted == (("upstream_rights", ""),)
+
+
 def test_a_value_a_per_value_rule_does_not_list_records_nothing() -> None:
     found = classify("loom.knowledge_sources", _source({}), _source({}, "elsewhere"))
     assert found.unlisted == (("access", "elsewhere"),)
@@ -819,6 +838,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
         ("loom.knowledge_sources", "tier"): ("", *TIERS),
+        ("loom.knowledge_sources", "upstream_rights"): exposure.RIGHTS,
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (

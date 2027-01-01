@@ -4,43 +4,57 @@ GitHub API of `tests.unit.github_issues_fake`, the link writer's in-memory store
 stores gets one strong `member_of` link to the board, as the source's own asserter of the
 board, carrying its status and fields; a move rewrites that one row; an item gone from a
 complete listing is tombstoned, and a listing that fails, is cut or runs past its bound
-removes nothing and is not asked for again before the board's interval, and a board whose
-item count is past the bound is not read past its first page; links the writer refuses
-fail the board; each link and tombstone carries its item head's label columns, written
-again when they change, and a member whose head carries removals has no link until every
-live build copies them; a board no item selects any more has its rows retracted, and no
-other board's nor another source's, and a board is listed only once its entry is stored;
-items the installation may not see are counted, never fetched, and a turn that read only
-part of the installation's list counts a repository past it as the last listing did; a
-rule proposes a board without reading its items, an owner whose list fails or that a cut
-pass leaves unlisted keeps its proposals and its count of capped boards and stops no
-other owner's; without the projects permission nothing is read; and the state is read on
-every replica's writes, written only when changed, under the sources lease and never once
-the source is removed, and none of it is read by a source added again under the name; a
-listing that writes past its source's removal retracts its board's links, and the
-removal retracts those of each board the state names. Every board and item is made up
-here.
+removes nothing and is listed again at the next turn, and a board whose item count is past
+the bound is not read past its first page; each board is a container of its source, whose
+listing that fails, or whose links the writer refuses, or that a rate limit stops, keeps
+its time and holds its source behind past the freshness bound, never the turn's own
+completeness, a board is listed at every turn of a pass, so one whose listings end `ok`
+keeps its source current through a sync request's turn and the pass's turn soon after it,
+and at a turn the request worker runs only once its last listing is a sync interval old,
+boards are listed oldest listing first, so one the pass did not reach comes first at the
+next turn and one it cut comes last, a board the installation cannot see is `no_access`,
+and one the pass cut or left pending records nothing; links the writer refuses fail the
+board; each link and tombstone carries its item head's label columns, written again when
+they change, and a member whose head carries removals has no link until every live build
+copies them; a board no item selects any more has its rows retracted, and no other board's
+nor another source's, and a board is listed only once its entry is stored; items the
+installation may not see are counted, never fetched, and a turn that read only part of the
+installation's list counts a repository past it as the last listing did; a rule proposes a
+board without reading its items, an owner whose list fails or that a cut pass leaves
+unlisted keeps its proposals and its count of capped boards and stops no other owner's;
+without the projects permission nothing is read; and the state is read on every replica's
+writes, written only when changed, under the sources lease and never once the source is
+removed, and none of it is read by a source added again under the name; a listing that
+writes past its source's removal retracts its board's links, and the removal retracts
+those of each board the state names. Every board and item is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
-listing; a board whose listing never ends asked for on every turn; every page of a board
-read only to find it too large; a board shown `ok` while every link was refused; a link
-without its head's label set or removals, or kept under ones the head no longer carries;
-a board's links written before its entry, which a deselection then never finds; a
-refresh or a deselection that retracts another board's or another source's rows; counts
-that move between turns that read the installation's list whole and turns that do not; a
-proposed board's items read; one owner's failed list dropping every owner's proposals or
-its capped count; proposals stamped asked by a pass that asked no owner; a read without
-the permission; a stale state read; a state row written on every turn; a removed source's
-state written back by its last turn or read by its successor; board links a turn wrote
-past its source's removal left live."""
+listing; a board a pass's turn skips because its last listing started recently, which
+reads its source behind while the board is `ok`; a request turn that lists every board, so
+hints list them at every request gap; a cut listing that keeps its board's old start; a
+board whose listing fails, is rate limited or whose links are refused moving its source's
+time, or leaving it current past the bound; a board that cannot be seen recording no
+container; every page of a board read only to find it too large; a board shown `ok` while
+every link was refused; a link without its head's label set or removals, or kept under
+ones the head no longer carries; a board's links written before its entry, which a
+deselection then never finds; a refresh or a deselection that retracts another board's or
+another source's rows; counts that move between turns that read the installation's list
+whole and turns that do not; a proposed board's items read; one owner's failed list
+dropping every owner's proposals or its capped count; proposals stamped asked by a pass
+that asked no owner; a read without the permission; a stale state read; a state row
+written by a turn that changed nothing; a removed source's state written back by its last
+turn or read by its successor; board links a turn wrote past its source's removal left
+live."""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import itertools
 import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,20 +67,25 @@ from server.core.errors import OverloadedError
 from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import github_boards as step_module
-from server.knowledge.app import item_links_write, source_sync
+from server.knowledge.app import item_links_write, source_freshness, source_sync, sync_health
+from server.knowledge.domain import source_containers
 from server.knowledge.domain.item_links import owns
 from server.knowledge.domain.kinds import github, github_boards
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.source_contract import content_bound_s
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_key
 from server.knowledge.store import item_links as links_store
 from server.knowledge.store import source_boards
 from server.memory.app import labels
+from server.observability import metrics_gauges
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, pem
 from tests.unit.test_item_links_write import NS, ORG, Store
 from tests.unit.test_item_links_write import links as links  # the fixture
 
 REPO, TOOLS, OUTSIDE = "acme/widgets", "acme/tools", "acme/secret"
 BOARD = "github://acme/projects/7"
+SEVEN, TEN = "board:acme/7", "board:acme/10"  # the boards' container ids
 READS = {"issues": "read", "metadata": "read", "organization_projects": "read"}
 FIELDS = (("PVTSSF_status", "Status", "SINGLE_SELECT"), ("PVTF_points", "Points", "NUMBER"))
 
@@ -84,6 +103,20 @@ def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     fake.repo(REPO)
     fake.board("acme", 7, title="Roadmap", fields=FIELDS)
     return fake
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The board step's time, which a case moves (`advance`) and reads as the step does
+    (`_at`)."""
+    manual = ManualClock(t=datetime.now(UTC).replace(microsecond=0).timestamp())
+    monkeypatch.setattr(step_module, "utc_now", lambda: _at(manual))
+    return manual
+
+
+def _at(clock: ManualClock) -> datetime:
+    """The board step's time now."""
+    return datetime.fromtimestamp(clock.t, UTC)
 
 
 @dataclasses.dataclass
@@ -218,9 +251,11 @@ async def _step(
     due: bool = True,
     inside: frozenset[str] = frozenset({REPO}),
     complete: bool = True,
+    prompt: bool = False,
 ) -> source_sync.TurnResult:
-    """One step, every board due: the state's listing times are cleared first, unless
-    `due` is False. The pass is cut once it was asked `cut_after` times whether it is.
+    """One step: the state's listing times are cleared first, so the proposals are due and
+    the boards are listed in board order, unless `due` is False. The pass is cut once it
+    was asked `cut_after` times whether it is, and is the request worker's when `prompt`.
     `inside` is the installation's whole list unless `complete` is False."""
     if src.name in world.states and due:
         state = json.loads(world.states[src.name])
@@ -235,7 +270,7 @@ async def _step(
         asked[0] += 1
         return cut_after is not None and asked[0] > cut_after
 
-    run: Any = SimpleNamespace(cut_by=cut_by)
+    run: Any = SimpleNamespace(cut_by=cut_by, prompt=prompt)
     held = {step_module.HELD: True} if detail is None else detail
     await step_module.step(src, inst or _inst(), inside, held, run, result, complete=complete)
     return result
@@ -243,6 +278,18 @@ async def _step(
 
 def _issue(n: int) -> str:
     return github.address(REPO, n)
+
+
+def _recorded(
+    detail: dict[str, Any], result: source_sync.TurnResult, src: KnowledgeSource, at: datetime
+) -> dict[str, Any]:
+    """The containers of the sync state `detail` once the step's `result` is recorded at
+    `at` as a turn records it, the source's containers being its selected boards (its
+    turn adds its repositories)."""
+    result.container_ids = github_boards.container_ids(src.items)
+    source_sync._record_containers(detail, result, at.isoformat())
+    containers: dict[str, Any] = detail[source_containers.CONTAINERS]
+    return containers
 
 
 def _state(world: World) -> dict[str, Any]:
@@ -326,15 +373,270 @@ async def test_an_incomplete_listing_writes_and_removes_nothing(
         hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
     if ending == "too_large":
         monkeypatch.setattr(github_boards, "BOARD_ITEM_PAGES", 1)
-    await _step(world, _src(), cut_after=1 if ending == "cut" else None)
+    result = await _step(world, _src(), cut_after=1 if ending == "cut" else None)
     assert links.since(before) == []
     assert _link() in _live(links, _issue(2))
     status = _state(world)["boards"]["acme/7"]["status"]
     assert status == {"failed": "failed", "cut": "ok", "too_large": "too_large"}[ending]
-    # The listing is not asked for again before the board's interval, however it ended.
+    # A listing that ended fails the board's container alone, with its status the code;
+    # one the pass cut records none, so the board keeps its stored entry.
+    seen = result.containers.get(SEVEN)
+    shown = (seen["health"], seen["error"], seen["synced_through"]) if seen else None
+    assert (
+        shown
+        == {
+            "failed": ("failing", "failed", None),
+            "cut": None,
+            "too_large": ("failing", "too_large", None),
+        }[ending]
+    )
+    assert result.complete and source_sync.TurnMark.CONTAINER_FAILED not in result.marks
+    # The next turn lists the board again, however this listing ended.
     asked = len(hub.board_queries())
     await _step(world, _src(), due=False)
-    assert len(hub.board_queries()) == asked
+    assert len(hub.board_queries()) > asked
+
+
+async def test_a_board_whose_listing_fails_keeps_its_time_while_another_advances(
+    world: World, hub: FakeGitHub, links: Store, clock: ManualClock
+) -> None:
+    """Each selected board is a container of its source, named by its address after the
+    scheme: an ok listing is synced through its start less the stamp's margin, and a
+    failed one is `failing` and keeps the time its last ok listing reached while the other
+    board advances. The failure leaves the turn complete. Fails when a board is no
+    container, when a failed listing moves its time, or when it holds the turn's stamp."""
+    hub.board("acme", 10, title="Backlog", fields=FIELDS)
+    for board in (7, 10):
+        hub.board_item("acme", board, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    src = _src(_repo(boards=[7, 10]))
+    margin = timedelta(seconds=source_sync.STAMP_SKEW_S)
+    first = _at(clock)
+    detail: dict[str, Any] = {}
+    _recorded(detail, await _step(world, src), src, _at(clock))
+    clock.advance(600)
+    # The boards are listed in board order: 7's first page fails.
+    hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
+    result = await _step(world, src)
+    assert result.complete and source_sync.TurnMark.CONTAINER_FAILED not in result.marks
+    containers = _recorded(detail, result, src, _at(clock))
+    seven, ten = containers[SEVEN], containers[TEN]
+    assert (seven["name"], seven["health"], seven["error"], seven["synced_through"]) == (
+        "acme/projects/7",
+        "failing",
+        "failed",
+        (first - margin).isoformat(),
+    )
+    assert (ten["name"], ten["health"], ten["synced_through"]) == (
+        "acme/projects/10",
+        "ok",
+        (_at(clock) - margin).isoformat(),
+    )
+
+
+async def test_a_board_that_keeps_failing_holds_its_source_behind_and_is_named(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a 300 s interval a source reads behind past three intervals. A board whose
+    listing fails at every turn past that is the container the listings name, and its
+    source reads behind and counts in the behind gauge under its kind while its turns end
+    ok. Fails when a failing board keeps no container, so its source reads current."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 300)
+    monkeypatch.setattr(metrics_gauges, "_source_freshness", None)
+    bound = content_bound_s(300, settings.knowledge_source_age_objective_factor)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    src = _src()
+    detail: dict[str, Any] = {}
+    _recorded(detail, await _step(world, src), src, _at(clock))
+    for _ in range(4):
+        clock.advance(300)
+        hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
+        _recorded(detail, await _step(world, src, due=False), src, _at(clock))
+    now = _at(clock)
+    containers = detail[source_containers.CONTAINERS]
+    assert containers[SEVEN]["failures"] == 4
+    assert source_containers.lagging(containers, lag_bound_s=bound, now=now) == "acme/projects/7"
+    detail.update(status="ok", last_synced_at=now.isoformat())
+    health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
+    assert health[src.source_id].state == "behind"
+    source_freshness.publish([src], {source_key(src.org, src.namespace, src.name): detail}, now)
+    monkeypatch.setattr(metrics_gauges, "time", SimpleNamespace(time=now.timestamp))
+    found = metrics_gauges._sources_behind(None)
+    assert {o.attributes["kind"]: o.value for o in found} == {"github": 1}
+
+
+async def test_a_board_is_listed_at_every_pass_turn_and_keeps_its_source_current(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a 300 s interval, under passes 400 s long that start 700 s apart, the source's
+    freshness bound is 900 s. Each pass's turn lists the board, and so does the turn a sync
+    request starts 500 s after the first, as the board's last listing is a sync interval
+    old; the next pass's turn, 200 s after the request's, lists it again. So an `ok` board,
+    read at the start of each next turn, the oldest its container gets, leaves its source
+    current and names no lagging container. Fails when a pass's turn waits for a sync
+    interval after the board's last listing, as a request turn does: the pass's turn after
+    the request's skips it, and its container, synced through the request turn's listing
+    less the stamp's margin, is 960 s old when the pass after lists it."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 300)
+    bound = content_bound_s(300, settings.knowledge_source_age_objective_factor)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    src = _src()
+    detail: dict[str, Any] = {}
+    # Each turn's start after the first's: a pass's, the request's, two passes'; the last
+    # is the pass that reads the board after them.
+    starts = (0, 500, 700, 1400, 2100)
+    requests = {500}  # the turns the request worker runs
+    for turn, (at, then) in enumerate(itertools.pairwise(starts)):
+        asked = len(hub.board_queries())
+        result = await _step(world, src, due=False, prompt=at in requests)
+        _recorded(detail, result, src, _at(clock))
+        assert len(hub.board_queries()) > asked, turn
+        detail.update(status="ok", last_synced_at=_at(clock).isoformat())
+        clock.advance(then - at)
+        now = _at(clock)
+        containers = detail[source_containers.CONTAINERS]
+        assert containers[SEVEN]["health"] == "ok"
+        assert source_containers.lagging(containers, lag_bound_s=bound, now=now) == "", turn
+        health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
+        assert health[src.source_id].state == "current", turn
+
+
+def _listed(hub: FakeGitHub, asked: int) -> list[int]:
+    """The boards listed since the `asked`th board query, in the order their listings
+    started."""
+    return list(dict.fromkeys(q["number"] for q in hub.board_queries()[asked:]))
+
+
+def _tried(world: World, **ago_s: int) -> None:
+    """Move each board's last listing start (`acme/<n>` given as `b<n>`) to `ago_s`
+    seconds before the step's time now."""
+    state = _state(world)
+    now = step_module.utc_now()
+    for name, ago in ago_s.items():
+        at = now - timedelta(seconds=ago)
+        state["boards"][f"acme/{name.removeprefix('b')}"]["tried_at"] = at.isoformat()
+    world.states["widgets"] = json.dumps(state)
+
+
+async def test_a_request_turn_lists_only_the_boards_a_sync_interval_old(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn the request worker runs (`Pass.prompt`) lists a board whose last listing
+    started a sync interval before or longer and skips one listed less than an interval
+    before, which the next pass's turn lists with the others. Fails when a request turn
+    lists every board, so a hint at every request gap lists them that often, or when it
+    lists none, or when a pass's turn skips a board a request turn skipped."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 300)
+    hub.board("acme", 10, title="Backlog", fields=FIELDS)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 10, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    src = _src(_repo(boards=[7, 10]))
+    await _step(world, src)
+    _tried(world, b7=300, b10=299)
+    asked = len(hub.board_queries())
+    result = await _step(world, src, due=False, prompt=True)
+    assert _listed(hub, asked) == [7]
+    assert set(result.containers) == {SEVEN} and result.complete
+    asked = len(hub.board_queries())
+    await _step(world, src, due=False)
+    assert _listed(hub, asked) == [10, 7]
+
+
+async def test_a_request_turn_with_no_board_due_lists_and_writes_nothing(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request turn when every board was listed less than a sync interval before sends
+    no board query, records no container and leaves the board state row unwritten, so a
+    hint at every request gap costs the board step one state read. Fails when a request
+    turn writes the state although it listed no board."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 300)
+    hub.board("acme", 10, title="Backlog", fields=FIELDS)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 10, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    src = _src(_repo(boards=[7, 10]))
+    await _step(world, src)
+    _tried(world, b7=299, b10=1)
+    asked, writes, before = len(hub.board_queries()), world.writes, world.states["widgets"]
+    result = await _step(world, src, due=False, prompt=True)
+    assert len(hub.board_queries()) == asked and result.containers == {}
+    assert (world.writes, world.states["widgets"]) == (writes, before)
+
+
+async def test_the_board_a_pass_did_not_reach_comes_first_and_a_cut_one_last(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Boards are listed oldest listing first. A board the pass ran out of time before
+    keeps its last listing's start, so the next turn lists it first; one whose listing the
+    pass cut has its start moved to that listing's, so the next turn lists it after the
+    boards listed before it. Each of the step's reads of the time is a second later, as
+    a turn's listings take time. Fails when a cut listing keeps the board's old start, or
+    when a board left unreached is moved behind the boards the turn listed."""
+
+    def later() -> datetime:
+        clock.advance(1)
+        return _at(clock)
+
+    monkeypatch.setattr(step_module, "utc_now", later)
+    hub.board_page_size = 1
+    for number in (9, 10):
+        hub.board("acme", number, title=f"Board {number}", fields=FIELDS)
+    for n, number in enumerate((7, 7, 9, 9, 10, 10), start=1):
+        hub.board_item("acme", number, repo=REPO, n=n)
+    world.stored = {_issue(n) for n in range(1, 7)}
+    src = _src(_repo(boards=[7, 9, 10]))
+    await _step(world, src)
+    _tried(world, b10=30, b9=20, b7=10)
+    # Asked once before each board and once after each listing's first page: board 10 is
+    # listed whole, board 9's listing is cut after its first page, board 7 is not reached.
+    asked = len(hub.board_queries())
+    await _step(world, src, due=False, cut_after=3)
+    assert [q["number"] for q in hub.board_queries()[asked:]] == [10, 10, 9]
+    asked = len(hub.board_queries())
+    await _step(world, src, due=False)
+    assert _listed(hub, asked) == [7, 10, 9]
+
+
+async def test_a_board_the_installation_cannot_see_is_no_access(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A board GitHub answers `NOT_FOUND` for reads `no_access`, and its container is
+    `no_access` with that code, named by its address and never synced, while the turn
+    stays complete. Fails when a board that cannot be seen records no container, reads
+    another health, or holds the turn."""
+    result = await _step(world, _src(_repo(boards=[8])))
+    assert _state(world)["boards"]["acme/8"]["status"] == "no_access"
+    seen = result.containers["board:acme/8"]
+    assert (seen["name"], seen["health"], seen["error"], seen["synced_through"]) == (
+        "acme/projects/8",
+        "no_access",
+        "no_access",
+        None,
+    )
+    assert result.complete and source_sync.TurnMark.CONTAINER_FAILED not in result.marks
 
 
 async def test_a_board_past_the_bound_is_too_large_at_its_first_page(
@@ -372,6 +674,47 @@ async def test_links_the_writer_refuses_fail_the_board(
     assert (entry["status"], entry["error"]) == ("failed", "links refused: attribute_unknown")
     assert entry["listed_at"] and entry["counts"]["member"] == 1
     assert _live(links, _issue(1)) == {}
+
+
+async def test_a_board_whose_links_are_refused_keeps_its_containers_time(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A complete listing whose links the writer refuses moves the board's `listed_at`,
+    yet its container is `failing` with code `failed` and keeps the time its last `ok`
+    listing reached, and the turn stays complete. Fails when refused links advance the
+    board's container, so a board whose links never land reads current."""
+    hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
+    world.stored = {_issue(1)}
+    src = _src()
+    first = _at(clock)
+    detail: dict[str, Any] = {}
+    _recorded(detail, await _step(world, src), src, _at(clock))
+    own = RelationDef(
+        "member_of", inverse="has_member", attributes=(AttributeDef("role", "keyword"),)
+    )
+
+    async def registry(org: str, namespace: str) -> Any:
+        return relations.index([own])
+
+    monkeypatch.setattr(item_links_write, "load_relations", registry)
+    # A move, so the next listing asserts the link again under the namespace's own relation.
+    hub.boards[("acme", 7)].items[0]["fieldValues"]["nodes"][0]["name"] = "Done"
+    clock.advance(600)
+    result = await _step(world, src)
+    entry = _state(world)["boards"]["acme/7"]
+    assert (entry["status"], entry["listed_at"]) == ("failed", _at(clock).isoformat())
+    assert result.complete and source_sync.TurnMark.CONTAINER_FAILED not in result.marks
+    seven = _recorded(detail, result, src, _at(clock))[SEVEN]
+    margin = timedelta(seconds=source_sync.STAMP_SKEW_S)
+    assert (seven["health"], seven["error"], seven["synced_through"]) == (
+        "failing",
+        "failed",
+        (first - margin).isoformat(),
+    )
 
 
 async def test_an_item_listed_before_it_is_stored_keeps_its_link(
@@ -576,7 +919,7 @@ async def test_an_approved_board_leaves_the_proposals_before_their_next_listing(
     assert [p["number"] for p in _state(world)["proposed"]] == [8]
     asked = len(hub.board_queries())
     # The proposals' listing is not due: only the approved board's own listing is asked.
-    run: Any = SimpleNamespace(cut_by=lambda: False)
+    run: Any = SimpleNamespace(cut_by=lambda: False, prompt=False)
     held = {step_module.HELD: True}
     approved = _src(_repo(boards=[8]), rules=rules)
     await step_module.step(
@@ -595,6 +938,12 @@ async def test_without_the_projects_permission_nothing_is_read(
     assert _state(world)["boards"]["acme/7"]["status"] == "no_permission"
     assert step_module.NO_PERMISSION_NOTE in result.note
     assert hub.requests == [] and links.calls == []
+    seen = result.containers[SEVEN]
+    assert (seen["health"], seen["error"], seen["synced_through"]) == (
+        "no_access",
+        "no_permission",
+        None,
+    )
 
 
 async def test_a_rate_limit_ends_the_step(world: World, hub: FakeGitHub, links: Store) -> None:
@@ -602,6 +951,34 @@ async def test_a_rate_limit_ends_the_step(world: World, hub: FakeGitHub, links: 
     hub.queue("/graphql", httpx.Response(200, json=limited))
     result = await _step(world, _src())
     assert result.status == "rate_limited" and links.calls == []
+    seen = result.containers[SEVEN]
+    assert (seen["health"], seen["error"]) == ("rate_limited", "rate_limited")
+
+
+async def test_a_rate_limited_board_keeps_its_containers_time(
+    world: World, hub: FakeGitHub, links: Store, clock: ManualClock
+) -> None:
+    """A listing a rate limit stopped records the board `rate_limited`, with that code,
+    and keeps the time its last `ok` listing reached. Fails when a rate limit moves the
+    board's time, so a board the budget keeps from listing reads current."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    src = _src()
+    first = _at(clock)
+    detail: dict[str, Any] = {}
+    _recorded(detail, await _step(world, src), src, _at(clock))
+    clock.advance(600)
+    limited = {"data": None, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
+    hub.queue("/graphql", httpx.Response(200, json=limited))
+    result = await _step(world, src)
+    assert result.status == "rate_limited"
+    seven = _recorded(detail, result, src, _at(clock))[SEVEN]
+    margin = timedelta(seconds=source_sync.STAMP_SKEW_S)
+    assert (seven["health"], seven["error"], seven["synced_through"]) == (
+        "rate_limited",
+        "rate_limited",
+        (first - margin).isoformat(),
+    )
 
 
 async def test_a_closed_write_gate_leaves_the_board_pending(
@@ -613,25 +990,28 @@ async def test_a_closed_write_gate_leaves_the_board_pending(
     monkeypatch.setattr(item_links_write, "links_open", closed)
     hub.board_item("acme", 7, repo=REPO, n=1)
     world.stored = {_issue(1)}
-    await _step(world, _src())
+    result = await _step(world, _src())
     assert _state(world)["boards"]["acme/7"]["status"] == "pending"
-    assert links.calls == []
+    assert links.calls == [] and result.containers == {}
 
 
 async def test_the_state_is_read_fresh_and_written_only_when_it_changed(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
     """A state read from a replica behind the last turn's write would undo that turn; a
-    turn with no listing due changes nothing, so it writes no row. A board first selected
-    has its entry written before its listing, and the listing's after it."""
+    turn that changes nothing, such as one the pass cut before any board, writes no row.
+    A board first selected has its entry written before its listing, and the listing's
+    after it; each later listing writes its times once."""
     hub.board_item("acme", 7, repo=REPO, n=1)
     world.stored = {_issue(1)}
     await _step(world, _src())
     assert (world.writes, world.sequential) == (2, [True])
-    await _step(world, _src(), due=False)
+    await _step(world, _src(), due=False, cut_after=0)
     assert world.writes == 2
+    await _step(world, _src(), due=False)
+    assert world.writes == 3
     await _step(world, _src(_repo()), due=False)
-    assert world.writes == 3 and _state(world)["boards"] == {}
+    assert world.writes == 4 and _state(world)["boards"] == {}
 
 
 async def test_a_later_builds_state_is_left_to_that_build(

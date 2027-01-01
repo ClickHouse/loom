@@ -20,6 +20,7 @@ import pytest
 from server.auth import scim
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.core.request_work import RequestWork, bind
 from server.memory.app import decision_cascade
 from server.memory.app import decision_owners as app
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
@@ -66,6 +67,7 @@ def _row(
     valid_to: str | None = None,
     label_set: int = 0,
     source_class: str = "asserted",
+    sensitivity: str = "",
 ) -> str:
     def at(value: str | None) -> str:
         return "NULL" if value is None else f"toDateTime('{value}')"
@@ -74,7 +76,8 @@ def _row(
         f"('{org}', '{namespace}', '{agent}', '{user}', '{session}', '{key}', '{_id(key, agent)}',"
         f" '{memory_type}', 'v', {version}, '{status}', {tags!r}, {at(said)}, {at(valid_to)},"
         f" toDateTime('2026-01-05 00:00:00'), {at(expires)},"
-        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set}, '{source_class}')"
+        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set}, '{source_class}',"
+        f" '{sensitivity}')"
     )
 
 
@@ -82,8 +85,8 @@ def _insert(rows: list[str]) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_id, memory_type, value, version, status, tags, valid_at, valid_to,"
-        " created_at, expires_at, tombstoned_at, label_set_id, source_class) VALUES "
-        + ", ".join(rows)
+        " created_at, expires_at, tombstoned_at, label_set_id, source_class, sensitivity)"
+        " VALUES " + ", ".join(rows)
     )
 
 
@@ -119,12 +122,16 @@ ROWS = [
     _row("restated", [_owner(ANN[0])], said="2026-01-02 00:00:00"),
     _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
     _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
-    # A row of the namespace's derived shadow, which a request reading its label set counts
-    # in the namespace, and its own row for the same writer and key there.
+    # Rows of the namespace's derived shadow under a label set the request reads, one of
+    # them for the writer and key of a row of the namespace: decision.review corrects no
+    # decision stored there, so neither counts.
     _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("other-org", [_owner(ANN[0])], org="p"),
     _row("someone-else", [_owner("person:cy")]),
+    # Said before every other decision of the person: counted, it would name the entry.
+    _row("high", [_owner(ANN[0])], said="2025-12-01 00:00:00", sensitivity="high"),
+    _row("medium", [_owner(BO[0])], said="2026-01-06 00:00:00", sensitivity="medium"),
 ]
 OWNERS = {**{_owner(k): 1 for k in ANN}, _owner(BO[0]): 2}
 
@@ -135,39 +142,93 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
 ) -> None:
     """Fails when a decision that is not open counts (replaced, rejected, conflicted,
     deleted, with a known outcome, expired, past its stated validity, not a decision, or
-    owned by a tag its newest version dropped), when a person holding two keys counts one
+    owned by a tag its newest version dropped), when a `high` decision counts or names the
+    oldest in a read that takes none, or is left out of one that takes them, when one of
+    another sensitivity does not count, when a person holding two keys counts one
     decision twice, when a same-key row of another writer clears the row it restates,
     when the oldest decision is not named by its key, id, whole writer and the class its
-    row stores, when another namespace counts in the namespace's read, when the rows of
-    its derived shadow the request reads are not counted in the person's one entry for
-    the namespace, or when the org's read does not count each namespace apart or counts
-    an internal namespace or another org."""
+    row stores, when another namespace counts in the namespace's read, when a row of its
+    derived shadow counts, though the request reads it, or when the org's read does not
+    count each namespace apart or counts an internal namespace or another org."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
 
     monkeypatch.setattr(label_scope, "scope", scope)
     ch = LocalCH(ddl("memory"), _insert(ROWS))
-    counted = await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
+    counted = await store.count_by_owner("o", "n", OWNERS, with_high=False, ch=ch)  # type: ignore[arg-type]
     assert [tuple(c) for c in counted] == [
         (
             "n",
             1,
-            5,
+            3,
             "2026-01-01 00:00:00",
             "open-2",
             _id("open-2"),
             ("bot", "u-1", "s-1"),
             "external",
         ),
-        ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT, "imported"),
+        ("n", 2, 2, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT, "imported"),
     ]
-    whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
+    whole = await store.count_by_owner("o", None, OWNERS, with_high=False, ch=ch)  # type: ignore[arg-type]
     assert [(c.namespace, c.person, c.open) for c in whole] == [
         ("n", 1, 3),
         ("m", 1, 1),
-        ("n", 2, 1),
+        ("n", 2, 2),
     ]
+    # The read that names no owner counts the `high` decision, the oldest of its person.
+    every = await store.count_by_owner("o", None, OWNERS, with_high=True, ch=ch)  # type: ignore[arg-type]
+    assert [(c.namespace, c.person, c.open, c.oldest_key) for c in every] == [
+        ("n", 1, 4, "high"),
+        ("m", 1, 1, "elsewhere"),
+        ("n", 2, 2, "open-bo"),
+    ]
+
+
+def test_the_one_predicate_takes_high_decisions_only_for_a_read_that_says_so() -> None:
+    """Every read states whether it takes `high` decisions. Fails when the predicate of a
+    read that takes none lacks the sensitivity term, with named owner tags or with any
+    owner tag, or when the predicate of a read that takes them holds it."""
+    tags = [_owner(ANN[0])]
+    every = store.open_owned_sql({}, tags, with_high=True)
+    assert "sensitivity" not in every and "hasAny(tags, " in every
+    assert store.open_owned_sql({}, tags, with_high=False) == f"{every} AND sensitivity != 'high'"
+    any_owner = store.open_owned_sql({}, None, with_high=True)
+    assert "sensitivity" not in any_owner
+    assert (
+        store.open_owned_sql({}, None, with_high=False) == f"{any_owner} AND sensitivity != 'high'"
+    )
+
+
+@needs_clickhouse
+async def test_the_owned_rows_of_a_mirror_leave_out_high_decisions_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count of a departed owner's per-item decisions reads a mirror's owned rows
+    with no `high` one; the `owner_unadmitted` review kind reads them all, each saying
+    whether it is `high`. Fails when the read asked to leave `high` decisions out returns
+    one, when the plain read loses it, or when a row is named `high` that is not, or the
+    `high` one is not."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ann = [_owner(ANN[0])]
+    rows = [
+        _row("plain", ann),
+        _row("secret", ann, sensitivity="high"),
+        _row("medium", ann, sensitivity="medium"),
+    ]
+    ch: Any = LocalCH(ddl("memory"), _insert(rows))
+    every = await store.open_owned_rows("o", "n", ann, limit=10, with_high=True, ch=ch)
+    kept = await store.open_owned_rows("o", "n", ann, limit=10, with_high=False, ch=ch)
+    assert {r.memory_key: r.high for r in every} == {
+        "plain": False,
+        "secret": True,
+        "medium": False,
+    }
+    assert {r.memory_key: r.high for r in kept} == {"plain": False, "medium": False}
 
 
 @needs_clickhouse
@@ -188,7 +249,7 @@ async def test_more_owner_tags_than_one_form_field_holds_are_counted_in_one_stat
             ]
         )
     )
-    counted = await store.count_by_owner("o", "n", owners, ch=ch)  # type: ignore[arg-type]
+    counted = await store.count_by_owner("o", "n", owners, with_high=False, ch=ch)  # type: ignore[arg-type]
     assert [(c.person, c.open, c.oldest_key) for c in counted] == [
         (1, 2, "first"),
         (2000, 1, "last"),
@@ -201,7 +262,33 @@ async def test_no_owner_reads_nothing() -> None:
         async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
             raise AssertionError("no statement for no owner")
 
-    assert await store.count_by_owner("o", "n", {}, ch=_Refused()) == []  # type: ignore[arg-type]
+    refused: Any = _Refused()
+    assert await store.count_by_owner("o", "n", {}, with_high=False, ch=refused) == []
+
+
+async def test_the_org_wide_count_reads_by_every_index_in_exact_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the org-wide count, a worker read with no caller, gives up exact mode or
+    an index under `FINAL`, or when one namespace's count sends a setting."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={})
+
+    class _Settings:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def query_all(self, *_: Any, settings: Any = None) -> list[dict[str, Any]]:
+            self.sent.append(settings)
+            return []
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = _Settings()
+    await store.count_by_owner("o", None, OWNERS, with_high=True, ch=ch)  # type: ignore[arg-type]
+    await store.count_by_owner("o", "n", OWNERS, with_high=False, ch=ch)  # type: ignore[arg-type]
+    exact = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 1}
+    assert ch.sent == [exact, None]
 
 
 class _Directory:
@@ -373,14 +460,17 @@ async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_q
 ) -> None:
     """Fails when the entries are not one per person, oldest first, with the count, the
     oldest decision's said time, key, writer and id, when a person whose decision quotes
-    no owner has no label, or when the total is cut to the limit."""
+    no owner has no label, when the total is cut to the limit, or when the count takes
+    `high` decisions, whose owner and key an entry would name."""
     directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
-    asked: list[tuple[str, str | None, dict[str, int]]] = []
+    asked: list[tuple[str, str | None, dict[str, int], bool]] = []
     said = datetime(2026, 1, 1, tzinfo=UTC)
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
-        asked.append((org, namespace, dict(owners)))
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        asked.append((org, namespace, dict(owners), with_high))
         return [
             store.OwnerCount("n", 1, 3, said, "decision:ship", "m-1", BOT, "asserted"),
             store.OwnerCount(
@@ -407,7 +497,7 @@ async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_q
     monkeypatch.setattr(app, "active_decision_records", records)
     total, capped, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
     assert (total, capped) == (2, False)
-    assert asked == [("o", "n", OWNERS)]
+    assert asked == [("o", "n", OWNERS, False)]
     assert [
         (e.kind, e.label, e.open_count, e.waiting_since, e.state, e.target_key, e.agent, e.ref)
         for e in entries
@@ -447,7 +537,9 @@ async def test_each_label_is_the_owner_the_oldest_decisions_own_writer_quotes(
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
     recorder = ("recorder", "u-1", "s-1")
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
         return [
             store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, "asserted"),
             store.OwnerCount("n", 2, 1, NOW, "decision:ship", "m-2", recorder, "asserted"),
@@ -510,7 +602,9 @@ async def test_an_entry_names_the_class_the_owner_its_label_quotes_is_read_by(
     directory.users = [("ann@example.com", NOW)]
     directory.keys = {"ann@example.com": ANN}
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
         return [store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, row_class)]
 
     async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
@@ -532,7 +626,9 @@ async def test_an_entry_whose_label_quotes_no_owner_names_no_class(
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
     recorder = ("recorder", "-", "-")
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
         return [
             store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, "imported"),
             store.OwnerCount("n", 2, 1, NOW, "decision:hire", "m-2", BOT, "imported"),
@@ -548,6 +644,145 @@ async def test_an_entry_whose_label_quotes_no_owner_names_no_class(
     monkeypatch.setattr(app, "active_decision_records", records)
     _, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
     assert [(e.label, e.source_class) for e in entries] == [(app.UNNAMED, None)] * 2
+
+
+async def test_the_lister_adds_the_mirror_decisions_the_caller_reviews_to_each_person(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a person's per-item decisions in the collection's live mirror are not
+    added to their count in the collection under the oldest decision, when a viewer is not
+    listed the mirror's decisions they review, or when the caller's spellings are read for
+    a collection with no live mirror."""
+    from server.memory.app import decision_review_rights, decision_trust
+
+    mirror = "acl-" + "ab" * 12
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    live = {"n": mirror}
+    asked: list[tuple[str, str, bool]] = []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return live.get(collection, "")
+
+    async def caller_ids(org: str, actor: Any) -> decision_trust.CallerIds:
+        return decision_trust.CallerIds(("ann@example.com",), frozenset())
+
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        return [store.OwnerCount("n", 1, 2, NOW, "decision:ship", "m-1", BOT, "asserted")]
+
+    async def inactive_owned(
+        org: str, collection: str, ns: str, owners: Any, *, writes: bool, **kw: Any
+    ) -> tuple[list[store.OwnerCount], bool]:
+        asked.append((collection, ns, writes))
+        earlier = NOW - timedelta(days=1)
+        return [
+            store.OwnerCount(ns, 1, 3, earlier, "decision:hire", "m-7", BOT, "derived"),
+            store.OwnerCount(ns, 2, 1, NOW, "decision:pay", "m-8", BOT, "derived"),
+        ], writes
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        kept = {"decision:ship": "Ann Lee", "decision:hire": "Ann L.", "decision:pay": "Bo"}
+        return [_record(k, kept[k]) for k in keys]
+
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_trust, "caller_ids", caller_ids)
+    monkeypatch.setattr(decision_review_rights, "inactive_owned", inactive_owned)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    total, capped, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert asked == [("n", mirror, True)]
+    assert total == 2 and capped  # the mirror's read stopped at its bound: counts are floors
+    assert [(e.label, e.open_count, e.ref) for e in entries] == [
+        ("Ann L.", 5, "m-7"),
+        ("Bo", 1, "m-8"),
+    ]
+    _, capped, entries = await app.owners_inactive("o", "n", 5, Caller("viewer", "ann"))
+    assert asked[-1] == ("n", mirror, False) and not capped
+    assert [(e.label, e.open_count) for e in entries] == [("Ann L.", 3), ("Bo", 1)]
+
+    async def unread(org: str, actor: Any) -> decision_trust.CallerIds:
+        raise AssertionError("no spellings for a collection with no live mirror")
+
+    live.clear()
+    monkeypatch.setattr(decision_trust, "caller_ids", unread)
+    total, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert (total, [e.open_count for e in entries]) == (1, [2])
+
+
+async def test_a_capped_mirror_read_that_counts_none_for_the_caller_is_no_floor(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a mirror read that stopped at its bound and counted no decision the
+    caller reviews marks the kind `capped`: a viewer whose item lists refuse every row it
+    read would learn that more than the bound of departed owners' decisions are open, and
+    a writer's exact count of the collection's own decisions would read as a floor."""
+    from server.memory.app import decision_review_rights, decision_trust
+
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return "acl-" + "ab" * 12
+
+    async def caller_ids(org: str, actor: Any) -> decision_trust.CallerIds:
+        return decision_trust.CallerIds(("cy@example.com",), frozenset())
+
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        return [store.OwnerCount("n", 1, 2, NOW, "decision:ship", "m-1", BOT, "asserted")]
+
+    async def inactive_owned(*args: Any, **kw: Any) -> tuple[list[store.OwnerCount], bool]:
+        return [], True  # the read stopped at its bound and the caller reviews none of it
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        return [_record(k, "Ann Lee") for k in keys]
+
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_trust, "caller_ids", caller_ids)
+    monkeypatch.setattr(decision_review_rights, "inactive_owned", inactive_owned)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    assert await app.owners_inactive("o", "n", 5, Caller("viewer", "cy")) == (0, False, [])
+    total, capped, (entry,) = await app.owners_inactive("o", "n", 5, Caller("writer", "cy"))
+    assert (total, capped, entry.open_count) == (1, False, 2)
+
+
+@pytest.mark.parametrize(
+    ("role", "left", "withheld"),
+    [("writer", True, True), ("writer", False, False), ("viewer", True, False)],
+)
+async def test_a_writers_count_by_the_owners_who_left_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch,
+    directory: _Directory,
+    role: str,
+    left: bool,
+    withheld: bool,
+) -> None:
+    """A call that counts by the tags of the owners who left reports no store figures.
+    Fails when such a call answers the statements counted or the bytes read in
+    `Server-Timing`, or when one that counts no decision by those tags (nobody who left,
+    a reader below writer) withholds them."""
+    if left:
+        directory.users = [("ann@example.com", NOW)]
+        directory.keys = {"ann@example.com": ANN}
+
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        return []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return ""
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    bag = RequestWork()
+    with bind(bag):
+        assert await app.owners_inactive("o", "n", 5, Caller(role, "ann")) == (0, False, [])
+    assert bag.store_parts_withheld is withheld
 
 
 def _directory_orgs(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
@@ -587,18 +822,21 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
 ) -> None:
     """Fails when a person who left within the alert days counts or has their tags bound,
     when the read is not org-wide, when the namespaces are not counted apart, when the
-    gauge sums the orgs wrong, or when its log line does not name where the decisions
-    wait, the most first, within its bound."""
+    count, which names no owner, leaves out `high` decisions, when the gauge sums the
+    orgs wrong, or when its log line does not name where the decisions wait, the most
+    first, within its bound."""
     days = settings.memory_decision_owner_inactive_alert_days
     directory.users = [
         ("ann@example.com", NOW - timedelta(days=days)),
         ("bo@example.com", NOW - timedelta(days=days - 1)),
     ]
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
-    asked: list[tuple[str | None, dict[str, int]]] = []
+    asked: list[tuple[str | None, dict[str, int], bool]] = []
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
-        asked.append((namespace, dict(owners)))
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        asked.append((namespace, dict(owners), with_high))
         return [
             store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT, "asserted"),
             store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT, "asserted"),
@@ -606,7 +844,7 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
     assert await app.aged_open("o", NOW) == ({"n": 3, "m": 2}, False)
-    assert asked == [(None, {_owner(k): 1 for k in ANN})]
+    assert asked == [(None, {_owner(k): 1 for k in ANN}, True)]
     published: list[int] = []
     _directory_orgs(monkeypatch, "o", "p")
     monkeypatch.setattr(decision_cascade, "utc_now", lambda: NOW)
@@ -624,7 +862,7 @@ async def test_nobody_who_left_long_enough_reads_no_decision(
     directory.users = [("ann@example.com", NOW)]
     directory.keys = {"ann@example.com": ANN}
 
-    async def counted(*_: Any) -> list[store.OwnerCount]:
+    async def counted(*_: Any, **__: Any) -> list[store.OwnerCount]:
         raise AssertionError("no decision read when nobody left long enough")
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
@@ -662,7 +900,9 @@ async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failur
     ]
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
 
-    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
         assert owners == {_owner(k): 1 for k in ANN}
         return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT, "asserted")]
 

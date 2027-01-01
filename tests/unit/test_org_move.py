@@ -9,7 +9,10 @@ the registry (tests/unit/test_org_registry.py)."""
 from __future__ import annotations
 
 import ast
+import pkgutil
 import re
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -35,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, REPO_ROOT
 from server.core.schema import journal, migrate
+from server.knowledge.store import document_label_heads
 from server.router import routing
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -319,6 +323,18 @@ async def test_a_refused_attempt_is_not_sent(
 
 
 @pytest.mark.asyncio
+async def test_the_label_heads_delete_is_checked_against_the_move_listing(
+    on_a_cell: list[frozenset[str]],
+) -> None:
+    client = _Client()
+    await document_label_heads.clear("x", "team", ["doc://a"], ch=client)  # type: ignore[arg-type]
+    assert on_a_cell == [frozenset({"x"})]
+    [(sql, _, _)] = client.calls
+    assert "DELETE FROM loom.document_label_heads" in sql
+    assert len(client.reads) == 1  # waited for: the rewrite that follows needs it done
+
+
+@pytest.mark.asyncio
 async def test_a_process_with_no_map_reads_the_rows_before_it_mutates(
     on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +378,7 @@ _RAW_MUTATIONS = {
     "server/cli/authority_mover.py": _OPERATOR,
     "server/cli/authority_switch.py": _OPERATOR,
     "server/cli/cell_control.py": _OPERATOR,
+    "server/cli/cell_move_copy.py": _OPERATOR,
     "server/code/store/coverage_watches.py": _CLEARED,
     "server/core/audit_keys.py": _NO_ORG,
     "server/core/control_state.py": _NO_ORG,
@@ -383,6 +400,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/content_term_stats.py": _HELPER,
     "server/knowledge/store/conversations.py": _HELPER,
     "server/knowledge/store/datasets.py": _HELPER,
+    "server/knowledge/store/document_label_heads.py": _HELPER,
     "server/knowledge/store/ingestions.py": _CLEARED,
     "server/memory/store/capture_inbox.py": _KEEPER,
     "server/memory/store/graph_projections.py": _KEEPER,
@@ -846,6 +864,55 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     assert missing == []
 
 
+class _ReadsOne(_Recorded):
+    """`_Recorded`, but a read answers one row: a sweep that reads before it deletes then
+    sends its delete."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        super().__init__()
+        self.row = row
+
+    async def fetch(self, sql: str, *_: Any) -> list[Any]:
+        self.sql.append(sql)
+        return [] if "DELETE" in sql else [self.row]
+
+
+_WHEN = datetime(2026, 1, 1, tzinfo=UTC)
+# Its `ch:` location is one `object_store.delete_locations` passes over.
+_HEAD = {
+    "org": "x",
+    "namespace": "ns",
+    "blob_key": "k",
+    "location": "ch:#offload/k",
+    "expires_at": _WHEN,
+}
+_CANDIDATE = {"org": "x", "id": uuid.UUID(int=1), "created_at": _WHEN, "received": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dotted", "row"),
+    [
+        ("server.memory.store.pg_context_offloads.sweep_expired", _HEAD),
+        ("server.code.store.index.pg_scip_jobs.sweep", _CANDIDATE),
+        ("server.code.store.index.pg_paths_jobs.sweep", _CANDIDATE),
+    ],
+)
+async def test_a_sweep_that_reads_then_deletes_leaves_out_an_org_fenced_since_its_read(
+    dotted: str, row: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep that reads its rows before it deletes them leaves the orgs a move
+    fences out of its read alone: an org fenced between the two would fail the delete of
+    every org's rows."""
+    sweep = pkgutil.resolve_name(dotted)
+    recorded = _ReadsOne(row)
+    for name in ("fetchval", "fetch"):
+        monkeypatch.setattr(pg, name, getattr(recorded, name))
+    await sweep(10, None)
+    (delete,) = [sql for sql in recorded.sql if "DELETE FROM loom." in sql]
+    assert org_registry.pg_unfenced_sql("x.org").split(" AND ", 1)[0] in delete
+
+
 # Every statement that reads `loom.tenancy` and names no state, with why it counts every
 # row: a row that is not `held` is an org a move lists, which no other reader may count as
 # held. Keyed by file and a fragment of the statement.
@@ -860,6 +927,9 @@ _STATELESS_READERS = {
         "whether the cell holds any row: a prepared cell"
     ),
     ("server/cli/cell_prepare.py", "count(*)"): "how many rows the cell holds: a prepared cell",
+    ("server/cli/cell_move_apply.py", "SELECT change_seq"): (
+        "the seq of the org's last change before a run, which C1's readers must have read"
+    ),
     ("server/cli/cell_restore_pg.py", "org <> ALL"): (
         "a restore compares every row with the directory's placements"
     ),

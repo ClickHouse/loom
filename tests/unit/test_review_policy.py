@@ -20,6 +20,7 @@ from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory import store
 from server.memory.api.models_crud import MemoryAmendInput
 from server.memory.app import amend, labels, provenance
+from server.memory.domain import admission
 from server.memory.domain import review_policy as rp
 from server.memory.domain import suite_gate as suite_gate_domain
 from server.memory.domain.admission import admit
@@ -28,7 +29,6 @@ from server.memory.domain.proposal_review import reviewed_changes
 from server.memory.domain.provenance import EXTRACTION_WORKER_ACTOR, pipeline_actor
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store import (
-    early_admission,
     pg_memory,
     pg_publish,
     protection_gate,
@@ -166,28 +166,17 @@ def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
     assert _refused([unlabelled], _heads(apart), BOT, ON)
 
 
-async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a labelled row under the rule passes for repeating a version its request is
-    not served, which its commit would let through: the answer would tell that text."""
+def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other() -> None:
+    """Fails when a labelled row under the rule passes its commit for repeating a version its
+    request is not served (`admission.unserved`): the answer would tell that text. A head
+    that is not that version, one written since included, is judged as it is."""
     apart = _row(namespace="ns~derived", input_namespaces=["elsewhere"])
     row = _next(apart, input_namespaces=["another"])
     assert not _refused([row], _heads(apart), BOT, ON), "the commit compares with that head"
-
-    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
-        return review_gate.CommitRules(ON, frozenset())
-
-    monkeypatch.setattr(review_gate, "rules_for", rules_for)
-
-    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return _heads(apart)
-
-    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
-    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
-    with pytest.raises(AuthInsufficientError):
-        await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))
-    await early_admission.refuse_hidden_text(row, Pair(apart, (), (apart,)))
+    with admission.unserved([apart]):
+        assert _refused([row], admission.judged_heads([row], _heads(apart)), BOT, ON)
+        since = apart.model_copy(update={"version": apart.version + 1})
+        assert not _refused([row], admission.judged_heads([row], _heads(since)), BOT, ON)
 
 
 @pytest.mark.suite_gate
@@ -222,9 +211,7 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     monkeypatch.setattr(suite_gate, "read", suites)
     monkeypatch.setattr(amend, "get_client", object)
-    monkeypatch.setattr(
-        amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
-    )
+    monkeypatch.setattr(amend, "live_rows_for_key", lambda *_a: answer([head.model_dump()]))
     monkeypatch.setattr(amend, "refuse_blacklisted", lambda *_a: answer(None))
     monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
     monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))
@@ -239,9 +226,6 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
 
         pair = Pair(head, (hidden,), (head, hidden))
         monkeypatch.setattr(labels, "key_pair", lambda *_a, **_k: answer(pair))
-        monkeypatch.setattr(
-            early_admission, "memory_rows_by_identity_keys", lambda *_a, **_k: answer(heads)
-        )
         monkeypatch.setattr(store, "insert_versions_over_heads", commit)
         span = {"valid_from": NOW - timedelta(days=9), "valid_to": NOW - timedelta(days=5)}
         body = MemoryAmendInput(
@@ -682,7 +666,7 @@ async def test_a_service_account_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, _token("bot", sa=True))
     with pytest.raises(AuthInsufficientError, match="Only a person can change") as refused:
-        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.status_code == 403
 
 
@@ -693,7 +677,7 @@ async def test_a_signed_out_caller_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, None)
     with pytest.raises(ValidationError, match="Sign in to change") as refused:
-        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"}
 
 
@@ -703,10 +687,10 @@ async def test_turning_on_without_required_sign_in_is_refused(
 ) -> None:
     asked = _caller(monkeypatch, _token("alice"), sign_in_required=False)
     with pytest.raises(ValidationError, match="does not require sign-in") as refused:
-        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, "independent", None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"} and asked == []
     # Turning it off needs neither required sign-in nor a ready fleet.
-    assert await h.admit_person_rule(REVIEW, "", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule("o", REVIEW, "", None) == ALICE  # type: ignore[arg-type]
     assert asked == []
 
 
@@ -718,7 +702,7 @@ async def test_turning_the_policy_on_waits_for_the_fleet(
     """Fails when the rule turns on while a live replica would store what it refuses."""
     asked = _caller(monkeypatch, _token("alice"), fleet=fleet)
     with pytest.raises(OverloadedError, match="not every replica enforces") as refused:
-        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, "independent", None)  # type: ignore[arg-type]
     assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
 
@@ -731,7 +715,7 @@ async def test_a_person_on_a_ready_fleet_turns_the_policy_on(
 
     asked = _caller(monkeypatch, _token("alice"))
     note_budget_shape("")
-    assert await h.admit_person_rule(REVIEW, "independent", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule("o", REVIEW, "independent", None) == ALICE  # type: ignore[arg-type]
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
     assert current_budget_shape() == "review_policy"
     note_budget_shape("")
@@ -761,7 +745,7 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
     order: list[Any] = []
     ch = _Registry(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), order)
 
-    async def admitted(_rule: h.PersonRule, _after: str, _ch: Any) -> str:
+    async def admitted(_org: str, _rule: h.PersonRule, _after: str, _ch: Any) -> str:
         return ALICE
 
     async def unwritten(*_a: Any, **_k: Any) -> str:
@@ -867,11 +851,15 @@ def test_only_a_dry_run_honours_the_judging_permit() -> None:
 
 
 def test_only_the_plans_dry_run_enters_the_judging_permit() -> None:
-    """Fails when another module enters the permit: its dry runs would skip the rule."""
+    """Fails when another module enters the permit: its dry runs would skip the rule.
+    `label_scope.judging` only asks whether a write is judged as no principal."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if _calls(ast.parse(path.read_text()), "judging")
+        if any(
+            ast.unparse(call.func) != "label_scope.judging"
+            for call in _calls(ast.parse(path.read_text()), "judging")
+        )
     ]
     assert callers == ["server/knowledge/app/correction_plan.py"]
 
@@ -888,15 +876,20 @@ def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
     assert rp.decides("-", "-", dry_run=False)
 
 
-def test_only_moves_and_approved_corrections_require_publication() -> None:
+def test_only_moves_revisions_and_approved_corrections_require_publication() -> None:
     """Fails when another module enters the permit: its writes would be refused at the
-    commit where the rule stores a proposal."""
+    commit where the rule stores a proposal. A revision stored apart from its row enters it,
+    so the commit check refuses it as it refuses a revision in place."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
         if _calls(ast.parse(path.read_text()), "require_publication")
     ]
-    assert callers == ["server/knowledge/app/corrections_apply.py", "server/memory/app/move.py"]
+    assert callers == [
+        "server/knowledge/app/corrections_apply.py",
+        "server/memory/app/move.py",
+        "server/memory/app/update.py",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1036,7 +1029,7 @@ async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any
 async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an entry over a key that holds a fact builds a row or queues an
     embedding, or when the entry beside it is not built."""
-    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.bulk_rows import _BulkWriteState, entry_outcomes
 
     state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"facts/held"})
     await _batch(monkeypatch, state, "facts/held", "facts/new", "facts/held")
@@ -1048,7 +1041,7 @@ async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -
     assert state.skipped_review_required == ["facts/held", "facts/held"]
     assert [r["memory_key"] for r in state.memory_rows] == ["facts/new"]
     assert [state.memory_rows[i]["memory_key"] for i, *_ in state.pending] == ["facts/new"]
-    assert (state.n_created, state.n_updated) == (1, 0)
+    assert entry_outcomes(state) == ["rejected", "created", "rejected"]
 
 
 @pytest.mark.suite_gate

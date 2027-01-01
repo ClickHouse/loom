@@ -186,13 +186,40 @@ def _held_in_session(
     return joined_overlaps_high(chunks)[len(chunks) - len(page) :]
 
 
+def _held_in_streams(
+    stored: Sequence[Mapping[str, Any]], page: Sequence[Mapping[str, Any]]
+) -> list[bool]:
+    """Keep both checks the import made. Another user's text at the same position
+    can break the join between a user's neighbours in the whole session."""
+    parts = [(int(row["chunk_index"]), str(row["content"])) for row in page]
+    held = _held_in_session(stored, parts)
+    by_user: dict[str, list[Mapping[str, Any]]] = {}
+    for row in stored:
+        by_user.setdefault(str(row.get("user_id") or "-"), []).append(row)
+    positions: dict[str, list[int]] = {}
+    for i, row in enumerate(page):
+        positions.setdefault(str(row.get("user_id") or "-"), []).append(i)
+    if len(by_user.keys() | positions.keys()) > 1:
+        for user, indexes in positions.items():
+            flags = _held_in_session(by_user.get(user, []), [parts[i] for i in indexes])
+            for i, flag in zip(indexes, flags, strict=True):
+                held[i] = held[i] or flag
+    return held
+
+
 async def _held_chunks(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) -> set[int]:
     """The indexes of the memory chunks stored without a vector that are part of a key the
     write path held (`_held_in_session`). Only a plain chunk without a vector needs its
     session read, once per session on the page."""
     columns = _reembed_columns("memory_chunks")
     by_session: dict[tuple[str, str, str], list[int]] = {}
+    held: set[int] = set()
     for index, row in enumerate(rows):
+        # A named evidence import skips failed embeddings. It writes dimension zero
+        # only for a hold, which a pin may have combined file users to produce.
+        if row.get("import_user_id") and row.get("embedding_dim") == 0:
+            held.add(index)
+            continue
         if (
             row.get("tombstoned_at") is None
             and all(column in row for column in columns)
@@ -208,13 +235,12 @@ async def _held_chunks(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) 
         settings.memory_set_chunk_max_chunks,
         IMPORT_MAX_ITEMS,
     )
-    held: set[int] = set()
     for session, indexes in by_session.items():
-        page = [(int(rows[i]["chunk_index"]), str(rows[i]["content"])) for i in indexes]
-        ats = [at for at, _ in page]
+        page = [rows[i] for i in indexes]
+        ats = [int(row["chunk_index"]) for row in page]
         stored = await session_chunks(*session, max(0, min(ats) - cap), max(ats) + cap, ch=ch)
         # Reading a long session's text is CPU work; it runs off the event loop.
-        flags = await asyncio.to_thread(_held_in_session, stored, page)
+        flags = await asyncio.to_thread(_held_in_streams, stored, page)
         held.update(index for index, hit in zip(indexes, flags, strict=True) if hit)
     return held
 

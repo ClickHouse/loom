@@ -63,7 +63,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -73,14 +73,15 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.auth import reach
 from server.auth.context import current_auth, principal_of
+from server.auth.fail_closed import private_answer
 from server.auth.fanout import named_scope
 from server.auth.gateway import personal_namespace
 from server.code.api.models_history import (
     CodeBisectCandidatesInput,
     CodeBisectCandidatesOutput,
 )
+from server.core import naming
 from server.core.ch import get_client, query_step_tag
-from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, LoomServerError, error_code
 from server.core.read_envelope import (
     SERVED_STATES,
@@ -233,6 +234,7 @@ class ParkedRef(TypedDict, total=False):
     span_at: list[float]  # knowledge: a narrowed hit's `_SPAN_FIELDS`
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
+    link_score: float  # knowledge: the relative weight of a linked passage
     glossary_name: str  # knowledge: the definition's name that brought the hit in
     alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
     why: str  # knowledge: why an alternate folded into its hit
@@ -527,6 +529,8 @@ def _shown(hit: Any) -> ParkedRef:
         shown["ranked_by"] = str(ranked_by)
     if folded := _field(hit, "siblings_folded"):
         shown["siblings_folded"] = int(folded)
+    if (score := _field(hit, "link_score")) is not None:
+        shown["link_score"] = float(score)
     if glossary_name := _field(hit, "glossary_name"):
         shown["glossary_name"] = str(glossary_name)
     if span := _span(hit):
@@ -1294,11 +1298,13 @@ def _unread_leg(op: str, section: str, error: Exception) -> LegCoverage:
 def _namespaces(asked: Asked, refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
     """The namespaces a page of `refs` reads, by org: the one the search addressed and
     each a ref or a document hit's alternate was served in, in the request's org; a
-    tracker record's in the org it was read in."""
+    tracker record's in the org it was read in. A labelled document's ref names the
+    derived shadow that stores it, which holds no consent of its own: it is read as its
+    target, as the search it continues read it."""
     named: dict[str, set[str]] = {asked.org: {asked.namespace}}
     for one in (each for ref in refs for each in (ref, *(ref.get("alternates") or ()))):
-        namespace = one.get("ns") or (one.get("row") or {}).get("namespace") or ""
-        named.setdefault(str(one.get("org") or asked.org), set()).add(str(namespace))
+        stored = str(one.get("ns") or (one.get("row") or {}).get("namespace") or "")
+        named.setdefault(str(one.get("org") or asked.org), set()).add(naming.target_of(stored))
     return {at: sorted(namespaces - {""}) for at, namespaces in named.items()}
 
 
@@ -1664,7 +1670,7 @@ async def search_query_recent_page(
     if listed.note.cursor is not None:
         # As a first answer stores its list: as private work for a request that read
         # mirrored items.
-        with private_work() if mirror_marked() else nullcontext():
+        with private_answer(mirror_marked()):
             await continue_listing(input, sections["knowledge"], listed.note, coverage)
     out = SearchOutput.model_validate(
         {
@@ -1785,7 +1791,7 @@ async def _expanded_on(
 ) -> LegCoverage | None:
     """The linked items of the hits a listing's page lists past its cursor, added last
     as the first page adds them, so none moves, adds or drops a hit, and their leg."""
-    with private_work() if mirror_marked() else nullcontext():
+    with private_answer(mirror_marked()):
         return await links_expand.decorate(
             asked.org,
             asked.namespace,

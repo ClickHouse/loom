@@ -750,7 +750,8 @@ once; namespace-wide copies are never rechecked.
   the source's credential; only the `gdrive` reader reads that list, so a shared
   source's copy of any other kind is not asked about. A connected source's copy is
   re-read through its owner's account: the owner may read it unless that account is
-  refused the item, and anyone else gets no answer.
+  refused the item, and anyone else gets no answer. An observed source's copy gets no
+  answer: no credential of the source reads as its presenters.
 - A hit whose item's current access list leaves the caller out is left out of the
   answer, with every other hit of its item and every copy of the item that `dedupe`
   folded into a kept hit's `alternates`, and counted nowhere: not in `coverage`,
@@ -767,7 +768,8 @@ once; namespace-wide copies are never rechecked.
   cuts: an upstream rate limit, a source credential the upstream refused (for every
   item or for this one), the deadline, an item the source reports gone or moved, a list
   the source withheld, access evidence that could not be read, a shared source's copy
-  of a kind other than `gdrive` and a connected source's copy for anyone but its owner.
+  of a kind other than `gdrive`, a connected source's copy for anyone but its owner and
+  an observed source's copy.
   So does any other hit that holds one of the first `n` places unless a recheck of the
   request admitted its item: one that takes a place the second round freed, a copy
   served in a left-out hit's stead, a passage the glossary pass adds, or one a later step
@@ -1248,6 +1250,10 @@ With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/se
 The memories share the section budget, including their citations. A short line leaves
 more room for longer ones. Omit the field to keep the usual prefixes.
 
+Set `overflow_pointers` to `true` to use the space left after full excerpts for short cited
+lines in the memories and knowledge sections. Read the cited memory or document with
+`memory.get` or `knowledge.get`. A section that already fits stays the same. The default is off.
+
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                                                |
@@ -1374,7 +1380,8 @@ working memory, profile, pins or a guide change.
   section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
-  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+  `derived_from=` names the memories a session digest or a derived aggregate quotes: the first three keys, then `+N` for the
+  rest. The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
   search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
   A hint line that does not fit is left out and the list goes on.

@@ -276,6 +276,21 @@ def test_a_writer_that_must_embed_again_reads_nothing(
     assert counted["reuse"].added == [] and counted["saved"].added == []
 
 
+def test_an_input_that_may_not_reuse_is_embedded_with_every_input_of_its_text(
+    monkeypatch: pytest.MonkeyPatch, counted: dict[str, _Counter]
+) -> None:
+    """Fails when an input said to take no stored vector is given one, through its own
+    digest or through another input of the same text, or when the others are not reused."""
+    texts = _texts(3)
+    lookups = _Lookups(_stored_of(texts))
+    sent = [*texts, texts[1]]
+    embedder, got = _reusing(monkeypatch, lookups, sent, reuse=[True, False, True, True])
+    assert [c["shas"] for c in lookups.calls] == [sorted(embed_input_digest(t) for t in texts[::2])]
+    assert embedder.calls == [[texts[1]]]
+    assert (got.reused, got.embedded) == (2, 1)
+    assert got.vectors[0] == unit_vector(texts[0], 8) and got.vectors[1] == got.vectors[3]
+
+
 def test_the_lookup_is_keyed_by_the_embedders_own_model_and_width(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -508,3 +523,29 @@ def test_a_failed_registration_read_embeds_everything(
     assert record.getMessage() == (
         "vector reuse lookup failed on upsert (ConnectionError); embedding the rest"
     )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["deployment", "route"])
+def test_only_the_deployment_s_answer_ends_a_hold_of_the_shared_embedder(
+    monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    """The write's embedding call carries the namespace's text (`embedding_route.storing`).
+    The deployment's answer ends a hold of the shared embedder; an org's route answering
+    says nothing of it, so the hold every other org's passes read stays."""
+    from server.knowledge.app import dependency_holds
+    from server.llm import embedding_route
+    from tests.unit.test_embedding_route import _route
+
+    scopes: list[tuple[str, tuple[str, ...]] | None] = []
+
+    class _Embedder(TokenEmbedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            scopes.append(embedding_route._stored.get())
+            if routed:
+                embedding_route.answered(_route(org=ORG))
+            return await super().embed_many(texts)
+
+    dependency_holds.hold_shared("embedder")
+    _reusing(monkeypatch, _Lookups({}), _texts(2), embedder=_Embedder())
+    assert scopes == [(ORG, (NS,))]
+    assert (dependency_holds.held_shared() is not None) is routed

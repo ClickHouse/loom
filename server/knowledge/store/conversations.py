@@ -40,7 +40,7 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
-from server.knowledge.store import pg_conversation_states, pg_threads, thread_turns
+from server.knowledge.store import erasure_hold, pg_conversation_states, pg_threads, thread_turns
 from server.settings import settings
 
 # The projection's rows a statement over one message, one thread or a list of threads reads
@@ -70,9 +70,12 @@ def _copies(params: dict[str, Any], label_sets: Collection[int] | None) -> dict[
 
 
 # A read that serves a caller takes the messages' namespace condition from the request's
-# label scope (`label_scope.terms`): the whole condition on `loom.conversations` rows, and
-# the names alone on the projection's, which hold no label column. Each bound below is its
-# constant above with the namespace so named.
+# label scope (`request_work.decided_terms`): the whole condition on `loom.conversations`
+# rows, and the names alone on the projection's, which hold no label column. It takes the
+# rows under the scope's names, its derived shadow's when the scope reads one, and applies
+# the condition to them after, so the rows and bytes it reads grow with a turn the caller
+# is not served: the request's store figures are decided by the scope first, whatever the
+# read finds. Each bound below is its constant above with the namespace so named.
 def _thread_bound(key: str) -> str:
     return f"org = {{org:String}} AND {key} AND thread_id = {{tid:String}}"
 
@@ -267,8 +270,14 @@ async def append(
     token is still in the window; a block whose rows were since deleted still
     drops a new one, which the caller re-reads to detect. A turn in a derived shadow
     adds its label set to the identity: the shadow holds one copy of a msg_id per label
-    set, and one reader's copy must not drop another's."""
+    set, and one reader's copy must not drop another's.
+
+    Refused first, writing nothing, while an unfinished erasure of the namespace's target
+    or of the turn's thread may reach it (`erasure_hold`)."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        msg.org, msg.namespace, what="A conversation turn", sessions=(msg.thread_id,), ch=ch
+    )
     row: dict[str, Any] = {
         "org": msg.org,
         "namespace": msg.namespace,
@@ -417,8 +426,11 @@ async def _turn_copies(
     namespace (`naming.key_names`), one per label set, which `message_home` judges, and
     whether it is the request's own (`own`): written by `writer`, or stored or saved for
     `user_id`. The request's own first, then the namespace's, at most one past
-    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges."""
+    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges. Read
+    whatever the caller is served, so in an org that may hold a labelled row the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
     ch = ch or _default_client()
+    await request_work.withhold_store_parts_in(org)
     with own_write_reads():
         return await ch.query_all(
             """
@@ -1059,13 +1071,15 @@ async def list_saved_messages(
     conversation_id: str | None = None,
     before: tuple[datetime, str, str] | None = None,
     limit: int = 50,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of `user_id`'s live saved messages, newest first, keyed by
-    (saved_at, thread_id, msg_id). Grouped per message: a save racing a
+    """One page of `user_id`'s live saved messages that the caller's `reach` holds, newest
+    first, keyed by (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts.
+    `listed` characters, what the listing checks and cuts. A row outside the reach is
+    not read, so it takes no place on a page and moves no page key.
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
@@ -1077,8 +1091,8 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
-    where = ["org = {org:String}", names]
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
+    where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
         bound = _thread_bound(key)
@@ -1148,9 +1162,11 @@ async def saved_message_ids(
     *,
     scope: ReadFilters,
     user_id: str,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for."""
+    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for
+    within the caller's `reach`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1158,12 +1174,13 @@ async def saved_message_ids(
         "mids": list(msg_ids),
         "uid": user_id,
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
         "thread_id = {tid:String}",
         "msg_id IN {mids:Array(String)}",
+        reach_sql(reach, params),
     ]
     if pg.enabled():
         bound = _thread_bound(key) + " AND msg_id IN {mids:Array(String)}"
@@ -1280,7 +1297,9 @@ async def fetch_thread(
     """Return the thread-level metadata row, or None if absent. `agent=None`
     reads it whoever owns it (a thread is one row per thread_id). Every row, with its
     title's removals: a write carries them, and the request path's read
-    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit.
+    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit. Read
+    whatever the caller is served, so in an org that may hold a labelled row the request
+    holds its store figures back (`request_work.withhold_store_parts_in`).
 
     `loom.conversation_threads` is ReplacingMergeTree(updated_at) so
     FINAL collapses earlier (title/metadata) versions; we read the
@@ -1293,6 +1312,7 @@ async def fetch_thread(
     if agent is not None:
         agent_clause = "AND agent = {agent:String}"
         params["agent"] = agent
+    await request_work.withhold_store_parts_in(org)
     row = await ch.query_one(
         f"""
         SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent,
@@ -1316,8 +1336,16 @@ async def insert_embedding(
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one loom.conversation_embeddings row: a turn conversation.append
-    embeds, or the summary conversation.compact writes."""
+    embeds, or the summary conversation.compact writes. Refused first, as `append` is,
+    while an unfinished erasure may reach the turn."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        row["org"],
+        row["namespace"],
+        what="A conversation turn's vector",
+        sessions=(row["thread_id"],),
+        ch=ch,
+    )
     await class_index.write_rows("conversation_embeddings", [cast(dict[str, Any], row)], ch=ch)
     insert_settings = embedding_insert_settings(row["embedding"])
     batched = insert_settings.get("async_insert") == 1
@@ -1456,7 +1484,7 @@ async def list_thread(
         "tid": thread_id,
         "limit": int(limit),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -1544,7 +1572,7 @@ async def count_thread_msgs(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tid": thread_id}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
@@ -1596,7 +1624,7 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)
@@ -1766,7 +1794,8 @@ async def thread_titles(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": thread_ids}
     # A title carries the removals of the turns it was written from.
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT thread_id, title FROM loom.conversation_threads FINAL
@@ -1794,7 +1823,7 @@ async def live_threads(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tids": thread_ids, "n": len(thread_ids)}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1830,7 +1859,7 @@ async def live_turns(
         "mids": msg_ids,
         "n": len(thread_ids),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1892,7 +1921,8 @@ async def live_messages(
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    sql = label_scope.fill(sql, scope, params)
     with sequential_reads() if pg.enabled() else contextlib.nullcontext():
         return await ch.query_all(sql, params=params)
 

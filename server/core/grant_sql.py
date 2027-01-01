@@ -11,11 +11,11 @@ store a platform one, so the fragments live here, once.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
-from server.core.principals import EVERYONE, ONE_SPELLING
+from server.core.principals import EVERYONE, ONE_SPELLING, is_platform
 
 
 def unended_grant(alias: str = "") -> str:
@@ -57,6 +57,31 @@ def refuse_undecided(rows: Iterable[Mapping[str, Any]]) -> None:
             raise ValueError(f"a loom.namespace_grants row leaves out {', '.join(missing)}")
 
 
+# not a setting: the longest a platform grant runs, the bound an org is promised; renewing
+# is a new grant
+PLATFORM_GRANT_DAYS = 30
+# The roles a platform grant gives: never admin, which would let the operator grant others.
+PLATFORM_GRANT_ROLES = ("viewer", "writer")
+
+
+def platform_row_refusal(row: Mapping[str, Any]) -> str | None:
+    """Why a grant row to an operator (`platform:<subject>`) may not be written, or None:
+    one that ends nothing (no `revoked_at`) must give viewer or writer, carry a reason,
+    and expire at most PLATFORM_GRANT_DAYS after it was granted. None for any other row."""
+    if not is_platform(str(row.get("subject") or "")) or row.get("revoked_at") is not None:
+        return None
+    if row.get("role") not in PLATFORM_GRANT_ROLES:
+        return "a platform grant gives viewer or writer"
+    if not str(row.get("reason") or "").strip():
+        return "a platform grant carries a reason"
+    expires, granted = row.get("expires_at"), row.get("granted_at")
+    if expires is None or granted is None:
+        return "a platform grant carries an expiry"
+    if as_aware_utc(expires) > as_aware_utc(granted) + timedelta(days=PLATFORM_GRANT_DAYS):
+        return f"a platform grant expires at most {PLATFORM_GRANT_DAYS} days after it is given"
+    return None
+
+
 def grant_rank_sql(column: str) -> str:
     """ORDER BY key (DESC) that puts the highest grant role in `column` first; a
     value that is not a grant role ranks below viewer."""
@@ -74,11 +99,28 @@ def has_aliases_sql(column: str) -> str:
     return " AND ".join([f"{column} NOT IN ('', '*', '{EVERYONE}')", *one_spelling])
 
 
+def org_links_sql(*columns: str, where: str = "") -> str:
+    """The linked SSO links of `{org:String}`: each (org, namespace, email) at its newest
+    version, with the link's `columns` past those three, narrowed by `where` (conditions on
+    the key columns, each led by AND). `loom.sso_links` sorts by `email` first, so an `org`
+    filter on the table prunes nothing; this reads its `by_org` projection, sorted by
+    `(org, namespace, email)`, which no FINAL read takes. So it keeps each key's newest row
+    itself: the one of the highest version, and on a version tie an unlink while the two
+    rows are in separate parts (of two links, either one's columns); a merge keeps the row
+    written last, as FINAL answers."""
+    newest = ", ".join(("linked", *columns))
+    picked = "".join(f", newest.{i} AS {column}" for i, column in enumerate(columns, 2))
+    return (
+        f"SELECT org, namespace, email{picked} FROM ("
+        f"SELECT org, namespace, email, argMax(tuple({newest}), (version, linked = 0)) AS newest"
+        f" FROM loom.sso_links WHERE org = {{org:String}}{where}"
+        " GROUP BY org, namespace, email) WHERE newest.1 = 1"
+    )
+
+
 # Whether a `loom.namespaces` row's `contact_email` is verified, so another spelling of
-# its owner: an SSO account's (no password) or one linked in `loom.sso_links`. Binds
-# `{org:String}`.
+# its owner: an SSO account's (no password) or one linked in `loom.sso_links`, read from
+# the org's links alone (`org_links_sql`). Binds `{org:String}`.
 VERIFIED_EMAIL_SQL = (
-    "(password_hash = '' OR (org, namespace, contact_email) IN ("
-    "SELECT org, namespace, email FROM loom.sso_links FINAL"
-    " WHERE org = {org:String} AND linked = 1))"
+    f"(password_hash = '' OR (org, namespace, contact_email) IN ({org_links_sql()}))"
 )

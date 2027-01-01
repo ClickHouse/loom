@@ -31,6 +31,9 @@ _NOT_A_VERSION = {
     # `vi.stamp_ms` reads from a document index state row's detail (when its centroids
     # were taken, when a re-centre's first hold was written); no table stores it.
     "server/knowledge/app/vector_ivf_maintenance.py": 1,
+    # `due_ms`: the time a mail copy's access list must be read again before, compared in a
+    # read with the copy's list read time; no table stores it.
+    "server/knowledge/app/mail_ingest.py": 1,
     # `_millis`: a link's newest assertion time in its place in a node's served links; no
     # table stores it.
     "server/knowledge/domain/item_links.py": 1,
@@ -39,11 +42,16 @@ _NOT_A_VERSION = {
     "server/knowledge/store/deletions.py": 1,
     # `count_stale_lists`' cutoffs: each source's cutoff (now less its bound) in epoch
     # milliseconds, compared in a read with a copy's `toUnixTimestamp64Milli` list read
-    # time; no table stores it.
-    "server/knowledge/store/sources.py": 1,
+    # time. `_millis`: the span a declaration's audit row is looked up in, bound back
+    # through `fromUnixTimestamp64Milli`. No table stores either.
+    "server/knowledge/store/sources.py": 2,
     # `decided_ms`: a decision's time in entity.history's page cursor by entity; no table
     # stores it.
     "server/memory/domain/entity_history_cursor.py": 1,
+    # `_clock_ms`: the present on Postgres's clock, compared with the age in milliseconds
+    # of an older build's newest beat (`instances.read_below`); the walk's cursor keeps
+    # it as the time the walk began, and no row takes it as a version.
+    "server/memory/workers/redacted_operands.py": 1,
 }
 
 

@@ -71,16 +71,20 @@ the op's own bound (BATCH_TIMEOUT_S) or by half its reading time when that is le
 time the batch its deadline cuts has to answer before the last commit's reserve: in a
 claim of 390 s or more an answer at its first try lands before the reserve, and in a
 shorter one an answer slower than half the reading time can outlast it. A wait an entry
-asks that would end past that deadline ends the turn as a rate limit does. The absence
-check after a listing that completed sends no batch and keeps that time, and so does a
-turn that binds a revision of the spec, which lists nothing. A reader failure that ends
-the turn sends the batch too, except when the binding is gone or its access revoked:
-what the turn read is stored as its puts would have stored it. A batch is sent under its
-own idempotency key, a digest of the claim and the batch's number in the turn: a call
-whose answer was lost is sent again with the same key and answered as the first was, and
-what an answer left unanswered goes in the next batch, under the next key. A server that
-answers the op as unknown, a replica of an older build while builds are replaced, takes
-the batch and the rest of the turn's uploads by put, none past the turn's deadline.
+asks that would end past that deadline ends the turn as a rate limit does, and past it
+no batch is sent again, for a split, a failed entry or a wait, nor any batch once a call
+of the turn answered past it (`_Turn._flush`). The claim lists `batch_past_refusals`, so
+a server that reads it answers a batch past an entry refused for its own document before
+the bulk write's checks. The absence check after a listing that completed sends no batch
+and keeps that time, and so does a turn that binds a revision of the spec, which lists
+nothing. A reader failure that ends the turn sends the batch too, except when the
+binding is gone or its access revoked: what the turn read is stored as its puts would
+have stored it. A batch is sent under its own idempotency key, a digest of the claim and
+the batch's number in the turn: a call whose answer was lost is sent again with the same
+key and answered as the first was, and what an answer left unanswered goes in the next
+batch, under the next key. A server that answers the op as unknown, a replica of an
+older build while builds are replaced, takes the batch and the rest of the turn's
+uploads by put, none past the turn's deadline.
 
 A batch carries at most BATCH_THREADS threads, issue or email, the server's bound: it
 writes each alone, at a put's cost.
@@ -186,10 +190,14 @@ copy. Those the reader could not read and those the server did not keep count
 `links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
 answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
 `facets_dropped`, which the source's sync block shows. A reader that reads under a table contract
-(`sync_types.ReportsContract`) has every last commit of the turn carry it as
-`table_contract`, with what the turn's contract checks found, also when they ended the
-turn, unless the turn binds a revision of the spec. An older server ignores all three and
-names them ignored.
+(`sync_types.ReportsContract`) has every commit of the turn once it is bound carry it as
+`table_contract`, with what the profile does with the table's access columns and what the
+turn's contract checks found, also when they ended the turn, unless the turn binds a
+revision of the spec: the server stores the last commit's. A turn whose profile ignores
+the access columns sends a commit before its first upload, from which the server
+withholds a source no person acknowledged, so no copy of the turn reaches every reader
+first. An older server ignores all three and names them ignored; one that stores the
+contract but reads no access columns stores the last commit's without them.
 
 A reader that converts a document's HTML counts the elements the conversion left out,
 by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carries the
@@ -306,6 +314,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     ReadsMailboxes,
+    ReadsMailboxMembers,
     ReadsThreads,
     RemovalNeedsProof,
     ReportsContract,
@@ -435,6 +444,14 @@ _COUNTS = (
     # Email threads not sent, or not stored, as the source's guard does not admit their
     # mailbox.
     "mailbox_refused",
+    # Email threads of a mirrored source not stored: their list hashes otherwise than
+    # their mailbox's latest member report (a member change the next pass sends again),
+    # that report is missing or was of an incomplete listing, or the list is past the
+    # server's entry cap. A thread whose mailbox this turn listed incompletely is not
+    # sent, and counts `mailbox_members_unknown`.
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
     # the copies' derives held back or found invalid.
@@ -476,6 +493,9 @@ _PUT_COUNTED = frozenset(
         "over_budget",
         "access_missing",
         email_thread.MAILBOX_REFUSED,
+        email_thread.ACCESS_MISMATCH,
+        email_thread.MEMBERS_UNKNOWN,
+        "acl_too_large",
     }
 )
 # What a put of a file may answer besides `stored`, `upload_required` and
@@ -1302,6 +1322,9 @@ class _Turn(_Paced):
         self._pending_bytes = 0
         self._pending_threads = 0
         self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
+        # Whether a batch of the turn answered past its deadline: the time kept for one
+        # call after it is spent, so no later call starts past the deadline (`_flush`).
+        self._answered_late = False
         # The uploads to ids with no copy the turn queued for a batch, and the new
         # copies the claim says the source may still keep: the first such upload goes
         # at once, and so does the first past that room.
@@ -1324,6 +1347,12 @@ class _Turn(_Paced):
         # reader reports of each.
         self._mail = MAIL_SOURCES in features and isinstance(self._mailboxes_named, list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
+        # Whether the server checks a thread's list against its mailbox's member report and
+        # reads `outside_bodies`; then each mapped mailbox's members as the evidence calls
+        # read them (None for a listing that was not complete), and when.
+        self._mail_terms = email_thread.MAIL_TERMS in features
+        self._members: dict[str, tuple[str, ...] | None] | None = None
+        self._members_read_at = ""
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
         # reads copies by their lists, and whether the put was stored.
@@ -1496,6 +1525,11 @@ class _Turn(_Paced):
             self._deadline += self._last_batch_s
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
+        if self._ignores_access_columns():
+            # Before any upload, the access probe's included: from this commit the server
+            # withholds a source no person acknowledged, so no copy of the turn is served
+            # to every reader of the namespace first.
+            await self._commit()
         if self._qualify:
             try:
                 await self._qualify_spec()
@@ -1512,7 +1546,18 @@ class _Turn(_Paced):
             return "partial"
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
+            if self._mail_terms and isinstance(reader, ReadsMailboxMembers):
+                self._members = reader.mailbox_members()
+                self._members_read_at = _utc_now().isoformat()
         return await self._sync(reader)
+
+    def _ignores_access_columns(self) -> bool:
+        """Whether the bound reader reads under a table contract whose profile reads none
+        of the table's access columns (`acl_columns` other than `use`), in a turn of the
+        source's own spec: such a turn reports it in a commit before its first upload."""
+        if self._table_contract is None or self._revision_turn:
+            return False
+        return self._table_contract.contract_summary().get("acl_columns") not in (None, "", "use")
 
     def _gate_absence(self, reader: SourceReader) -> None:
         """Whether the turn retires a copy `reader`'s listing does not name
@@ -1651,18 +1696,19 @@ class _Turn(_Paced):
         rows the listing named up to its checkpoint and, with `ends_page`, the page that
         checkpoint ends; the turn keeps them only when it landed too, as it keeps the
         cursor. The last commit carries the reader's options and counts, from a reader
-        that reports them, its table contract and what the contract checks found, from a
-        reader that reads under one, `absence_cut` when the deadline cut the absence
-        check, `absence_checked` when that check ran to its end, `absence_retires` false
+        that reports them, `absence_cut` when the deadline cut the absence check,
+        `absence_checked` when that check ran to its end, `absence_retires` false
         when the turn retires no copy by absence (`_absence_retires`), `held` when the
         turn kept its cursor on a page with a document that may read at the next pass,
         and the evidence of a mail source's mailboxes (`mailbox_evidence`). Each commit
         once the reader is bound names the digest of its field profile, '' for none
         (`fields_digest`), each once a document failed says why the turn's failed so far
         (`failed_reasons`), each once a conversion left an element out carries the
-        turn's `dropped_elements` so far, and each once the reader estimated the
-        listing's documents the estimate (`total_estimate`). A server that does not read
-        these names them ignored and records the rest. `disabled_action`, sent only when
+        turn's `dropped_elements` so far, each once the reader estimated the listing's
+        documents the estimate (`total_estimate`), and each from a reader that reads under
+        a table contract that contract and what its checks found (`table_contract`). A
+        server that does not read these names them ignored and records the rest.
+        `disabled_action`, sent only when
         set, says what an upstream admin does to turn the API on again after
         `upstream_disabled`; `observed_api_version`, sent unless None, the version the
         upstream reported with `api_version_changed`."""
@@ -1687,7 +1733,7 @@ class _Turn(_Paced):
         if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
-        if done and self._table_contract is not None and not self._revision_turn:
+        if self._table_contract is not None and not self._revision_turn:
             arguments["table_contract"] = self._table_contract.contract_summary()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
@@ -1703,7 +1749,9 @@ class _Turn(_Paced):
             arguments["canary_put"] = self._canary_put
         if done and self._contract is not None:
             # A revision's contract is the source's only once an admin approves it.
-            arguments["revision_contract" if self._revision_turn else "contract"] = self._contract
+            arguments["revision_contract" if self._revision_turn else "contract"] = (
+                self._declared_contract()
+            )
         if done and self._links:
             arguments["link_pattern"] = self._backend.link_pattern(self._binding)
         if done and self._cursor_held:
@@ -1712,6 +1760,11 @@ class _Turn(_Paced):
             arguments["failed_reasons"] = dict(self._failed_reasons)
         if done and self._mailbox_evidence is not None:
             arguments["mailbox_evidence"] = self._mailbox_evidence
+        if done and self._members is not None:
+            arguments["mailbox_members"] = [
+                email_thread.member_report(address, members)
+                for address, members in self._members.items()
+            ]
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:
@@ -1931,8 +1984,9 @@ class _Turn(_Paced):
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is. Its uploads are sent, in the
-            # time a batching turn keeps for its last batch, but those the deadline
-            # leaves unsent by put after a 404 (`_flush`).
+            # time a batching turn keeps for its last batch, but those `_flush` drops at
+            # the deadline: a put after a 404, or a call after its first or after one
+            # that answered past the deadline.
             with contextlib.suppress(_Spent):
                 await self._flush()
             if self._observed:
@@ -2361,6 +2415,15 @@ class _Turn(_Paced):
         ):
             counts[email_thread.MAILBOX_REFUSED] += 1
             return
+        if document.mime_type == email_thread.MEDIA_TYPE and self._mail_terms and self._mirrored:
+            # Every thread of a mailbox is read by its delegates or members, as this turn
+            # listed them. A mailbox whose listing was not complete sends none of its
+            # threads: its report says so, and the server stores none of them.
+            access = self._mailbox_access(document.mailbox)
+            if access is None:
+                counts[email_thread.MEMBERS_UNKNOWN] += 1
+                return
+            document = dataclasses.replace(document, access=access)
         if unsent := self._count_unsent(held):
             self._moved(retires, unsent)
             return
@@ -2440,19 +2503,46 @@ class _Turn(_Paced):
         """Send the uploads waiting for a batch, in order, each call under the next key,
         and count each entry's answer as a put's. A call refused whole for its size or
         an entry's field is sent again in halves until the entry at fault goes alone and
-        is counted as its put would be; so is what an answer left after `BATCH_SPLIT`.
-        An entry answered `failed` for itself is counted, and the rest go in the next
-        call; one answered `failed` with a wait, for a dependency that cannot answer
-        now, is waited for once a flush when the wait ends by the turn's deadline, and
-        a second wait, or one past the deadline, ends the turn as a rate limit does. A
-        server that does not serve the op takes these uploads, and the turn's later
-        ones, by put, as the put lane sends them: none past the turn's deadline, where
-        `_Spent` drops the rest and the page is read again."""
+        is counted as its put would be; so is what an answer left after `BATCH_SPLIT`,
+        and when a one-entry call after a `BATCH_SPLIT` is refused for itself the rest
+        go whole. An entry answered `failed` for itself is counted (`_settle_batch`). A
+        server that read the claim's `batch_past_refusals` answers past it, so the call
+        goes on. One that stops the call there, attempting nothing after it (a server
+        without the word, or a refusal of its write's own checks), has the rest go in
+        the next call: whole after the flush's first such stop, and after a later one
+        half of what its call left, each call answered whole then letting the next take
+        twice as many. A call whose last entry was refused left nothing to send again,
+        so it counts as answered whole. Such a server decides every entry of a call
+        before it answers the first that fails, so a run of n such entries sent whole
+        again after each would cost it n(n+1)/2 decisions; this way a flush costs it a
+        few times its uploads, in up to about four times as many calls as such entries.
+        A call the server deferred past its unfurl deadline answers `not_attempted` from
+        an entry on, first in the call or after one not failed for itself: the rest go
+        in the next call, at the size the deferred call took. An entry answered `failed`
+        with a wait, for a dependency that cannot answer now, is waited for once a flush
+        when the wait ends by the turn's deadline, and a second wait, or one past the
+        deadline, ends the turn as a rate limit does. A call after the flush's first,
+        and any call once one of the turn answered past the deadline, starts before the
+        deadline: past it, the time left is that of one call, and `_Spent` drops the
+        rest and the page is read again. A server that does not serve the op takes these
+        uploads, and the turn's later ones, by put, as the put lane sends them: none
+        past the turn's deadline."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         self._pending_threads = 0
-        take, waited = len(pending), False
+        take, waited, calls = len(pending), False, 0
+        # Whether a call of the flush stopped at an entry failed for itself; whether
+        # `take` doubles after a call answered whole: once a later such stop halved it,
+        # and not after a halving, whose parts follow at the size that fit; and whether
+        # the last halving was for a `BATCH_SPLIT`, after which a one-entry call refused
+        # for itself sends the rest whole. False after a 413 or 422 halving, where the
+        # entry at fault is still ahead, and still set once the entry a `BATCH_SPLIT` left
+        # alone is stored.
+        stopped_alone = grows = batch_split = False
         while pending:
+            if (calls or self._answered_late) and self._now() >= self._deadline:
+                raise _Spent
+            calls += 1
             batch = pending[:take]
             self._batches += 1
             try:
@@ -2471,27 +2561,41 @@ class _Turn(_Paced):
                 if e.code not in _BATCH_REFUSED:
                     raise
                 if len(batch) > 1:
-                    take = (len(batch) + 1) // 2
+                    take, grows, batch_split = (len(batch) + 1) // 2, False, False
                 else:
                     self._count_refused(e)  # each code of _BATCH_REFUSED is counted
                     del pending[0]
                     take = len(pending)
                 continue
+            finally:
+                self._answered_late = self._answered_late or self._now() >= self._deadline
             results = _read(answer, "results", list)
             done = self._settle_batch(batch, results)
             del pending[:done]
             if done == len(batch):
-                continue  # after a split the next part follows at the same size
+                if grows:
+                    take = min(2 * take, len(pending))
+                elif batch_split and len(batch) == 1 and _alone(results[0]):
+                    # A one-entry call after a `BATCH_SPLIT` refused for itself: the rest
+                    # go whole, as after one refused whole.
+                    take, batch_split = len(pending), False
+                continue  # after a halving the next part follows at the same size
+            if results[done].get("status") == "not_attempted":
+                if not (done and _alone(results[done - 1])):
+                    # Deferred at the call's unfurl deadline (at done == 0, an email
+                    # thread's later part): the rest go in the next call at this size.
+                    continue
+                # The server stopped the call at an entry failed for itself.
+                if stopped_alone:
+                    take, grows = max(1, (len(batch) - done) // 2), True
+                else:
+                    take = len(pending)
+                stopped_alone = True
+                continue
             failed = results[done]
-            if failed.get("status") != "failed":
-                raise LoomError("UNREADABLE")
             error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
-            if error.code in _ONE_PUT:  # that document alone: the rest go whole
-                self._fail(error.code.lower())
-                del pending[0]
-                take = len(pending)
-            elif error.code == _BATCH_SPLIT and len(batch) > 1:
-                take = (len(batch) - done + 1) // 2
+            if error.code == _BATCH_SPLIT and len(batch) > 1:
+                take, grows, batch_split = (len(batch) - done + 1) // 2, False, True
             elif type(error) is LoomError and type(wait) is int and wait > 0:
                 # A dependency of the write cannot answer now. A wait that ends past the
                 # deadline would leave the call after it less than the time kept for the
@@ -2505,15 +2609,21 @@ class _Turn(_Paced):
 
     def _settle_batch(self, batch: list[_Upload], results: list[Any]) -> int:
         """Settle the uploads of `batch` that `results`, a put_batch answer's, answered
-        before its first entry that failed or was not attempted: their number."""
+        before its first entry that was not attempted or failed for another reason than
+        its own document: their number. An entry answered `failed` for its own document
+        (`_alone`) is counted failed under its code, as its put's refusal would be, and
+        is not sent again in the turn."""
         if len(results) != len(batch):
             raise LoomError("UNREADABLE")
         done = 0
         for one, result in zip(batch, results, strict=True):
             status = result.get("status") if isinstance(result, dict) else None
-            if status in ("failed", "not_attempted"):
+            if code := _alone(result):
+                self._fail(code)
+            elif status in ("failed", "not_attempted"):
                 break
-            self._settle(status, one, result)
+            else:
+                self._settle(status, one, result)
             done += 1
         return done
 
@@ -2560,6 +2670,26 @@ class _Turn(_Paced):
             self._observed.append((retires, "gone"))
         elif status == "over_cap":
             self._counts["over_cap_moved"] += 1
+
+    def _declared_contract(self) -> dict[str, Any]:
+        """The contract the last commit declares: the spec's, without `terms.outside_bodies`
+        unless the server lists `mail_terms`, since a server of the release before refuses
+        the whole commit for a key its terms do not know. Left out, the server reads the
+        terms as not saying, and stores no outside sender's body."""
+        contract = dict(self._contract or {})
+        terms = contract.get("terms")
+        if not self._mail_terms and isinstance(terms, dict) and "outside_bodies" in terms:
+            contract["terms"] = {k: v for k, v in terms.items() if k != "outside_bodies"}
+        return contract
+
+    def _mailbox_access(self, mailbox: str) -> SyncAccess | None:
+        """The list a mirrored source's thread of `mailbox` is put with: the mailbox's
+        delegates or members as this turn's complete listing found them; None when the
+        listing was not complete, and the thread is not sent."""
+        members = (self._members or {}).get(mailbox)
+        if members is None:
+            return None
+        return SyncAccess(emails=members, checked_at=self._members_read_at)
 
     def _count_put(self, status: object, counted: frozenset[str]) -> None:
         """Count a put's answer `status`: `stored`, or one of `counted`, each a count of
@@ -2797,6 +2927,16 @@ class _Turn(_Paced):
 def _answered(count: object) -> int:
     """A count a put's answer holds: a whole number above 0, else 0."""
     return count if type(count) is int and count > 0 else 0
+
+
+def _alone(result: object) -> str:
+    """The code, in lower case, of a batch entry answered `failed` for its own document
+    (`_ONE_PUT`), which the turn counts failed and does not send again; '' for any other
+    answer."""
+    if not isinstance(result, dict) or result.get("status") != "failed":
+        return ""
+    code = answered_error(result.get("error_code")).code
+    return code.lower() if code in _ONE_PUT else ""
 
 
 def _media_count(media_type: str) -> str:

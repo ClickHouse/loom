@@ -12,7 +12,13 @@ request checks again that the bot, the person and the consent still stand.
 ## The consent
 
 A bot registered with `delegation: consented` and its redirect URIs asks for a link
-(`delegation.consent_link`) and sends it to the person. The authorization page the link
+(`delegation.consent_link`) and sends it to the person. Before it offers that step, the
+bot can ask `GET /v1/whoami?delegation=true` on its own token whether it may. The
+deployment can issue links when delegation is on and it names a public address for the
+authorization page (`deployment_enabled`). The bot is registered when, besides, it holds
+`delegation: consented`, and the answer then lists its redirect URIs. An unread
+registration answers not registered, so the bot falls back as for none
+([HTTP API](../reference/http-api.md#operations-and-discovery)). The authorization page the link
 opens (`/oauth/delegate`) names the bot, its org, the namespaces it asks for with a role
 on each, and the expiry: the bot's roles on the namespaces the person reads themself, each
 at the lower of the bot's role and the person's, so a namespace the person cannot read is
@@ -48,13 +54,12 @@ rows); it stops at 150 ms (`consent.LAST_USE_READ_S`), and the listing then answ
 `last_use_unread` within its budget. A row cut to the view answers no last use: a token
 issued under it can serve a read in a namespace the caller does not see.
 
-An org admin, and a platform admin, reach both from the dashboard's Users → Bots: a bot's
-detail lists its consents (`delegation.list` with `scope: "org"` and the bot), read when
-the detail first opens, filtered by a person and paged with the listing's cursor, and
-**Revoke** sends `delegation.revoke` after a confirmation. The detail shows what the
-listing answers: a consent's namespaces cut to the reader's view and no consent that view
-reaches none of, with no count of what was left out, as for the bot's roles, mappings and
-use beside it.
+An org admin reaches both from the dashboard's Users → Bots: a bot's detail lists its
+consents (`delegation.list` with `scope: "org"` and the bot), read when the detail first
+opens, filtered by a person and paged with the listing's cursor, and **Revoke** sends
+`delegation.revoke` after a confirmation. The detail shows what the listing answers: a
+consent's namespaces cut to the reader's view and no consent that view reaches none of, with
+no count of what was left out, as for the bot's roles, mappings and use beside it.
 
 ## Renewal
 
@@ -259,17 +264,17 @@ as missing.
 
 On a restricted namespace the gate also needs the token's own role at the role asked
 (`authz._check_restricted`), which for a delegation token is its role map's entry, counted
-at `writer` at most (`authz.restricted_own_role`): the most a person's sign-in carries
-there unless they are an org or platform admin. So no delegation token administers a
-restricted namespace, whatever its consent records. A person's consent records at most
-the role their sign-in reaches without an admin's office (`consent.offered`), but one
-approved while the namespace was standard keeps its role after the namespace is
-restricted, and a group consent records the bot's roles
-(`delegation.handle_admin_consent_set`), `admin` where an operator registered the bot at
-`admin`. The cap holds for every token with a creator, service-account and personal
-tokens too, and the listings that report such a token's role (`authz.delegated_role`,
-`grants.pending_for_me`, `namespace.list_mine`) count it the same way. A token an operator
-mints in an admin's name (`loom mint-token`) has no creator and keeps its own role there.
+at `writer` at most (`authz.restricted_own_role`): the most a person's sign-in carries there
+unless they are an org admin. So no delegation token administers a restricted namespace,
+whatever its consent records. A person's consent records at most the role their sign-in
+reaches without an admin's office (`consent.offered`), but one approved while the namespace
+was standard keeps its role after the namespace is restricted, and a group consent records
+the bot's roles (`delegation.handle_admin_consent_set`), `admin` where an operator
+registered the bot at `admin`. The cap holds for every token with a creator, service-account
+and personal tokens too, and the listings that report such a token's role
+(`authz.delegated_role`, `grants.pending_for_me`, `namespace.list_mine`) count it the same
+way. A token an operator mints in an admin's name (`loom mint-token`) has no creator and
+keeps its own role there.
 
 The token is served only where every call is gated by its grants: the op endpoint (over
 HTTP and MCP), downloads, uploads, the assistant's chat route and the task-watch stream,
@@ -391,7 +396,7 @@ changes it writes the revocation list.
 
 A delegation token whose bot holds writer on a namespace, where the person holds writer
 too, writes under the person's subject as a process: the row's `actor` is
-`process:<person>` (`provenance.writer_actor`, through `context.process_caller`), and its
+`process:<person>` (`provenance.writer_actor`, through `principals.process_caller`), and its
 `source_class` is what the op gives the person's own write. The bot is named in the request
 ledger, as the ledger row's `impersonated_by` beside the person as `subject`, under the
 same request id.

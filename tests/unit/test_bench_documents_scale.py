@@ -312,6 +312,7 @@ def test_a_server_on_a_paid_embedder_or_another_width_is_refused(
         "embedding_model": "text-embedding-3-large",
         "embedding_dim_configured": 3072,
         "build_commit": "b",
+        "version": "1.2.0",
     }
     monkeypatch.setattr(ds.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
     with pytest.raises(SystemExit, match="LOOM_EMBEDDING_MODEL=fake-ngram-3072"):
@@ -322,7 +323,11 @@ def test_a_server_on_a_paid_embedder_or_another_width_is_refused(
     with pytest.raises(SystemExit, match="at 384 dimensions.*LOOM_EMBEDDING_DIM=3072"):
         ds.free_server("http://x")
     health["embedding_dim_configured"] = 3072
-    assert ds.free_server("http://x") == {"build": "b", "embedding_model": "fake-ngram-3072"}
+    assert ds.free_server("http://x") == {
+        "build": "b",
+        "version": "1.2.0",
+        "embedding_model": "fake-ngram-3072",
+    }
 
 
 def test_a_server_that_does_not_read_the_loaded_store_is_refused(
@@ -925,9 +930,9 @@ class _Copies:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The leg's clock, its waits and `bench._http`'s; documents of six words. The clock
-    starts at the process's own, so the signing keyring the worker's token is minted with
-    reads as fresh."""
-    clock = ManualClock(t=time.monotonic())
+    starts near the process clock so the signing keyring stays fresh. Whole seconds keep
+    the last batch and the turn deadline equal when they meet."""
+    clock = ManualClock(t=round(time.monotonic(), 0))
     monkeypatch.setattr(ds.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(ds.time, "sleep", clock.sleep)
     monkeypatch.setattr(ds, "WORKER_WORDS", 6)

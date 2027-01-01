@@ -392,10 +392,9 @@ def _personal_session_required() -> HTTPException:
             "code": "AUTH_INSUFFICIENT",
             "reason": "sign_in_required",
             "message": (
-                "sign in to the dashboard with single sign-on, or with `loom login`, to "
-                "connect your own agent: a password sign-in to the dashboard is a one-year "
-                "token with no sign-in session, and a token opened in the dashboard holds "
-                "none either"
+                "sign in to the dashboard, or with `loom login`, to connect your own agent: "
+                "a token opened from a link, a minted or service token and a token "
+                "acting for another account hold no sign-in session"
             ),
         },
     )

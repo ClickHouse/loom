@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
@@ -49,12 +49,14 @@ from server.memory.domain.capture_review import (
     live_peers,
     split_peers,
 )
+from server.memory.domain.decision_filters import names_people
+from server.memory.domain.decision_schema import without_people_tags
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
-from server.memory.store.usage import usage_totals
+from server.memory.store.usage import usage_totals_of
 from server.observability import degradations
 from server.settings import settings
 
@@ -237,7 +239,11 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
 
 
 async def _admit_proposals(org: str, namespace: str) -> bool:
-    """Wait for the queue's memory rows and return whether to read sequentially."""
+    """Wait for the queue's memory rows and return whether to read sequentially. The wait
+    reads the deliveries owed under every name the scope reads, a shadow's rows of each
+    label set among them, and comes before the listing's reads hold the request's store
+    figures back (`proposals._pending`), so it holds them back first, by the same scope
+    (`request_work.withhold_store_parts_under`)."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
@@ -246,8 +252,13 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
     # A copy rule can propose into the destination's readable shadow, and the statements it
     # guards read the caller's own kept captures there (`own`, or a set a limit clamps).
     scope = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, scope)
     namespaces = label_scope.read_names(scope, table="loom.memory")
-    return await pg_validation.admit_review_rows(org, namespaces)
+    # Of a name whose rows the scope may leave out, only the revisions it admits hold the
+    # queue, so neither its 503 nor its wait depends on a row the caller does not read. The
+    # shadow is listed so that another writer's proposal there holds the queue too: a shadow
+    # a read does not list waits for the caller's own revisions alone.
+    return await pg_validation.admit_review_rows(org, namespaces, scope=scope)
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
@@ -280,6 +291,9 @@ async def _read_proposals(
 ) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
 
+    if names_people(input.tags):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless
     # the namespace is the caller's own.
@@ -303,7 +317,7 @@ async def _read_proposals(
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
-    usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
+    usage = await _usage_counts(ch, input.org, input.namespace, rows)
     expiring_cut = _expiring_cutoff(input)
     # Each proposal beside the version its row was located at.
     kept: list[tuple[MemoryProposal, int]] = []
@@ -316,13 +330,14 @@ async def _read_proposals(
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
-        used, harm, evidence = (usage or {}).get(mid, (0, 0, 0))
+        used, harm, evidence = (usage or {}).get(_stored_id(r), (0, 0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
         stated[mid] = (str(r.get("source_class") or ""), str(r.get("source_trace") or ""))
         said_by = memory_stage.said_by_of(r.get("tags") or ())
         stage = memory_stage.row_stage(r)
+        tags = _listed_tags(r, sensitivity)
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
@@ -333,7 +348,7 @@ async def _read_proposals(
             actor=str(r.get("actor") or ""),
             memory_type=str(r.get("memory_type") or ""),
             sensitivity=sensitivity,
-            tags=[str(t) for t in (r.get("tags") or [])],
+            tags=tags,
             created_at=str(r.get("created") or ""),
             graded_passes=c.passes,
             graded_fails=c.fails,
@@ -348,11 +363,7 @@ async def _read_proposals(
             copied_from=copied_from,
             copy_rule=copy_rule,
             # The tags a keep of the capture writes, so an edit of it writes the same.
-            kept_tags=(
-                memory_stage.adopted_tags(r.get("tags") or [], roles=("user",))
-                if input.mine
-                else []
-            ),
+            kept_tags=memory_stage.adopted_tags(tags, roles=("user",)) if input.mine else [],
             # Last written before the cutoff: the expiry rule drops it within 3 days.
             expiring=int(r.get("updated") or 0) < expiring_cut,
             said_by=said_by,
@@ -446,6 +457,13 @@ async def _name_copy_sources(org: str, proposals: list[MemoryProposal]) -> None:
     for p in proposals:
         if p.copied_from not in named:
             p.copied_from = ""
+
+
+def _listed_tags(row: Mapping[str, Any], sensitivity: str) -> list[str]:
+    """The tags a proposal lists. A `high` one is listed without its text, so without the
+    people tags of a decision, which name its owner and decision maker as the text does."""
+    tags = [str(t) for t in (row.get("tags") or [])]
+    return without_people_tags(tags) if sensitivity == "high" else tags
 
 
 def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
@@ -619,13 +637,20 @@ async def _name_same_text(
         p.same_text_total = max(count - 1, len(p.same_text_keys))
 
 
+def _stored_id(row: dict[str, Any]) -> tuple[str, str]:
+    """(the name a page row is stored in, a labelled row's derived shadow, its memory id):
+    the pair its usage credits are recorded under."""
+    return str(row["namespace"]), str(row["mid"])
+
+
 async def _usage_counts(
-    ch: Any, org: str, namespace: str, memory_ids: list[str]
-) -> dict[str, tuple[int, int, int]] | None:
-    """(used, harm, evidence) per memory id from the usage totals; None when unreadable
-    (the listing never fails on a counter, and an unread counter is not a zero)."""
+    ch: Any, org: str, namespace: str, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str], tuple[int, int, int]] | None:
+    """(used, harm, evidence) per row (`_stored_id`) from its own usage totals
+    (`usage_totals_of`); None when unreadable (the listing never fails on a counter, and an
+    unread counter is not a zero)."""
     try:
-        return await usage_totals(org, namespace, memory_ids, ch=ch)
+        return await usage_totals_of(org, [_stored_id(r) for r in rows], ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)

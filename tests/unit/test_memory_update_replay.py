@@ -4,8 +4,8 @@ Under ClickHouse the revision a keyed update writes carries `client_op_id`, its 
 key and body hash, and nothing else carries it: a resend whose stored answer is missing
 finds that revision and answers it, a resend with another body is refused, and a
 history that cannot answer refuses the resend. Under Postgres the revision commits the
-key once every replica answers such a key in the update's shape, and a resend whose
-answer was lost is answered from the journal in that shape.
+key, and a resend whose answer was lost is answered from the journal in the update's
+shape.
 """
 
 from __future__ import annotations
@@ -152,65 +152,3 @@ async def test_a_committed_update_replays_in_its_own_answer_shape(
 
 def test_the_update_ops_commit_their_key_with_their_revision() -> None:
     assert {"memory.update", "memory.update_by_id"} <= idempotency.COMMITTED_REPLAY_OPS
-
-
-class _Fleet:
-    """The fleet `_commits_key` reads: each migration it asked about, and whether every
-    replica runs it."""
-
-    def __init__(self) -> None:
-        self.asked: list[int] = []
-        self.ready = False
-
-    async def fleet_at(self, _ch: Any, migration: int) -> bool:
-        self.asked.append(migration)
-        return self.ready
-
-
-@pytest.fixture
-def fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
-    from server.memory.app import update
-
-    read = _Fleet()
-    monkeypatch.setattr(update, "fleet_at", read.fleet_at)
-    monkeypatch.setattr(update, "get_client", lambda: None)
-    return read
-
-
-async def test_an_update_commits_its_key_only_once_every_replica_reads_it(
-    fleet: _Fleet,
-) -> None:
-    """Under Postgres an earlier build answers a committed memory.update_by_id key in
-    memory.set's shape, so the key is committed with the revision only once the whole
-    fleet runs the build that answers it in the update's own shape; until then the key
-    keeps the stored answer every build reads."""
-    from server.memory.app import update
-
-    assert await update._commits_key(True) is False  # no key bound: nothing to commit
-    assert fleet.asked == []
-    bound = idempotency._bound.set(("acme", "scoped-key", 1))
-    op = idempotency._bound_op.set("memory.update_by_id")
-    try:
-        assert await update._commits_key(False) is False  # a pipeline's revision
-        assert await update._commits_key(True) is False  # an earlier build still serves
-        assert fleet.asked == [update.KEYED_UPDATE_MIGRATION]
-        fleet.ready = True
-        assert await update._commits_key(True) is False  # the answer is kept a minute
-        assert fleet.asked == [update.KEYED_UPDATE_MIGRATION]
-        update._keyed_fleet.clear()  # the minute is over
-        assert await update._commits_key(True) is True
-        assert await update._commits_key(True) is True
-        assert fleet.asked == [update.KEYED_UPDATE_MIGRATION] * 2
-    finally:
-        idempotency._bound_op.reset(op)
-        idempotency._bound.reset(bound)
-
-
-def test_the_fleet_gate_names_the_migration_that_adds_the_key() -> None:
-    from pathlib import Path
-
-    from server.memory.app import update
-
-    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    [named] = migrations.glob(f"{update.KEYED_UPDATE_MIGRATION:03d}_*.sql")
-    assert named.name == "286_memory_client_op_id.sql"

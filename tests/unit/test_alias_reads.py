@@ -97,9 +97,9 @@ async def test_a_verified_alias_names_its_person_in_the_accounts_statement() -> 
     arm = tie.sql.split("UNION ALL", 1)[1]
     assert "loom.person_aliases FINAL" in arm and "state = 'verified'" in arm
     # Matched as the rows keep them, lower-cased: at the subject's address, of the subject,
-    # or of a person the accounts are.
+    # or of a person the accounts are, both sides folded by lowerUTF8.
     assert "address = {low:String} OR person = {low:String}" in arm
-    assert "person IN (SELECT lowerUTF8(owner_email)" in arm
+    assert "lowerUTF8(person) IN (SELECT lowerUTF8(owner_email)" in arm
     # The accounts' and the subject's own, each holding at most the setting's upper bound.
     assert tie.params["low"] == "lee" and tie.params["limit"] == 9 * 50
     assert tie.sql.rstrip().endswith("LIMIT {limit:UInt32}")
@@ -408,8 +408,10 @@ async def test_the_postgres_reader_statement_reads_the_alias_head(
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     assert await pg_sso_links.reader_rows("acme", "Lee@Old.example.com", "lee", 129) == []
     sql, *args = fetch_rows.call_args.args
-    accounts, arm = sql.split("UNION ALL")
-    assert "loom.namespaces" in accounts and "loom.person_aliases" not in accounts
+    *accounts, arm = sql.split("UNION ALL")
+    assert len(accounts) == 2  # by handle, and by email
+    for read in accounts:
+        assert "loom.namespaces" in read and "loom.person_aliases" not in read
     assert "loom.person_aliases AS a" in arm and "a.state = 'verified'" in arm
     # The alias arm matches the lowered owner as the rows keep it.
     assert "AND a.person = $4 LIMIT" in arm and "a.address" not in arm.split("WHERE")[1]

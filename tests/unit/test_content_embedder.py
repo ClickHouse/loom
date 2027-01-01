@@ -16,21 +16,27 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from server.core import request_work
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import ModelCallRefused, ModelEndpointInsecure, ProviderUnavailableError
 from server.embedding import compatible
 from server.embedding import content as content_embedding
 from server.embedding._provider import EmbedderInputTooLarge, MalformedEmbedding
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.prefix import PrefixEmbedder
+from server.llm.embedding_route import Reads
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
+
+# A search's reads: one standard namespace, which no route of these tests serves.
+READS = Reads.of("acme", ("default",))
 
 MODEL = "open-weights/embed-1024"
 ROOT = "https://content-embedder.example/v1"
@@ -65,11 +71,11 @@ def _client(monkeypatch: pytest.MonkeyPatch, handler: object) -> httpx.AsyncClie
 
 
 def test_the_content_provider_is_case_folded_and_names_only_an_endpoint() -> None:
-    folded = Settings(_env_file=None, content_embedding_provider="Compatible")  # type: ignore[call-arg, arg-type]
+    folded = Settings(_env_file=None, content_embedding_provider="Compatible")
     assert folded.content_embedding_provider == "compatible"
     for refused in ("openai", "local", "fake"):
         with pytest.raises(ValidationError, match="content_embedding_provider"):
-            Settings(_env_file=None, content_embedding_provider=refused)  # type: ignore[call-arg, arg-type]
+            Settings(_env_file=None, content_embedding_provider=refused)
 
 
 GATED = {
@@ -84,12 +90,12 @@ POSTGRES = {"storage_authority": "postgres", "pg_dsn": "postgresql://loom@pg.exa
 def test_a_required_gateway_refuses_a_content_endpoint_off_it() -> None:
     content = {"content_embedding_provider": "compatible", **POSTGRES}
     with pytest.raises(ValidationError, match="LOOM_CONTENT_EMBEDDING_BASE_URL at a host"):
-        Settings(_env_file=None, content_embedding_base_url=ROOT, **content, **GATED)  # type: ignore[call-arg, arg-type]
+        Settings(_env_file=None, content_embedding_base_url=ROOT, **content, **GATED)
     on = Settings(
-        _env_file=None,  # type: ignore[call-arg]
+        _env_file=None,
         content_embedding_base_url="https://gw.example/v1",
-        **content,  # type: ignore[arg-type]
-        **GATED,  # type: ignore[arg-type]
+        **content,
+        **GATED,
     )
     assert on.content_embedding_base_url == "https://gw.example/v1"
 
@@ -103,15 +109,15 @@ def test_a_content_root_nothing_sends_to_is_no_model_endpoint(
     nowhere else."""
     content = {"content_embedding_provider": provider, **(POSTGRES if postgres else {})}
     plain = "http://loom-content-embedder:8080/v1"
-    loose = Settings(_env_file=None, content_embedding_base_url=plain, **content)  # type: ignore[call-arg, arg-type]
+    loose = Settings(_env_file=None, content_embedding_base_url=plain, **content)
     assert "content_embedding_base_url" not in dict(loose.model_endpoints())
-    gated = Settings(_env_file=None, content_embedding_base_url=ROOT, **content, **GATED)  # type: ignore[call-arg, arg-type]
+    gated = Settings(_env_file=None, content_embedding_base_url=ROOT, **content, **GATED)
     assert gated.gateway_refusal() == ""
     sends = Settings(
-        _env_file=None,  # type: ignore[call-arg]
+        _env_file=None,
         content_embedding_base_url=plain,
         content_embedding_provider="compatible",
-        **POSTGRES,  # type: ignore[arg-type]
+        **POSTGRES,
     )
     assert dict(sends.model_endpoints())["content_embedding_base_url"] == plain
 
@@ -145,14 +151,14 @@ def test_the_previous_models_root_is_a_model_endpoint_only_under_the_postgres_au
     the content provider, as after a rollback to the prefix, and never under ClickHouse."""
     plain = "http://loom-content-embedder-previous:8080/v1"
     previous = {"content_embedding_previous_base_url": plain}
-    loose = Settings(_env_file=None, **previous)  # type: ignore[call-arg, arg-type]
+    loose = Settings(_env_file=None, **previous)
     assert "content_embedding_previous_base_url" not in dict(loose.model_endpoints())
-    gated = Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **GATED)  # type: ignore[call-arg, arg-type]
+    gated = Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **GATED)
     assert gated.gateway_refusal() == ""
-    sends = Settings(_env_file=None, **previous, **POSTGRES)  # type: ignore[call-arg, arg-type]
+    sends = Settings(_env_file=None, **previous, **POSTGRES)
     assert dict(sends.model_endpoints())["content_embedding_previous_base_url"] == plain
     with pytest.raises(ValidationError, match="LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL at a host"):
-        Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **POSTGRES, **GATED)  # type: ignore[call-arg, arg-type]
+        Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **POSTGRES, **GATED)
 
 
 def test_empty_content_settings_embed_with_the_embedding_provider_at_the_prefix(
@@ -168,6 +174,7 @@ def test_empty_content_settings_embed_with_the_embedding_provider_at_the_prefix(
     embedder = content_embedding.content_embedder(settings.content_model())
     assert isinstance(embedder, PrefixEmbedder)
     assert embedder.base is served and embedder.dim == 1024
+    assert content_embedding.route_role(settings.content_model()) == "served"
 
 
 @pytest.mark.parametrize(
@@ -206,7 +213,11 @@ def test_a_namespace_still_serving_a_prefix_embeds_with_it_beside_the_endpoint(
     assert settings.content_model_refusal(prefix) is None
     assert settings.content_model_refusal(MODEL) is None
     assert isinstance(content_embedding.content_embedder(prefix), PrefixEmbedder)
-    assert isinstance(content_embedding.content_embedder(MODEL), compatible.CompatibleEmbedder)
+    endpoint = content_embedding.content_embedder(MODEL)
+    assert isinstance(endpoint, compatible.CompatibleEmbedder)
+    # The drain reads a model's route role without its embedder, so the two must agree.
+    assert content_embedding.route_role(MODEL) == endpoint.route_role == "content"
+    assert content_embedding.route_role(prefix) == served.route_role == "served"
     older = "open-weights/embed-older"
     assert "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible" in str(
         settings.content_model_refusal(older)
@@ -260,8 +271,8 @@ def test_no_previous_model_is_none(self_hosted: pytest.MonkeyPatch) -> None:
 def test_the_content_input_limit_validates_as_the_embedding_one_does() -> None:
     for field in ("embedding_max_input_tokens", "content_embedding_max_input_tokens"):
         with pytest.raises(ValidationError, match="at least 64"):
-            Settings(_env_file=None, **{field: 10})  # type: ignore[call-arg, arg-type]
-        assert getattr(Settings(_env_file=None, **{field: 0}), field) == 0  # type: ignore[call-arg, arg-type]
+            Settings(_env_file=None, **{field: 10})
+        assert getattr(Settings(_env_file=None, **{field: 0}), field) == 0
 
 
 async def test_the_content_endpoint_fits_its_inputs_within_its_stated_limit(
@@ -283,6 +294,7 @@ async def test_the_content_endpoint_fits_its_inputs_within_its_stated_limit(
         assert content_embedding.content_embedder(MODEL).max_input_tokens is None
         self_hosted.setattr(settings, "content_embedding_max_input_tokens", 128)
         embedder = content_embedding.content_embedder(MODEL)
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
         assert embedder.max_input_tokens == int(128 * embedder.COUNT_SHARE)
         assert window_settings.bound(embedder) is not None
         await embedder.embed(long)
@@ -296,7 +308,9 @@ def test_a_content_endpoint_url_with_credentials_is_refused(
     self_hosted: pytest.MonkeyPatch,
 ) -> None:
     self_hosted.setattr(settings, "content_embedding_base_url", "https://u:p@embedder.example/v1")
-    with pytest.raises(ValueError, match="without credentials"):
+    with pytest.raises(
+        ValueError, match=r"needs LOOM_CONTENT_EMBEDDING_BASE_URL, .* without credentials"
+    ):
         content_embedding.content_embedder(MODEL)
 
 
@@ -380,7 +394,7 @@ async def test_a_query_of_a_model_this_process_cannot_embed_loses_only_its_docum
 
     async with _client(self_hosted, handler):
         memories, documents = await content_embedding.query_vectors(
-            "who owns billing", "open-weights/embed-older"
+            "who owns billing", "open-weights/embed-older", reads=READS
         )
     assert memories == await served.embed("who owns billing")
     assert documents is None
@@ -412,11 +426,13 @@ async def test_a_query_of_the_previous_model_embeds_at_its_endpoint_and_a_chunk_
         return _answer(body["input"], model=answered[0])
 
     async with _client(self_hosted, handler):
-        memories, documents = await content_embedding.query_vectors("who owns billing", PREVIOUS)
+        memories, documents = await content_embedding.query_vectors(
+            "who owns billing", PREVIOUS, reads=READS
+        )
         with pytest.raises(ProviderUnavailableError, match="cannot embed"):
             content_embedding.content_embedder(PREVIOUS)
         answered.pop(0)
-        _, wrong = await content_embedding.query_vectors("who else", PREVIOUS)
+        _, wrong = await content_embedding.query_vectors("who else", PREVIOUS, reads=READS)
     assert memories == await served.embed("who owns billing")
     assert documents is not None and len(documents) == 1024
     assert wrong is None
@@ -460,7 +476,9 @@ async def test_a_memory_and_document_query_sends_both_embeds_at_once_and_counts_
     async with _client(self_hosted, handler):
         bag = request_work.RequestWork()
         with request_work.bind(bag):
-            memories, documents = await content_embedding.query_vectors("who owns billing", MODEL)
+            memories, documents = await content_embedding.query_vectors(
+                "who owns billing", MODEL, reads=READS
+            )
     assert sorted(started) == ["documents", "memories"]
     assert documents is not None and (len(memories), len(documents)) == (3072, 1024)
     assert bag.provider_wait_ms == pytest.approx(250.0)
@@ -475,9 +493,48 @@ async def test_the_endpoint_down_loses_only_the_documents_vector(
     served = FakeNGramEmbedder(dim=3072)
     self_hosted.setattr(content_embedding, "get_embedder", lambda: served)
     async with _client(self_hosted, lambda request: httpx.Response(503)):
-        memories, documents = await content_embedding.query_vectors("who owns billing", MODEL)
+        memories, documents = await content_embedding.query_vectors(
+            "who owns billing", MODEL, reads=READS
+        )
     assert memories == await served.embed("who owns billing")
     assert documents is None
+
+
+async def test_a_query_the_endpoint_refuses_with_a_4xx_loses_only_its_documents_vector(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    """A non-truncating endpoint answers a long query 413, which is not retried: the
+    content search answers lexically, as for an endpoint that is down."""
+    async with _client(self_hosted, lambda request: httpx.Response(413)):
+        assert (
+            await content_embedding.documents_vector("who owns billing", MODEL, reads=READS) is None
+        )
+
+
+async def test_a_refused_or_insecure_endpoint_loses_only_the_documents_vector() -> None:
+    """A restricted scope's endpoint not listed as allowed refuses before a byte leaves:
+    the documents' vector leg is lost, not the search. Any other error still fails."""
+
+    class Refusing:
+        def __init__(self, error: BaseException) -> None:
+            self.error = error
+
+        async def embed(self, text: str) -> list[float]:
+            raise self.error
+
+    for error in (ModelEndpointInsecure("plain http"), ModelCallRefused("refused")):
+        embedder: Any = Refusing(error)
+        assert await content_embedding._documents_vector(embedder, "q") is None
+    broken: Any = Refusing(RuntimeError("a bug"))
+    with pytest.raises(RuntimeError):
+        await content_embedding._documents_vector(broken, "q")
+    server_error: Any = Refusing(
+        httpx.HTTPStatusError(
+            "boom", request=httpx.Request("POST", "http://x"), response=httpx.Response(500)
+        )
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await content_embedding._documents_vector(server_error, "q")
 
 
 async def test_a_failed_memories_embed_stops_the_endpoints_call(
@@ -507,7 +564,7 @@ async def test_a_failed_memories_embed_stops_the_endpoints_call(
     self_hosted.setattr(content_embedding, "get_embedder", lambda: Down())
     async with _client(self_hosted, handler):
         with pytest.raises(ProviderUnavailableError, match="embedding provider"):
-            await content_embedding.query_vectors("who owns billing", MODEL)
+            await content_embedding.query_vectors("who owns billing", MODEL, reads=READS)
     assert cancelled == ["documents"]
 
 
@@ -523,7 +580,7 @@ async def test_no_log_record_of_the_compatible_client_carries_its_input(
     """A success, an answer of the wrong shape, an input refused as too long and an
     endpoint down: none of their log records, at any level, holds the text sent."""
     self_hosted.setattr(settings, "embedding_retry_total_s", 1.0)
-    answers = iter(
+    answers: Iterator[Callable[[list[str]], httpx.Response]] = iter(
         [
             lambda texts: _answer(texts),
             lambda texts: httpx.Response(200, json={"data": []}),

@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
@@ -148,8 +148,14 @@ class RemovalEffect(BaseModel):
 class CascadeCounts(BaseModel):
     """Decisions of the namespace the cascade handled after their documents were removed."""
 
+    # Decisions retired: their memory was deleted, and a restore of the document within
+    # 14 days brings them back.
     retired: int = 0
+    # Decisions deleted for good after a privacy removal, each counted by the label its
+    # purge recorded. One purged before labels were recorded counts only when your labels
+    # leave no row of the namespace out.
     deleted: int = 0
+    # Decisions a person stood behind, kept with their source gone.
     kept: int = 0
 
 
@@ -403,6 +409,11 @@ class InspectDocument(BaseModel):
     # open marks. Null when the read failed (`skipped` says why) and for a deleted document.
     anchors: list[AnchorOut] | None = None
     marks: list[MarkOut] | None = None
+
+    # The name the document's row is stored under, the namespace or its derived shadow (a
+    # labelled document's), which its revisions, marks, anchors and links are read
+    # under; '' for a source's copy, which none is read for. Not served.
+    _stored_in: str = PrivateAttr(default="")
 
 
 class IngestJob(BaseModel):
@@ -709,8 +720,9 @@ class AnchorStateCount(BaseModel):
 
 
 class AnchorTotals(BaseModel):
-    # Live documents with a live anchor; anchors by state and channel; open marks, and by
-    # cause and state ("code.changed": 3). Null when the read failed (`skipped` says why).
+    # The live documents you are served with a live anchor; their anchors by state and
+    # channel; the open marks you are served, and by cause and state ("code.changed": 3).
+    # Null when the read failed (`skipped` says why).
     anchored_documents: int | None = None
     anchors: list[AnchorStateCount] = Field(default_factory=list)
     open_marks: int | None = None
@@ -732,7 +744,7 @@ class PrecisionBucket(BaseModel):
 
     # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
     # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
-    # agent, worker).
+    # agent, worker; a `replaced` close counts under no closer).
     dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
     value: str
     # Parts closed by a text or anchor change (or by removing the section of code that is
@@ -777,7 +789,7 @@ class RepoAnchorTotals(BaseModel):
     repo: str
     checked: CheckStateOut
     # Open code marks and the last 30 days (UTC, oldest first), in the namespaces you can
-    # read.
+    # read, of the marks and mark events you are served.
     open_marks: int = 0
     trend: list[MarkTrendDay] = Field(default_factory=list)
     # Flag precision over the last 30 days; null when the document check did not read it.
@@ -856,7 +868,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # heads excepted).
     chunks: ChunkTotals
     # The state of the namespace's postings and the counts behind it; null when the read
-    # failed or was not made (`skipped` says which).
+    # failed or was not made, as for a caller whose labels may hide a row of the namespace
+    # or of its derived shadow (`skipped` says which).
     postings: PostingsState | None = None
     # Decision rows citing a document of the namespace, by stage.
     decisions: DecisionTotals
@@ -900,7 +913,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # With `decisions_of`: one per address, in request order; empty otherwise.
     removal_effects: list[RemovalEffect] = Field(default_factory=list)
     # The namespace report: decisions retired, deleted for good and kept after their
-    # document was removed; null with `source_uri` or `decisions_of`, or when unread.
+    # document was removed, of those whose row you can read, a purged one by the label its
+    # purge recorded; null with `source_uri` or `decisions_of`, or when unread.
     cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or

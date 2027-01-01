@@ -13,13 +13,13 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from itertools import batched, chain
 from typing import Any, Final, NoReturn
 from urllib.parse import urlencode
 
-from server.auth import authz, machines
+from server.auth import authz, machines, namespace_labels
 from server.auth.context import current_auth
 from server.code.api.models_draft_doc import (
     CodeDraftDocInput,
@@ -36,6 +36,7 @@ from server.code.app.stable_head import at_stable_head, unfinished
 from server.code.domain import draft_doc as dd
 from server.code.domain.draft_doc import DecisionLine, DocText, Fact, IndexEntry, Scope
 from server.code.domain.index import citations as cit
+from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
 from server.core import ch, cursors, request_work
@@ -52,7 +53,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import sha256_document_text
+from server.core.hashing import as_valid_unicode, sha256_document_text
 from server.core.listed_names import quoted_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
@@ -60,7 +61,11 @@ from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.code_doc_meta import PURPOSE_LINE_CHARS_MAX, CodeDocMeta, meta_json
+from server.knowledge.domain.code_doc_meta import (
+    PURPOSE_LINE_CHARS_MAX,
+    CodeDocMeta,
+    meta_json,
+)
 from server.knowledge.domain.decision_links import DECISION_LINKS_MIGRATION
 from server.llm import endpoint_posture
 from server.llm.client import LLMClient, get_llm_client_for_model, provider_key_missing
@@ -169,6 +174,9 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
     await gate_row("code.draft_doc")
+    # Before any document is read or a model asked: a write under a scope that may hide a
+    # document its caller reads would remove it, so the call is refused on the scope alone.
+    await code_drafts.refuse_unjudged(org, target)
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:
@@ -411,8 +419,8 @@ async def _gathered(call: _Call, sf: ScopeFiles) -> tuple[_Gathered, str]:
 
 async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     """The per-document pipeline: gather and verify at a stable head, read the decisions,
-    plan the purpose, compare the digest, refuse a protected address, and only then ask
-    a model and write."""
+    plan the purpose, compare the digest, refuse an address whose label sets, protection
+    or hold refuse the write, and only then ask a model and write."""
     gathered, head = await _gathered(call, sf)
     sf, facts, cut = gathered.sf, gathered.facts, gathered.cut
     purpose, checked, dropped = gathered.purpose, gathered.checked, gathered.dropped
@@ -447,8 +455,11 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     cost = 0.0
     if purpose_from == "model":
         assert call.model is not None
-        # A write the protection refuses is refused whatever its text: ask no model for it.
+        # A write the label sets at the address, the protection or a hold refuses is
+        # refused whatever its text: ask no model for it.
+        await code_drafts.judge_address(call.org, call.target, uri)
         await code_drafts.refuse_protected(call.org, call.target, uri)
+        await code_drafts.refuse_held(call.org, call.target, uri)
         asked: ModelPurpose | None = None
         if await namespace_over_cap(call.org, call.target):  # read only for a write
             call.degrade("purpose_model_skipped")
@@ -500,6 +511,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         paths=(sf.scope.key,),
         tree_root=tree_root,
         purpose=purpose[0].text[:PURPOSE_LINE_CHARS_MAX] if purpose else "",
+        purpose_from=purpose_from,
     )
     n_facts = _count(cut) + len(purpose)
     note = dd.change_note(
@@ -511,7 +523,16 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         replaces_edits=_edited(st),
         files_truncated=facts.files_truncated,
     )
-    res = await _write(call, uri, title, content, meta, note, st, source_class=source_class)
+    res = await _write(
+        call,
+        uri,
+        title,
+        content,
+        meta,
+        note,
+        st,
+        source_class=_drafted_class(source_class, purpose_from, cut),
+    )
     return _written_row(
         call,
         sf.scope,
@@ -551,10 +572,23 @@ def _count(cut: dd.Cut) -> int:
     return sum(len(fs) for fs in cut.listed.values())
 
 
+def _drafted_class(decided: str, purpose_from: dd.PurposeFrom, cut: dd.Cut) -> str:
+    """The class a document's draft is stored with: `decided`, its listed decisions'
+    (`_decisions`), and the class the code pass stores a repository file's document with
+    (`repo_documents.SOURCE_CLASS`) when the draft prints its authors' prose: a Purpose
+    quoted from a docstring or a README paragraph, or a doc comment's sentence on a
+    listed symbol's line (`Fact.quotes_doc`). A read of the draft and of the document
+    published from it then fences that text. A purpose a model wrote, or none, adds no
+    class, and neither does a line that holds only names the index read."""
+    if purpose_from in dd.QUOTED_PURPOSES or any(f.quotes_doc for f in _flat(cut)):
+        return strictest_of(decided, repo_documents.SOURCE_CLASS)
+    return decided
+
+
 def _plan(call: _Call, facts: dd.Facts, purpose: tuple[Fact, ...]) -> tuple[str, dd.PurposeFrom]:
     """How the purpose is written: the verified docstring or README sentences by their
     sha, else a configured model, else none."""
-    if purpose and facts.purpose_from in ("docstring", "readme"):
+    if purpose and facts.purpose_from in dd.QUOTED_PURPOSES:
         sha = hashlib.sha256("\n".join(f.text for f in purpose).encode()).hexdigest()
         return dd.purpose_plan(facts.purpose_from, text_sha=sha), facts.purpose_from
     if call.model is not None:
@@ -632,8 +666,9 @@ async def _decisions(call: _Call, scope: Scope) -> tuple[tuple[DecisionLine, ...
 
 
 def _line(text: str, limit: int) -> str:
-    """One line of at most `limit` characters, cut with an ellipsis."""
-    one = " ".join(text.split())
+    """One line of at most `limit` characters, cut with an ellipsis, as text UTF-8
+    encodes: half of a surrogate pair, which a record's JSON can hold, reads `?`."""
+    one = " ".join(as_valid_unicode(text).split())
     return one if len(one) <= limit else one[: limit - 1].rstrip() + "…"
 
 
@@ -881,8 +916,11 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     `max_documents` and none started past START_CUTOFF_S but the call's first, so each
     resume moves the cursor on; then the index page once every module was considered. A
     drafts cap stops it after the last completed module. A document a person protected
-    against agents' writes is passed over: every rerun would be refused the same way, and
-    a 423 would lose the rows and the cursor of the call."""
+    against agents' writes is passed over, and so is one whose live version the caller
+    does not read a hold covers (422 `row_key_held`), and one whose label sets pass the
+    item bounds one request checks (`LabelSetsPastBound`, not `retryable`), each by
+    `_passing`: every rerun would be refused the same way, and the refusal would lose the
+    rows and the cursor of the call."""
     scope_key = sf.scope.key
     cursor_scope = ("code.draft_doc", call.org, call.rr.repository.repo_id, call.target, scope_key)
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
@@ -910,12 +948,11 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             call.degrade("paths_refused_skipped")
         elif sg is not None:
             try:
-                rows.append(await _one(call, sg, tree_root=scope_key))
+                if (row := await _passing(call, _one(call, sg, tree_root=scope_key))) is not None:
+                    rows.append(row)
             except DraftLimitError as e:
                 stopped = _stopped(e)
                 break
-            except DocumentLockedError:
-                call.degrade("protected_skipped")
             except _ScopeGone as gone:
                 if gone.fault:
                     call.degrade("paths_refused_skipped")
@@ -929,13 +966,12 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         and (not done or call.elapsed() <= START_CUTOFF_S)
     ):
         try:
-            rows.append(await _index(call, sf, head=str(as_of.get("commit") or "")))
+            index = _index(call, sf, head=str(as_of.get("commit") or ""))
+            if (row := await _passing(call, index)) is not None:
+                rows.append(row)
             index_done = True
         except DraftLimitError as e:
             stopped = _stopped(e)
-        except DocumentLockedError:
-            call.degrade("protected_skipped")
-            index_done = True
     next_cursor = None if index_done else cursors.encode_bound_key(cursor_scope, last)
     return _answer(
         call,
@@ -946,6 +982,45 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         remaining_lower_bound=len(groups) >= TREE_GROUPS_READ,
         stopped=stopped,
     )
+
+
+async def _passing(call: _Call, work: Awaitable[DraftDocRow]) -> DraftDocRow | None:
+    """`work`, one address of a tree, in a block of its address alone
+    (`code_drafts.one_address`): the label scope judged at its address, before its model
+    call or at its write, serves no read of the tree's next address, and the next
+    judgement counts the sets at its own address alone toward the item bounds. None where
+    the address refuses every rerun alike, which `degraded` notes: a document a person
+    protected against agents' writes, one whose live version the caller does not read a
+    hold covers (`_held_address`), and label sets past the item bounds (`_past_bound`)."""
+    try:
+        with code_drafts.one_address():
+            return await work
+    except DocumentLockedError:
+        call.degrade("protected_skipped")
+    except ValidationError as e:
+        if not _held_address(e):
+            raise
+        call.degrade("row_key_held_skipped")
+    except namespace_labels.LabelSetsPastBound as e:
+        if not _past_bound(e):
+            raise
+        call.degrade("labels_past_bound_skipped")
+    return None
+
+
+def _held_address(e: ValidationError) -> bool:
+    """Whether the write, or `code_drafts.refuse_held` before any text is made, refused a
+    document whose live version the caller does not read a hold covers
+    (`writes._row_key_held`): its draft would remove that version, so every rerun is
+    refused alike."""
+    return e.extra.get("reason") == "row_key_held"
+
+
+def _past_bound(e: namespace_labels.LabelSetsPastBound) -> bool:
+    """Whether the label sets of the documents at the address itself pass the item bounds
+    one request checks (`namespace_labels.judged_at`), which no resend passes, not the
+    org's removals past `label_removals_max`, which an operator lifts for every address."""
+    return e.extra.get("retryable") is False
 
 
 def _stopped(e: DraftLimitError) -> Stopped:
@@ -992,10 +1067,14 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         dd.address(scope=Scope(p, is_dir=True), in_trunk=call.in_trunk, repo_ref=call.repo_ref)
         for p in paths
     ]
-    lines = await code_drafts.purpose_lines(call.org, call.target, uris)
+    lines = await code_drafts.purpose_lines(call.org, call.target, uris, requester=call.requester)
     origin = drafts_app.dashboard_origin()
     entries = [
-        IndexEntry(path=p, url=origin + dd.library_path(call.target, u), purpose=lines.get(u))
+        IndexEntry(
+            path=p,
+            url=origin + dd.library_path(call.target, u),
+            purpose=line.text if (line := lines.get(u)) is not None else None,
+        )
         for p, u in zip(paths, uris, strict=True)
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
@@ -1016,6 +1095,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         paths=(scope.key,),
         tree_root=scope.key,
         purpose="",
+        purpose_from="none",
     )
     note = dd.INDEX_CHANGE_NOTE.format(
         commit=head[:12], n=dd.modules_count(total, more_exist=capped)
@@ -1023,8 +1103,14 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     if _edited(st):
         note += dd.REPLACES_EDITS
     # An index page quotes no decision: its lines are its modules' purpose lines, each read
-    # from the metadata of the module's code draft or live document (`purpose_lines`).
-    res = await _write(call, uri, title, content, meta, note, st, source_class="derived")
+    # from the metadata of the module's code draft or live document (`purpose_lines`). It
+    # is stored with the strictest class those lines are read by: a line a model wrote for
+    # the caller's own open draft by that draft's class, any other as copied text, so a
+    # read fences a page that prints text its drafter did not write.
+    printed = (line.source_class for line in lines.values() if line is not None and line.text)
+    res = await _write(
+        call, uri, title, content, meta, note, st, source_class=strictest_of("derived", *printed)
+    )
     return _written_row(
         call, scope, uri, res, facts=0, checked=0, dropped=0, purpose_from="none", cost=0.0
     )

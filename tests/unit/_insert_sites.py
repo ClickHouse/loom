@@ -282,7 +282,7 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:publishes the record rows a request committed to the Postgres authority, with "
         "the label columns it stored"
     ),
-    ("server/memory/app/consolidate.py", "_vector"): (
+    ("server/memory/app/consolidate.py", "_write_summary_vector"): (
         "carry:the vector row of a merged summary, with the summary row's label, the union "
         "of the merged rows' labels"
     ),
@@ -318,8 +318,16 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/memory/store/record_rewrites.py", "_RESTAMP"): (
         "carry:a record rewritten in place, with its label columns"
     ),
+    ("server/memory/store/record_rewrites.py", "delete_below"): (
+        "carry:an erasure's rewrite of a record written again at its first version, with the "
+        "rewritten row's label columns"
+    ),
     ("server/memory/store/records.py", "_COPY_ACTIVE_RECORDS"): (
         "carry:active records copied with every column, label columns included"
+    ),
+    ("server/memory/store/records.py", "insert_copies"): (
+        "carry:a moved decision's records and field rows, written again in the other store "
+        "of its collection with every column of the rows read, label columns included"
     ),
     ("server/memory/store/refusals.py", "insert_content_rows"): (
         "store:the raw chunks of a memory write, with the memory row's label set, and of a "

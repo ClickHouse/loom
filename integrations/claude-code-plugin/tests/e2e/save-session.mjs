@@ -33,6 +33,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { readNotices } from "../../lib/save-report.mjs";
+import { removeDir } from "../hook-sandbox.mjs";
 import { hostEnv } from "../host-env.mjs";
 import { runHook, wired } from "../mode-session.mjs";
 
@@ -89,7 +90,8 @@ function jsonOf(bytes) {
   }
 }
 
-/** Forwards each request to `target` unchanged and keeps the memory and brief posts. */
+/** Forwards each request to `target` with session protection declared and keeps the
+ *  memory and brief posts. */
 async function recorder(target) {
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -99,6 +101,9 @@ async function recorder(target) {
       const body = Buffer.concat(chunks);
       const headers = { ...req.headers };
       for (const h of ["host", "connection", "content-length", "transfer-encoding", "keep-alive"]) delete headers[h];
+      // The hooks declare no session protection, and a server that holds a mirror takes
+      // session content only from a client that does: the driver declares for them.
+      headers["x-loom-session-protection"] = "v1";
       let kept = null;
       if (KEPT_OPS.has(req.url)) {
         const { authorization: _, ...shown } = headers;
@@ -282,7 +287,7 @@ async function main() {
         requests: rec.requests,
       }),
     );
-    fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeDir(box.dir);
   }
 }
 

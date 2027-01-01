@@ -31,7 +31,7 @@ class _Answer(BaseModel):
 
 class PrivateNotes(_Answer):
     available: bool
-    # `no_person`, `no_reach`, `no_sign_in` or `rollout`; '' when available.
+    # `no_person`, `no_reach`, `no_sign_in`, `rollout` or `absorb`; '' when available.
     why: str
     # What is missing and the step; '' when available.
     fix: str
@@ -60,6 +60,17 @@ class NamespaceRole(_Answer):
     role: str
 
 
+class DelegationRegistration(_Answer):
+    registered: bool
+    # The deployment can issue consent links: `auth_delegation_enabled` and an address for
+    # the consent page. False also leaves `registered` false, its row unread.
+    deployment_enabled: bool
+    # Empty unless `registered`.
+    redirect_uris: list[str]
+    # The bot's row could not be read; `registered` is then false.
+    unread: bool
+
+
 class WhoamiAnswer(_Answer):
     """`GET /v1/whoami`: what a bearer token verifies as (`server.auth.routes.whoami`).
     Only `authenticated` is always present; a default below is never sent, since a key the
@@ -77,6 +88,7 @@ class WhoamiAnswer(_Answer):
     is_service_account: bool = False
     delegated: bool = False
     reads_org: bool = False
+    org_reach: bool = False
     kid: str | None = None
     # The token's claims as signed: a verified token's `exp` and `iat` are any JSON number.
     exp: int | float | None = None
@@ -108,6 +120,7 @@ class WhoamiAnswer(_Answer):
     saves_to: str = ""
     read_scope: Literal["own_user", "own_session"] = "own_user"
     read_user_pinned: bool = False
+    delegation: DelegationRegistration | None = None
 
 
 class TokenExchangeAnswer(_Answer):
@@ -139,6 +152,7 @@ class OAuthErrorBody(_Answer):
 __all__ = [
     "BotFlagsAnswer",
     "CeilingAccess",
+    "DelegationRegistration",
     "NamespaceRole",
     "OAuthErrorBody",
     "PrivateNotes",

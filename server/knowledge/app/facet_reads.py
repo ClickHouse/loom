@@ -39,6 +39,7 @@ from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
 
+from server.auth.fail_closed import keeping_unverified
 from server.core import cut_deadline, pg
 from server.core.background import retrieve_task
 from server.core.ch import caller_shaped, class_timeout_s, query_tag, sequential_reads
@@ -673,6 +674,7 @@ async def _admission(q: search.HybridSearchQuery, plan: ReadPlan | None) -> _Adm
             mirrors=mirrors,
             source_tags=sorted({source_id_tag(sid) for _, sid in sources}),
             coarse=None if pg.enabled() else plan.discovery_keys(),
+            observed_tags=plan.discovery_tags(),
             timeout_s=timeout_s,
         )
         async with aclosing(groups):
@@ -796,7 +798,8 @@ async def counts(q: search.HybridSearchQuery, ask: FacetAsk, plan: ReadPlan | No
     if not q.namespaces:
         return CountsRead(_field_counts((), ask.count_fields))
     cs = await count_set(q, plan)
-    masking = await field_masking.masking_for(q.org, [*q.namespaces, *cs.mirrors])
+    with keeping_unverified():
+        masking = await field_masking.masking_for(q.org, [*q.namespaces, *cs.mirrors])
     asked = set(ask.count_fields)
     began = time.monotonic()
     with query_tag("knowledge.facets.counts"), private_work() if cs.mirrors else nullcontext():
@@ -1006,7 +1009,8 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
         input.org, input.namespace, dataset.sources or (), dataset.kinds or ()
     )
     known = await declared_of(input.org, sources)
-    masking = await field_masking.masking_for(input.org, [input.namespace])
+    with keeping_unverified():
+        masking = await field_masking.masking_for(input.org, [input.namespace])
     fp = facet_query.resolve_facets(plan, known, hidden=masking.names(input.namespace).keys())
     field_masking.refuse_hidden_filters(masking, fp.filters)
     # A group-by over a person field a namespace denies is refused, a hidden one too:

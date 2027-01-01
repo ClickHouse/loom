@@ -27,6 +27,7 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
         "knowledge.source.rotate",
         "live.source.add",
         "live.source.rotate",
+        "org.set_embedding_endpoint",
         "org.sso.set",
         "tracker.source.add",
         "tracker.source.inspect",
@@ -120,6 +121,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person deletes a memory that reads for nobody from the command its worklist
         # entry prints: whose memory goes is a person's decision.
         "memory.delete_unreadable",
+        # An admin of a collection deletes its decisions no one can read, after a dry run
+        # that counts them: deleting decisions is a person's decision.
+        "decision.purge_orphaned",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -136,6 +140,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person presents their own connected account to an observed source from their
         # own sign-in session: a session on their token must not present it.
         "knowledge.source.presenter_set",
+        # An org admin consolidates registrations of one upstream from its dry run, which
+        # names who loses reach: a person decides it, never a session on their token.
+        "knowledge.source.consolidate",
         # An org admin designates the source whose directory every source declaring org
         # group evidence trusts: a person decides it, never a session on their token.
         "org.set_identity_source",
@@ -187,10 +194,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only a person decides what an agent asks to change; the agent reads what waits
         # (memory.change_requests) and asks (memory.suggest_change).
         "memory.change_request_decide",
-        # The Review queue's own views: the suggestions it renders and the allowlist.
-        # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
-        # at a dashboard settles the namespace it administers or owns.
-        "conflicts.propose_revision",
+        # An agent can ask for conflict advice. Managing the queue's exceptions stays
+        # in the dashboard, CLI and SDKs.
         "conflicts.allowlist_list",
         "conflicts.allowlist_remove",
         # Privacy filter config. blacklist.add stays visible (the in-band
@@ -225,6 +230,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Where its embedding calls run: the read of its route; setting one,
+        # org.set_embedding_endpoint, is in CREDENTIAL_INPUT_OPS.
+        "org.embedding_endpoint",
         # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
         # CREDENTIAL_INPUT_OPS.
         "org.sso.get",
@@ -245,6 +253,15 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # that names a proved alias admits the person. Their proof is person.alias_confirm.
         "person.alias_add",
         "person.alias_remove",
+        # A person's removal from the org: their access ends and their own namespaces are
+        # erased.
+        "person.remove",
+        # The operators it lets into its namespaces: a platform grant is its admins' call,
+        # and grants.revoke ends one.
+        "org.platform_grants",
+        # Its owner address, where an owner claim for the org is mailed.
+        "org.owner.get",
+        "org.owner.set",
         # Its default retention: a lower value deletes the older rows of every namespace
         # that follows it. The read, org.retention, stays callable.
         "org.set_retention",
@@ -256,6 +273,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its public-grant switch: on serves every collection and repository granted to
+        # public to anyone a reply goes to. The read, org.public_grants, stays callable.
+        "org.set_public_grants",
         # Its outbound screen terms: what every answer for a shared audience may not
         # carry, and a list an agent must not read. content.screen stays callable.
         "content.screen_terms.set",
@@ -283,6 +303,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A platform admin's read of the mirror purges a backup purge needs, from the API or
+        # an SDK.
+        "audit.mirror_purges",
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",
@@ -685,7 +708,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
 # rows to fit the tool result bound, where one that lists no rows leaves out each kind's
-# null counts and, over the bound, carries kinds as their counts until it fits.
+# null counts and, over the bound or the reply budget of its call, carries kinds as their
+# counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.

@@ -54,6 +54,7 @@ from typing import Any
 from clickhouse_connect.driver.binding import bind_query
 
 from server.memory.app.reinforcement import Folded, FoldKey, apply_folded_reinforcement
+from server.memory.store.reads import Hold, HoldKey, hold_key
 from server.memory.workers import usage_fold
 from server.settings import settings
 
@@ -208,8 +209,9 @@ def read_dump(local: Local) -> Dump:
     for t in totals:
         t["last_recalled"] = _time(t["last_recalled"])
     memories = local.read(
-        "SELECT org, namespace, agent, user_id, memory_key, toString(memory_id) AS mid, "
-        "reinforcement_count, last_reinforced_at, created_at FROM loom.memory FINAL"
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, "
+        "toString(memory_id) AS mid, reinforcement_count, last_reinforced_at, created_at "
+        "FROM loom.memory FINAL"
     )
     last: dict[tuple[str, str, str], datetime] = {}
     for e in events:
@@ -226,15 +228,14 @@ def read_dump(local: Local) -> Dump:
 
 
 def fold(
-    local: Local, dump: Dump, days: int, holders: dict[FoldKey, str] | None = None
-) -> tuple[dict[FoldKey, Folded], dict[FoldKey, str]]:
-    """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
-    (agent, user_id, memory_key), and the memory that folded it last; an identity with no
-    reinforcing activity is absent. A memory's write-time base replaces only a row it
-    folded itself (`usage_fold._keep_own_resets`): `holders`, the N = 0 replay's end state,
-    stands in for the rows before the replay. The dump holds only each memory's last
-    refold, so for an identity with several memories this is an approximation: a reset
-    whose memory took the row at an earlier refold the dump lacks reads as dropped."""
+    local: Local, dump: Dump, days: int, held: set[FoldKey] | None = None
+) -> tuple[dict[FoldKey, Folded], set[FoldKey]]:
+    """Each memory's folded (reinforcement, clock) under a retention of `days`, keyed as
+    the fold writes it, (namespace, agent, user_id, memory_key, memory_id), and the keys of
+    the rows held after the replay; a memory with no reinforcing activity is absent. A
+    memory's write-time base replaces only its own folded row (`usage_fold._keep_own_resets`):
+    `held`, the keys of the N = 0 replay's end state, stands in for the rows before the
+    replay."""
     by_time: dict[datetime, list[tuple[str, str, str]]] = defaultdict(list)
     for t in dump.totals:
         key = (str(t["org"]), str(t["namespace"]), str(t["mid"]))
@@ -254,15 +255,15 @@ def fold(
             by_id[(str(r["org"]), str(r["namespace"]), str(r["mid"]))].append(r)
         targets = usage_fold._targets(dump.totals, by_id)
     folded: dict[FoldKey, Folded] = {}
-    held = dict(holders or {})
-    # The last refold's row is the identity's newest, as in the ReplacingMergeTree.
+    kept = set(held or ())
+    # The last refold's row is the memory's newest, as in the ReplacingMergeTree.
     for target in sorted(targets, key=lambda x: dump.refold_at[(x.org, x.namespace, x.memory_id)]):
-        ident = (target.agent, target.user_id, target.memory_key)
-        if target.reinforcement is None or (target.resets and held.get(ident) != target.memory_id):
+        own = (target.namespace, target.agent, target.user_id, target.memory_key, target.memory_id)
+        if target.reinforcement is None or (target.resets and own not in kept):
             continue
-        folded[ident] = Folded(int(target.reinforcement), target.last_activity, target.memory_id)
-        held[ident] = target.memory_id
-    return folded, held
+        folded[own] = Folded(int(target.reinforcement), target.last_activity)
+        kept.add(own)
+    return folded, kept
 
 
 def _chunks(items: list[Any], size: int) -> Iterator[list[Any]]:
@@ -327,9 +328,9 @@ def quarantine_changes(dump: Dump, days: int, threshold: int) -> int | None:
 
 
 def pools(
-    dump: Dump, eligible: list[tuple[str, str, str]], queries: int, size: int, seed: int
-) -> Iterator[list[tuple[tuple[str, str, str], float]]]:
-    """Seeded pools of memory identities with uniform base scores."""
+    dump: Dump, eligible: list[FoldKey], queries: int, size: int, seed: int
+) -> Iterator[list[tuple[FoldKey, float]]]:
+    """Seeded pools of memories, by their fold keys, with uniform base scores."""
     rng = random.Random(seed)
     for _ in range(queries):
         members = rng.sample(eligible, min(size, len(eligible)))
@@ -337,19 +338,24 @@ def pools(
 
 
 def top(
-    pool: list[tuple[tuple[str, str, str], float]],
+    pool: list[tuple[FoldKey, float]],
     folded: dict[FoldKey, Folded],
-    base: dict[tuple[str, str, str], dict[str, Any]],
+    base: dict[FoldKey, dict[str, Any]],
     now: datetime,
-) -> frozenset[tuple[str, str, str]]:
+) -> frozenset[FoldKey]:
     rows: list[dict[str, Any]] = []
+    # Each row holds its own memory, as the search's hold read names it: it takes the fold
+    # of that memory under the name it is stored in alone.
+    holds: dict[HoldKey, Hold] = {}
     for ident, score in pool:
         m = base[ident]
         rows.append(
             {
-                "agent": ident[0],
-                "user_id": ident[1],
-                "memory_key": ident[2],
+                "namespace": ident[0],
+                "agent": ident[1],
+                "user_id": ident[2],
+                "session_id": str(m["session_id"]),
+                "memory_key": ident[3],
                 "rank_score": score,
                 "reinforcement_sql": 0.0,
                 "reinforcement_base": int(m["reinforcement_count"] or 1),
@@ -358,12 +364,14 @@ def top(
                 "ident": ident,
             }
         )
+        holds[hold_key(rows[-1])] = Hold(pinned=False, held=False, memory_id=str(m["mid"]))
     apply_folded_reinforcement(
         rows,
         folded,
         weight=float(settings.memory_search_reinforcement_weight),
         half_life_days=float(settings.memory_search_reinforcement_half_life_days),
         use_scale=0.0,
+        holds=holds,
         now=now.replace(tzinfo=UTC),
     )
     rows.sort(key=lambda r: -float(r["rank_score"]))
@@ -386,10 +394,19 @@ def run(
         local = Local(Path(tmp))
         local.load(dump_dir)
         dump = read_dump(local)
-        baseline, holders = fold(local, dump, 0)
-        folds = {days: fold(local, dump, days, holders)[0] for days in candidates}
+        baseline, held = fold(local, dump, 0)
+        folds = {days: fold(local, dump, days, held)[0] for days in candidates}
     demote = settings.memory_negative_demote_threshold if threshold is None else threshold
-    base = {(str(m["agent"]), str(m["user_id"]), str(m["memory_key"])): m for m in dump.memories}
+    base: dict[FoldKey, dict[str, Any]] = {
+        (
+            str(m["namespace"]),
+            str(m["agent"]),
+            str(m["user_id"]),
+            str(m["memory_key"]),
+            str(m["mid"]),
+        ): m
+        for m in dump.memories
+    }
     eligible = sorted(k for k in baseline if k in base)
     drawn = list(pools(dump, eligible, queries, pool, seed))
     reference = [top(p, baseline, base, dump.newest) for p in drawn]

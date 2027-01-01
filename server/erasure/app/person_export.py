@@ -44,7 +44,8 @@ of the exported namespaces alone. The rows' text is loaded at most `speaker_adde
 rows at a time, and no more than the page has room for until a chunk serves nothing: the
 next then doubles, up to `speaker_added.PAGE`, past that room. Of a document only the
 passages are kept. A namespace of the request the record no longer holds is
-`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`)
+`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`),
+for a namespace admin from the exported namespaces' rows and the account registry alone,
 and carried by its cursors. The person's upstream ids are answered as hashes with their
 steps, never in clear, and the fixed words of the requester's view close the export, the
 same bytes whatever the person holds.
@@ -70,7 +71,7 @@ from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_outside, speaker_preview
 from server.erasure.app.saga_steps import folded_spellings
-from server.erasure.domain import per_item_rows
+from server.erasure.domain import export_pages, per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
@@ -136,9 +137,9 @@ class Person:
 
 
 def _view(org: str, caller: AuthInfo | None) -> View:
-    if caller is None or caller.has_role(Role.PLATFORM_ADMIN):
+    if caller is None:
         return "platform_admin"
-    return "org_admin" if authz.org_wide_admin(caller, org) else "namespace_admin"
+    return "org_admin" if authz.org_reach(caller, org) else "namespace_admin"
 
 
 def _recorded_person(org: str, scope: SpeakerScope, person: HashedPerson) -> bool:
@@ -154,13 +155,16 @@ def _recorded_person(org: str, scope: SpeakerScope, person: HashedPerson) -> boo
 
 async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
     """The export's person, its Loom user ids not read (`loom_users`): the caller
-    authorized on every namespace of the request as a preview of them is, then the record
-    read for the namespaces it still holds, in one statement, and its person row, each
-    while a saga could still copy the record. A record that holds none of them, or no
-    person row, refuses `preview_stale`; a request naming an identifier the person row
-    does not hold refuses `preview_mismatch`."""
+    authorized on every namespace of the request as a preview of them is, and refused as
+    a preview is where a field class is hidden from the request in one of them
+    (`speaker_added.refuse_hidden_classes`), then the record read for the namespaces it
+    still holds, in one statement, and its person row, each while a saga could still copy
+    the record. A record that holds none of them, or no person row, refuses
+    `preview_stale`; a request naming an identifier the person row does not hold refuses
+    `preview_mismatch`."""
     scope = parse_speaker_scope(scope_value)
     await speaker_preview.authorized_namespaces(org, scope.namespaces, caller)
+    await speaker_added.refuse_hidden_classes(org, scope.namespaces, export_pages.OP)
     held = await speaker_items.preview_markers(
         org, scope.preview_id, scope.namespaces, younger_than=speaker_items.PREVIEW_COPYABLE
     )
@@ -179,22 +183,27 @@ async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
         namespaces=tuple(sorted(held)),
         unchecked=tuple(sorted(set(scope.namespaces) - held)),
         view=_view(org, caller),
-        org_wide=caller is None or authz.org_wide_admin(caller, org),
+        org_wide=caller is None or authz.org_reach(caller, org),
         forms=record.forms,
     )
 
 
-async def loom_users(org: str, scope: SpeakerScope) -> tuple[str, ...]:
+async def loom_users(p: Person) -> tuple[str, ...]:
     """The person's Loom user ids: each email a Loom principal holds
     (`aliases.held_by_loom_principal`), as the user id its rows are written under
     (`aliases.canonical_subject`: an account's login handle where a verified email ties
-    one). A false answer reads the org's whole ledger, so an export reads them on its
-    first page alone. A directory or principal check that cannot be read raises: the
-    export never guesses who is a Loom user."""
+    one). An org-wide export asks of the whole org, whose ledger a false answer reads
+    whole, so an export reads them on its first page alone. Any other asks as an
+    administrator of the exported namespaces can tell: an account, or a grant or a request
+    row of those namespaces; a grant or a request row of a namespace it does not
+    administer makes no Loom user of the person, so neither the read receipts it serves
+    nor the request's figures depend on one. A directory or principal check that cannot
+    be read raises: the export never guesses who is a Loom user."""
+    within = None if p.org_wide else p.namespaces
     users: list[str] = []
-    for email in dict.fromkeys(scope.emails):
-        if await aliases.held_by_loom_principal(org, email):
-            users.append(await aliases.canonical_subject(org, email))
+    for email in dict.fromkeys(p.scope.emails):
+        if await aliases.held_by_loom_principal(p.org, email, namespaces=within):
+            users.append(await aliases.canonical_subject(p.org, email))
     return tuple(dict.fromkeys(users))
 
 
@@ -513,7 +522,10 @@ async def _derived_rows(
     p: Person, reached: Sequence[_Reached], labels: _Labels
 ) -> list[tuple[int, dict[str, Any]]]:
     """Each reached derived row with its current text, as `_Labels.serves` and
-    `_copies_admitted` admit it; one gone since never."""
+    `_copies_admitted` admit it; one gone since never. A field class hidden from the
+    request in the namespace of a document the page would serve refuses the page
+    (`speaker_added.refuse_hidden_classes`): its title and text are not masked. Such a
+    document is one the requester administers, in a namespace the request may not name."""
     # person-only: an admin's export of a person serves the derived rows that quote them
     reached = await _copies_admitted(p.org, reached)
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
@@ -543,6 +555,9 @@ async def _derived_rows(
             continue
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
+    await speaker_added.refuse_hidden_classes(
+        p.org, {row["namespace"] for _i, row in out if row["kind"] == "document"}, export_pages.OP
+    )
     return out
 
 

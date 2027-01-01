@@ -118,6 +118,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_rolling_decisions_stamped: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
@@ -136,12 +137,14 @@ _access_stale_sources: Any = None
 _access_group_cap: Any = None
 _identity_turns: Any = None
 _org_identity_stale: Any = None
+_collection_wide_ack_due: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
 _source_unread_items: Any = None
+_observed_listing_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -183,6 +186,7 @@ _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
 _labels_items_gone: Any = None
+_labels_supersede_on_request: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -510,7 +514,7 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory write outcomes (created/updated/merged/duplicate/"
             "conflicted/rejected/blacklisted/too_large/precondition_failed/"
-            "protected/error/unchanged)"
+            "protected/error/unchanged/deduplicated)"
         ),
         unit="1",
     )
@@ -847,7 +851,7 @@ def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
     global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
-    global _org_identity_stale
+    global _org_identity_stale, _collection_wide_ack_due
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -887,6 +891,14 @@ def _init_access_instruments(meter: Any) -> None:
         "retirement worker adds those it found",
         unit="{source}",
     )
+    _collection_wide_ack_due = meter.create_counter(
+        name="loom.knowledge.collection_wide_ack.due",
+        description="Sources read by every reader of their namespace that are due an "
+        "acknowledgement or an upstream_rights declaration, by state: due_soon within "
+        "knowledge_collection_wide_ack_alert_days of their deadline, withheld past it, so "
+        "they serve nothing; each pass of the retirement worker adds those it found",
+        unit="{source}",
+    )
 
 
 def _init_catalog_instruments(meter: Any) -> None:
@@ -894,7 +906,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
-    global _source_unread_items
+    global _source_unread_items, _observed_listing_requests
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -933,6 +945,13 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Items the complete full listings of document sources saw and did not "
         "read, by reason, added once a listing is recorded",
         unit="1",
+    )
+    _observed_listing_requests = meter.create_counter(
+        name="loom.knowledge.observed_listing_requests",
+        description="Requests observed sources' listing passes sent through their presenters' "
+        "own accounts, by kind: each listing's pages and the lookups an incomplete one took, "
+        "added once the sync pass publishes",
+        unit="{request}",
     )
     _source_qualification = meter.create_counter(
         name="loom.source.qualification",
@@ -1047,9 +1066,9 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again and its
-    governance leg removes."""
-    global _rolling_documents
+    """The instruments of the copies a rolling source's turns derive again and its
+    governance leg removes, and of the decision edges the leg stamps."""
+    global _rolling_documents, _rolling_decisions_stamped
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
         description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
@@ -1058,6 +1077,14 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+    _rolling_decisions_stamped = meter.create_counter(
+        name="loom.knowledge.rolling.decisions_stamped",
+        description="Decision edges citing a rolling source that the governance pass stamped "
+        "with the removal cause rolling_expired, for the decision cascade to purge their "
+        "decisions before the copy's window ends: each once the copy revision it cites is due, "
+        "or, while a process of an older build may still write, every edge once a window",
         unit="1",
     )
 
@@ -1175,9 +1202,11 @@ def _init_lineage_instruments(meter: Any) -> None:
     )
     _decision_rederive = meter.create_counter(
         name="loom.decision.rederive",
-        description="Decision versions a privacy removal stripped while another source "
-        "still supports them that ended, by outcome: done (stated again from the remaining "
-        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
+        description="Decision versions a privacy removal or a narrowing stripped while "
+        "another source still supports them that ended, by outcome: done (stated again from "
+        "the remaining sources), moved (a narrowing's version not stated again, whose copy "
+        "the mirror holds) or purged (in the removal's pass, past the deadline or gone "
+        "meanwhile)",
         unit="1",
     )
 
@@ -1339,7 +1368,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror, _labels_items_gone
+    global _write_derived_from_mirror, _labels_items_gone, _labels_supersede_on_request
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1426,13 +1455,16 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Namespaces a reply's record took without their served rows' label columns, one per
     # namespace and reply, which it records from what any row of the namespace could
-    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
-    # shows here.
+    # carry, by kind (`shadow`, `target`) and op. A receipted answer's items count on
+    # each reply; past them, a read outside the receipts wrapper that does not select the
+    # columns, a receipted handler that notes a row without them in a namespace no item
+    # names, a replayed stored answer, and a handler that served nothing for an op with no
+    # `run_reads._SERVED_IN` entry count, and `op` names the op.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
         description=(
             "Namespaces a reply's record took from their labels for want of their rows' "
-            "label columns, by kind"
+            "label columns, by kind and op"
         ),
         unit="1",
     )
@@ -1448,7 +1480,8 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
     # no namespace to a run that read nothing), by op and declaration: `external`, or
-    # `implicit` for an ingest write whose runs recorded no read.
+    # `implicit` for an ingest write, or a memory.move with a value, whose runs recorded
+    # no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
@@ -1507,6 +1540,17 @@ def _init_run_instruments(meter: Any) -> None:
         description=(
             "Writes drawn from per-item reads, by outcome and writer kind, counted as the "
             "item set is stored, a write a later check refuses included"
+        ),
+        unit="1",
+    )
+    # Versions under the other name that a write's caller is not served, tombstoned on the
+    # request because the process already ran its bound of such tombstones after the answer
+    # (`labels.supersede_hidden`), by op.
+    _labels_supersede_on_request = meter.create_counter(
+        name="loom.labels.supersede_on_request",
+        description=(
+            "Hidden versions under the other name tombstoned on the request past the "
+            "process's bound of their tombstones after the answer, by op"
         ),
         unit="1",
     )
@@ -3440,10 +3484,11 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
     span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
-    Never raises."""
+    A screen of a mirrored answer's text is not counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
             for kind in kinds:
@@ -3452,9 +3497,11 @@ def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_unavailable(reason: str) -> None:
     """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
-    reason. Never raises."""
+    reason, which can follow the text's length. A screen of a mirrored answer's text is not
+    counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_unavailable is not None:
             _outbound_screen_unavailable.add(1, attributes={"reason": reason})
@@ -3934,6 +3981,7 @@ def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> 
         pass
 
 
+@public_only
 def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
     """Count the mark parts one write wave opened and closed (`how`: a close reason, a
     closed set)."""
@@ -4064,6 +4112,21 @@ def record_org_identity_stale(n: int) -> None:
 
 
 @public_only
+def record_collection_wide_ack_due(*, due_soon: int, withheld: int) -> None:
+    """Add the sources a pass found due an acknowledgement or a declaration: `due_soon`
+    within the alert window of their deadline, `withheld` past it. No org, namespace or
+    source. Never raises."""
+    try:
+        if _collection_wide_ack_due is None:
+            return
+        for state, n in (("due_soon", due_soon), ("withheld", withheld)):
+            if n > 0:
+                _collection_wide_ack_due.add(n, attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_catalog_lint(rule: str, action: str) -> None:
     """Add one finding of the source card lint on a card write. `rule`: the lint rule;
     `action`: refuse or advise. No org, source or text. Never raises."""
@@ -4177,6 +4240,17 @@ def record_mode_advice(event: str, n: int = 1) -> None:
     try:
         if _mode_advice is not None and n > 0:
             _mode_advice.add(n, attributes={"event": event})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_observed_listing_requests(kind: str, count: int) -> None:
+    """Add `count` requests observed sources of `kind` sent through their presenters' own
+    accounts. No org, namespace, source or person. Never raises."""
+    try:
+        if _observed_listing_requests is not None and count > 0:
+            _observed_listing_requests.add(count, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4318,6 +4392,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling_decisions_stamped(n: int) -> None:
+    """`n` ticks of `loom.knowledge.rolling.decisions_stamped`. Never raises."""
+    if _rolling_decisions_stamped is None or n <= 0:
+        return
+    try:
+        _rolling_decisions_stamped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4714,13 +4798,13 @@ def count_run_reads_recorded(rows: int) -> None:
 
 
 @public_only
-def count_run_reads_label_fallback(kind: str) -> None:
+def count_run_reads_label_fallback(kind: str, op: str) -> None:
     """Count one namespace a reply's record took without its rows' label columns, by kind
-    (`shadow`, `target`)."""
+    (`shadow`, `target`) and the op that served the reply."""
     if _run_reads_label_fallback is None:
         return
     try:
-        _run_reads_label_fallback.add(1, attributes={"kind": kind})
+        _run_reads_label_fallback.add(1, attributes={"kind": kind, "op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4812,6 +4896,18 @@ def count_write_token_run_excluded(op: str) -> None:
         return
     try:
         _write_token_run_excluded.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_supersede_on_request(op: str, versions: int) -> None:
+    """Count the hidden versions under the other name one write tombstoned on its request
+    past the bound of their tombstones after the answer."""
+    if _labels_supersede_on_request is None or versions <= 0:
+        return
+    try:
+        _labels_supersede_on_request.add(versions, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5213,8 +5309,10 @@ def _init_org_delete_instruments(meter: Any) -> None:
     # No org attribute: one series each, however many orgs are deleted.
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
-        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
-        "names, left for the next pass",
+        description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
+        "past the 1,000 a pass names, whose content key or content shard step ran out of its "
+        "time, whose content shard step waits, or that a partition drop or the batch logs held "
+        "at the ClickHouse delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

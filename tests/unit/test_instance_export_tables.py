@@ -35,7 +35,10 @@ _SECTION_TABLES = {
     "revoked": "loom.revoked_tokens",
 }
 # Read with a section: the documents' originals, located through their catalogue.
-_READ_WITH = {"loom.document_blobs": "documents"}
+_READ_WITH = {
+    "loom.document_blobs": "documents",
+    "loom.memory_versions": "memories",  # --with-memory-history
+}
 # A section that carries no table's rows: each namespace the carried memories' label
 # entries and removals name, with its incarnation, which places those entries on import.
 _PLACEMENT = frozenset({"labels"})
@@ -59,6 +62,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_org_lists",
             "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",
@@ -103,9 +107,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         }
     ),
     "derived from a document's text, original or source as the target ingests it: its "
-    "parses, turns, anchors, facets, mined decisions and uploader, the links its source's "
-    "rules assert and both ends of every link, a source's listings and stats, and the "
-    "directory groups an org identity source's turns load (the addresses a user erasure "
+    "parses, turns, anchors, facets, label head, mined decisions and uploader, the links its "
+    "source's rules assert and both ends of every link, a source's listings and stats, and "
+    "the directory groups an org identity source's turns load (the addresses a user erasure "
     "keeps out of the directory are counted)": (
         frozenset(
             {
@@ -117,6 +121,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
                 "loom.document_anchors",
                 "loom.document_facet_items",
                 "loom.document_facets",
+                "loom.document_label_heads",
                 "loom.document_link_targets",
                 "loom.document_parses",
                 "loom.item_derivations",
@@ -135,6 +140,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_spend_hourly",
             "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
+            "loom.memory_folds",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",
             "loom.subject_last_seen",
@@ -211,6 +217,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
+            "loom.content_batch_logs",
             "loom.document_mark_events",
             "loom.events",
             "loom.knowledge_gaps",
@@ -281,7 +288,6 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.document_marks",
             "loom.memory_record_versions",
-            "loom.memory_versions",
             "loom.session_brief_revisions",
             "loom.shared_versions",
         }
@@ -356,6 +362,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.publication_requests",
         }
     ),
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}
     ),
@@ -376,6 +385,11 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "manifest lists the source to register again, and each person presents to it again on "
     "the target by their own act, after its notice": frozenset(
         {"loom.knowledge_source_presenters"}
+    ),
+    "what each presenter's own account listed for an observed source, and the presenter "
+    "sets its copies name: the target's listing pass lists every presenter again once they "
+    "present there, and writes each set again": frozenset(
+        {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"}
     ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
@@ -555,6 +569,9 @@ _PROJECTED = {
 }
 # The Postgres tables with no ClickHouse twin that the export leaves out, by why.
 _PG_OUTSIDE: dict[str, frozenset[str]] = {
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "the authority's bookkeeping of what it owes ClickHouse and in what order: deliveries, "
     "outboxes, the journal, sends, stages, marks, generations, counters, jobs and cursors": (
         frozenset(
@@ -599,6 +616,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.answer_keys",
             "loom.content_key_retirements",
             "loom.content_key_wraps",
+            "loom.content_hold_keys",
+            "loom.content_hold_source_keys",
             "loom.content_keys",
             "loom.content_source_keys",
             "loom.content_speaker_keys",
@@ -640,9 +659,18 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
         frozenset({"loom.shared_sources"})
     ),
     "the source's content directory, the ids and shards that place the org's namespaces "
-    "there: the target places each namespace the import creates as it places any new one": (
-        frozenset({"loom.content_namespaces", "loom.content_orgs", "loom.content_shards"})
+    "there, and the restores and namespace moves of its shards: the target places each "
+    "namespace the import creates as it places any new one": frozenset(
+        {
+            "loom.content_moves",
+            "loom.content_namespaces",
+            "loom.content_orgs",
+            "loom.content_restores",
+            "loom.content_shards",
+        }
     ),
+    "the permission feeds of the source's mirrored sources: a source registered again on the "
+    "target lists its permissions before its mirror serves": frozenset({"loom.permission_feeds"}),
 }
 
 

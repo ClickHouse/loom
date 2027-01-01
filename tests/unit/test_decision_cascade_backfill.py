@@ -25,6 +25,7 @@ from server.memory.domain.lineage import LineageEdge, citation_prefix
 from server.memory.store import decision_reviews, decision_sources
 from server.settings import settings
 from server.workers import pass_context, supervisor
+from server.workers.registry import WorkerSpec
 from server.workers.status import PUBLIC_COUNTS
 
 AGENT = "loom-decisions"
@@ -585,11 +586,20 @@ async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
     assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
     for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
         monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
-    spec = SimpleNamespace(name=dc.WORKER, needs_llm=False)
-    streak = supervisor._after_pass(
-        spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
+
+    async def no_pass() -> None:
+        return None
+
+    failures = supervisor._FailureStreaks(ordinary=2)
+    supervisor._after_pass(
+        WorkerSpec(dc.WORKER, 3600.0, no_pass),
+        None,
+        ctx,
+        supervisor.LoopState(),
+        started=world.clock.mono,
+        failures=failures,
     )
-    assert streak == 0
+    assert failures.ordinary == 0
 
 
 async def test_a_pass_out_of_time_publishes_its_floor_and_the_next_reads_on_from_it(
@@ -1001,3 +1011,41 @@ async def test_a_page_is_cut_only_when_the_read_found_more_than_its_bound(
     monkeypatch.setattr(dc.audit, "emit_many", emit_many)
     res = await dc.cascade_namespace("o", "ns", ["docs"], Counter())
     assert res.cut is cut and decided == ["k0", "k1"]
+
+
+async def test_a_mirror_batch_is_audited_before_its_governing_items_are_handed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed handoff of a mirror's governing items skips the audit of the
+    acts its batch already landed, or the handoff judges items other than by the heads the
+    batch read."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [decision_sources.Candidate("k0", "", (), False)]
+    audited: list[Any] = []
+    facts: dict[Any, Any] = {(mirror, "item"): None}
+
+    async def candidates(org: str, ns: str, doc_nss: Any, limit: int, **kw: Any) -> Any:
+        return rows
+
+    async def read_batch(org: str, ns: str, part: Any, pass_id: str, counts: Any) -> Any:
+        batch = SimpleNamespace(subjects=["k0"], edges={}, heads={}, live=lambda a: False)
+        return SimpleNamespace(batch=batch, records={}, authors={}, others=set(), facts=facts)
+
+    async def decide(batch: Any, part: Any, *args: Any) -> None:
+        return None
+
+    async def emit_many(*args: Any, **kw: Any) -> None:
+        audited.append(kw["subjects"])
+
+    async def reassign(*args: Any, pass_id: str) -> int:
+        assert args[-1] is facts and pass_id
+        raise RuntimeError("records read failed")
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "_read_batch", read_batch)
+    monkeypatch.setattr(dc, "_decide_batch", decide)
+    monkeypatch.setattr(dc.audit, "emit_many", emit_many)
+    monkeypatch.setattr(dc.decision_governing, "reassign", reassign)
+    with pytest.raises(RuntimeError):
+        await dc.cascade_namespace("o", mirror, ["docs"], Counter())
+    assert audited == [["k0"]]

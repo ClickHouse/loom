@@ -48,6 +48,7 @@ _ROWS = (
     f"SELECT {_COLUMNS} FROM placement FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}"
 )
+_ORG_ROWS = f"SELECT {_COLUMNS} FROM placement FINAL WHERE org_id = {{org_id:UInt64}}"
 # The guard a writer's head insert carries (content-writers): the namespace's row is
 # `active` at the writer's generation.
 ADMITS = (
@@ -129,6 +130,18 @@ async def rows(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> 
     """The latest `placement` row of each of `ns_ids` of `org_id` the shard holds."""
     found = await c.query_all(_ROWS, {"org_id": org_id, "ns_ids": list(ns_ids)})
     return {p.ns_id: p for p in map(_placed, found)}
+
+
+async def org_rows(c: ch.ContentShardClient, org_id: int) -> list[Placed]:
+    """The latest `placement` row of each namespace of `org_id` the shard holds or held."""
+    return [_placed(r) for r in await c.query_all(_ORG_ROWS, {"org_id": org_id})]
+
+
+async def every(c: ch.ContentShardClient) -> list[Placed]:
+    """The latest `placement` row of every namespace the shard holds or held: the passes'
+    read of what to work on."""
+    found = await c.query_all(f"SELECT {_COLUMNS} FROM placement FINAL ORDER BY org_id, ns_id")
+    return [_placed(r) for r in found]
 
 
 async def insert(c: ch.ContentShardClient, placed: Iterable[Placed]) -> None:
@@ -224,7 +237,9 @@ async def _found(placed: Mapping[str, Entry]) -> dict[str, Placed | None]:
             by_shard.setdefault((shard_id, entry.org_id), []).append(entry)
     found: dict[str, Placed | None] = {name: None for name in placed}
     for (shard_id, org_id), entries in by_shard.items():
-        read = await rows(await search_client(shard_id), org_id, [e.ns_id for e in entries])
+        ns_ids = [e.ns_id for e in entries]
+        with ch.namespaces_tag(ns_ids):
+            read = await rows(await search_client(shard_id), org_id, ns_ids)
         for e in entries:
             # A namespace spread over shards: its newest row decides.
             row = read.get(e.ns_id)

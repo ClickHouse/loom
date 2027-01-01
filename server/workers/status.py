@@ -161,7 +161,16 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "head_seq",
         }
     ),
-    "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
+    "knowledge_source_retire": frozenset(
+        {
+            "expired_silent",
+            "expired_waiting",
+            "silent_over_day",
+            "narrowed_for_a_person",
+            "narrowed_unasked",
+            "narrowed_unrecorded",
+        }
+    ),
     "decision_cascade": frozenset(
         {
             "retired",
@@ -250,6 +259,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "rolling_versions_purged",
             "rolling_deferred",
             "rolling_decisions_marked",
+            "rolling_decisions_restated",
             "rolling_decisions_held",
             "rolling_overdue",
             "advice_namespaces",

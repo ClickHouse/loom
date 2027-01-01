@@ -32,6 +32,9 @@ ORG, NS = "acme", "team"
 ENTRY = "finance#0:default_label"
 HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 TESTS = "NOT hasAny(reach_removed, {ls_u0:Array(String)})"
+# The same test as the served order of a key renders it, under its own prefix
+# (`served.by_key_sql`).
+SERVED_TESTS = "NOT hasAny(reach_removed, {bs_u0:Array(String)})"
 
 
 @pytest.fixture
@@ -82,6 +85,29 @@ def test_a_query_with_no_scope_reads_the_plain_filter_without_a_loader() -> None
     where, params = _build_where(_q())
     assert where[1] == "(e.namespace = {ls_t0:String})" and params["ls_t0"] == NS
     assert not any("reach_removed" in term for term in where)
+
+
+async def test_a_read_that_skipped_the_load_is_refused_under_a_write_s_binding() -> None:
+    """Fails when a search leg or a read of recorded turns renders the plain filter for a
+    scope never loaded inside `label_scope.judged_as`, in a process with no loader installed
+    (a queued write's replay in the workers child): it would read the rows the binding
+    hides. There the org may hold a row not every reader reads, as the check of a loader
+    installed without one answers."""
+    from server.knowledge.store import session_lexical
+    from tests.unit.session_reach_fakes import everyone
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    turns = session_lexical.TurnFilter(org=ORG, namespaces=[NS], reach=everyone(NS))
+    assert session_lexical._label(turns) == label_scope.every_row(NS)
+    assert not await label_scope.may_hold_labelled_rows(ORG)
+    with label_scope.judged_as(load):
+        with pytest.raises(RuntimeError, match="label scope was not loaded"):
+            _build_where(_q())
+        with pytest.raises(RuntimeError, match="label scope was never loaded"):
+            session_lexical._label(turns)
+        assert await label_scope.may_hold_labelled_rows(ORG)
 
 
 def test_a_query_that_skipped_the_load_is_refused_under_a_loader(
@@ -242,9 +268,10 @@ async def test_the_worklist_ranking_tests_the_removals_on_both_reads_of_the_rows
     ch = RecordingCH(strict=False)
     await worklist.ranked(ORG, NS, date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
     (ranking,) = ch.calls
-    assert ranking.sql.count(TESTS) == 2 and ranking.params["ls_u0"] == [ENTRY]
-    assert "d.namespace IN {lk_n:Array(String)}" in ranking.sql
-    assert "{ns:String}" not in ranking.sql and ranking.params["lk_n"] == [NS]
+    assert ranking.sql.count(TESTS) == 1 and ranking.params["ls_u0"] == [ENTRY]
+    assert ranking.sql.count(SERVED_TESTS) == 1 and ranking.params["bs_u0"] == [ENTRY]
+    assert "d.namespace IN {bk_n:Array(String)}" in ranking.sql
+    assert "{ns:String}" not in ranking.sql and ranking.params["bk_n"] == [NS]
 
 
 async def test_the_health_scan_tests_the_removals_on_both_reads_of_the_rows(
@@ -257,8 +284,10 @@ async def test_the_health_scan_tests_the_removals_on_both_reads_of_the_rows(
     monkeypatch.setattr(health, "get_client", lambda: ch)
     await health._live_rows(MemoryHealthInput(org=ORG, namespace=NS), date(2026, 1, 1))
     (scan,) = ch.calls
-    assert scan.sql.count(TESTS) == 2 and scan.params["ls_u0"] == [ENTRY]
-    assert "{ns:String}" not in scan.sql and scan.params["lk_n"] == [NS]
+    assert scan.sql.count(TESTS) == 1 and scan.params["ls_u0"] == [ENTRY]
+    assert scan.sql.count(SERVED_TESTS) == 1 and scan.params["bs_u0"] == [ENTRY]
+    assert "d.namespace IN {bk_n:Array(String)}" in scan.sql
+    assert "{ns:String}" not in scan.sql and scan.params["lk_n"] == scan.params["bk_n"] == [NS]
 
 
 async def test_the_profile_render_tests_the_removals_after_the_merge(

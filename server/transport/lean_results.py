@@ -9,9 +9,10 @@ meant for clients that want typed access, but Claude Code hands it to the
 model too.
 
 `lean(payload)` strips the diagnostic keys at every depth and drops empty
-values (None, "", [], {}), leaving hits, their content, counts, paging,
-abstain flags and confidence; a memory's `said_by` and `stage` stay only on an
-undecided one. A document hit leaves out each evidence value that says no more than its
+values (None, "", [], {}), outside the values a live source returned
+(`_source_values`), leaving hits, their content, counts, paging, abstain flags
+and confidence; a memory's `said_by` and `stage` stay only on an undecided one.
+A document hit leaves out each evidence value that says no more than its
 documented default (`lean_evidence`), and each value of its `discussion` at its default
 and a title the hit carries (`lean_discussion`); a decision hit, each value of its
 confirmation and its `quote` at its default and what its quote says again
@@ -32,7 +33,9 @@ from pydantic import BaseModel
 
 from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_search import CodeSearchOutput
+from server.code.api.models_symbol import CodeCallersOutput
 from server.core import request_work
+from server.core.fresh import FreshState
 from server.core.ifc import DEFAULT_LABEL
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
@@ -142,6 +145,70 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+# The values of a result set a call read from a live source (`LiveCallResult`): its rows,
+# and a table's columns that every row shares.
+_RESULT_VALUES = frozenset({"rows", "constants"})
+
+
+def _is_result_set(payload: dict[str, Any]) -> bool:
+    """Whether `payload` holds a result set as a `live.query` call writes it, in any of
+    its formats: `columns` names each column with its type. Its rows and constants are
+    the source's values, under the source's column names."""
+    columns = payload.get("columns")
+    return (
+        isinstance(columns, list)
+        and bool(columns)
+        and all(
+            isinstance(pair, list | tuple) and len(pair) == 2 and isinstance(pair[0], str)
+            for pair in columns
+        )
+    )
+
+
+# The rows of an entity's live read (`server.core.fresh.Fresh`): one object a row, keyed by
+# the source's column names.
+_LIVE_READ_VALUES = frozenset({"rows"})
+_LIVE_READ_STATES = frozenset(get_args(FreshState))
+
+
+def _is_live_read(payload: dict[str, Any]) -> bool:
+    """Whether `payload` holds an entity's live read as `Fresh` writes it: the time it
+    was read, one of the read's states, and one object a row. A map that only has those
+    keys (one keyed by its writer's names) holds other values under them."""
+    state, rows = payload.get("state"), payload.get("rows")
+    return (
+        isinstance(payload.get("read_at"), str | datetime)
+        and isinstance(state, str)
+        and state in _LIVE_READ_STATES
+        and isinstance(rows, list)
+        and all(isinstance(row, dict) for row in rows)
+    )
+
+
+def _source_values(payload: dict[str, Any]) -> frozenset[str]:
+    """The keys of `payload` whose values a live source returned: the rows and constants
+    of a result set (`_is_result_set`), and the rows of an entity's live read
+    (`_is_live_read`)."""
+    if _is_result_set(payload):
+        return _RESULT_VALUES
+    if _is_live_read(payload):
+        return _LIVE_READ_VALUES
+    return frozenset()
+
+
+def _rows_of_constants(payload: dict[str, Any], key: str, value: Any) -> bool:
+    """Whether `value` is the empty `rows` of a result set that holds constants: a table
+    cut to no row. Its `rows` is what says the constants are a table's, so it stays."""
+    return key == "rows" and value == [] and bool(payload.get("constants"))
+
+
+def _rows_of_result(payload: dict[str, Any], key: str, value: Any) -> bool:
+    """Whether `value` is the empty `rows` of a query result (`prompt_fence.rows_head`):
+    one that read no row. Its `rows` is what says its columns are a query result's, which
+    the fence reads them by, so it stays."""
+    return value == [] and prompt_fence.rows_head(payload, key) is not None
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -156,7 +223,13 @@ def _has_memory_address(row: dict[str, Any]) -> bool:
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
-    collections), order kept.
+    collections), order kept. What a live source returned (`_source_values`: the rows
+    and constants of a result set, the rows of an entity's live read) is not trimmed,
+    and the copy holds the payload's own object there: a column the source names as a
+    diagnostic key is the source's, and a table's row is read by the columns that
+    `constants` does not hold, so a constant left out would shift every cell after it.
+    A result set's empty `rows` stays beside its constants (`_rows_of_constants`), and a
+    query result's beside its columns (`_rows_of_result`).
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -164,6 +237,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
+        whole = _source_values(payload)
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
@@ -175,8 +249,14 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             if k == "agent" and v == "" and _has_memory_address(payload):
                 out[k] = v
                 continue
-            lv = lean(v)
-            if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
+            lv = v if k in whole else lean(v)
+            if (
+                _empty(lv)
+                and k not in KEEP_EMPTY
+                and not (top and isinstance(v, list))
+                and not (k in whole and _rows_of_constants(payload, k, v))
+                and not _rows_of_result(payload, k, v)
+            ):
                 continue
             out[k] = lv
         return out
@@ -221,7 +301,8 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    separators = (",", ":") if output_model is CodeSearchOutput else None
+    compact = output_model is CodeSearchOutput or output_model is CodeCallersOutput
+    separators = (",", ":") if compact else None
     text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
@@ -445,8 +526,10 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
@@ -500,13 +583,13 @@ def mcp_op_result(
 
         followups: frozenset[str] = frozenset()
         if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
-            # Both are code tools, which the listing of code tools alone keeps:
-            # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
-            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+            followups = frozenset(
+                candidates.intersection(listed_tool_names(toolset, schema_profile))
+            )
         elif op_name == "code.search":
-            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
-        out = lean_code(op_name, out, arguments, followups=followups)
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
+        out = lean_code(op_name, out, arguments, followups=followups, public_import=public_import)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))
@@ -567,7 +650,7 @@ def _kinds_within(
 
 
 def fit_worklist(
-    answer: dict[str, Any], bound: int, fits: Callable[[dict[str, Any]], bool] | None = None
+    answer: dict[str, Any], bound: int, fits: Callable[[dict[str, Any]], bool]
 ) -> dict[str, Any]:
     """A worklist answer an assistant connection returns, cut toward `bound` characters as
     `Tools._request` measures a result: its listed rows dropped from the end until it fits
@@ -576,8 +659,7 @@ def fit_worklist(
     change, or the open drafts of a stale section's document. A cut is noted as the span of
     the rows the reply carries, which the fit narrows and the ledger row counts
     (`request_work.note_reply_carried`). An answer with no row left carries kinds as their
-    counts until it fits (`_kinds_within`): `fits` when given, else `bound` by the same
-    measure."""
+    counts until `fits` says it fits (`_kinds_within`)."""
     rows_key = "entries" if answer.get("entries") else "items"
     rows = list(answer.get(rows_key) or [])
     held = len(rows)
@@ -592,14 +674,11 @@ def fit_worklist(
     if len(rows) < held:
         request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), held)})
     if not rows:
-        within = fits or (lambda a: len(json.dumps(a, ensure_ascii=False)) <= bound)
-        out["kinds"] = _kinds_within(out, within)
+        out["kinds"] = _kinds_within(out, fits)
     return out
 
 
-def fit_for_assistant(
-    op_name: str, answer: Any, sent_size: Callable[[Any], int] | None = None
-) -> Any:
+def fit_for_assistant(op_name: str, answer: Any, sent_size: Callable[[Any], int]) -> Any:
     """`answer` as the connection returns it: on an assistant connection a
     `namespace.worklist` answer with the kinds it lists no row of as counts, or with no
     null count where it lists no rows (`lean_worklist_kinds`), then cut to
@@ -607,9 +686,9 @@ def fit_for_assistant(
     (`fit_worklist`); any other as given. With no row left the kinds' text is cut to the
     request's reply budget too, as the reply fit measures a reply (`sent_size`, with the
     clamp the fit names): the built-in assistant sends each call with a budget under the
-    bound, and the reply fit cuts an answer over it in its `kinds`, a page of them where
-    one reply carries every kind's total. A served answer and its idempotent replay both
-    pass through it."""
+    bound, and the reply fit cuts an answer left over it in its `kinds`, to a page of them,
+    where one reply can carry every kind's total. It still cuts an answer that is over the
+    budget with every kind as its counts, and pages `kinds` in that shape."""
     if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
         return answer
     from server.settings import settings
@@ -620,7 +699,7 @@ def fit_for_assistant(
     def fits(out: dict[str, Any]) -> bool:
         if len(json.dumps(out, ensure_ascii=False)) > bound:
             return False
-        if sent_size is None or budget.chars is None:
+        if budget.chars is None:
             return True
         sent = out if budget.clamped_from is None else with_clamp(out, budget)
         return sent_size(sent) <= budget.chars

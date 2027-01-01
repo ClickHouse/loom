@@ -2,15 +2,14 @@
 "The tenancy check and placement").
 
 The transports call `acted_for_and_held` for the org a verified call acts in, before
-anything is written: it draws the call's write deadline (`server.core.write_deadline`),
-then checks the subject the token acts for (`authz.check_acted_for`) on every deployment,
-then the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the
-agent claim, JIT sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`,
-which runs after the gate's acted-for check. A route that admits only an org the cell
-holds (`is_held`) and then writes for it calls `check_registry` too. A request route that
-calls either alone draws the deadline first itself; the CLI, a worker and
-`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL`
-unset, under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
+anything is written: it draws the call's write deadline (`server.core.write_deadline`), then
+checks the subject the token acts for (`authz.check_acted_for`) on every deployment, then
+the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the agent
+claim, JIT sign-in, the CLI) call `ensure_held` alone. A route that admits only an org the
+cell holds (`is_held`) and then writes for it calls `check_registry` too. A request route
+that calls either alone draws the deadline first itself; the CLI, a worker and
+`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL` unset,
+under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
 deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL` set, it
 decides:
 
@@ -64,12 +63,10 @@ from server.core.errors import (
     DirectoryReconcilingError,
     DomainClaimedError,
     NotFoundError,
-    OrgDeleteGraceError,
     OrgExistsError,
     OrgMovingError,
     OrgNameRetiredError,
     OrgNotFoundError,
-    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -315,7 +312,7 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
     if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth), auth)
+    return authz.unwielded_note("the token is for another org", authz.holds_unwielded(auth), auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
@@ -729,34 +726,40 @@ def _raise_router_refusal(
     """Raise the caller's error for a router refusal a resend does not change, matched by
     its code: a new org past the length limit or outside the name rule, a name the org
     directory holds or retired, an org.delete of an org not suspended or in its grace, a
-    full cell, a stale version, an org the directory has no row or placement for, a spent
-    owner claim, a mail domain another org verified, a cell still reading its feed (retried
-    after its Retry-After), and a router that keeps no email-to-org index."""
-    code, reason = answer.get("code"), str(answer.get("error", ""))
+    full cell, a stale version or an org in a state that takes no change (each with the
+    router's reason), an org the directory has no row or placement for, a spent owner claim,
+    a mail domain another org verified, a cell still reading its feed or an org whose move
+    is flipping (each retried after its Retry-After), and a router that keeps no
+    email-to-org index."""
+    code, message = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
-        raise ValidationError(reason)
+        raise ValidationError(message)
     if status == 409 and code == "ORG_EXISTS":
-        raise OrgExistsError(reason, org)
+        raise OrgExistsError(message, org)
     if status == 409 and code == "ORG_NAME_RETIRED":
         raise OrgNameRetiredError(org)
-    if status == 409 and code == "ORG_NOT_SUSPENDED":
-        raise OrgNotSuspendedError(reason, org)
-    if status == 409 and code == "ORG_DELETE_GRACE":
-        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
-        raise CellFullError(reason)
+        raise CellFullError(message)
     if status == 409 and code == "PRECONDITION_FAILED":
-        raise PreconditionFailedError(reason, reason=str(answer.get("reason") or "version"))
+        # Every router refusal of this code names its reason (the census in
+        # tests/unit/test_handler_refusal_names.py), so the cell passes on the one it was
+        # sent and makes up none.
+        sent = answer.get("reason")
+        raise PreconditionFailedError(message, **({"reason": str(sent)} if sent else {}))
     if status == 409 and code == "OWNER_CLAIM_SPENT":
-        raise OwnerClaimSpentError(reason)
+        raise OwnerClaimSpentError(message)
     if status == 409 and code == "DOMAIN_CLAIMED":
-        raise DomainClaimedError(reason)
+        raise DomainClaimedError(message)
     if status == 409 and code == "DIRECTORY_RECONCILING":
-        raise DirectoryReconcilingError(reason, retry_after_s=_retry_after(retry_after))
+        raise DirectoryReconcilingError(message, retry_after_s=_retry_after(retry_after))
+    if status == 503 and code == "ORG_MOVING":
+        raise OrgMovingError(
+            org, str(answer.get("state") or "flipping"), retry_after_s=_retry_after(retry_after)
+        )
     if (status, code) in ((404, "ORG_NOT_FOUND"), (409, "ORG_NOT_PLACED")):
-        raise NotFoundError(reason)
+        raise NotFoundError(message)
     if status == 503 and code == "IDENTITY_INDEX_OFF":
-        raise IdentityIndexOff(reason, operation="placement")
+        raise IdentityIndexOff(message, operation="placement")
 
 
 def _retry_after(value: str | None) -> int:

@@ -5,13 +5,19 @@ merges stopped so every version stays in its own part."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from server.core import pg, request_work
+from server.core.ch_params import fits
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.store import code_links, code_plane_reads
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.store import code_links, code_plane_reads, pg_memory
 from tests.unit import clickhouse_local
+from tests.unit.memory_rows import projection_row, sealed
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
 
@@ -115,10 +121,218 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
     ]
     states = await code_links.link_states("o", ["n"], ids, ch=ch)
     assert sorted(r["mid"] for r in states) == [ID["a"], ID["c"]]
+    ch.setup += [clickhouse_local.ddl("memory"), *(_head_row(f"k-{n}", ID[n]) for n in "abcd")]
     idents = [("n", "a", "-", "-", f"k-{n}") for n in "abc"] + [("other", "a", "-", "-", "k-d")]
     got = await code_links.live_links("o", idents, ch=ch)
     # k-d is another namespace's identity: its key is in the list, its link is not served
     assert sorted((r["memory_key"], r["version"]) for r in got) == [("k-a", 1), ("k-c", 2)]
+
+
+def _head_row(
+    key: str, mid: str, *, namespace: str = "n", gone: bool = False, version: int = 1
+) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, status, tombstoned_at, version) VALUES ('o', '{namespace}', 'a', "
+        f"'-', '-', '{key}', '{mid}', 'text', 'active', {'now()' if gone else 'NULL'}, "
+        f"{version})"
+    )
+
+
+def _link_of(namespace: str, key: str, mid: str) -> str:
+    return (
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        f"namespace, memory_id, memory_key, agent, state, version) VALUES ('o', 'c', 'src/z.py', "
+        f"'f', '{namespace}', '{mid}', '{key}', 'a', 'fresh', 1)"
+    )
+
+
+async def test_the_links_at_identities_are_those_of_the_memories_served_there() -> None:
+    """Asked for the identities of `k` and of a deleted memory in `n`, the read answers the
+    link of the memory served at `k` alone: not the link of the memory id a restore
+    replaced at that identity, whose older version stays in a part of its own, nor the link
+    of another namespace's memory under the same key, nor the deleted memory's."""
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_code_links"),
+        "SYSTEM STOP MERGES",
+        _head_row("k", ID["d"]),
+        _head_row("k", ID["a"], version=2),  # a restore put ID a under the identity
+        _head_row("k", ID["b"], namespace="other"),
+        _head_row("gone", ID["c"], gone=True),
+        _link_of("n", "k", ID["a"]),
+        _link_of("n", "k", ID["d"]),
+        _link_of("other", "k", ID["b"]),
+        _link_of("n", "gone", ID["c"]),
+    )
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "gone")]
+    got = await code_links.live_links("o", idents, ch=ch)
+    assert [(r["namespace"], r["memory_key"], r["memory_id"]) for r in got] == [("n", "k", ID["a"])]
+
+
+async def test_under_postgres_the_links_are_those_of_the_heads_the_authority_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the link read under the Postgres authority reads loom.memory in
+    ClickHouse (the store here holds no such table) or asks for more than the links of
+    the ids the authority serves at the identities, under the scope of their targets,
+    with the request's store figures held back first: the link of the id a restore
+    replaced and of another namespace's memory under the same key are not answered, and
+    with no served head ClickHouse is not asked."""
+    asked: list[tuple[str, list[tuple[str, ...]], tuple[str, ...] | None]] = []
+    order: list[str] = []
+    served = [ID["a"]]
+
+    async def served_ids_at(org: str, idents: list[tuple[str, ...]], label: object) -> list[str]:
+        asked.append((org, list(idents), label.targets))  # type: ignore[attr-defined]
+        order.append("ids")
+        return served
+
+    async def withhold(org: str, label: object) -> None:
+        order.append("figures held")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_ids_at", served_ids_at)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory_code_links"),
+        _link_of("n", "k", ID["a"]),
+        _link_of("n", "k", ID["d"]),
+        _link_of("other", "k", ID["b"]),
+        _link_of("n", "gone", ID["c"]),
+    )
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "gone")]
+    got = await code_links.live_links("o", idents, ch=ch)
+    assert [(r["namespace"], r["memory_key"], r["memory_id"]) for r in got] == [("n", "k", ID["a"])]
+    assert asked == [("o", sorted(idents), ("n",))]
+    assert order == ["figures held", "ids"]
+    reads: list[str] = []
+    await code_links.live_links("o", idents, ch=_Recording(reads))
+    by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
+    assert [sql.split(by_key)[1].strip() for sql in reads] == [
+        "org = {org:String} AND memory_id IN {mids:Array(UUID)})"
+    ]
+    served.clear()
+    assert await code_links.live_links("o", idents, ch=_Recording(reads)) == []
+    assert len(reads) == 1
+
+
+class _Unread:
+    """A ClickHouse client that refuses every statement."""
+
+    async def query_all(self, sql: str, params: object = None) -> list:
+        raise AssertionError(sql)
+
+
+async def test_under_postgres_the_served_heads_are_the_authority_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads of the linked hits under the Postgres authority are read from
+    loom.memory in ClickHouse (the client here refuses every statement), outside the read
+    scope or the scope of their targets, before the request's store figures are held back,
+    or in other columns than the ClickHouse read answers."""
+    asked: list[tuple[object, ...]] = []
+    order: list[str] = []
+    head = {c: None for c in code_links._HEAD_FIELDS} | {
+        "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k",
+        "memory_id": ID["a"], "content_sha256": "ab", "status": "active", "value": "text",
+        "tags": ["repo:x"], "files": ["src/a.py"],
+    }  # fmt: skip
+
+    async def served_heads_at(
+        org: str, idents: list[tuple[str, ...]], *, label: object, scope: ReadFilters
+    ) -> list[dict[str, object]]:
+        asked.append((org, list(idents), label.targets, scope))  # type: ignore[attr-defined]
+        order.append("heads")
+        return [head]
+
+    async def withhold(org: str, label: object) -> None:
+        order.append("figures held")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_heads_at", served_heads_at)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    scope = ReadFilters(scope="own_user", user_id="-", session_id=None)
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "k")]
+    (got,) = await code_links.served_heads("o", idents, scope=scope, ch=_Unread())  # type: ignore[arg-type]
+    assert tuple(got) == code_links._SERVED_FIELDS
+    assert (got["mid"], got["sha"], got["tags"], got["files"]) == (
+        ID["a"], "ab", ["repo:x"], ["src/a.py"],
+    )  # fmt: skip
+    assert asked == [("o", [idents[0]], ("n",), scope)]
+    assert order == ["figures held", "heads"]
+
+
+async def test_under_postgres_a_stored_head_reads_as_the_clickhouse_row_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head as the authority stores it (sparse, its typed columns beside it, its content
+    sealed) answers each column of the ClickHouse read with the value of the row ClickHouse
+    holds of it, read without its ciphertext. Fails when a column the hits' code state
+    judges differs by the authority, or when the read needs the head's content key."""
+    row = projection_row(
+        org="o", namespace="n", agent="a", memory_key="k", memory_id=ID["a"], value="text",
+        tags=["repo:x"], files=["src/a.py"], pinned=1, lock_mode="hard",
+        lock_until=datetime(2031, 1, 1), verified_by="human:x", verified_at=datetime(2030, 1, 1),
+    )  # fmt: skip
+    del row["value_text"]
+    stored = sealed(pg_memory.slim_row(pg_memory.encode_row(row)))
+    del stored[SEALED]
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: object) -> list[dict[str, object]]:
+        sent.append(sql)
+        return [{**{c: row[c] for c in TYPED_HEAD_FIELDS}, "row": stored}]
+
+    async def withhold(org: str, label: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    ident = ("n", "a", "-", "-", "k")
+    (got,) = await code_links.served_heads("o", [ident], scope=WHOLE_NAMESPACE, ch=_Unread())  # type: ignore[arg-type]
+    held = {c: row[c] for c in code_links._SERVED_FIELDS if c not in ("mid", "sha")}
+    assert got == held | {"mid": ID["a"], "sha": str(row["content_sha256"])}
+    (sql,) = sent
+    assert f"c.row - '{SEALED}' AS row" in sql and "content_key" not in sql
+
+
+def test_the_postgres_served_fields_are_the_columns_the_clickhouse_read_selects() -> None:
+    """Fails when the ClickHouse statement gains or loses a column the Postgres head is
+    not cut to: the two modes then answer different heads to the same hit."""
+    select = code_links._SERVED_HEADS.split("FROM")[0].replace("SELECT", "")
+    columns = [c.split(" AS ")[-1].strip() for c in select.split(",")]
+    assert tuple(columns) == code_links._SERVED_FIELDS
+
+
+async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """3,000 short identities, each with a served memory: the ids of a slice take more
+    bytes than its identities, and every statement's two lists fit a field."""
+    idents = [("n", "a", "-", "-", f"{n:04d}") for n in range(3000)]
+    ids = {i: f"00000000-0000-0000-0000-{n:012d}" for n, i in enumerate(idents)}
+
+    async def served_ids_at(org: str, part: list[tuple[str, ...]], label: object) -> list[str]:
+        return [ids[i] for i in part]
+
+    sent: list[dict[str, list[object]]] = []
+
+    class _Sizes:
+        async def query_all(self, sql: str, params: dict[str, list[object]]) -> list:
+            sent.append(params)
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_ids_at", served_ids_at)
+    assert await code_links.live_links("o", idents, ch=_Sizes()) == []  # type: ignore[arg-type]
+    assert len(sent) > 1
+    assert [i for params in sent for i in params["ids"]] == idents
+    for params in sent:
+        assert [ids[i] for i in params["ids"]] == params["mids"]  # type: ignore[index]
+        for name in ("ids", "mids"):
+            assert fits(params[name])
 
 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
@@ -130,22 +344,30 @@ async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> Non
     assert [sql.split(by_key)[1].strip() for sql in reads] == [
         "org = {org:String} AND memory_id IN {ids:Array(UUID)})",
         "org = {org:String} AND namespace IN {ns:Array(String)} AND memory_id IN {ids:Array(UUID)})",
-        "org = {org:String} AND memory_key IN {mks:Array(String)}) AND (namespace, agent, "
-        "user_id, session_id, memory_key) IN {ids:Array(Tuple(String, String, String, String, "
-        "String))}",
+        "org = {org:String} AND memory_id IN (SELECT memory_id FROM loom.memory FINAL WHERE "
+        "org = {org:String} AND (namespace = {ls_t0:String}) AND (namespace, agent, user_id, "
+        "session_id, memory_key) IN "
+        "{ids:Array(Tuple(String, String, String, String, String))} AND tombstoned_at IS NULL "
+        "AND status IN ('active', 'conflicted')))",
     ]
 
 
 async def test_the_links_of_a_long_identity_list_are_all_answered(tmp_path: Path) -> None:
-    """2,000 links whose keys are 100 characters long, read by identity: every link is
-    answered, from statements whose parameters each fit."""
-    ch = clickhouse_local.FieldBoundCH(tmp_path, clickhouse_local.ddl("memory_code_links"))
+    """2,000 links of served memories whose keys are 100 characters long, read by identity:
+    every link is answered, from statements whose parameters each fit."""
+    ch = clickhouse_local.FieldBoundCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_code_links")
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, status, version) SELECT 'o', 'n', 'a', '-', '-', "
+        "concat(leftPad(toString(number), 4, '0'), repeat('k', 96)), generateUUIDv4(), 'text', "
+        "'active', 1 FROM numbers(2000)"
+    )
     await ch.execute(
         "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
-        "namespace, memory_id, memory_key, agent, state, version) SELECT 'o', 'c', "
-        "'src/z.py', 'f', 'n', generateUUIDv4(), "
-        "concat(leftPad(toString(number), 4, '0'), repeat('k', 96)), 'a', 'fresh', 1 "
-        "FROM numbers(2000)"
+        "namespace, memory_id, memory_key, agent, state, version) SELECT org, 'c', "
+        "'src/z.py', 'f', namespace, memory_id, memory_key, agent, 'fresh', 1 FROM loom.memory"
     )
     idents = [("n", "a", "-", "-", f"{n:04d}" + "k" * 96) for n in range(2000)]
     ch.statements = 0
@@ -180,8 +402,8 @@ def _memory_ch(*rows: str) -> clickhouse_local.LocalCH:
     )
 
 
-def _named(key: str, mid: str) -> code_links.LinkedMemory:
-    return ("n", "a", "-", "-", key, mid)
+def _named(key: str, mid: str) -> code_links.StoredAt:
+    return code_links.StoredAt("n", "a", "-", "-", key, mid)
 
 
 async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked_id() -> None:
@@ -215,10 +437,10 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
         _memory("k3", ID["c"], 1, user="u2", session="s1"),
     )
     ch = _memory_ch(*rows)
-    linked: list[code_links.LinkedMemory] = [
-        ("n", "a", "u1", "s1", "k1", ID["a"]),
-        ("n", "a", "u1", "s2", "k2", ID["b"]),
-        ("n", "a", "u2", "s1", "k3", ID["c"]),
+    linked = [
+        code_links.StoredAt("n", "a", "u1", "s1", "k1", ID["a"]),
+        code_links.StoredAt("n", "a", "u1", "s2", "k2", ID["b"]),
+        code_links.StoredAt("n", "a", "u2", "s1", "k3", ID["c"]),
     ]
     own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -357,7 +579,7 @@ async def test_the_excerpt_read_keeps_the_best_rows_up_to_its_limit() -> None:
     )
     linked = [_named(f"k{n}", ID[c]) for n, c in enumerate("abcde", 1)]
     served = await code_plane_reads.served_excerpts(
-        "o", ["n"], linked, limit=3, changed=[ID["b"]], ch=ch
+        "o", ["n"], linked, limit=3, changed=[_named("k2", ID["b"])], ch=ch
     )
     # code that still matches first, then pinned, then the most confident
     assert [r["memory_key"] for r in served] == ["k3", "k1", "k4"]

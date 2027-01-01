@@ -16,8 +16,8 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
-from server.core.ch_params import chunks
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
+from server.core.ch_params import chunks, spelled
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -51,7 +51,9 @@ from server.erasure.store.predicates import (
     FEEDBACK_PERSON,
     KEPT_LINE,
     LABEL_ACTOR,
+    LISTING_PRESENTER,
     MINING_NS_EQ,
+    MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -60,6 +62,7 @@ from server.erasure.store.predicates import (
     PAYLOAD_UID,
     PERSON_TASKS,
     PRESENTER_PERSON,
+    PRESENTER_SET_MEMBER,
     QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
@@ -71,6 +74,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     RUN_READ_NS_IN,
     RUN_READ_READER,
+    SEARCH_TRACE_READER,
     SPEAKER_CREDIT_SQL,
     SPEAKER_EXPOSURE_SQL,
     SPEAKER_FEEDBACK_SQL,
@@ -468,16 +472,33 @@ async def _drop_vectors(org: str, *, ch: _CHClient | None) -> None:
 
 
 # Telemetry that quotes the subject: the search trace keeps the query text and
-# the served keys, the exposure ledger the served keys per actor, the code
-# trace the query and the served paths, and `loom.events` is the stream every
-# one of them is projected from — its `payload` carries the same text for its
-# 30-day TTL. MergeTree, no soft-delete → ALTER DELETE.
+# the served keys, the exposure ledger the served keys per actor, and the code
+# trace the query and the served paths. MergeTree, no soft-delete → ALTER DELETE.
 async def delete_search_trace_log_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     return await delete_scoped(
         "loom.search_trace_log", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+async def delete_search_trace_log_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The search trace rows whose reader (`actor`) names the user under any of
+    `spellings` (`SEARCH_TRACE_READER`)."""
+    # `actor` is not in the sort key `(org, namespace, ts)`, so the count reads every
+    # trace of the org: it takes the DDL class's deadline, as the delete after it does,
+    # where the read deadline would fail the step on a large org. With `ch_timeout_ddl_s`
+    # 0 the scope sets nothing and the read deadline stands.
+    with decision_reads(), statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            "loom.search_trace_log",
+            org=org,
+            scope_where=SEARCH_TRACE_READER,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
 
 
 async def delete_memory_exposures_by_namespace(
@@ -980,8 +1001,8 @@ _TRACE_TABLE = "loom.search_trace_log"
 # under its mirror) and its rows that name no namespace read, by the namespace their
 # request named as its own (`RUN_READ_NS_IN`), an answer's record and labels, of an answer
 # asked in `ns` or reading it as a namespace erasure takes them, the misses, the exposure
-# rows and the searches' trace rows (written under `search_trace_log_enabled`). Each
-# table but the trace log has a user step that takes a Loom user's rows of it.
+# rows and the searches' trace rows (written under `search_trace_log_enabled`). Each of
+# these tables also has a user step that takes a Loom user's rows of it.
 SPEAKER_READS: dict[str, str] = {
     RUN_READS_TABLE: f"{RUN_READ_NS_IN} AND {SPEAKER_RUN_READ_SQL}",
     ANSWER_FEEDBACK_TABLE: f"{FEEDBACK_NS_IN} AND {SPEAKER_FEEDBACK_SQL}",
@@ -1565,6 +1586,66 @@ async def delete_presenters_by_user(
         )
 
 
+PRESENTER_LISTING_TABLE = "loom.knowledge_presenter_listing"
+PRESENTER_SETS_TABLE = "loom.knowledge_presenter_sets"
+
+
+async def delete_presenter_listing_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each presenter's listings of the namespace's observed sources held."""
+    return await delete_scoped(
+        PRESENTER_LISTING_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenter_listing_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the user's own listings, under any of `spellings`, on every observed
+    source of the org: the addresses and edit times their account listed. The sort key
+    orders a source's listings, not a person's, so every part is read with sequential
+    consistency."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTER_LISTING_TABLE,
+            org=org,
+            scope_where=LISTING_PRESENTER,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
+
+
+async def delete_presenter_sets_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The presenter sets of each of the namespaces as a mirror: those its observed copies
+    name."""
+    return await delete_scoped(
+        PRESENTER_SETS_TABLE,
+        org=org,
+        scope_where=MIRROR_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
+async def delete_presenter_sets_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every presenter set that names the user under any of `spellings`, in every mirror
+    of the org: a copy that named one admits nobody until the next pass writes its set
+    without them. Read with sequential consistency: the sort key orders a mirror's sets."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTER_SETS_TABLE,
+            org=org,
+            scope_where=PRESENTER_SET_MEMBER,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
+
+
 async def delete_org_identity_members_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1744,7 +1825,7 @@ _REQUESTER = "requester IN {forms:Array(String)}"
 
 
 def _admin(column: str) -> str:
-    return f"lowerUTF8({column}) IN {{forms:Array(String)}}"
+    return spelled(column, "forms")
 
 
 def _erased(column: str) -> str:

@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
@@ -388,10 +389,58 @@ describe("WorkersPanel", () => {
       /Last 28 days: at most 6 not verified for over a day in one pass; 9 and 3 expired; 2,688 passes since /,
     );
     expect(row).not.toHaveTextContent("No counts recorded");
+    expect(row).not.toHaveTextContent("narrowed sources");
     // The two lines stay in the row: its panel repeats no count of theirs.
     fireEvent.click(within(row).getByRole("button", { name: "Details" }));
     expect(within(row).getByLabelText("Last pass")).toHaveTextContent(/^Items3$/);
     expect(row).not.toHaveTextContent("expired_silent");
+  });
+
+  it("the retirement worker's row says what a narrowed source's split left only when there is some", async () => {
+    const worker = {
+      effective: true,
+      interval_seconds: 900,
+      last_run_at: recent,
+      last_pass_status: "ok",
+      state: "healthy",
+    };
+    const counts = { expired_silent: 0, expired_waiting: 0, silent_over_day: 0 };
+    const narrowed = "Last pass, narrowed sources:";
+    const waiting = "waiting for a record at";
+    for (const [left, shown] of [
+      [{ narrowed_for_a_person: 0, narrowed_unasked: 0, narrowed_unrecorded: 0 }, null],
+      [
+        { narrowed_for_a_person: 3, narrowed_unasked: 0 },
+        "3 kept decisions left for a person, 0 documents left unasked to be mined again",
+      ],
+      [
+        { narrowed_for_a_person: 0, narrowed_unasked: 5 },
+        "0 kept decisions left for a person, 5 documents left unasked to be mined again",
+      ],
+      [
+        { narrowed_for_a_person: 1, narrowed_unasked: 1 },
+        "1 kept decision left for a person, 1 document left unasked to be mined again",
+      ],
+      [
+        { narrowed_for_a_person: 0, narrowed_unasked: 0, narrowed_unrecorded: 2 },
+        "2 kept decisions waiting for a record at their copy's key in the mirror",
+      ],
+      [{ narrowed_unrecorded: 1 }, "1 kept decision waiting for a record at its copy's key in the mirror"],
+    ] as const) {
+      const entry = { ...worker, source: "store", items_done: 1, counts: { ...counts, ...left } };
+      respond({ workers: { knowledge_source_retire: entry } });
+      await renderListed();
+      const row = (await screen.findByText("knowledge_source_retire")).closest("tr")!;
+      expect(row).toHaveTextContent("Last pass: 0 expired (worker stopped)");
+      if (shown) expect(row).toHaveTextContent(`${narrowed} ${shown}`);
+      else expect(row).not.toHaveTextContent(narrowed);
+      // No decision waits on a record: the row says nothing of one.
+      if (!shown?.includes(waiting)) expect(row).not.toHaveTextContent(waiting);
+      // The panel repeats neither count.
+      fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+      expect(row).not.toHaveTextContent("narrowed_");
+      cleanup();
+    }
   });
 
   it("a row without counts says none were recorded", async () => {
@@ -881,10 +930,11 @@ describe("Health tabs", () => {
   // threshold report of the vector index methods. A section for the org or the platform
   // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
   // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
-  const as = (roles: string[]) =>
+  // `reach`: whoami's `reads_org` and `org_reach`, which an org admin's own token answers.
+  const as = (roles: string[], reach = false) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles },
+      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles, reads_org: reach, org_reach: reach },
     });
   const healthy = { enabled: true, effective: true, interval_seconds: 30, last_run_at: recent, state: "healthy" };
   const paths = () => vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
@@ -912,7 +962,7 @@ describe("Health tabs", () => {
   });
 
   it("has a tab per question, Sources for whoever administers a source, and an org admin's Index methods", () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     render(<Health />);
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "Is it working",
@@ -928,20 +978,20 @@ describe("Health tabs", () => {
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from
   // one that administers a namespace.
-  it("shows Sources to a namespace, org or platform admin, never to a viewer or writer", async () => {
+  it("shows Sources to a namespace or org admin, never to a viewer, a writer or a platform admin", async () => {
     useStore.setState({ identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     await renderAsRoles(
       () => <Health />,
       ["viewer", "writer", "admin", "org_admin", "platform_admin"],
       (role, view) => {
         const shown = view.queryByRole("tab", { name: "Sources" }) !== null;
-        expect([role, shown]).toEqual([role, role !== "viewer" && role !== "writer"]);
+        expect([role, shown]).toEqual([role, role === "admin" || role === "org_admin"]);
       },
     );
   });
 
   it("?tab=sources opens Sources for an org admin, and a tab picked after it rides the address", async () => {
-    as(["ORG_ADMIN"]);
+    as(["ORG_ADMIN"], true);
     respondSources();
     window.history.replaceState(null, "", "/admin/health?tab=sources");
     render(<Health />);
@@ -1003,6 +1053,19 @@ describe("Health tabs", () => {
     expect(paths().some((u) => /workers\.status|projection_failures/.test(u))).toBe(false);
   });
 
+  // The platform role counts at no org check: its claim alone opens the workers and no
+  // section of the org.
+  it("a PLATFORM_ADMIN claim alone opens on the workers, without the projection failures or the operation mix", async () => {
+    as(["PLATFORM_ADMIN"]);
+    render(<Health />);
+    expect(heading("Background workers")).toBeInTheDocument();
+    expect(heading("Writes not fully indexed")).toBeNull();
+    fireEvent.mouseDown(tab("Is it good"));
+    expect(heading("How agents use memory")).toBeNull();
+    await settle();
+    expect(paths().some((u) => u.includes("projection_failures"))).toBe(false);
+  });
+
   it("an ORG_ADMIN claim opens on the projection failures, without the workers, and never reads workers.status", async () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
@@ -1015,6 +1078,21 @@ describe("Health tabs", () => {
     expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
   });
 
+  it("shows the capacity class row while its readiness check fails, from the health read it shares", async () => {
+    as(["ORG_ADMIN"]);
+    forgetShared("health");
+    const reason =
+      "capacity class 10m: past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m";
+    respond({
+      ...EMPTY,
+      readiness: { ready: true, checks: { capacity_class: { ok: false, reason, required: false } } },
+    });
+    render(<Health />);
+    expect(await screen.findByText(/^Capacity class 10m: past 80% of its vectors bound/)).toBeInTheDocument();
+    expect(paths().some((u) => u.includes("ops.health"))).toBe(false);
+    forgetShared("health");
+  });
+
   it("the operation mix says the dashboard's own calls are not counted", () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
@@ -1023,7 +1101,7 @@ describe("Health tabs", () => {
   });
 
   it("reads the open tab's sections alone: Is it good reads nothing until it opens", async () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     render(<Health />);
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/admin/workers.status", "/v1/ops.projection_failures.list"]));
@@ -1039,7 +1117,7 @@ describe("Health tabs", () => {
   });
 
   it("with every worker healthy and no projection failure, Is it working is two one-line all-clears and folded repairs", async () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     respond({ rows: [], workers: { embedding_worker: healthy } });
     render(<Health />);
     expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
@@ -1076,7 +1154,7 @@ describe("Health tabs", () => {
     ["opmix", "Is it good", "How agents use memory"],
     ["namespace", "Is it good", "This namespace's memory"],
   ])("?tab=%s opens %s scrolled to its section", (value, tabName, title) => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     window.history.replaceState(null, "", `/admin/health?tab=${value}`);
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     render(<Health />);

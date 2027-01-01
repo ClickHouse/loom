@@ -891,12 +891,15 @@ field (`labels: []` for content from outside Loom), which such a replica names i
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each
 entry, so the client raises its not-applied error with the entries stored. The option
-guards only those ops, the writes that compute a label: every other write of content,
-such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is stored unlabelled
-whatever the option, so a bot writes derived
-content through them. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has
-the full rules, and [labels](../architecture/labels.md#storing-a-labelled-write) how the
-row is stored.
+guards only those ops. `memory.update`, `memory.update_by_id`, `memory.amend` and a
+`memory.move` with a `value`, `tags` or `entities` are sent whatever the option, and store
+the writer's label joined with their row's, refused where it would change who reads the
+row; `memory.update` and `memory.update_by_id` store a revision of a row every reader of
+its namespace reads as `memory.set` stores it when that label is narrower
+([revisions](../architecture/labels.md#revisions)). Every other write of content, such as
+`knowledge.add`, is stored unlabelled whatever the option.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ### Bulk writes
 
@@ -928,14 +931,19 @@ its token recorded a read, and is stored unlabelled with the declaration `implic
 which its audit row records. Once the worker's run or token read a namespace, that read
 labels the upload, and an upload whose label names a namespace is refused (422
 `label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
-source): a copy is stored in the source's namespace, never apart. An upload is labelled
-only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
-no run record, and one whose write is then refused (`over_budget`, a required suite)
-counts no declaration. A table or push source assigned with `derived` (a flag on its
-card, set by `knowledge.source.worker_assign` or `--derived true` in the CLI) carries
-content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
-outside Loom) or `derived_from_run`, and one that sends neither is refused 422
-`derivation_required` with `cause: derived_source`, while the turn goes on.
+source): a copy is stored in the source's namespace, never apart. A copy carries no item
+either, so on any source an upload is refused 422 `derived_from_mirror` when its writer
+read restricted documents, each served through its own access list, in its run, the run
+it cites, or within `LOOM_LABELS_TOKEN_RUN_WINDOW_S` under its token or writer identity:
+write content drawn from such documents with `knowledge.upsert`, which serves it only to
+the readers they admit. An upload is labelled only where its copy is about to be written:
+one answered `unchanged` or `over_cap` reads no run record, and one whose write is then
+refused (`over_budget`, a required suite) counts no declaration. A table or push source
+assigned with `derived` (a flag on its card, set by `knowledge.source.worker_assign` or
+`--derived true` in the CLI) carries content built from Loom reads: each of its uploads
+sends `labels` (`[]` for one from outside Loom) or `derived_from_run`, and one that sends
+neither is refused 422 `derivation_required` with `cause: derived_source`, while the turn
+goes on.
 
 ## 5. Read mirrored documents
 
@@ -1017,6 +1025,54 @@ reads the same copies when two things hold:
   `subject: "sa:<name>"`). The answer's token is delegated within the grants its caller
   holds, and the bot's registered roles are not a grant, so without one the ask is
   refused 403.
+
+### Answering a team in its conversation
+
+A bot that answers a team in the team's own conversation reads for every member at once.
+A namespace admin enrols it on a source read per item and binds it to the team's group
+audience, on their own sign-in (MCP refuses it):
+
+```bash
+# The dry run writes nothing: it prints what each binding admits and the hash.
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD --dry-run
+# The same flags again, with the printed hash, store the binding:
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD \
+  --preview-sha256 <preview_sha256 of the dry run>
+```
+
+Each `--audience-admission` is `BOT=GROUP@CONVERSATION`, the conversation's id after the
+last `@`, as a private chat source of the same collection holds it; a conversation its
+source reports public, joinable or a group conversation is refused 422
+`conversation_not_private`, and one no private chat source holds
+`conversation_unverified`. When the bot's host keeps its answers to the team, give
+`BOT=GROUP` with `--host-enforced`, which needs no chat source. The person accountable for
+each binding is you, or the active Loom person `--accountable <email>` names. The flags
+name every binding the source keeps, and replace the stored ones;
+`--no-audience-admission` clears them. `--accountable` and `--host-enforced` apply to
+every binding of the run, so bindings that name different accountable people, or
+host-enforced bindings beside ones in a conversation, are set on the source card. The
+dashboard's source card sets the same under Access → **Answer in team channels**.
+
+The dry run prints, per binding, the team's members as the source's group evidence holds
+them, whether their number lies within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (2 and 50 by default), and how many of the
+source's items every member and the accountable person may read, and on how many of the
+items' lists the accountable person is; on an observed source, how many members present
+their own account and whether the accountable person does. Per bot it says what its
+writes cost after an admitted read: each write of its run within
+`LOOM_LABELS_TOKEN_RUN_WINDOW_S` carries a per-item label naming the items read, or is
+kept in the person's own scope, unless a platform admin registered the bot with
+`--isolates-contexts`, which counts only the reads of the write's own context. A binding the source does not hold needs the printed hash: 409
+`preview_required` without one, `preview_changed` when the source or the bindings changed
+since. Once stored, the bot's requests under `group:<team>` read an item only when every
+binding of that bot and team holds and the item's list admits every member, the
+accountable person and the person the bot acts for
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+To see why one item is not served, run Explain access with the bot as `sa:<bot>` and the
+audience `group:<team>`: `loom call knowledge.access.explain --namespace <ns> item=<address>
+principal=sa:<bot> audience=group:<team>`.
 
 ## 6. When the bot is quiet
 

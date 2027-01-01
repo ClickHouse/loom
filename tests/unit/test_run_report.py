@@ -27,7 +27,13 @@ from server.tasks.app import run as h
 from server.tasks.domain.reliance import Served
 from server.tasks.domain.session_runs import session_run_id
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.test_run_ledger import T0, _run_row
+from tests.unit.test_run_ledger import (
+    T0,
+    _items_stored,
+    _none_hidden,
+    _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 
 SESSION_RUN = session_run_id("o", "sa:claude", "conn-1")
 
@@ -62,8 +68,10 @@ class _Ledger(RecordingCH):
         return [
             {
                 "mid": f"id-{k}",
+                "namespace": "n",
                 "memory_key": k,
                 "memory_type": "procedural" if k == "proc" else "semantic",
+                "input_namespaces": [],
             }
             for k in params["keys"]
             if k != "gone"
@@ -74,11 +82,13 @@ class _Ledger(RecordingCH):
             return []
         assert params["run_id"] == self.run_id
         kinds = {
-            (e["memory_id"], e["event_type"])
+            (e.get("namespace", "n"), e["memory_id"], e["event_type"])
             for e in self.events
-            if e["event_type"] in params["kinds"] and e["memory_id"] in params["ids"]
+            if e["event_type"] in params["kinds"]
+            and e["memory_id"] in params["ids"]
+            and e.get("namespace", "n") in params["nss"]
         }
-        return [{"mid": mid, "event_type": kind} for mid, kind in kinds]
+        return [{"namespace": ns, "mid": mid, "event_type": kind} for ns, mid, kind in kinds]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         await super().insert(table, rows, *a, **kw)
@@ -108,6 +118,10 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Ledger]:
         ch = _Ledger(**{"environment": "claude-code", **run})
         ch.install(monkeypatch, "server.tasks.app.run")
         monkeypatch.setattr(memory_repo, "record_usage_event", ch.record)
+        # run.reliance judges the report's keys: the caller reads every row at each, and
+        # every document and skill its receipts name.
+        monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+        _items_stored(monkeypatch)
         return ch
 
     return make
@@ -537,16 +551,22 @@ async def test_reliance_marks_the_runs_own_memories(ledger, monkeypatch) -> None
     lists = {"memories_misled": ["a", "doc"], "memories_likely_used": ["b"]}
     ledger(memories_used=["a"], used_versions=[], metadata=json.dumps(lists))
 
-    async def served(*_: Any, **__: Any) -> tuple[list[Served], bool]:
+    async def served(*_: Any, **__: Any) -> list[Served]:
         items = [("n", MEMORY, "a"), ("n", MEMORY, "b"), ("m", MEMORY, "a"), ("n", DOCUMENT, "doc")]
-        return [Served(*item, [("", 1, False)], T0) for item in items], False
+        return [Served(*item, [("", 1, False)], T0) for item in items]
 
     async def kept(*_: Any) -> bool:
         return True
 
+    async def readable(org: str, namespace: str, named: list[str]) -> list[str]:
+        return [namespace, *named]
+
     monkeypatch.setattr(h.runs_store, "receipted_items", served)
     monkeypatch.setattr(h.runs_store, "receipts_kept_by", kept)
-    out = await h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+    # Another namespace the call names holds a memory item of a reported key.
+    monkeypatch.setattr(h, "readable_namespaces", readable)
+    asked = RunRelianceInput(org="o", namespace="n", run_id="r1", namespaces=["m"])
+    out = await h.handle_run_reliance(asked)
     assert [(i.namespace, i.key, i.state, i.misled, i.likely_used) for i in out.items] == [
         ("n", "a", "reported", True, False),
         ("n", "b", "returned", False, True),
@@ -576,7 +596,7 @@ async def test_memory_outcome_labels_a_misleading_memory_and_a_persons_confirmat
         written.append((event["event_type"], event["event_count"]))
 
     async def get_by_id(memory_id: str, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id, evidence_count=0)
+        return SimpleNamespace(memory_id=memory_id, namespace="n", evidence_count=0)
 
     ch = RecordingCH(strict=False)
     ch.install(monkeypatch)

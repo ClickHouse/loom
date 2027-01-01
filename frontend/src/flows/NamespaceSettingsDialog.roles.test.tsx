@@ -231,8 +231,9 @@ describe("NamespaceSettingsDialog on a restricted namespace, before and beside t
 
   it.each([
     [
+      // The platform role counts as no admin claim on a namespace.
       { org: "*", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
-      "To change its settings, your token must be of dev and name team, and you need a direct admin grant on team.",
+      "To change its settings, your token must be of dev, name team and carry an admin claim, and you need a direct admin grant on team.",
     ],
     [
       { org: "dev", roles: ["ADMIN"], namespaces: ["*"] },
@@ -309,8 +310,9 @@ describe("NamespaceSettingsDialog for a repository", () => {
     expect(screen.getByRole("button", { name: "Delete namespace" })).toHaveAccessibleDescription(line);
   });
 
-  // An org or platform admin's token that names no `*`: its reach is its own, which covers
-  // no repository at the gate, and neither its settings nor its Delete administers access.
+  // An org admin's token that names no `*`: its reach is its own, which covers no
+  // repository at the gate, a platform admin's gives no reach, and neither its settings nor
+  // its Delete administers access.
   const reach = (role: string): WhoAmI => ({
     authenticated: true,
     subject: "me@example.com",

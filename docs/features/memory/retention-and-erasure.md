@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -126,17 +127,23 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
-(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
-session, and once decided who decided, with no TTL: what a person rejected is not filed
-again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
-namespace's rows; a `session` erasure the rows on the session's memories and those the
-session asked for; a `user_id` erasure the rows on the user's memories and those the user
-asked for under any of their spellings, and it writes `<erased>` for the user where they
-decided a request on another's memory. `memory.redact` deletes every request on the memory.
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked, in which
+session and the label of what they read, and once decided who decided, with no TTL: what a
+person rejected is not filed again. An erasure deletes it (`change_requests.delete`): a
+`namespace` erasure the namespace's rows; a `session` erasure the rows on the session's
+memories and those the session asked for; a `user_id` erasure the rows on the user's
+memories and those the user asked for under any of their spellings, or whose label names
+them, and it writes `<erased>` for the user where they decided a request on another's
+memory. The erasure of a label namespace deletes the asks whose label holds it, as it
+deletes a row of that label ([label erasure](../../architecture/labels.md#erasure)).
+`memory.redact` deletes every request on the memory.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -172,12 +179,19 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
-  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
-  but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`, and so do
-  [protected memories](./conflicts-and-refusal.md#protected-memories), in
-  `skipped_protected`, unless a person clears them on their own call. Cleared values
-  receive the same permanent refusal as a point deletion.
+  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names
+  nobody but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are
+  counted in `locked_skipped`, and so do [protected
+  memories](./conflicts-and-refusal.md#protected-memories), in `skipped_protected`, unless
+  a person clears them on their own call. Where the caller's [label
+  scope](../../architecture/labels.md#reading-labelled-rows) leaves out a row of the
+  namespace (a removal they do not hold, or removals that could not be read), the answer
+  leaves its counts out (`rows_affected` `{}`, and `total`, `locked_skipped` and
+  `skipped_protected` 0): a count would include rows the caller cannot read, and the
+  dashboard then says the memories were forgotten without a count. In an org with more
+  than `label_removals_max` removal entries, every caller's scope treats the removals as
+  unread, so a clear there answers no counts. Cleared values receive the same permanent
+  refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -195,19 +209,31 @@ audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history
 
 ### Writer-set expiry
 
-A row is hidden from reads the moment its `expires_at` passes. The `memory_expiry_sweep`
-worker then applies the writer's `on_expire` as a new version:
+A row is hidden from reads the moment its `expires_at` passes. The read that compares a
+stored `memory.ask` answer with the rows of its window leaves the row out from that
+moment as well ([stored answers](search-and-ask.md#memoryask)). The
+`memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
 
-| `on_expire`           | Effect                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                  |
-| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
-| `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
+| `on_expire`           | Effect                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                                                                               |
+| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
+| `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
+
+After an `anonymize` expiry, `memory.history` and the SQL surface's
+`sql_v1_memory_history` return no value and no hash for the expiry's version or for any
+version of the key below it
+([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
 
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
+
+`memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
+(422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
+copy is a row of its own, and an expiry set on its source later leaves the copy's row as
+it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -215,7 +241,9 @@ row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of
 memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
-namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
+namespace on demand, with `dry_run`, over the namespace's rows its caller is served: a row
+a removal entry hides from the caller waits for the `memory_expiry_sweep` worker, and the
+answer neither counts nor names it. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -544,6 +572,24 @@ Every erasure deletes the rows it reaches and tombstones none. `memory.clear` to
 one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
 
+While a `namespace` or `namespace_list` erasure is unfinished (a failed one until the
+recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`,
+retryable, and stores nothing: memory intake, and a document, a working-memory block, a
+context offload or a conversation turn, its vector or its save, written to a namespace the
+erasure names or to that namespace's derived shadow. So do `knowledge.delete` and
+`knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
+whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
+answers it `erased`. A `session` erasure holds back the turns of its own session, their
+vectors and their saves. Send the write again once the erasure finishes
+(`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later on its
+own, its attempt not counted. A write that read the ledger before the erasure was recorded
+can still land after the step that erases its table: under ClickHouse any of them, and
+under Postgres a context offload, a turn or its vector, whose reads no lock orders with
+the step. So can a write of the previous build during an upgrade. The erasure's final
+census counts such a row, and the erasure does not complete while one is left. A `user_id`
+erasure holds back memory intake alone ([memory
+consent](../../architecture/memory-consent.md)).
+
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
 | `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
@@ -551,7 +597,7 @@ one agent's or user's memories in one namespace only
 | `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | The org-wide view                                |
 | `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace, or the org-wide view |
 
-The org-wide view is an org admin signed in itself, or a platform admin. The op is
+The org-wide view is an org admin signed in itself; a platform admin holds none. The op is
 callable with a writer token, but the handler refuses anyone else with 403
 `AUTH_INSUFFICIENT`. An org admin's `namespace`, `session` or `namespace_list` erasure
 that names a namespace an org-wide read hides from it, a restricted namespace without its
@@ -650,6 +696,170 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `user_id` erasure deletes the typed records filed under the user, with their field rows,
+their versions and the conflicts that quote them. A record write keeps values of the record
+it supersedes only when that record is filed under the same user, so a record another user
+writes over one of theirs holds none of their values
+([typed records](writing.md#typed-records)). A record that an earlier build wrote over
+another user's record, or that the previous build writes during a rolling upgrade, can hold
+that user's values, and so can each later version of the key its own user writes, which
+keeps them. So can the conflict rows that quote such a value: they name that record, not
+the erased user's. Nothing in a record tells which of its values came from another user,
+so a `user_id` erasure leaves them; a `namespace` erasure deletes them
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
+A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
+of the user's memory keys, the key of a summary built from them, or a current-state
+observation of either (`observation:<key>`). Each step that deletes a row an answer lists
+under the row's own key deletes those answers with it: a verbatim chunk
+(`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
+(`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
+and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
+(`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
+then reads their keys, deletes the answers that list one, deletes the rows, and deletes
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in. A replay of the erasure
+after a ClickHouse restore runs the step that deletes the cached answers by key whatever
+the restored checkpoint names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)).
+
+A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+replay of the erasure after a ClickHouse restore runs the two steps that delete them
+(`ask_precedents.delete`, `llm_response_cache.delete`) whatever the restored checkpoint
+names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)). A `user_id` and a
+`namespace` erasure each move the org's write mark before their first step and again once
+the steps that delete what an answer can quote have run, so an answer stored before then
+is served only after a fresh retrieval ([stored answers](search-and-ask.md#memoryask)). A
+mark is best effort: a failed write of one is logged and does not fail the erasure.
+
+### Removing a person
+
+`person.remove` takes a person out of one org in one call. An org admin of the org sends it
+with its own token, never a delegated or scoped one, from **Remove person** on the person's
+row of the dashboard's Users page, with `loom call person.remove` or with an SDK; MCP does
+not serve it. `subject` is the person's subject, or an email verified for their account by
+single sign-on or a link, or proved as their alias, which names the person's login handle.
+An email verified for two accounts answers 409 `PRECONDITION_FAILED` (`reason:
+"ambiguous_email"`): send the login handle of the one to remove. It takes a person only: a
+service account (`sa:`), an end user (`user:`), a group, an operator (`platform:`),
+`everyone` or `public`, in any letter case, answers 422 `VALIDATION_FAILED`, and so does a
+name that resolves to a service account. A trusted caller (`LOOM_TRUSTED_CALLERS`) answers
+403, since its token acts in every org, and any other name that holds no account or grant
+in the org answers 404.
+
+The removal reaches the person under each spelling a verified email or a verified alias ties
+to them. An address only a self-signup typed ties no one: anyone may type any address, so no
+step reaches another person's tokens, grants or namespaces through it. The steps run in this
+order:
+
+1. The person's org admin rows are revoked, as `org.admin.remove` does. The org's last org
+   admin is refused with 409 `PRECONDITION_FAILED` (`reason: "last_org_admin"`) before
+   anything changes: make another one first.
+2. Every spelling of the person is revoked in the org up to the current time, as an org
+   admin's `/v1/admin/revoke_subject` does: their sign-in sessions, every token they made,
+   the service accounts they created and their connected accounts, all in the org alone.
+   The revocation is never outright, since no request lifts one: whether the person signs
+   in to the org again stays with its identity provider and sign-in settings.
+3. Every grant a spelling holds in the org is revoked, whatever its letter case.
+4. Their own namespaces are erased in one `namespace_list` erasure, external backends
+   included: the account namespace named after them, the `personal-…` namespace Loom made
+   for them and a single sign-on account's `u-…`. With `erase_rows: true` a `user_id`
+   erasure of the person follows, which deletes what an app or agent filed under them as an
+   end user across the org, under the spellings their account alone holds
+   ([the saga](#the-saga)): an email the account stores unverified is not one of them. An
+   erasure that does not complete, one that failed or handed what was left to recovery,
+   answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
+   nothing is released. Until the removal is sent again the person can still sign in, and
+   the retry's revocation ends those tokens.
+5. Their own namespaces are released, as `loom claim-release` releases one, the account
+   named after them last: no sign-in reaches the account again. Each release of a
+   restricted namespace writes a `namespace.restricted_access` audit row, as
+   `/v1/admin/claim_release` does. The account's release unties the person's email from
+   them once it rewrote the row, even when it then fails, so each 503 from this step on
+   names a removal to send again for each spelling.
+6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
+   current time: until the release the person's password and single sign-on link still
+   signed them in, and this ends a token they got that way after step 2. If this revocation
+   fails, the call answers 503 `BACKEND_UNAVAILABLE` naming the spellings, with
+   `reason: "removal_unfinished"`: send the removal again for each, since a release of the
+   person's account unties their email from them, and a platform admin revokes, up to the
+   current time as this step does, with `/v1/admin/revoke_subject` and `issued_before`
+   ([deprovisioning without SCIM](../../operations/sso.md#deprovisioning-without-scim)),
+   each spelling that no removal's answer lists in `subjects`. The host command
+   `loom revoke-token --subject` is no substitute: without `--issued-before` it revokes them
+   for good, and with it the service accounts they created and their connected accounts keep
+   working. While the email still ties the person, the removal of their handle revokes the
+   email too and can leave the email's own removal a 404, which needs no platform admin.
+   When a release failed too, that 503 also names the namespace to release.
+7. The person's grants are revoked again and their namespaces read again: a token they got
+   after step 2 may have registered a namespace, been given a `personal-…` one or been
+   granted one while the call ran. An own namespace this read finds is erased under one more
+   erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
+   shared one is listed in `shared_owned`. Like each 503 from step 5 on, the 403 of a
+   restricted namespace (below) names a removal to send again for each spelling. Other
+   replicas apply step 6's revocation at their next successful refresh, normally within
+   `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
+   `jwt_revocation_max_stale_seconds` (600 s by default) while their refreshes fail, so
+   until then a token from before it can still make a namespace there after this read: a
+   repeat of the removal sent after that refresh finds it, sent for each spelling the answer
+   lists in `subjects` when step 5 released the account. A sign-in after this step is a new
+   arrival: a repeat of the removal finds the person by what that token made, and
+   deprovisioning them at the identity provider stops it.
+
+The erasures run before the release: the release clears the owner that finds the person's
+own namespaces and the address that ties their spellings, which a retry and a resumed
+erasure read. A call that fails part-way is sent again and repeats each step harmlessly. Its
+refusal, once the steps started, carries `erasure_ids`, the erasures that completed, and
+`released`, the namespaces released before it stopped, which the dashboard lists under the
+refusal's words. The op is not idempotent, so its 503 is not `retryable` and the SDKs leave
+that resend to the caller, who reads the 503 first. A release that fails answers 503 naming
+the namespace, with `reason: "removal_unfinished"`, the reason also of an erasure that fails
+before it answers, a store's 503 included (the 503 keeps its `operation` and
+`outcome_unknown`), of a failure of step 7's second revocation or read, and of a check that
+could not read whether the caller reads one of the person's own namespaces (below); the
+`user_id` erasure's own refusals (4xx), such as its 409 `too_many_spellings`, go out as they
+are, since each names its remedy. A release cut off after it rewrote the row has not ended
+the tokens of the bots registered on the namespace, and a repeat no longer finds the
+namespace, or answers 404 once the person holds nothing. So send the removal again, for each
+spelling the 503 names, and unless its answer lists the namespace in `released`, release it
+with `/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
+page). A person's own namespace that is restricted and holds no grant of the caller's is
+refused with 403 before any step: the org admin grants itself access to it, then removes the
+person. One that step 7 finds is refused before its erasure, and the 403 names a removal to
+send again for each spelling. `dry_run: true` answers what the call would revoke and erase,
+with every count 0, and changes nothing; the dashboard lists those namespaces before it asks
+to confirm. Its refusals are a read's, naming no removal to send: 503 with no reason,
+`retryable`, when whether the caller reads an own namespace could not be read, and 403
+asking for a grant for a restricted one.
+
+A shared namespace the person owns stays the org's, under their name as owner: the answer
+lists it in `shared_owned`, and the person stays listed as its owner until an org admin
+gives it another (`namespace.register` with `owner_email`). Until then a repeat of the
+removal finds the person and runs the steps again, which change nothing more; once they own
+nothing and hold no grant, a repeat answers 404.
+
+The answer counts each step (`org_admin_revoked`, `subjects`, `sessions`, `tokens`,
+`grants_revoked`, `released`, `erased_namespaces`) and carries `erasure_ids`, each
+completed: one for the namespace erasure, a second with `erase_rows`, none when the person
+owns no namespace, and one more for the own namespaces step 7 finds. `erasure.status` reads
+the receipt of each. `memories_written_left` and its `_truncated` flag are read at the call
+whatever `erase_rows` says, as a `user_id` erasure reads them
+([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account))
+but under the person's verified spellings alone, without the person's own namespaces: what
+the person wrote into shared namespaces stays the org's. The audit row `person.remove`
+records the person, the counts and the erasure ids.
+
+A SCIM `DELETE` ends access only: it revokes the person's tokens and grants in the orgs its
+token serves, erases none of their namespaces and releases no account
+([deprovisioning with SCIM](../../operations/sso.md#deprovisioning-with-scim)).
+
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
@@ -665,8 +875,9 @@ hashed terms and turn counts, no words, and a session erasure does not reduce th
 session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
-memory intake holds back the late writes of that session only: other sessions of the
-namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+memory intake, and the conversation turns of that session's thread with their vectors and
+saves, hold back the late writes of that session only: other sessions of the namespace,
+and other namespaces, keep writing. It sends no `memory.erased` event, since
 no memory row goes, and pauses no background work: conflict resolution, projection
 repair and the code-link sweeps keep running. Like every erasure, it drops the org's
 stored instance-transfer bundles and fails a running transfer, whose refusal names
@@ -676,6 +887,13 @@ stored instance-transfer bundles and fails a running transfer, whose refusal nam
 namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
 ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
+
+A session erasure's receipt carries its state, steps, times and reason codes, and no count,
+for every reader, auth off too: its census counts the org's instance-transfer rows, which
+only a platform admin reads, and its steps delete the derived shadow's turns of every label
+set, which its requester and the namespace's admins may not be served. Its answers set
+`counts_withheld` ([counts withheld](#counts-withheld) lists what that leaves out), and its
+audit rows keep no count either.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
@@ -708,13 +926,72 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
-  a minute before its call's [write
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
+  sends again starts a mutation of its own, and the step waits for that one before it is
+  recorded. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
   ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
-  attempt is given back, and the worker completes it once the outbox takes the record.
+  attempt is given back, and the worker completes it once the outbox takes the record. A
+  recorded saga whose own row cannot be written, as while a store is down, answers
+  `in_progress` with its `erasure_id` and the steps it finished too. `person.remove` turns
+  that answer into a 503 that names the erasure. `collection.delete` goes on to remove the
+  collection, and an error it meets there carries `erasure_id`: send the delete again, after
+  the hold is released for a 423 `LEGAL_HOLD`. A `conversation.delete` that loses its
+  session's lease while the erasure runs answers 503 `OVERLOADED` without the id: send it
+  again, and it answers your erasure while it is unfinished, also once the session's turns
+  are gone. A 404 says that you have no turns there and no unfinished delete of it, not that
+  every erasure of the session completed. `erasure.list` shows you the session erasures you
+  asked for, one the recovery worker abandoned included; another person's it shows to an
+  org admin alone. An `erasure.request` refused because every long Postgres session of the
+  process is in use (503 `OVERLOADED`) recorded nothing: send it again.
+- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
+  its own progress on a mutation, and a read it serves holds the rows until it has
+  applied it. So a step reads `system.mutations` on every server of the cluster, the one
+  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
+  one server. The mutation is done once each of them lists it done, and a failure any of
+  them reports counts. On ClickHouse Cloud every replica lists the one shared mutation,
+  and the step asks each replica too. A statement a step sends with `mutations_sync = 2`
+  or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every replica. A step's
+  partition drop answers once every replica has dropped the partition (`alter_sync = 2`),
+  and the step picks the partitions to drop from every replica's listing. A step run
+  again counts on one replica and can find nothing left to delete while another replica
+  still applies its first run's delete. So before the census the saga waits until every
+  replica lists each delete the saga sent done, for up to 5 minutes, or
+  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter. A released hold's run of its documents
+  waits the same way before it counts them, and `loom reconcile` before its census, a
+  person erasure's replay included.
+- **A replica outage never abandons an erasure.** A replica that does not answer fails
+  the attempt without counting it, and the recovery worker runs the saga again once the
+  replica answers. So does a partition drop while a replica is inactive: it waits for
+  the active replicas alone, and the inactive one applies it once it is back.
+  Inside the recovery pass, each wait Loom polls for a delete, a step's own and the
+  census's, ends a minute before the pass's deadline, a wait cut there counts no attempt
+  either, and the pass starts no saga in that last minute, which it keeps for its
+  terminal rows and its alerts' readings. A released hold's run of its documents stops at
+  its share of its pass and leaves the documents waiting. A wait that runs out its own
+  limit counts the attempt. A replica that refuses the read, as when its remote user
+  lacks the grant the
+  [deployment guide](../../operations/deployment.md#replicated-mergetree-tables) sets up,
+  counts it, and so does one that accepts the read and then hangs until the read's own
+  deadline. Such a saga ends abandoned after its attempts
+  ([abandoned sagas](#abandoned-sagas)): fix the cause, then resume it with
+  `loom erasure-re-verify --resume`.
+- **A replica that lost its Keeper session** still answers reads but applies no new
+  delete, and its replica is inactive. Either outcome can follow. A step that waits for
+  it reaches the pass's cut, since a step's own limit (an hour by default) outlasts the
+  pass, and its attempt is given back; a partition drop's attempt is given back too. A
+  step run again that counts nothing left on a replica that applied the delete sends
+  nothing, and the census then waits for the inactive replica: inside an erasure's
+  quorum writes a synchronous statement's wait accepts the active replicas, but the
+  census waits for every replica, and a census wait that runs out its 5 minutes counts,
+  so such a saga can end abandoned after its attempts. The fix is the same either way:
+  bring the replica back, or drop it from the Replicated database or the
+  `LOOM_CH_CLUSTER` cluster definition, then resume an abandoned saga with
+  `loom erasure-re-verify --resume`; the recovery worker runs the others again. A
+  replica that never comes back holds every erasure, and `LoomErasureBehind` fires once a
+  saga stays failed for 15 minutes or one has been in progress for a day.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
@@ -730,9 +1007,12 @@ flowchart TD
   then cuts each running call within 15 seconds, and the call books nothing ([transcription
   jobs](../../architecture/document-extraction.md#transcription-jobs)).
 - **Code links wait for the link worker.** `code_links.delete` takes the code-link
-  worker's queue lease, so no pass publishes a cursor it read before the erasure: across
-  hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
-  to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
+  worker's queue lease, so a pass on any host ends before the step reads the cursors. A
+  pass that fails gives the lease back at once: a cursor insert it had already sent can
+  still land after the step, and stays until a later pass writes that cursor. The step
+  waits up to 15 minutes for a pass to finish; past that it fails with `LeaseBusy` and
+  `erasure_recovery` retries it. The lease of a process that died holding it expires after
+  3 minutes, or three times `LOOM_CH_TIMEOUT_WRITE_S` when that is longer.
 - **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
   tombstone would keep the content in its part, in every merge and backup. On a table that
   is wide or holds large rows (`loom.memory`, `loom.documents`, `loom.conversations`,
@@ -785,7 +1065,8 @@ flowchart TD
   that step fails: `erasure.status` names it in `failure_reason` and counts the versions
   that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
-  names how many documents still name the user and their namespaces.
+  names how many documents still name the user and as many of their namespaces as one
+  line holds, with a count of the rest.
 - **The spellings a user erasure selects by.** A user erasure selects a row by the user
   id and by each spelling the directory ties to the id that the user's account alone
   holds. The directory ties to an id, through active accounts alone, the emails of the
@@ -808,6 +1089,18 @@ flowchart TD
   rows by the verified emails among the spellings, read once at the saga's start: one
   directory read of the verified ties and, where it answers an email or the id is itself
   an address, the reads of the spellings once more.
+- **How a spelling matches a stored name.** The spellings are lower-cased. Where a stored
+  id or principal keeps the letter case it was written in, a step and the census fold it
+  and each spelling alike, with ClickHouse's `lowerUTF8`, and so does the directory read
+  that finds the accounts holding each spelling. Python's lower-casing keeps a few
+  capitals that `lowerUTF8` lowers, such as U+A7DC, so a spelling is folded again in the
+  statement, and a user whose id holds such a capital is matched under it, with their
+  account's verified email, as under any other. A name the server stores lowered as Python
+  lowers it is compared with the spellings as they are bound: a miss's asker, the holder
+  of a kept line, a question's and a task event's readers, a reminder's accounts, a run's
+  read subjects, a steward, a publication request's holders and requester, and the
+  members of the org identity's groups. Under the Postgres authority, its own tables
+  compare a spelling with a stored name lower-cased as Python lowers both.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -844,12 +1137,15 @@ flowchart TD
   before such a pipe or a line starting `moved:` ends the marker there: that name is
   rewritten too, and the marker's own principal waits for the next run of the step, as
   the census counts it and a resumed saga runs the steps again. Under the Postgres authority
-  `pg_memory_principals.scrub` rewrites the heads and the journal's rows, a journal
-  row's writer column with its payload, in pages of `pg_erasure_page_rows` heads, each
-  followed by the wait for the publishers that may still send a row it rewrote as it
-  was. Each run also waits, with its first page, for the publishers of the org's fenced
-  deliveries, which covers an earlier run that stopped between a page and its wait, so a
-  recent fence anywhere in the org, such as a redaction's, delays the step.
+  `pg_memory_principals.scrub` first rewrites the writer of each of the org's memory
+  deliveries and delivery markers that names the user, who committed the revision, a copy
+  such as a delete of another writer's memory included, whose journal row keeps that writer.
+  It then rewrites the heads and the journal's rows, a journal row's writer column with its
+  payload, in pages of `pg_erasure_page_rows` heads, each followed by the wait for the
+  publishers that may still send a row it rewrote as it was. Each run also waits, with its
+  first page, for the publishers of the org's fenced deliveries, which covers an earlier run
+  that stopped between a page and its wait, so a recent fence anywhere in the org, such as a
+  redaction's, delays the step.
   `memory_principals.scrub` then rewrites the ClickHouse rows. Whose memory it is comes
   from the Postgres head and the first version either store holds, so a revision whose
   delivery to ClickHouse is owed counts. The census counts the rows that still name the
@@ -991,18 +1287,23 @@ flowchart TD
   of a text sent as an outcome, the key of a memory, a word its writer chose, member
   names, the keys of proposals, a commit or the agent of a scope. The entries under the
   names of the other counts, flags, modes, measurements and fixed words and under
-  `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
-  rewritten row under no document, a history rule's `args_equal` on a rewritten entry
-  does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out. For a user erasure the user's
-  rows are those whose `user_id` is the user's id, those whose `subject` is `user:<id>`
-  or, in any letter case, a spelling that names the user and nobody else (the list
-  below), which is a call made with a token whose subject is such a spelling, with a
-  delegation of theirs or by a trusted caller acting for them, with or without a
-  `user_id`, those whose `audience` names them, which is a call answered to them and
-  keeps its caller's `user_id` and `subject`, and those whose `impersonated_by` is such
-  a spelling, which is a call their token carried for another subject: that row loses
-  the column and what it pointed at and keeps the subject it was carried for. A
+  `source_id` stay as written. Of a call's arguments the ledger writes an entry under
+  one of those names only where its op declares the argument and the field takes the
+  value sent, under `rerank` a reranker's name only where it is at most 200 characters
+  of letters, digits and `._:/-`, under `consumer` and `traffic_class` the client's tag
+  and the class word the server reads of the call, and under `source_id` only the source
+  a request proved or a worker pass ran for. `knowledge.reads` counts a `knowledge.get`
+  call on a rewritten row under no document, a history rule's `args_equal` on a
+  rewritten entry does not match the row, the mentor counts no large set and no
+  tracker-tagged set for a rewritten row, and the skill fetch counts leave it out. For a
+  user erasure the user's rows are those whose `user_id` is the user's id, those whose
+  `subject` is `user:<id>` or, in any letter case, a spelling that names the user and
+  nobody else (the list below), which is a call made with a token whose subject is such
+  a spelling, with a delegation of theirs or by a trusted caller acting for them, with
+  or without a `user_id`, those whose `audience` names them, which is a call answered to
+  them and keeps its caller's `user_id` and `subject`, and those whose `impersonated_by`
+  is such a spelling, which is a call their token carried for another subject: that row
+  loses the column and what it pointed at and keeps the subject it was carried for. A
   `subject` that starts with `user:` is an end user's and is matched by the id alone. A
   row selected by its `subject` keeps a `user_id` that is not the user's id, and a row
   whose `subject` is another end user's keeps the issuer of its token in
@@ -1022,7 +1323,14 @@ flowchart TD
   both kinds of row and reads the `args` and the identity columns of every row of the
   org, and the step's `rows_affected` counts both. The count before the mutation reads
   them too, so it runs under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`, and
-  under the read deadline when that is 0.
+  under the read deadline when that is 0. A user erasure also deletes rows of
+  `loom.subject_last_seen`, which holds the time of the newest call of each subject of
+  the org: the row whose `subject` is `user:<id>` and each row whose `subject` does not
+  start with `user:` and is, in any letter case, a spelling that names the user and
+  nobody else (the list above). Its step, `subject_last_seen.delete`, runs before the
+  user's aliases are deleted, while the list still holds them, and its `rows_affected`
+  counts the rows it deletes. A call made after the step by the user, or for them,
+  writes a new row.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent
@@ -1209,19 +1517,32 @@ backends. `LOOM_EXTERNAL_ERASURE_TIMEOUT_S` bounds each call. Setup:
 ### The residue census
 
 The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, in every
-table the read paths touch. Any row left fails the saga; the terminal row carries
+table the read paths touch. Any row it counts fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
 if its checkpoint says it finished, and always counts again; a resumed user erasure also
 always runs `document_people.scrub` again, its rewrite of the user's name on other
 writers' documents.
 
+The record of what runs read in a namespace, in a session, or as or for a user
+(`loom.run_reads`, and `loom.run_read_items` under the Postgres authority) is counted up to
+the second of the request. A later read leaves a row that holds names, no content, and
+expires after `run_reads_retention_days`. The row of a document read holds its address too.
+A session or a user erasure also leaves the row of a later document read. A namespace
+erasure counts every document-read row, so a document read while the erasure runs can fail
+that run; the next run deletes the row. The latency readings of a namespace
+(`loom.events`), which a slow read of an erased name adds to, are counted up to the same
+second; they name the namespace, the op, the agent, the client and the request, and hold no
+content.
+
 ### The receipt
 
 `erasure.status` (and `erasure.request`'s answer) carries the receipt of the latest run's
 census. `census` is null when the latest ledger row holds no census that counted every
 store: a run in progress, a census that could not run or left a store uncounted, or a row
-written by a build that keeps no census. The receipt's fields:
+written by a build that keeps no census. A caller with a principal reads a namespace,
+namespace-list or user erasure's receipt without its counts, and every reader a session
+erasure's ([counts withheld](#counts-withheld)). The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
@@ -1230,7 +1551,8 @@ written by a build that keeps no census. The receipt's fields:
   `objects.code_scip_parts` for its compiler-tier upload parts there), and
   `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
-  no org column). A count is every row of the scope, a tombstoned one too ([the census
+  no org column). A count is every row of the scope, a tombstoned one too, but for the
+  tables counted only up to the second of the request ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
 - `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
@@ -1259,7 +1581,9 @@ written by a build that keeps no census. The receipt's fields:
     show it.
   - `residue`: rows or objects left, or null when the store is not counted.
   - `rows` and `step`: the step that owns the store and, when it owns this store alone,
-    the rows it removed in this run; for `mirrors`, the mirrors reached.
+    the rows it removed in this run; the count of a step that deletes a row an answer
+    lists includes the cached `memory.ask` answers and precedents it deleted; for
+    `mirrors`, the mirrors reached.
   - `gone_by`: for a copy that expires by itself, when it is gone at the latest (UTC).
   - `note`: why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of
     n days expires the earlier versions), `no_noncurrent_expiry`, `not_versioned`,
@@ -1313,26 +1637,116 @@ exception the record does not bound: an indexing process keeps the text of up to
 Python modules it read for re-exports, the least recently read leaving first, until it
 restarts.
 
-The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
-days after the request, and the `erasure.completed` audit row, which carries the census too,
-is written after the completed row on a best-effort basis and kept for
-`LOOM_RETENTION_AUDIT_LOG_DAYS`. When the requester got no answer (a saga the recovery
-worker finished, one run detached, a call that timed out), read `erasure.status` within 89
-days.
+The receipt's counts are Loom's own: its census and steps took them. Keep the answer:
+`erasure.status` serves the ledger row for 89 days after the request, with its counts to a
+caller who reads them ([counts withheld](#counts-withheld)). When the requester got no
+answer (a saga the recovery worker finished, one run detached, a call that timed out), read
+`erasure.status` within 89 days. The counts outlive the ledger row in two places. The
+`erasure.completed` audit row keeps the scope, the requester, the steps with their rows,
+the census and the stores past the census; it is written after the completed row on a
+best-effort basis, kept for `LOOM_RETENTION_AUDIT_LOG_DAYS`, and served whole with auth
+off and without its counts to a caller with a principal. The [governance
+journal](../../architecture/governance-journal.md#evidence-records)'s `erasure.receipt`
+record keeps `[store, rows, residue]` for each store reached, which the host's
+`loom reconcile` reads. While the ledger row lasts,
+`loom erasure-re-verify` prints a failed erasure's last reason and a fresh census.
+
+#### Counts withheld
+
+`erasure.status`, `erasure.list` and `erasure.request` answer a namespace, namespace-list
+or user erasure's receipt without its counts to a caller with a principal, and a session
+erasure's to every reader, and then set `counts_withheld` true. A speaker erasure's receipt
+keeps its counts, which its own rules decide, and a scope this rule does not name withholds
+them from every reader. Each census of those scopes counts the org's idempotency rows, of
+every caller, and its instance-transfer rows, which only a platform admin reads. Their
+steps delete the derived shadow's rows of every label set, rows of other namespaces that
+quote or link the scope's, and a user's rows in restricted namespaces and collections an
+org admin's view hides. No caller is served all of them, and the saga takes each count
+once, so it cannot be taken again for one reader once the rows are gone. So the decision
+rests on the scope and the caller alone, before any count is read, and leaves out every
+count:
+
+- `residue_count` 0, `residue` `{}`, and `census` and `derived_outside_scope` null;
+- each `copies_reached` record kept with its store, label, step, `gone_by` and `note`, and
+  its `residue` and `rows` null;
+- each step's `rows_affected` 0, each owner notice's `documents` null, and on
+  `erasure.list` `reversals_count` 0;
+- `held_skipped` null, and each `waiting_on_holds` entry with its hold and namespace and
+  its `documents` 0: a hold keeps the derived shadow's documents too (in an organization
+  that may hold a labelled document neither field is answered, with
+  `hold_counts_withheld: true`, [legal holds](#legal-holds));
+- a residue failure as `verify.residue: ErasureResidueError`, without its counts.
+
+The state, steps, times, reason codes and `verified_at` stay: a completed erasure's census
+found nothing in scope, whoever reads it. Two bits follow from rows a caller may not read,
+and both are the erasure's outcome, which every reader of the receipt is told: `status`
+says whether any row was left, and a failure reason kept whole that names the bucket's
+missing noncurrent-version expiry (above), rather than `verify.residue:
+ErasureResidueError`, says the bucket's earlier versions were the only rows left.
+
+An org admin is still told a completed namespace or namespace-list erasure's counts of the
+erased namespaces' own rows where nothing there could be hidden from them: its run
+recorded, before its steps and again as it completed, that the org held no labelled row,
+read from the store each time, and the admin, on their own token with no narrowed
+audience, still reads each restricted namespace, collection, repository or namespace
+under a default label it erased. `erasure.status` and `erasure.request` then keep the rows
+and residue of the steps and stores that hold only rows of the erased namespaces an org
+admin is served, the held documents and the owner notices' documents, and for an admin who
+also wields `platform_admin` the instance transfers. Every other step reads
+`rows_affected` 0 and the note `withheld`, every other store reached no `residue` or
+`rows`, `census` and `derived_outside_scope` stay null, and `counts_withheld` stays true.
+The conversation turns, threads and turn embeddings stay withheld: an org admin reads
+another writer's turns only within its session reach. The erasure's `erasure.list` row
+keeps its counts and answers `counts_withheld` false. A saga an older build registered or
+completed records none of that, and its counts stay withheld
+([erasure receipts](../../architecture/labels.md#erasure-receipts)).
+
+The request that runs the saga holds its store figures back whenever its caller is withheld
+the counts, an org admin told some of them included: its `Server-Timing` carries no `ch` or
+`pg` part and its ledger row no statement figures. That covers `erasure.request` and each
+op that runs one of these sagas: `collection.delete`, `person.remove` (its namespace
+erasure, and its user erasure with `erase_rows`) and `conversation.delete`. A user erasure's `memories_written_left`, a live
+read, counts for a caller with a principal only the rows its label scope admits, since a
+lapsed removal hides a row from its caller. Each owner notice tells a source's owner how
+many of its copies the erasure reached, by webhook or mail: that count is of the source's
+own records, which its owner holds, so it tells the owner of no row they cannot read.
+
+With auth off no reader is hidden a row, so the counts stay, as they do for the host's own
+commands. A mirror's receipt is codes only for every reader and sets `counts_withheld` too.
+`loom erasure status` and `loom erasure request` print a `Counts: withheld` line for such a
+receipt, and name a hold's waiting documents without a count unless the receipt tells
+`held_skipped`. The dashboard's erasure details show each store reached without its count
+as "withheld", say what an erasure left behind only once it completed, and show "Counts
+withheld" for one that failed after its census.
+
+The audit rows (`erasure.completed`, `erasure.failed`, `erasure.abandoned`) are written
+whole, a session erasure's and a mirror's apart, and cut as they are read: `audit.list`,
+`erasure.export` and the [evidence pack](../observability/evidence-pack.md) serve a caller
+with a principal, and `erasure.export` serves a read narrowed to an audience with auth off,
+no step's rows, census, rows or residue of the stores past the census (`reach_extra`),
+residue count or residue failure counts, rows written by an older build included: the
+counts, past what a completed saga's scope keeps, go only to a request that reads every row
+(`context.reads_every_copy`). `audit.list` answers such a row with `row_hash` `''`. A
+completed saga's row keeps its counts for a reader of a scope that keeps them. A failed or
+abandoned saga's row names no scope, so such a reader reads it without its counts whatever
+the scope. A snapshot's audit tail leaves the counts out for every caller, auth off
+included, as the file leaves the server. A session erasure's rows keep no count for anyone,
+and a mirror's keep its codes.
 
 #### Sources left without a reader
 
-A user erasure revokes the person's grants and retires no source. When that person was
-the last reader of a collection, its sources keep syncing documents nobody can read, and
-only a platform admin opens a collection that holds no grant. The status of a `user_id`
+A user erasure revokes the person's grants and retires no source. When that person was the
+last reader of a collection, its sources keep syncing documents nobody can read, and only an
+org admin of the org opens a collection that holds no grant. The status of a `user_id`
 erasure therefore carries two fields that are no part of the receipt:
 
 - `sources_without_reader`: the `namespace`, `name` and `kind` of each active source in a
   collection of the org on which, with its parents, no person, group, agent or everyone
-  holds an active grant. A service account's grant does not count as a reader, a personal
-  collection is never listed, and a restricted collection the caller is not shown
-  elsewhere is left out. `[]` means none, and `null` means the list could not be read:
-  read the status again.
+  holds an active grant. A service account's grant does not count as a reader, nor does
+  an operator's [platform grant](../../guides/tokens-and-grants.md#platform-grants); a
+  personal collection is never listed, and a restricted collection the caller is not
+  shown elsewhere is left out. `[]` means none, and `null` means the list could not be
+  read: read the status again.
 - `sources_without_reader_truncated`: true when the list is not whole. Loom examines at
   most 1000 sources, in `(namespace, name)` order, and lists at most 100. An empty list
   with this flag says only that none of the sources examined is in such a collection.
@@ -1340,9 +1754,8 @@ erasure therefore carries two fields that are no part of the receipt:
 The list is the org's state at the read, not a record of what one erasure removed: every
 user erasure's status in the org shows the same list, whatever the saga's state, and a
 source leaves it when a reader is granted or the source is removed. Loom retires nothing
-here. An org admin erases the collection with a `namespace` erasure, or a platform admin
-grants a reader. Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps
-both fields.
+here. An org admin erases the collection with a `namespace` erasure, or grants a reader.
+Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps both fields.
 
 #### Memories a person wrote under their own account
 
@@ -1435,8 +1848,8 @@ left. An original a legal hold keeps stays: the script reads the scope's holds a
 census does, with the server's ClickHouse settings (and `LOOM_PG_DSN` under the Postgres
 authority), counts each held original as `held_left` and fails none of its versions. It
 exits 0 when none is left at or after the bound, 1 when one is, and 2 when it runs before
-the bound or the receipt names none (a mirror's receipt read without a platform admin
-token, or one whose saga a run of an older build ended):
+the bound or the receipt names none (a mirror's receipt, which withholds them from every
+caller, or one whose saga a run of an older build ended):
 
 ```bash
 LOOM_API_KEY=<admin token> python dev/check_erasure_bucket.py --org <org> --erasure-id <id>
@@ -1447,6 +1860,9 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
+- what a reader was already shown and kept, under any scope (a chat saved in a
+  person's browser, for 30 days from last use; an answer the chat app posted; a result
+  a caller stored), which only a person erasure's receipt lists (`held_outside`);
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.
@@ -1550,8 +1966,11 @@ during an upgrade, and any erasure whose census a read receipt or citation credi
 landed after. With `--resume` it deletes only their orphan row links, the read receipts
 and citation credits that landed after their census and the rows of the history of
 shared copies stamped before it ([maintenance](../../operations/maintenance.md#erasure)),
-and re-centres the clustered document copies a previous build's erasure left
-([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
+re-centres the clustered document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)),
+and for a namespace erasure runs `label_reached.erase` again over the rows of other
+namespaces its names reach that its plan admits
+([labels](../../architecture/labels.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
@@ -1566,9 +1985,9 @@ other work, and for one in progress past a day
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
 fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
-report a failure, and the server log names the mutation and its reason. A poll that
-reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
-three: ClickHouse retries such a part once the server has room, so the step keeps
+report a failure on any replica, and the server log names the mutation and its reason.
+A poll that reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out
+of the three: ClickHouse retries such a part once the server has room, so the step keeps
 waiting. Polls that report any failure for 45 seconds in a row fail the step with
 `MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
 counts the attempt and goes on to the next saga. A step still waiting at
@@ -1583,6 +2002,9 @@ its cause (`loom` is your `LOOM_CH_DATABASE`):
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations
 WHERE database = 'loom' AND NOT is_done AND latest_fail_reason != ''
 ```
+
+On a self-hosted replicated cluster each replica lists its own failures: read
+`clusterAllReplicas('<cluster>', system.mutations)` and add `hostName()` to see them all.
 
 Fix the cause; ClickHouse's next retry finishes the mutation, and the saga's next run
 finds nothing left to rewrite. `erasure_recovery` runs the saga again while it has
@@ -1611,7 +2033,7 @@ reaches, so the extra cancellation stays.
 | Op                            | Role                                                    | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `erasure.request`             | writer (admin on the target)                            | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` and the removal request it answers, `report_id` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                                                                                                                                                                                   |
-| `erasure.status`              | viewer                                                  | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                                                                                                                                                                       |
+| `erasure.status`              | viewer                                                  | One request's state, current step, failure reason and census. A user's erasure answers only an org admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                                                                                                                                                                                         |
 | `erasure.list`                | viewer                                                  | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`, `reference` and a speaker erasure's counts. `person_email` finds the speaker erasures of one person (admins; Loom matches the email's hash).                                                                                                                                                                                                                                                              |
 | `erasure.export`              | admin (admin on the preview's namespaces for `speaker`) | A subject's data as JSON, a page at a time ([below](#exporting-what-loom-holds)): `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log` and `read_receipts`, at most `section_limit` rows a section a page (default 10,000), the sections of text also at most `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of it. A `speaker` scope exports what a preview found of one person; MCP refuses it. Includes tombstoned rows by default. |
 | `erasure.speaker_preview`     | writer (admin on each namespace)                        | Where one person's words and items are across sources, the accounts matched and what could not be checked ([above](#a-persons-words-and-items-across-sources)). Changes nothing in the sources; writes its record, hashes only. Not served over MCP.                                                                                                                                                                                                                                                              |
@@ -1646,6 +2068,17 @@ written meanwhile past the position is exported too. Every section reads in its 
 sort key, and a page starts where the page before ended in it, so a walk reads each row
 of its range about once: a namespace's rows, or for a `user_id` scope the org's.
 
+A page of `knowledge` is refused, 403 `field_class_not_granted`, where a
+[field class](../../architecture/sharing.md#field-classes) is hidden from the request in a
+namespace that stores a chunk of the page: a chunk is exported whole and nothing in it is
+masked. The refusal names the namespace and the class and says what to do: send the call
+as an admin of the namespace alone, through no bot or trusted caller, or have the class
+added to the grant that lacks it. For a `user_id` or `namespace_list` scope the caller is
+still an org admin signed in itself, who is an admin of a restricted namespace only with
+an admin grant there, and of a shared collection only through an admin grant on it or
+above it. A walk refused on a later page goes on from the same call once the request
+reads the class, while its cursor lives.
+
 For a `user_id` scope, `audit_log` holds the rows whose subject names the user id. The
 audit log has no user column, so the export reads the rows whose stored subject holds the
 id as a substring and serves those that hold it in a part of the subject the caller is
@@ -1654,20 +2087,33 @@ keeps. A subject names some namespaces and repositories only to a caller who rea
 ([reading the trail](../observability/audit.md#reading-the-trail)), so a row that holds
 the id only in such a name is not in that caller's export and takes no place on a page. A
 row that names several of a person's user ids, or one id inside another, is served under
-the first of them that such a part holds. A page reads on past the rows it does not serve
-until it holds `section_limit` rows or the rows end, in at most eight reads of stored
-rows for one user id: the first of `section_limit` rows, each later one of 1,000, or
-`section_limit` when that is more, and each read checks the names of its own rows. A page
-that stops at the eighth read holds the rows it found, fewer than `section_limit` or
-none, and still names its `next`: a walk ends at a null `next`, never at a short page.
+the first of them that such a part holds. In every scope an audit row the caller's label
+scope does not admit takes no place on a page either
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+A page of the audit section reads on past the rows it does not serve until it holds
+`section_limit` rows or the rows end, as an `audit.list` page does: its first read asks
+for `section_limit + 2` rows, the page, the served row after it and the row that tells
+whether more follow, so a page that leaves no row out reads once, and each later read asks
+for four times as many. Which rows a read serves is decided as the caller would be
+answered them, and the page is answered once, after its last read, so the checks of the
+names it answers and of the label scopes of its rows, and the restricted-access and
+platform-access rows they leave, are those of the rows it serves; a check that could not
+be verified while it decided still marks the answer the server's. It stops at the same
+bounds: at most 50,000 rows past `section_limit` for one scope value, and, once it has
+read 10,000 rows past it, no further read after 2 seconds
+([reading the trail](../observability/audit.md#reading-the-trail)). A page that stops at a
+bound holds the rows it found, fewer than `section_limit` or none, and still names its
+`next`: a walk ends at a null `next`, never at a short page.
 
 A client walks the sections one after another, and sends with each continuation, as
 `last_cursor`, the `cursor` of its call before. A continuation is refused 422
 `page_expired` once `search_page_ttl_s` seconds (30 minutes by default) pass after the
 newer of the pages that issued the two, and the export starts again from its first page:
 a later section's cursor from the first page stays readable while the sections before it
-are walked, and a walk left idle expires. A cursor issued to another caller, for other
-arguments, or edited is refused 422 as not issued. Each page is authorized again before
+are walked, and a walk left idle expires. A cursor is sealed under the server's signing
+root, so a client reads in it no position of a row the page did not serve. A cursor issued
+to another caller, for other arguments or by another build, or edited, is refused 422 as
+not issued, and the export starts again from its first page. Each page is authorized again before
 its cursor is read, so a requester who lost the role is refused 403, and each page writes
 its own `erasure.exported` audit row, a continuation's naming its section.
 
@@ -1684,15 +2130,14 @@ admin, as codes and ids. A `speaker` export is described in
 
 No call can name a namespace whose name is longer than 128 characters in `namespace`,
 `from_namespace`, `to_namespace` or `target_namespace`
-([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`.
-The table says who each erasure call answers for such a namespace. The org-wide view is
-a platform admin's, or that of an org admin of the erasure's org
-([who may request an erasure](#erasure)).
+([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`. The
+table says who each erasure call answers for such a namespace. The org-wide view is that of
+an org admin of the erasure's org ([who may request an erasure](#erasure)).
 
 | Call                                                         | Who it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                             |
-| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                    |
+| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                                               |
+| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                                      |
 | `erasure.status` of a `namespace_list` erasure that names it | As any list erasure ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)): any caller with auth off, and a token of the erasure's org or of every org that carries no per-namespace roles and holds the org-wide view or a `*` namespaces claim that is not delegated, where an org-wide read hides no namespace of the list from it. A token that reads a list by the gate admitting it to each name is admitted to no namespace of that length. |
 | `erasure.list`, a `namespace` erasure                        | Listed with its name to any caller with auth off, and to the org-wide view or a token with no per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read does not hide the namespace from that caller.                                                                                                                                                                                                                                                 |
 | `erasure.list`, a `session` erasure                          | As the `namespace` erasure above, except that outside the org-wide view a token with the `*` claim sees only the session erasures it requested.                                                                                                                                                                                                                                                                                                                                     |
@@ -1834,7 +2279,9 @@ answers, per namespace:
   the decision extractor, is marked `kept` in either list: the erasure keeps it whatever
   it asks, and one whose current version quotes the person keeps that version as
   written, losing the person's words only from its earlier versions and pending
-  proposals;
+  proposals. A decision whose sensitivity is `high` is listed without its outcome; its
+  text is read by key or by id, which is audited
+  ([sensitivity](../../architecture/security.md#sensitivity));
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
@@ -1845,7 +2292,7 @@ answers, per namespace:
   mirror line (a document's `derived_from` link, or a shadow row whose label carries the
   copy) is listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees. A copy that ties the person by an email
+  `derived`, which is answered only with sign-in off. A copy that ties the person by an email
   or an id counts as one of their items here (one that names them by a name alone does
   not, as another person may share it): an erasure that includes its mirror line erases
   the rows that quote the person's words from it, and one that leaves the line keeps them
@@ -1949,6 +2396,17 @@ change-history comments out of every later change-history pass. It does not remo
 memories, documents or agent conversations the person wrote: a user erasure does. Mentions
 of the person by other speakers stay.
 
+While the erasure is unfinished, or has finished since a read started, the reads of
+stored history in a namespace whose decisions it reaches serve nothing the decision
+extractor wrote: no memory key of the extractor's under a time field, in `memory.history`
+or in `memory.changes`, no record of the extractor's under `memory.record.query` with
+`known_as_of` or `as_of`, and no version of one in `memory.record.history`.
+`memory.record.conflicts` serves and counts no conflict that quotes a record the extractor
+wrote. Every other writer's rows are served
+([past-time reads](past-time-reads.md#what-a-past-time-read-never-returns)). The history
+start a past-time read of memory or of records reports (`retained_from`,
+`before_retained_history`) still counts the extractor's versions.
+
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
 namespaces checked, only the documents left out or with names deselected, and the
@@ -1988,8 +2446,8 @@ erasure has judged its derived rows, those erased and scrubbed by kind (`derived
 `derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
 `erasure.list` answers the same three counts. A row stored in a mirror or whose label
 carries per-item entries, and a decision stored in an included mirror, is erased the
-same way but counted only on its mirror line, whose `derived` figure a platform admin
-alone reads in `mirror_lines`. A held derived
+same way but counted only on its mirror line, whose `derived` figure `mirror_lines`
+answers only with sign-in off. A held derived
 document is erased at its hold's release and counted then, in namespaces you
 administer, where `held_derived` lists the first 500 still waiting and
 `held_derived_total` counts every one; one its writer revised
@@ -2001,7 +2459,7 @@ ones no stored version held any more (`already_removed`) and those the
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+erased there with auth off only (`mirror_lines`: each rewritten, removed, or
 purged of every version that named the person below a head that no longer does); the
 source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
 Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
@@ -2057,15 +2515,30 @@ are not held: those that quote the person go at once, even from a held document.
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
-purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the
-erasure id; a row with `older_versions: true` purged the versions below a head that
-stays. Read them with `audit.list` naming each namespace, `event_type` set to
-`knowledge.document.purged`, and match the addresses you hold by their sha256. The
-documents of an included mirror line live only in the mirror, so the namespace's rows do
-not name them: a platform admin adds `mirror_purges: true`, which answers the mirror's
-purge rows under the namespace with `mirror: true`
-([reading the trail](../observability/audit.md#reading-the-trail)).
+purge leaves a `knowledge.document.purged` audit row naming the document by `address_hmac`,
+a hash of its address keyed by the root secret and bound to the row's org and namespace,
+with `purge_cause` and `pass_id`, the erasure id; a row with `older_versions: true` purged
+the versions below a head that stays. To learn which of the documents a backup holds were
+purged, check each address with one `audit.list` call: name the namespace, set `event_type`
+to `knowledge.document.purged` and give the address as `document`, which hashes it on the
+server. An operator who holds the root secret computes the same value offline, the HMAC of
+`[org, namespace, sha256]` over the address's sha256 hex under the key derived from the root
+secret ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join on the sha256
+of each address finds only the rows an earlier build wrote, which hold it as
+`address_sha256`. The documents of an included mirror line live only in the mirror, so the
+namespace's rows do not name them: a platform admin reads the mirror's purge rows with
+`audit.mirror_purges`, which answers them under the namespace with `mirror: true`. A mirror
+stores each copy at its address followed by `#<source id>`, and its row is keyed with the
+mirror's reserved name, which no answer gives, so check those documents with the op's
+`document` rather than offline. Give the stored address (`<address>#<source id>`), whose
+forms the server takes with that source's id alone, or the Drive or Slack link, each address
+of which it takes with the id of every source of the namespace of the link's kind, removed
+ones included; it hashes each form in each of the namespace's mirrors. No link finds a
+worker source's copy, which is stored at an address the server builds. A copy of a
+registration an owner's erasure deleted, or one of an earlier registration of a name added
+again, is found by its stored address alone ([reading the
+trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
 user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
@@ -2318,16 +2791,22 @@ Every document deleted for privacy, by its source's retention, after deletion at
 store, by an exclusion rule, a Slack channel change, the opt-out reaction or an erasure,
 leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
-`knowledge.document.deferred` instead. Each names the document by the sha256 of its
-address (`address_sha256`), with the cause and the pass id, and the first and last add
+`knowledge.document.deferred` instead. Each names the document by a hash of its address
+keyed by the root secret and bound to the row's org and namespace (`address_hmac`; a row
+an earlier build wrote holds the address's sha256, `address_sha256`), with the cause and
+the pass id, and the first and last add
 the item type, the item time (a meeting's start) and the source's name. Each also names
 how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
 store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
 digest when the source has one. A source's retirement of a document its store no longer
 lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
-`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
-an upstream id, so the trail outlives the document without keeping what was removed.
+`privacy_exclusion`, `source_removed` or `revocation`. No removal, deferral or purge row,
+and no retirement row that lists its documents (`address_hmacs`), holds a title, an
+address, an upstream id or a hash a reader can compute from a guessed address, so the
+trail outlives the document without keeping what was removed. A sync's retirement of one
+document outside a mirror is the exception: its `knowledge.delete` row names the address
+in `source_uri`, as a person's delete does.
 
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
@@ -2341,13 +2820,17 @@ without it reads as a document deleted for good.
 the namespace and gives the document's address, or a Google Drive or Slack link to it.
 The server matches each form the value can take (as typed, without its query, a Docs or
 Drive link's `/edit` and `/view` forms, a Slack permalink's thread and channel day in
-each workspace the namespace's Slack sources read) against the rows' address hashes, and
-against the clear addresses of person deletes, moves, restores and source retirements. A
-delete by a person, a move, an exclusion from a source and its letting back in, a restore,
-the delete a released hold lets run and an erasure that waited for a hold are found the
-same way. The answer's `document_sha256s` names the hashes the rows were matched on (null
-on a read without `document`), so a client tells which list of an exclusion row names the
-document: one call may exclude one document and let another back in. **Check a document**
+each workspace the namespace's Slack sources read) against the rows' address hashes,
+which it computes from the forms it was given, and against the clear addresses of person
+deletes, moves, restores and source retirements. A delete by a person, a move, an
+exclusion from a source and its letting back in, a restore, the delete a released hold
+lets run and an erasure that waited for a hold are found the same way. The answer's
+`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
+sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
+address each keyed hash names (each null on a read without `document`), so a client
+tells which list of an exclusion row names the document, since one call may exclude one
+document and let another back in, and which removal row a purge row follows when a Slack
+permalink names a thread and its channel day. **Check a document**
 in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
 as one sentence, then each row, newest first. A move's sentence names the place the
 document went to a reader of that place, and reads "Moved to another namespace" to any
@@ -2371,10 +2854,15 @@ A Zoom link cannot be matched. A recording source stores a transcript at its mee
 instance's API address, which no share or join link holds, and the log keeps no meeting
 id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
 `document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
-transcript of that source whose meeting started that day and that was removed or
-deferred, at most 100 transcripts, with their purge and release rows. The clients print
-one sentence per transcript, headed by its meeting time
-(`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
+transcript of that source whose meeting started that day and that was removed or deferred,
+at most 100 transcripts, with their purge and release rows. On a day with more, the 100
+are the first of a list that holds those a server a release behind named by sha256, in
+sha256 order, followed by the others in keyed-hash order, and the clients say only the
+first 100 are shown. A transcript whose removal or deferral row a server a release behind
+wrote names it by the address's sha256 and its later rows by the keyed hash: the check
+computes the keyed hash from that sha256 to join them, and answers the pairs in
+`document_sha256_of`. The clients print one sentence per transcript, headed by its meeting
+time (`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
 **Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
 leaves no removal row; Source details lists it under **Excluded** with its title.
 
@@ -2391,11 +2879,19 @@ and covers every document the code ingest pass keeps for it in the namespace
 `unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
-`knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
-`LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
-stays searchable. How it is built, and why a hold refuses a table TTL:
-[legal holds](../../architecture/legal-holds.md). An operator leaves
+89-day restore window, is refused as `unknown_document`. When your labels may hide a
+document of the namespace, a document target is held as every address it may name a
+document by instead: the value as typed and each of its other forms, a link's thread and
+channel-day among them, so one link can add several targets, a copy you cannot read is
+held too, and nothing is refused as `unknown_document`. Removing a target the hold names
+removes that target alone; removing another value removes each of its forms the hold names
+that no kept target's forms give. A hold's answers show a copy you cannot read as an
+address that holds nothing
+([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)). While a hold
+covers a document, `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+`knowledge.source.exclude` answer 423 `LEGAL_HOLD`, and so does a write that would drop
+its `source:<name>` tag. The document stays searchable. How it is built, and why a hold
+refuses a table TTL: [legal holds](../../architecture/legal-holds.md). An operator leaves
 `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and
 their table TTL would delete documents the hold keeps.
@@ -2456,7 +2952,8 @@ rule to run it keeps waiting
 set to the hold id and `preview_sha256` set to that hash. Without them it answers
 `CONFIRM_REQUIRED`; when what would run changed since the preview, it answers 409
 `PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller previews again. When
-nothing waits, the change applies at once.
+nothing waits, the change applies at once. A change whose counts are withheld always
+waits for `confirm`.
 
 **Listing every namespace.** `list` with `namespaces: ["*"]` leaves out restricted
 namespaces and collections the caller is not a member of, and answers `partial: true`
@@ -2466,6 +2963,11 @@ when it did.
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
 `documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
 writer's refused delete says a namespace admin preserves the document, and nothing more.
+A hold's counts cover every document it preserves, those an admin's labels hide from them
+included, so an admin whose labels may hide a document of the namespace reads the hold
+with every count null and `counts_withheld: true`, and its document list holds only the
+documents they read. A source's `documents_on_hold` counts the documents its caller reads
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)).
 
 ```bash
 loom holds list --namespace legal
@@ -2484,12 +2986,23 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A namespace erasure counts there too a
-document of another namespace, labelled with an erased name or carrying a removal of one,
-that a hold of that namespace covers, and takes it once the hold is released: the versions
-it would have taken, never a version written during the hold. A labelled document is kept
-by every hold of the namespace it is stored under a label for, and counts under that
-namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+read, and that both count only the others. A caller with a token reads a namespace,
+namespace-list or user erasure's holds named without a count, unless the receipt tells an
+org admin the erased namespaces' counts ([counts withheld](#counts-withheld)). In an
+organization that may hold a labelled document, a caller with a token is answered neither
+field, with `hold_counts_withheld: true`: the documents an erasure skipped can sit in a
+namespace its scope does not name, under labels the caller does not hold ([counts and
+labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard and `loom
+erasure status` then say any held documents are not counted. A namespace erasure also
+keeps a document of another namespace, labelled with an erased name or carrying a removal
+of one, that a hold of that namespace covers, counted there only for a request with no
+caller, and takes it once the hold is released: the versions it would have taken, never a
+version written during the hold. A labelled document is kept by every hold of the
+namespace it is stored under a label for, and counts under that namespace
+([labels](../../architecture/labels.md#erasure)). An agent's draft of a document of
+another namespace with a version that carries a removal of an erased name goes whole,
+every version; one at an address a hold covers stays, served to no reader, counts there as
+a document the hold keeps, and the hold's release takes it. A hold's `waiting_erasures`
 names the erasures waiting on it, each by its id and the reference its waiting rows carry,
 and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
 the rows carry none; a release's `would_run.erasures` names those it lets finish.

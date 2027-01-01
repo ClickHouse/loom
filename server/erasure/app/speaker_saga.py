@@ -46,6 +46,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.auth import aliases, authz, machines
@@ -589,11 +590,11 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
         return "org"
     view_needed = False
     if len(named) > 1:
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise AuthInsufficientError(across_namespaces(org))
         view_needed = True
     elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
@@ -609,7 +610,7 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
         except ClassificationUnavailable:
             note_answered_unverified()
             raise _needs_admin(named[0]) from None
-    return "org" if authz.org_wide_admin(auth, org) else "scope"
+    return "org" if authz.org_reach(auth, org) else "scope"
 
 
 def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
@@ -617,9 +618,7 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     confirms from, which the receipt's scope sentence follows whoever reads it
     (`scope_sentences.requester_view`). A detail key an older build keeps as it reads it,
     where a key of the stored scope would make it unreadable there."""
-    view = requester_view(
-        reach, "platform_admin" if auth is None or authz.is_platform_admin(auth) else "org_admin"
-    )
+    view = requester_view(reach, "platform_admin" if auth is None else "org_admin")
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
 
@@ -1489,9 +1488,11 @@ async def _judged_decisions(
     there), and by their turns (`theirs`) in the map of each version below a head of
     `below` (address -> its head's revision; None for an address every revision of which
     goes or has no head) that a decision cites, whether or not the head still holds them;
-    `person_keys` matches a decision's owner and decision maker. The text below a head is
-    not read: a quote names the turn it was said in. One edge read, then PAGE maps at a
-    time, all decision reads: the decisions they find go."""
+    `person_keys` matches a decision's owner and decision maker, and a decision a labelled
+    write stored in the derived shadow is found by its row there (`find_decisions`'
+    `apart`), which the purge takes under both names. The text below a head is not read:
+    a quote names the turn it was said in. One edge read, then PAGE maps at a time, all
+    decision reads: the decisions they find go."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1530,6 +1531,7 @@ async def _judged_decisions(
             needles=person.needles,
             person_keys=person_keys,
             edges=edges,
+            apart=True,
         )
 
 
@@ -1766,6 +1768,7 @@ async def _judged_outside(
         speaker_decisions.quoted_in(quoted),
         person_keys=pkeys,
         needles=run.person.needles,
+        apart=True,
     )
     quoting = {
         k: j.judgement in ("quoting", "scrub_only") for k, j in judged.items() if j.judgement
@@ -1816,7 +1819,7 @@ async def _judge_page(
         return {pair for key, pair in asked.items() if key in held}
 
     judged = await speaker_decisions.judge_keys(
-        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles
+        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles, apart=True
     )
     purge = {
         k for k, j in judged.items() if j.purged(include_naming) and speaker_decisions.purgeable(k)
@@ -1860,28 +1863,33 @@ async def _kept_pages(run: SpeakerRun) -> AsyncIterator[_KeptPage]:
 
 
 async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None:
-    """One kept decision changed by `actor`: its records rewritten once (the scrubbed
-    versions emptied, the person's keys out of every record holding them), then its
-    scrubbed versions' edges and memory versions, its proposals with their edges, and its
-    row's people tags. A record rewrite that leaves a record raises before the rest, and a
-    scrub that leaves an edge or a memory version (the row's live head) raises after the
-    others: the next run builds them again from storage."""
+    """One kept decision changed by `actor`, or a purged one's people clear, under the
+    review leases of every writer's row at its memory key, which the decision cascade (the
+    extractor's) and another erasure's step take for their writes there
+    (`speaker_decisions.rewrite_lease`): its records rewritten once (the scrubbed versions
+    emptied, the person's keys out of every record holding them), then its scrubbed
+    versions' edges and memory versions, its proposals with their edges, and its row's
+    people tags. A record rewrite that leaves a record raises before the rest, and a scrub
+    that leaves an edge or a memory version (the row's live head) raises after the others:
+    the next run builds them again from storage."""
     k = kept.key
     matched = pkeys if kept.clear else frozenset()
-    if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
-        raise SpeakerPurgeIncomplete(
-            f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
-        )
-    if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
-        raise SpeakerPurgeIncomplete(
-            f"a quote or memory version of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if await speaker_decisions.delete_proposals(org, k, kept.proposals):
-        raise SpeakerPurgeIncomplete(
-            f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if kept.clear:
-        await decision_purge.clear_people(org, k, pkeys)
+    async with speaker_decisions.rewrite_lease(org, k):
+        if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
+            raise SpeakerPurgeIncomplete(
+                f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
+            )
+        if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
+            raise SpeakerPurgeIncomplete(
+                f"a quote or memory version of decision {k[4]} in {k[0]} is left;"
+                " the erasure retries"
+            )
+        if await speaker_decisions.delete_proposals(org, k, kept.proposals):
+            raise SpeakerPurgeIncomplete(
+                f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
+            )
+        if kept.clear:
+            await decision_purge.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:
@@ -2074,26 +2082,26 @@ async def step_rewrite(run: SpeakerRun) -> int:
     retitled notes, each document recorded with a turn removed is recorded again with no
     turn removed (`_record_kept`) when its head is the revision just above the one
     recorded, has nothing left to change and holds a turn the record names as removed.
-    Page by page: each page's documents are recorded before its writes."""
+    Page by page: each live page reads the legal holds after its load, each deleted page
+    before it records a removal, and a page's documents are recorded before its writes."""
     written = names = 0
     for ns in run.namespaces:
-        held = await legal_holds.held_set(run.org, ns)
         sel = await run.selection(ns)
         if run.mirror(ns):
             # Its sources' rules and name-only matches are the home namespace's.
-            written += await _rewrite_versions(run, ns, sel, held)
+            written += await _rewrite_versions(run, ns, sel)
             await _record_kept(run, ns, sel)
             continue
         # The listed documents the live pages found no head of: the deleted pages judge
         # those with none at all.
         not_live: set[str] = set()
         async for page in listed_pages(run, ns):
-            written += await rewrite_page(run, ns, sel, page, held, not_live)
-        written += await _rewrite_versions(run, ns, sel, held)
+            written += await rewrite_page(run, ns, sel, page, not_live)
+        written += await _rewrite_versions(run, ns, sel)
         # Before `_retitle_notes`, which reads the records' `retitled`.
         await _record_kept(run, ns, sel)
         async for page in listed_pages(run, ns):
-            await _remove_deleted(run, ns, sel, page, held, not_live)
+            await _remove_deleted(run, ns, sel, page, not_live)
         await _retitle_notes(run, ns)
         # While the namespace's selection is the one cached.
         names += await name_only_count(run, ns)
@@ -2103,9 +2111,7 @@ async def step_rewrite(run: SpeakerRun) -> int:
     return written
 
 
-async def _rewrite_versions(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], held: HeldSet
-) -> int:
+async def _rewrite_versions(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]]) -> int:
     """`speaker.rewrite` over the documents past the listed ones, a page of
     `version_pages` at a time: each live head that holds the person rewritten, each
     deleted one removed for good, and each document whose head holds none of their turns,
@@ -2116,8 +2122,8 @@ async def _rewrite_versions(
     written = 0
     async for page in version_pages(run, ns):
         not_live: set[str] = set()
-        written += await rewrite_page(run, ns, sel, page, held, not_live)
-        await _remove_deleted(run, ns, sel, sorted(not_live), held, not_live)
+        written += await rewrite_page(run, ns, sel, page, not_live)
+        await _remove_deleted(run, ns, sel, sorted(not_live), not_live)
     return written
 
 
@@ -2250,13 +2256,17 @@ async def rewrite_page(
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
     page: Sequence[str],
-    held: HeldSet,
     not_live: set[str],
+    *,
+    held: HeldSet | None = None,
 ) -> int:
     """`page`'s live documents in `ns` rewritten without the person's turns, participants
     and the titles that name them, each recorded before its write; a held one is listed
     and waits for its hold, and one that names them no more is recorded gone. Adds the
-    addresses with no live head to `not_live`. Answers the documents written."""
+    addresses with no live head to `not_live`. Answers the documents written. The holds
+    are the namespace's active ones, read after the page's load. `held` is the set a
+    caller recorded these documents' outcomes from, which the page then judges them by;
+    a caller that recorded nothing from a hold read hands none."""
     loaded = await speaker_documents.load_current(run.org, ns, page)
     not_live.update(u for u in page if u not in loaded)
     held_docs = await legal_holds.held_documents(run.org, ns, list(loaded), held=held)
@@ -2412,7 +2422,6 @@ async def _remove_deleted(
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
     page: Sequence[str],
-    held: HeldSet,
     not_live: set[str],
 ) -> int:
     """Each deleted document of a page holding the person's turns: a privacy removal
@@ -2423,7 +2432,9 @@ async def _remove_deleted(
     that names them by a name alone is kept as a live one is, since another person may
     share the name, and only the rows below it go. A document whose head ClickHouse does
     not hold at its version fails the step (`_refuse_unpublished`), whether the read
-    answers no row of it or an older deleted one."""
+    answers no row of it or an older deleted one. The page reads the namespace's active
+    holds before it records a removal: a held document is listed and waits for its hold,
+    and the removal covers addresses with the set that read answered."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
     unread = [u for u in page if u in not_live and u not in loaded]
@@ -2440,7 +2451,7 @@ async def _remove_deleted(
     await _record_gone(run, ns, named, deleted=False)
     if not plans:
         return 0
-    held_docs = await legal_holds.held_documents(run.org, ns, sorted(plans), held=held)
+    held, held_docs = await legal_holds.held_now(run.org, ns, sorted(plans))
     waits = {u: held_docs[u] for u in plans if held_docs.get(u)}
     await _hold_waits(
         run,
@@ -3264,8 +3275,10 @@ def _titled(d: LoadedDoc, p: Plan) -> bool:
 
 async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
     """The census, once every write that read the entries before `speaker.suppress`, and
-    every extraction that read a page before its rewrite, has landed."""
-    from server.erasure.app.saga_steps import ErasureResidueError  # it imports this module
+    every extraction that read a page before its rewrite, has landed, and every replica
+    has finished each mutation the saga sent (`saga_steps.every_replica_done`)."""
+    # saga_steps imports this module
+    from server.erasure.app.saga_steps import ErasureResidueError, every_replica_done
 
     suppressed = _parse_iso(run.detail.get("suppressed_at"))
     if suppressed is not None:
@@ -3273,6 +3286,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         if left > 0:
             await asyncio.sleep(left)
     await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
+    await every_replica_done()
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -3360,9 +3374,10 @@ async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
     page whose map names its blocks' authors) that quote a person an entry of the namespace
-    keeps out, judged at its head by the entry's match there, and in each version below it a
-    decision cites as the release judges them (`_judged_at_head`, not a mirror's): memory is
-    not held, so they go now. Those whose current version quotes the person are purged
+    keeps out (of the namespace it mirrors, for a mirror's copy, which holds no entry),
+    judged at its head by the entry's match there, and in each version below it a decision
+    cites as the release judges them (`_head_match`, `_judged_at_head`): memory is not
+    held, so they go now. Those whose current version quotes the person are purged
     (`_reached`): their keys are written on the document's wait row first, and the keys
     that row names already, which an earlier purge left unconfirmed and no read finds
     again, are purged with them. Those only an earlier version or a proposal of which
@@ -3371,10 +3386,13 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     SpeakerPurgeIncomplete when a key is still unconfirmed or a kept decision's change is
     left: the mining try fails, and the next one tries again, as the release does for the
     row's keys. Answers the keys purged: 0, with one keyed read, in a namespace with no
-    entry; 0 for a head that is absent, deleted or not turn-mapped, also when the entries
-    cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
+    entry (a mirror's registry read before it); 0 for a head that is absent, deleted or
+    not turn-mapped, also when the entries cannot be read (SuppressionUnreadable only for
+    a turn-mapped head)."""
+    home = await mirrors.home_of(org, namespace)
+    mirror = home != namespace
     try:
-        sup = await suppression.suppressor(org, namespace)
+        sup = await suppression.suppressor(org, home)
     except suppression.SuppressionUnreadable:
         if not await _discussion_head(org, namespace, source_uri):
             return 0
@@ -3384,13 +3402,12 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     d = (await speaker_documents.load_current(org, namespace, [source_uri])).get(source_uri)
     if d is None:
         return 0
-    address = address_sha256(source_uri)
     hold_ids: tuple[int, ...] | None = None
     # Each entry with the keys it purges, those it keeps changed (`_quoting_earlier`) and
     # the person's turns.
     found: list[tuple[SuppressionEntry, set[MemoryKey], dict[MemoryKey, frozenset[str]], int]] = []
     for hit in sup.hits(_item(d)):
-        m = match_turn_map(hit.person, d.turn_map, d.text, selected=hit.selected_for(address))
+        m = _head_match(hit, d, mirror=mirror)
         if not m.turn_ids:
             continue
         if hold_ids is None:
@@ -3404,9 +3421,9 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
         if not hold_ids:
             return 0
-        se = await speaker_entries.entry(org, namespace, hit.entry_id)
+        se = await speaker_entries.entry(org, home, hit.entry_id)
         if se is not None:
-            judged = await _judged_at_head(org, namespace, d, m, se, mirror=False)
+            judged = await _judged_at_head(org, namespace, d, m, se, mirror=mirror)
             reach = _reached(se, judged)
             found.append((se, reach, _quoting_earlier(se, judged, reach), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
@@ -3483,6 +3500,7 @@ async def _keep_quoting(
         speaker_decisions.quoted_in(quoted),
         person_keys=(),
         needles=se.person.needles,
+        apart=True,
     )
     include_naming = bool(se.include_naming_decisions)
     for k, j in sorted(judged.items()):
@@ -3580,26 +3598,33 @@ def _release_retitle(se: SuppressionEntry, d: LoadedDoc, *, mirror: bool) -> dat
     return speaker_text.neutral_title_time(d.turn_map, d.row.ingested_at)
 
 
-def _release_plan(
-    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
-) -> tuple[DocMatch, datetime | None]:
-    """What the release changes in a head: the person's turns and participants, and the
-    time of a neutral title (None: the title stays). In an included mirror, as
-    `plan_document` judges a mirror's document: none is listed, narrowed or given a title
-    choice (the entry's choices are those of the namespace it mirrors, by address, and
+def _head_match(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool = False
+) -> DocMatch:
+    """The person's turns and participants in the head `d` as the release judges them. In
+    an included mirror, as `plan_document` judges a mirror's document: none is listed or
+    narrowed (the entry's choices are those of the namespace it mirrors, by address, and
     leave a copy at the same address alone), and a match by a name alone is none, since
     another person may share the name. In a scope namespace by the entry's choices: the
     entry does not say which documents the preview listed, so a match by a name alone
     counts there, in a held document the saga planned to rewrite, but not in one it
     recorded `erased` (`erased`), whose head held none of the person's selected turns: the
     saga keeps such a head when it names them by a name alone, and so does the release."""
-    if mirror:
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=None)
-    else:
-        address = address_sha256(d.source_uri)
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=se.selected_for(address))
-    if m.basis == "name_only" and (mirror or erased):
-        return _NO_MATCH, None
+    selected = None if mirror else se.selected_for(address_sha256(d.source_uri))
+    m = match_turn_map(se.person, d.turn_map, d.text, selected=selected)
+    return _NO_MATCH if m.basis == "name_only" and (mirror or erased) else m
+
+
+def _release_plan(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
+) -> tuple[DocMatch, datetime | None]:
+    """What the release changes in a head: the person's turns and participants
+    (`_head_match`), and the time of a neutral title (None: the title stays, as it does
+    for a match by a name alone that counts as none). In an included mirror no title
+    choice is given (`_release_retitle`)."""
+    m = _head_match(se, d, mirror=mirror, erased=erased)
+    if m is _NO_MATCH:
+        return m, None
     return m, _release_retitle(se, d, mirror=mirror)
 
 
@@ -3618,11 +3643,14 @@ async def erase_released(
     good, and every row of a document recorded `erased` with no head left purged. Below
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
-    (`_release_deleted`). ReleaseLeft for those still held, with a head ClickHouse does
-    not hold at its version (`speaker_documents.unpublished_heads`), written again as
-    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged. Decision
-    statements: a short read reports a document erased with the person still stored."""
+    (`_release_deleted`). The holds are read for each page judged and again beside each
+    purge call below the live heads and of the documents with no head left
+    (`_release_below`, `_release_headless`). ReleaseLeft for those held at either read,
+    with a head ClickHouse does not hold at its version
+    (`speaker_documents.unpublished_heads`), written again as their removal ran, deleted
+    or purged as their rewrite ran, conflicted twice, leaky, still holding the person,
+    or with a decision not confirmed purged. Decision statements: a short read reports a
+    document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -3736,13 +3764,9 @@ async def _erase_released(
                 left.add(uri)
             elif uri in erased:
                 headless.append(uri)
-    below = await speaker_documents.version_heads(
-        org, namespace, [u for u in clean if u not in left]
+    left |= await _release_below(
+        org, namespace, [u for u in clean if u not in left], erasure_id=erasure_id
     )
-    res = await speaker_documents.purge_older_versions(
-        org, namespace, below, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
-    )
-    left |= set(res.left)
     left |= await document_residue(
         org,
         namespace,
@@ -3752,7 +3776,7 @@ async def _erase_released(
         mirror=mirror,
         erased=recorded_erased,
     )
-    left |= await _release_headless(org, namespace, headless, erasure_id=erasure_id)
+    left |= await _release_headless(org, namespace, headless, row_of, erasure_id=erasure_id)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
 
@@ -3825,19 +3849,57 @@ async def _release_deleted(
     return left
 
 
-async def _release_headless(
+async def _release_below(
     org: str, namespace: str, uris: Sequence[str], *, erasure_id: str
 ) -> set[str]:
+    """The versions below the heads of the documents a release call finished, purged in
+    calls of at most PURGE_BATCH addresses, each right after a read of the holds by
+    address for exactly its addresses: one a hold covers at that read keeps its versions.
+    Answers the addresses left: those held, and those a purge left."""
+    left: set[str] = set()
+    for part in batched(uris, speaker_decisions.PURGE_BATCH):
+        heads = await speaker_documents.version_heads(org, namespace, list(part))
+        held = await legal_holds.held_documents(org, namespace, list(part))
+        res = await speaker_documents.purge_older_versions(
+            org,
+            namespace,
+            {u: rev for u, rev in heads.items() if u not in held},
+            pass_id=erasure_id,
+            actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+        )
+        left |= {*held, *res.left}
+    return left
+
+
+async def _release_headless(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    row_of: Mapping[str, dict[str, Any]],
+    *,
+    erasure_id: str,
+) -> set[str]:
     """Every row of the released `erased` documents with no head left, as
-    `speaker.purge_versions` purges them: the addresses left, all of them while any row
-    remains."""
-    if not uris:
-        return set()
-    res = await speaker_documents.purge_headless(
-        org, namespace, uris, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
-    )
-    residue = await speaker_documents.erased_residue(org, namespace, uris)
-    return set(uris) if res.left or any(residue.values()) else set()
+    `speaker.purge_versions` purges them, in calls of at most PURGE_BATCH addresses, each
+    right after a read of the namespace's holds: an address a hold covers at that read, by
+    the address, by the source its wait row names (`row_of`) or by the source tags of a
+    head written at the address since, keeps every row. Answers the addresses left: those
+    held, and all of a call's while any row of them remains."""
+    left: set[str] = set()
+    for part in batched(uris, speaker_decisions.PURGE_BATCH):
+        held = await legal_holds.held_set(org, namespace)
+        tagged = await legal_holds.held_documents(org, namespace, list(part), held=held)
+        free = [
+            u
+            for u in part
+            if u not in tagged and not held.covers(row_of[u].get("source_name") or None, u)
+        ]
+        res = await speaker_documents.purge_headless(
+            org, namespace, free, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
+        )
+        residue = await speaker_documents.erased_residue(org, namespace, free)
+        left |= set(part) if res.left or any(residue.values()) else set(part) - set(free)
+    return left
 
 
 async def _release_rewrite(

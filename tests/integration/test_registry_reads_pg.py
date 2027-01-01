@@ -249,11 +249,12 @@ async def test_the_spellings_a_revocation_reaches_are_read_from_the_head(dsn: st
     typed = "Alice@Example.COM"
     assert await aliases.spellings(ORG, typed) == [typed, "alice@example.com", "Alice"]
     assert await aliases.spellings(ORG, "bob") == ["bob", "bob@example.com"]
-    # A stored address in another case is tied by its lower-case spelling.
+    # A stored address in another case is tied by its lower-case spelling: the subject,
+    # then the tied spellings sorted.
     assert await aliases.spellings(ORG, "dän@example.com") == [
         "dän@example.com",
-        "dan",
         "Dän@example.com",
+        "dan",
     ]
     # An inactive row ties nothing, by its handle or by its address.
     assert await aliases.spellings(ORG, "frank") == ["frank"]
@@ -301,7 +302,7 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ch.CHClient, "query_all", query_all)
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
-    monkeypatch.setattr(me_callers, "caller_identity", caller)
+    monkeypatch.setattr(me_callers, "whole_namespace_caller", caller)
     monkeypatch.setattr(me_callers, "lowered_grant_aliases", spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", none_served)
     monkeypatch.setattr(agents, "account_change", held)

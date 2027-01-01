@@ -769,8 +769,8 @@ const PASSAGES = [
 const AGENT_SUBJECT = "sa:claude-code-laptop-4f2a";
 const AGENT_WRITER = `process:${AGENT_SUBJECT}`;
 const BOT_WRITER = "process:sa:support-91c3e7";
-/** A sample of the org's audit events (a platform admin's Audit log reads the whole org),
- *  with the subject fields the Audit log's labels read. A memory write names its writer as
+/** A sample of the org's audit events (an org admin's Audit log reads the whole org), with
+ *  the subject fields the Audit log's labels read. A memory write names its writer as
  *  `kind:subject`; any other audited op names the token's subject. Each memory write is as
  *  old as the memory it saved. */
 const AUDIT_ROWS = [
@@ -984,7 +984,10 @@ async function installDemoApi(page: Page): Promise<void> {
           subject: SUBJECT,
           org: ORG,
           namespaces: [NS, NS_SUPPORT],
-          roles: ["PLATFORM_ADMIN"],
+          // An org admin of the org who also runs the deployment, so every page shows whole.
+          roles: ["ORG_ADMIN", "PLATFORM_ADMIN"],
+          reads_org: true,
+          org_reach: true,
           is_service_account: false,
         });
       case "/v1/namespace.list_mine":
@@ -1311,7 +1314,7 @@ test.describe("docs screenshots", () => {
     await page.goto("/memories");
     await page.getByText("api/rate-limit/public", { exact: true }).first().click();
     const drawer = page.getByRole("dialog");
-    await expect(drawer.getByText("Conflicts with 1 other memory")).toBeVisible();
+    await expect(drawer.getByText("Check this conflict before relying on the memory.")).toBeVisible();
     await drawer.getByRole("button", { name: /History/ }).click();
     const provenance = drawer.getByRole("button", { name: /Provenance/ });
     await provenance.click();

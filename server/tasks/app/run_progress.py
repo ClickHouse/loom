@@ -32,13 +32,13 @@ from server.code.domain.run_links import SUBJECT_CHARS, CommitRef, RunRef, commi
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunChecksLimitError
+from server.core.principals import HUMAN_PREFIX
 from server.memory.api.models_decision import DecisionRow
 from server.memory.app import labels
 from server.memory.app.decision import decisions_for_runs
 from server.memory.app.labels import NO_LINE, Line, WriteContext
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import degradations, metrics
 from server.observability.run_context import clean_run_id
 from server.settings import settings
@@ -692,7 +692,7 @@ async def write_begin_state(
     the begin names replaces them only when the caller may set the run's state, and
     another writer's begin re-opens the run without touching its person's state or
     presence choice. `existing` is the run row the begin read: without one there is no
-    state row to carry. An MCP session's run and a curator's get none."""
+    state row to carry. An MCP session's run, a curator's and a pipeline's get none."""
     run_id = str(row["run_id"])
     if is_reserved_run_id(run_id):
         return
@@ -1008,8 +1008,8 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
     what it waits on while its run row is active, whether it is the caller's own, its
     intents, from one read of the state: those in the repository the state names, else
     (no state, or one with no repository) those in any repository, and, on the caller's
-    own run, who sees it. An MCP session's run and a curator's have no live state and
-    record no intents: None for both. Intents that could not be read are None too, and
+    own run, who sees it. An MCP session's run, a curator's and a pipeline's have no live
+    state and record no intents: None for both. Intents that could not be read are None too, and
     waits that could not be read leave the state computed without them."""
     if is_reserved_run_id(str(run["run_id"])):
         return _NO_LIVE

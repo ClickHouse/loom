@@ -101,7 +101,10 @@ async def _init(args: argparse.Namespace) -> int:
 def next_line(args: argparse.Namespace) -> str:
     """What `loom code init` names to run next, on the code namespace it was given."""
     backfill = code_command(args, "backfill", "--embed")
-    return f"next: {backfill}   (or --phase index, then --phase embed)"
+    return (
+        f"next: {backfill}   "
+        "(searchable when the index phase ends; embeddings follow in the same run)"
+    )
 
 
 async def _export_pairs(args: argparse.Namespace) -> int:
@@ -149,7 +152,9 @@ async def _reconcile(args: argparse.Namespace) -> int:
         async with contextlib.AsyncExitStack() as stack:
             # Before the head is resolved, as in a backfill: the heal writes at the head it
             # finds once it holds the entry, not at one the holder it waited for moved past.
-            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+            if not await _held_refresh_lease(
+                stack, cfg.org, cfg.namespace, "loom code reconcile --heal"
+            ):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)
     except leases.LeaseLost as e:
@@ -682,6 +687,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
     from server.llm.client import get_llm_client, llm_is_fake
     from server.observability import cost_accumulator
     from server.settings import settings
@@ -768,9 +774,11 @@ async def _describe(args: argparse.Namespace) -> int:
             )
         )
         try:
-            # As ingest embeds a chunk's context text: a document, cut as code is.
+            # As ingest embeds a chunk's context text: a document, cut as code is, judged by
+            # the org's embedding route as the repository's text.
             (clipped,) = await clip_for_embedding([ctx], embedder)
-            (vec,) = await embedder.embed_many([clipped])
+            with embedding_route.storing(org, ns):
+                (vec,) = await embedder.embed_many([clipped])
         except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
             print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
             return False

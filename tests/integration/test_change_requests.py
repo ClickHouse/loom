@@ -12,7 +12,9 @@ LOOM_BASE_URL and LOOM_CH_HOST.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -23,6 +25,7 @@ from server.core.hashing import hash_text, sha256_text, sha256_value
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.memory.domain import change_requests as domain
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests as store
 from tests.integration import _in_process
@@ -186,6 +189,32 @@ def test_a_rejected_change_is_not_filed_again(team: _Asked) -> None:
     assert team.ask(mid, THIRD)["recorded"]
 
 
+def test_two_rejects_sent_together_record_one_decision(team: _Asked) -> None:
+    """Fails when two rejects of one change in flight together are both recorded. The one
+    that waited for the change's claim reads the other one's decision and answers its
+    state, and the audit log holds one `memory.change_request` row for the two."""
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid)
+    [card] = team.cards()["cards"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(lambda _: team.decide("ann", card, "reject"), range(2)))
+    assert [a.status_code for a in answers] == [200, 200], [a.text[:300] for a in answers]
+    said = sorted((a.json()["decided"], a.json()["state"]) for a in answers)
+    assert said == [(False, "rejected"), (True, "rejected")]
+
+    def recorded() -> int:
+        counted = team.ch.query(
+            "SELECT count() FROM loom.audit_log "
+            "WHERE org = {o:String} AND event_type = 'memory.change_request'",
+            settings={"select_sequential_consistency": 1},
+            parameters={"o": team.org},
+        )
+        return int(counted.result_rows[0][0])
+
+    assert wait_until(lambda: recorded() >= 1, max_wait=30)
+    assert recorded() == 1
+
+
 def test_a_rejection_outlives_a_thousand_later_asks(team: _Asked) -> None:
     mid = team.set("ann", pinned=True)["memory_id"]
     team.ask(mid)
@@ -314,7 +343,8 @@ def test_two_calls_without_a_session_are_two_asks(team: _Asked) -> None:
 
 
 def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
-    """Ask `n` of a new text on the memory, each a change of its own."""
+    """Ask `n` of a new text on the memory, each a change of its own, by an asker that read
+    nothing labelled."""
     text = over.pop("value", OTHER)
     change = RefusedChange(org, over.pop("namespace", NS), memory_id, KEY, 1, "text", text)
     made = store.ask_row(
@@ -328,6 +358,7 @@ def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
         asked_agent="bot",
         asked_session="",
         now=naive_utc_now().replace(microsecond=0) - timedelta(minutes=1),
+        label=LabelSet((), (), "bot", "agent"),
     )
     return made | over
 
@@ -411,6 +442,39 @@ def test_moved_memory_writes_nothing(team: _Asked) -> None:
     assert card["suggestions"][0]["changed_by"] == f"human:{ANN}"
     assert team.decide("ann", card, "accept").json()["decided"]
     assert team.head(mid).value == OTHER
+
+
+def test_an_accept_sent_again_under_its_key_answers_the_change_it_settled(team: _Asked) -> None:
+    """The op keeps no stored answer: its handler decides the call sent again, which names
+    a change that waits no more, and the memory keeps the one revision the accept wrote."""
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid)
+    [card] = team.cards()["cards"]
+    sent = {
+        **team.base,
+        "memory_id": mid,
+        "fingerprint": card["suggestions"][0]["fingerprint"],
+        "decision": "accept",
+        "if_version": card["current"]["version_text"],
+    }
+    keyed = {
+        "Authorization": f"Bearer {team.tokens['ann']}",
+        "Idempotency-Key": f"accept-{uuid.uuid4()}",
+    }
+
+    def decide() -> Any:
+        return team.http.post("/v1/memory.change_request_decide", json=sent, headers=keyed)
+
+    first = decide()
+    assert first.json() == {"decided": True, "state": "accepted"}, first.text[:400]
+    accepted = team.head(mid)
+    assert accepted.value == OTHER
+    again = decide()
+    assert again.status_code == 200, again.text[:400]
+    assert again.json() == {"decided": False, "state": "accepted"}
+    assert "x-idempotent-replay" not in again.headers
+    assert team.head(mid) == accepted
+    assert team.cards()["total"] == 0
 
 
 def test_agent_cannot_decide(team: _Asked) -> None:

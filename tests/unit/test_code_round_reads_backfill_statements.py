@@ -1,7 +1,7 @@
-"""A backfill round reads its chunk rows, a refused path's rows and the reuse
-namespace's vectors once, and writes its buffer before a keyed read only when a
-buffered row carries one of the read's keys. The rows each file sees are the rows its
-own statements return."""
+"""A round reads a refused path's rows once, with them those of its paths no parser reads
+outside an edges-only round, and with a chunk model its chunk rows and the reuse namespace's
+vectors once. A round writes its buffer before a keyed read only when a buffered row carries
+one of the read's keys. The rows each file sees are the rows its own statements return."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index.ingest import tombstone_file
+from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.round_reads import RoundReads
+from server.code.store.index import CodeRepo
 from server.settings import settings
+from tests.unit.code_fixtures import NODE_SCRIPT
 
 ORG, NS, MODEL, SOURCE_NS = "o", "n", "m", "trunk"
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00"  # the denylist refuses a binary file before the parse
@@ -101,11 +103,20 @@ class _Repo:
         self.calls.append(f"embeddings_for_texts:{path}")
         return [r for r in self.vectors.get(path, []) if r["content_hash"] in content_hashes]
 
-    async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+    async def name_candidate_views(self, org: str, ns: str, names: list[str], **kw: Any) -> Any:
+        if kw:
+            return await CodeRepo(self).name_candidate_views(org, ns, names, **kw)  # type: ignore[arg-type]
         self.calls.append(f"name_candidate_views:{','.join(names)}")
         return {}, {}
 
-    async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> Any:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+        return []
+
+    async def return_types_for_qualified(
+        self, org: str, ns: str, names: list[str], **kw: Any
+    ) -> Any:
+        if kw:
+            return await CodeRepo(self).return_types_for_qualified(org, ns, names, **kw)  # type: ignore[arg-type]
         self.calls.append("return_types_for_qualified")
         return {}
 
@@ -128,47 +139,93 @@ def _vector(content_hash: str, text: str) -> dict[str, Any]:
 SOURCES = {"a.py": b"X = 1\n", "b.py": b"Y = 2\n", "logo.png": PNG}
 
 
-def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
+def _round_read_of(calls: list[str], method: str, path: str) -> bool:
+    """Whether a round read of `method` (one `*_for_paths` statement) named `path`."""
+    return any(c.startswith(f"{method}:") and path in c.split(":", 1)[1].split(",") for c in calls)
+
+
+@pytest.mark.parametrize("model", ["", MODEL])
+def test_a_refused_path_is_tombstoned_from_the_rounds_reads(model: str) -> None:
+    """The round reads a refused path's contract facts, registration facts and file row with
+    its other live rows, with a chunk model or without one (the commit pass), so its
+    tombstone sends no read of its own but, without a model, its chunk read."""
+
     async def go() -> tuple[_Repo, RoundReads]:
         repo = _Repo()
         reads = RoundReads(repo, ORG, NS)
-        await reads.prefetch(SOURCES, embedding_model=MODEL)
+        await reads.prefetch(SOURCES, embedding_model=model)
         await tombstone_file(reads, ORG, NS, path="logo.png", embedding_model=MODEL)
         return repo, reads
 
     repo, reads = asyncio.run(go())
-    # the refused path alone
-    assert "live_contracts_for_paths:logo.png" in repo.calls
-    assert "live_registrations_for_paths:logo.png" in repo.calls
+    for method in ("live_contracts_for_paths", "live_registrations_for_paths"):
+        assert _round_read_of(repo.calls, method, "logo.png")
     assert "live_files_for_paths:logo.png" in repo.calls
-    per_path = (
-        "live_chunks_for_path:",
-        "live_contracts_for_path:",
-        "live_registrations_for_path:",
-        "live_files_for_path:",
-    )
-    assert not [c for c in repo.calls if c.startswith(per_path)]
-    assert reads.misses == 0
+    per_path = [c for c in repo.calls if c.split(":")[0].endswith("_for_path")]
+    assert per_path == ([] if model else ["live_chunks_for_path:logo.png"])
 
 
-def test_the_refused_paths_contract_rows_join_those_the_round_holds() -> None:
-    """The refused paths' contract read adds to the rows `_read_live_rows` holds for the
-    parsed paths, so neither is read per path."""
-    held = [{"path": "a.py", "facet_kind": "pkg_import"}]
+class _NoChunks(_Repo):
+    async def live_chunks_for_path(
+        self, org: str, ns: str, path: str, model: str, **kw: Any
+    ) -> Any:
+        self.calls.append(f"live_chunks_for_path:{path}")
+        return []
+
+
+@pytest.mark.parametrize("model", ["", MODEL])
+def test_a_path_no_parser_reads_is_retired_from_the_rounds_reads(model: str) -> None:
+    """`ingest_file` retires a path no parser reads as it does a refused one
+    (`tombstone_file`). The round reads the path's contract facts, registration facts and
+    file row with its other live rows, and with a chunk model (the reconcile, a backfill)
+    its chunk index, so the retire of a path that holds no row sends no statement of its
+    own, but its chunk read in a round without a model (the commit pass, a first index)."""
+
+    async def go() -> tuple[_Repo, RoundReads, Any]:
+        repo = _NoChunks()
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch({**SOURCES, "bin/grep": NODE_SCRIPT}, embedding_model=model)
+        stats = await ingest_file(
+            reads,
+            ORG,
+            NS,
+            path="bin/grep",
+            source=NODE_SCRIPT,
+            commit_sha="c" * 40,
+            embedding_model=MODEL,
+            parsed=reads.parsed.get("bin/grep"),
+        )
+        await reads.flush()
+        return repo, reads, stats
+
+    repo, reads, stats = asyncio.run(go())
+    assert reads.parsed["bin/grep"] == (None, "") and stats.skipped
+    for method in (
+        "live_contracts_for_paths",
+        "live_registrations_for_paths",
+        "live_files_for_paths",
+    ):
+        assert _round_read_of(repo.calls, method, "bin/grep")
+    per_path = [c for c in repo.calls if c.split(":")[0].endswith("_for_path")]
+    assert per_path == ([] if model else ["live_chunks_for_path:bin/grep"])
+    assert repo.inserted == [] and reads.misses == 0
+
+
+def test_one_contract_read_serves_the_parsed_and_the_retired_paths() -> None:
+    """A round's contract read names its parsed contract paths, the paths its parse left out
+    and the paths no parser reads in one statement, and answers each path's read."""
+    sources = {"package.json": b'{"name": "x"}', "logo.png": PNG, "bin/grep": NODE_SCRIPT}
 
     async def go() -> tuple[_Repo, list[Any]]:
         repo = _Repo()
         reads = RoundReads(repo, ORG, NS)
-        reads.parsed, reads._contracts = {"a.py": None}, {"a.py": held}
-        await reads._prefetch_chunk_rows(
-            ["a.py", "logo.png"], MODEL, edges_only=False, reuse_from=""
-        )
-        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in ("a.py", "logo.png")]
+        await reads.prefetch(sources, embedding_model=MODEL)
+        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in sources]
 
     repo, answers = asyncio.run(go())
-    assert answers == [held, []]
-    assert "live_contracts_for_paths:logo.png" in repo.calls
-    assert not [c for c in repo.calls if c.startswith("live_contracts_for_path:")]
+    assert answers == [[], [], []]
+    contract_reads = [c for c in repo.calls if c.startswith("live_contracts_for_path")]
+    assert contract_reads == ["live_contracts_for_paths:bin/grep,logo.png,package.json"]
 
 
 def test_a_path_with_live_chunks_still_reads_them_to_tombstone() -> None:
@@ -206,6 +263,22 @@ def test_an_edges_only_round_reads_the_chunks_of_its_refused_paths_alone() -> No
     repo = asyncio.run(go())
     assert "live_chunk_index_for_paths:logo.png" in repo.calls
     assert not [c for c in repo.calls if c.startswith("embeddings_for_paths")]
+
+
+def test_an_edges_only_round_reads_no_file_row_for_a_path_no_parser_reads() -> None:
+    """An edges-only round (the backfill's edge pass) leaves a path no parser reads alone
+    and reads no file row for it."""
+
+    async def go() -> _Repo:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        sources = {**SOURCES, "bin/grep": NODE_SCRIPT}
+        await reads.prefetch(sources, embedding_model=MODEL, edges_only=True)
+        return repo
+
+    repo = asyncio.run(go())
+    assert "live_files_for_paths:logo.png" in repo.calls
+    assert not [c for c in repo.calls if c.startswith("live_files_for_paths") and "grep" in c]
 
 
 def test_new_files_copy_their_vectors_from_one_round_read() -> None:
@@ -346,7 +419,16 @@ def test_the_vector_read_carries_its_limit_across_batches_of_paths() -> None:
 
 
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
-    return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
+    return {
+        "path": "a.py",
+        "name": name,
+        "qualified_name": qualified,
+        "symbol_id": symbol_id,
+        "tier": "treesitter",
+        "version": 101,
+        "kind": "function",
+        "return_type": "Parsed",
+    }
 
 
 def _keyed_read(read: Any, *, buffered: list[tuple[str, dict[str, Any]]]) -> list[str]:
@@ -370,11 +452,11 @@ EDGE = ("code_edges", {"path": "a.py", "edge_kind": "inherits", "from_symbol_id"
 @pytest.mark.parametrize(
     ("read", "written"),
     [
-        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), ["code_symbols", "code_edges"]),
+        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), []),
         (lambda r: r.name_candidate_views(ORG, NS, ["g"]), []),
         (
             lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.f"]),
-            ["code_symbols", "code_edges"],
+            [],
         ),
         (lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.g"]), []),
         (
@@ -435,3 +517,117 @@ def test_a_read_waits_for_a_row_that_is_being_written() -> None:
         return order
 
     assert asyncio.run(go()) == ["written", "read"]
+
+
+class _Stored(_Repo):
+    def __init__(self, version: int, live: bool, *, compiler: bool = False) -> None:
+        super().__init__()
+        self.version, self.live, self.compiler = version, live, compiler
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+        assert params["buffered"]
+        row = {
+            **SYMBOL[1],
+            "latest_version": self.version,
+            "kind": "method",
+            "is_live": self.live,
+            "rt": "Stored",
+            "sig": "",
+        }
+        rows = [row] if self.version else []
+        if self.compiler and "code_symbol_names" in sql:
+            rows.append({**row, "tier": "scip", "kind": "class", "is_live": True})
+        return rows
+
+
+@pytest.mark.parametrize(
+    ("stored", "alive", "buffer", "expected"),
+    [
+        (0, False, [(101, True)], "Parsed"),
+        (0, False, [(201, False), (101, True)], ""),
+        (101, True, [(201, False)], ""),
+        (201, False, [(101, True)], ""),
+        (201, True, [(101, False)], "Stored"),
+        (201, True, [(101, True)], "Stored"),
+        (100, True, [(201, False), (301, True)], "Parsed"),
+        (100, True, [(301, True), (201, False)], "Parsed"),
+    ],
+)
+async def test_newest_symbol_decides_before_liveness(
+    stored: int, alive: bool, buffer: list[tuple[int, bool]], expected: str
+) -> None:
+    repo = _Stored(stored, alive)
+    reads = RoundReads(repo, ORG, NS)
+    for version, live in buffer:
+        await reads.insert_rows(
+            "code_symbols",
+            [{**SYMBOL[1], "version": version, "tombstoned_at": None if live else 1}],
+        )
+    merged, preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+    types = await reads.return_types_for_qualified(ORG, NS, ["pkg.f"])
+    kind = "method" if expected == "Stored" else "function"
+    assert merged == preferred == ({"f": [("s1", "pkg.f", kind)]} if expected else {})
+    assert types == ({"pkg.f": expected} if expected else {})
+    assert not repo.inserted
+    await reads.flush()
+    assert repo.inserted == ["code_symbols"]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_another_tier_survives_a_parser_change(deleted: bool) -> None:
+    repo = _Stored(100, True, compiler=True)
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows(
+        "code_symbols", [{**SYMBOL[1], "tombstoned_at": 1 if deleted else None}]
+    )
+    merged, preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+    parser = ("s1", "pkg.f", "function")
+    compiler = ("s1", "pkg.f", "class")
+    assert merged["f"] == ([compiler] if deleted else [compiler, parser])
+    assert preferred["f"] == ([compiler] if deleted else [parser])
+    assert not repo.inserted
+
+
+async def test_an_equal_version_flushes_and_reads_the_store() -> None:
+    repo = _Stored(101, False)
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    assert await reads.name_candidates(ORG, NS, ["f"]) == {}
+    assert repo.inserted == ["code_symbols"]
+    assert repo.calls == ["name_candidate_views:f"]
+
+
+async def test_a_flush_cannot_take_a_row_from_an_active_read() -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(_Repo):
+        async def query_all(self, sql: str, params: dict[str, Any]) -> Any:
+            started.set()
+            await release.wait()
+            return []
+
+    repo = Slow()
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    read = asyncio.create_task(reads.name_candidates(ORG, NS, ["f"]))
+    await started.wait()
+    flush = asyncio.create_task(reads.flush())
+    await asyncio.sleep(0)
+    assert not flush.done()
+    release.set()
+    assert await read == {"f": [("s1", "pkg.f", "function")]}
+    await flush
+
+
+async def test_name_mirror_receives_the_newest_version_last() -> None:
+    class Mirror(_Repo):
+        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+            self.latest = {row["name"]: row for row in rows}
+
+    repo = Mirror()
+    reads = RoundReads(repo, ORG, NS)
+    await reads.insert_rows("code_symbols", [{**SYMBOL[1], "version": 201, "tombstoned_at": 1}])
+    await reads.insert_rows("code_symbols", [SYMBOL[1]])
+    assert await reads.name_candidates(ORG, NS, ["f"]) == {}
+    await reads.flush()
+    assert repo.latest["f"]["tombstoned_at"] == 1

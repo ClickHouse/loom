@@ -12,13 +12,14 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
 // Every route makes 13 reads besides its own: the shell's health, whoami, the caller's
-// namespaces and, for an org or platform admin, the org's namespaces (`namespace.list`),
-// the header's grants, task counts and, for an org or platform admin in its own org, the
-// org's request alerts (`admin/requests.alerts`), and the sidebar's badges (the review
-// counts, two calls since one names at most 20 kinds, the budget, the new clients, whether
-// the namespace holds a watched edge, and the Runs badge). The most a route outside
-// `ROUTE_CALL_BUDGET` reads is 17 times, four of them its own: Usage and Health read that
-// many. The budget is that ceiling, so one more read on it fails here.
+// namespaces and, for an org admin, the org's namespaces (`namespace.list`), the header's
+// grants, task counts and, for an org admin in its own org, the org's request alerts
+// (`admin/requests.alerts`), and the sidebar's badges (the review counts, two calls since
+// one names at most 20 kinds, the budget, the new clients, whether the namespace holds a
+// watched edge, and the Runs badge). The most a route outside `ROUTE_CALL_BUDGET` reads is
+// 17 times, four of them its own: Usage and Health read that many, and so does Guardrails
+// (the org's and the namespace's extraction rules, the model-call switch and the public
+// grants switch). The budget is that ceiling, so one more read on it fails here.
 const CALL_BUDGET = 17;
 // An empty Documents page reads 18 times: it also reads the kinds of file the server takes
 // (`knowledge.formats`), which its text names. Its Sources panel open on the Live tab reads

@@ -622,8 +622,39 @@ _A_NAME = "a name the memory key is made of"
 _A_LABEL = "a label the row carries beside its value: a tag, an entity, a type or a relation"
 _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's id"
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
+_A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
+_ON_THE_SOURCE = (
+    "a part of the source's registration, which no memory row or decision record holds: the"
+    " decisions a switch moves take none of it"
+)
+# The texts an assignment of a source to a worker takes.
+_ASSIGNED = {
+    "audience": _A_SCOPE,
+    "name": _A_SOURCE,
+    **dict.fromkeys(
+        (
+            "collection_wide_ack",
+            "identity_kind",
+            "items[].id",
+            "mailbox_attestations[].address",
+            "mailbox_attestations[].owner",
+            "mailbox_attestations[].purpose",
+            "mailboxes",
+            "modes",
+            "owner_webhook",
+            "profile_digest",
+            "reader",
+            "ref",
+            "selection",
+            "sender_exclusions",
+            "terms.note",
+            "worker_subject",
+        ),
+        _ON_THE_SOURCE,
+    ),
+}
 _A_REASON = "the caller's reason, which the audit row keeps as sent and no row holds"
 _STEP = (
     "the ids and options of the extraction steps, which no memory row or decision record"
@@ -654,6 +685,8 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     },
     "decision.review": {
         "audience": _A_SCOPE,
+        "if_record_version": _A_KEY,
+        "if_version": _A_KEY,
         "memory_id": _A_KEY,
         "proposed_revision_id": _A_KEY,
     },
@@ -684,6 +717,16 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "knowledge.corrections.apply": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.corrections.close": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.restore": {"source_uri": _A_ADDRESS},
+    "knowledge.source.consolidate": {
+        "keep_reason": "why a registration stays a duplicate, stored on its registry row: no"
+        " memory row or decision record holds it",
+        "retiring[].name": _A_SOURCE,
+        "retiring[].namespace": _A_SCOPE,
+        "survivor.name": _A_SOURCE,
+        "survivor.namespace": _A_SCOPE,
+    },
+    "knowledge.source.worker_assign": _ASSIGNED,
+    "knowledge.source.worker_assign_preview": _ASSIGNED,
     "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
     "memory.amend": {
         "memory_key": _A_KEY,
@@ -750,8 +793,10 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "confirm_canonical_key": _A_KEY,
         "duplicate_id": _A_KEY,
         "duplicate_key": _A_KEY,
+        "if_match_pair": _A_KEY,
     },
     "memory.delete": {"memory_key": _A_KEY},
+    "memory.delete_unreadable": {"memory_id": _A_KEY},
     "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
     "memory.demote": {"memory_key": _A_KEY},
     "memory.import_curated": {
@@ -1494,6 +1539,17 @@ def _audit_subject_of(op_name: str, given: dict[str, Any], sha: str) -> dict[str
     if op.audit_subject is None:
         return input_subject(inp)
     hashes = {name: sha for name in op.output_model.model_fields if name.endswith("sha256")}
+    if op_name == "memory.copy_rule.run":
+        from server.memory.app import copy_rules
+
+        # A preview keeps its subject on the request before the audit builder runs.
+        fields = {**hashes, "rule_id": inp.model_dump()["rule_id"], "dry_run": True}
+        response = _built(op.output_model, fields).model_dump(mode="json")
+        token = copy_rules._RUN_SUBJECT.set(copy_rules._answer_subject(response))
+        try:
+            return op.audit_subject(inp, response)
+        finally:
+            copy_rules._RUN_SUBJECT.reset(token)
     return op.audit_subject(inp, _built(op.output_model, hashes).model_dump(mode="json"))
 
 
@@ -1773,10 +1829,9 @@ _HASHED_ON_PURPOSE = {
     },
     ("grants.accept_invite", "secret"): "the server mints the secret from 32 random bytes "
     "and stores the invitation under its hash",
-    ("knowledge.source.exclude", "add"): "a document's address, by the hash the document's "
-    "audit trail matches (`server/insights/store/audit.py`)",
-    ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
-    "document's audit trail matches",
+    ("knowledge.source.update", "kind_options.terms_attestation.reference"): "where a written "
+    "permission is kept, which the same row holds as sent; the source keeps only the hash, "
+    "which matches it to the row",
 }
 
 
@@ -2007,6 +2062,8 @@ async def test_the_ledger_row_of_a_high_memory_write_reads_back_whole(
         "run_id": "",
         "operation": "memory.set",
         "request_id": "req-1",
+        # No call is bound for the id: the row joins no statement.
+        "call_tag": "",
         "trace_id": "",
         "latency_ms": 12,
         "input_tokens": 0,

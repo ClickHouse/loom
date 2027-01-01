@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of, target_sql
 from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
@@ -74,16 +75,25 @@ def test_source_links_delete_both_tables_in_namespace_scope() -> None:
 
 
 def test_user_scope_reaches_link_tables_through_parent_keys() -> None:
-    ch = _StubCH([1, 1], rows=[{"namespace": "ns", "memory_key": "k"}])
+    shadow = shadow_of("ns")
+    rows = [{"namespace": "ns", "memory_key": "k"}, {"namespace": shadow, "memory_key": "k2"}]
+    ch = _StubCH([1, 1], rows=rows)
     asyncio.run(graph_steps.delete_source_links_by_user("o", "alice", ch=ch))
     ((read_sql, read_params),) = ch.read_calls
     assert "FROM (SELECT namespace, memory_key FROM loom.memory" in read_sql
     assert "user_id = {uid:String}" in read_sql and read_params["uid"] == "alice"
-    assert len(ch.execute_calls) == 2
-    for sql, params in ch.execute_calls:
-        # Key alone collides across namespaces
-        assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in sql
-        assert "SELECT" not in sql and params["keys"] == [("ns", "k")]
+    assert _tables(ch) == ["loom.memory_belief_sources", "loom.memory_chunk_sources"]
+    (belief_sql, belief), (chunk_sql, chunk) = ch.execute_calls
+    # Key alone collides across namespaces
+    assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in belief_sql
+    assert belief["keys"] == [("ns", "k"), (shadow, "k2")]
+    # A chunk link names its key under the target of its namespace, and a restore can bind
+    # one to the user whatever its key.
+    assert "import_user_id = {uid:String} OR (import_user_id = '' AND " in chunk_sql
+    under_target = f"({target_sql()}, memory_key) IN {{target_keys:Array(Tuple(String, String))}}"
+    assert under_target in chunk_sql
+    assert chunk["target_keys"] == [("ns", "k"), ("ns", "k2")] and chunk["uid"] == "alice"
+    assert "SELECT" not in belief_sql and "SELECT" not in chunk_sql
 
 
 def test_graph_links_are_hard_deleted() -> None:
@@ -172,7 +182,14 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert {"loom.decision_mining", "loom.publication_requests"} <= set(out)
     assert {"loom.label_items_gone", "loom.decision_rederivations"} <= set(out)
     assert "loom.vector_access_sets" in out
-    assert len(out) == 209 and sum(out.values()) == 0
+    # who presents an account to the namespace's observed sources
+    assert "loom.knowledge_source_presenters" in out
+    # what each presenter's account listed for those sources, and the presenter sets of
+    # the namespace's mirrors
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    # each document's newest row as its view copies it: its address, label columns and writer
+    assert "loom.document_label_heads" in out
+    assert len(out) == 214 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -183,8 +200,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        # a label's items belong to the namespace of their mirror
-        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        # a label's items and a presenter set belong to the namespace of their mirror
+        by_mirror = ("FROM loom.label_item_sets", "FROM loom.knowledge_presenter_sets")
+        scoped = "mirror" if any(t in sql for t in by_mirror) else "namespace"
         assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
@@ -234,7 +252,7 @@ def test_census_does_not_count_the_sagas_own_erasure_announcements() -> None:
 
 
 def test_census_user_scope_skips_namespace_only_tables() -> None:
-    ch = _StubCH([0] * 41)
+    ch = _StubCH([0] * 42)
     out = asyncio.run(
         erasure_census.residue_census(
             "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
@@ -244,8 +262,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # llm_response_cache and code_answers through the window or memory keys / the owned
     # entities
     assert "loom.entity_edges" not in out and "loom.entity_triples" not in out
-    assert "loom.search_trace_log" not in out
     assert {
+        "loom.search_trace_log",
         "loom.entity_communities",
         "loom.memory_ask_precedents",
         "loom.llm_response_cache",
@@ -345,7 +363,13 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # they ask
     assert "loom.publication_requests" in out
     assert "loom.vector_access_sets" not in out  # a set row names no one
-    assert len(out) == 144
+    # the observed sources the user presents an account to
+    assert "loom.knowledge_source_presenters" in out
+    # what the user's account listed for them, and the presenter sets that name the user
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    # the rows the user wrote of each document's newest row: address and label columns
+    assert "loom.document_label_heads" in out
+    assert len(out) == 150
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
@@ -453,7 +477,7 @@ def test_verify_step_fails_closed_on_residue_and_fills_the_holder(monkeypatch) -
     monkeypatch.setattr(erasure_census, "residue_census", _census)
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError) as ei:
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder, {"detail": ""}))
     assert ei.value.count == 4
     assert "memory_belief_sources" in str(ei.value) and "loom.memory'" not in str(ei.value)
     assert holder["count"] == 4 and holder["verified_at"] is not None

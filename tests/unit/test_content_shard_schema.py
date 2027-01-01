@@ -17,37 +17,54 @@ from server.core import label_scope
 from server.core.schema import content_migrate
 from server.core.schema.journal import split_statements
 from server.erasure.store import census
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import shard_writes
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
+    "pair_postings",
     "access_principal_groups",
     "term_changes",
+    "vector_codes_org",
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
 PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings", "chunk_terms"} | {
+    "pair_postings",
     "access_principal_groups",
     "document_blobs",
 }
 # The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
 WRITE_ORDERED = {"segments", "vectors", "chunk_terms"}
-# Each table's merge ceiling: heads' 8 GiB, postings' 128 GiB (16 parts a partition), and
-# 4 GiB for every other table.
-CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB}
+# The tables whose key puts when a row was queued between org_id and ns_id: the embedding
+# drain reads an org's queue newest first.
+QUEUE_ORDERED = {"embed_queue"}
+# The org lists' code rows, keyed by the org and its list ahead of the namespace, so a
+# probed list is one range of each part across the org's namespaces, and partitioned by the
+# list.
+ORG_ORDERED = {"vector_codes_org"}
+# Each table's merge ceiling: heads' 8 GiB, postings' and pair postings' 128 GiB (16 and 19
+# parts a partition), and 4 GiB for every other table.
+CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB, "pair_postings": 128 * GiB}
 # The cell's per-document tables whose content documents' rows live on the shards.
 MOVED = set(census.CONTENT_MOVED)
 # The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
 MOVED_ADDS = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
 # The cell's label columns that a moved table which carries removals on the cell
-# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves its rows only through their
-# head, which carries the label.
-DROPPED = dict.fromkeys(
-    ("document_facets", "item_derivations", "item_links", "item_link_ends"),
-    {"label_set_id", "reach_removed"},
-)
+# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves the rows of each but
+# `document_marks` only through their head, which carries the label, and no mark episode,
+# which carries the label of the document version it describes, until its copy carries
+# them and `withheld`.
+DROPPED = {
+    **dict.fromkeys(
+        ("document_facets", "item_derivations", "item_links", "item_link_ends"),
+        {"label_set_id", "reach_removed"},
+    ),
+    "document_marks": {"label_set_id", "reach_removed", "withheld"},
+}
 # The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept
 # items, the catalogue index).
 KEPT = {
@@ -67,9 +84,11 @@ SHARD_OWN = {
     "segments",
     "vectors",
     "vector_codes",
+    "vector_codes_org",
     "vector_centres",
     "access_principal_groups",
     "postings",
+    "pair_postings",
     "term_df",
     "term_changes",
     "chunk_terms",
@@ -109,8 +128,15 @@ def test_the_set_is_the_shard_tables_and_the_moved_tables() -> None:
 
 def test_every_key_leads_with_the_directory_ids() -> None:
     for name in TABLES:
-        lead = _key(name)[1:3] if name in WRITE_ORDERED else _key(name)[:2]
-        assert lead == ("org_id", "ns_id"), name
+        key = _key(name)
+        if name in ORG_ORDERED:
+            assert key[0] == "org_id" and "ns_id" in key, name
+        elif name in QUEUE_ORDERED:
+            assert key[1] == "ins_time", name
+            assert (key[0], key[2]) == ("org_id", "ns_id"), name
+        else:
+            lead = key[1:3] if name in WRITE_ORDERED else key[:2]
+            assert lead == ("org_id", "ns_id"), name
         assert TABLES[name].columns["org_id"] == "UInt64", name
         assert TABLES[name].columns["ns_id"] == "UInt64", name
 
@@ -126,7 +152,7 @@ def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
 
 def test_ins_time_is_on_every_row_but_the_term_tables() -> None:
     for name, table in TABLES.items():
-        if name in {"postings", "term_df", "term_changes"}:
+        if name in {"postings", "pair_postings", "term_df", "term_changes"}:
             assert "ins_time" not in table.columns, name
         elif name == "access_principal_groups":
             # An AggregatingMergeTree keeps a column outside its key as an aggregate.
@@ -182,9 +208,13 @@ def test_heads() -> None:
         assert column in cols, column
     assert cols["doc_key"] == "FixedString(16)"
     assert cols["content_version"] == cols["head_version"] == "UInt64"
-    assert cols["state"].startswith(
-        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5)"
+    assert cols["state"] == (
+        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, "
+        "'taken_back' = 6)"
     )
+    # Every state the writer writes is one the column holds.
+    states = set(re.findall(r"'(\w+)' = \d+", cols["state"]))
+    assert {*cb.STATE_OF.values(), cb.WITHDRAWN, "superseded"} - {""} <= states
     assert cols["key_no"].startswith("UInt16")
     assert cols["source_id"].startswith("UUID")
     # The time a copy's access list was read, which its access group leaves out.
@@ -210,7 +240,7 @@ def test_heads() -> None:
 
 
 def test_the_chunk_tables_carry_the_hidden_flags_and_codes_do_not() -> None:
-    for name in ("segments", "postings", "vectors"):
+    for name in ("segments", "postings", "pair_postings", "vectors"):
         assert TABLES[name].columns["hidden"].startswith("UInt8"), name
         assert TABLES[name].columns["hidden_passage"].startswith("UInt64"), name
     assert TABLES["segments"].columns["hidden_reason"].startswith("LowCardinality(String)")
@@ -221,6 +251,10 @@ def test_segments_postings_and_vectors() -> None:
     assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
     assert _setting("segments", "index_granularity") == "256"
     assert TABLES["segments"].indexes == {}
+    # A segment's span and its version's chunk count are plain, so a read sizes and picks
+    # segments without opening them.
+    for column in ("window_start", "window_end", "text_end", "chunk_count"):
+        assert TABLES["segments"].columns[column] == "UInt32"
     postings = TABLES["postings"]
     # A term's postings by 10-bit impact level, 0 the heaviest, then by the first 8 bytes of
     # the document key.
@@ -238,6 +272,12 @@ def test_segments_postings_and_vectors() -> None:
     assert _setting("postings", "min_compress_block_size") == "4096"
     assert _setting("postings", "max_compress_block_size") == "4096"
     assert _setting("postings", "max_bytes_to_merge_at_max_space_in_pool") == str(128 * GiB)
+    # A chunk's kept-term pairs: postings in every column, key, partition and setting, at
+    # granularity 256, since a pair is read to a limit of a few thousand rows a namespace.
+    pairs = TABLES["pair_postings"]
+    assert pairs.columns == postings.columns
+    assert pairs.clauses == postings.clauses
+    assert pairs.settings == {**postings.settings, "index_granularity": "256"}
     assert _key("vectors") == ("content_version", "org_id", "ns_id", "doc_key", "chunk", "model")
     vectors = TABLES["vectors"]
     assert _setting("vectors", "index_granularity") == "8"
@@ -294,14 +334,28 @@ def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() 
         dropped = [name for s in statements if (name := _dropped(s))]
         if not dropped:
             continue
-        # The file's first statement refuses a shard whose tables it drops hold a row.
-        refusal = statements[0]
-        assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
-        assert refusal.endswith(
-            "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
-            f"({', '.join(repr(n) for n in dropped)})"
-        ), path.name
+        # The file refuses a shard whose tables it drops hold a row before it drops one: by
+        # counting the one table's rows, which skips those a lightweight delete hid, once a
+        # first statement made the table as the file leaves it, so a run cut after the drop
+        # has a table to count when it runs the file again; or, in the files before that
+        # form, first, by `system.tables.total_rows`, which counts the hidden rows.
+        if statements[1].startswith("SELECT throwIf(count() > 0, "):
+            [table] = dropped
+            made, refusal, drop = statements[:3]
+            assert made.startswith(f"CREATE TABLE IF NOT EXISTS {table}\n"), path.name
+            assert made == statements[-1], path.name
+            assert refusal.endswith(f"\nFROM {table}"), path.name
+            assert drop == f"DROP TABLE IF EXISTS {table}", path.name
+        else:
+            refusal = statements[0]
+            assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
+            assert refusal.endswith(
+                "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
+                f"({', '.join(repr(n) for n in dropped)})"
+            ), path.name
         remade += dropped
+    # The embedding queue's file made it again.
+    assert "embed_queue" in remade
     # The lexical layout made postings and term_df again.
     assert {"postings", "term_df"} <= set(remade)
 
@@ -319,7 +373,21 @@ def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
     assert new.settings == {**old.settings, "index_granularity": "2048"}
 
 
-def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
+def test_the_take_back_file_appends_one_state_to_heads() -> None:
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_head_taken_back.sql")]
+    before = content_schema.tables([f for f in files if f.name < step.name])
+    after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert [name for name in after if after[name] != before[name]] == ["heads"]
+    old, new = before["heads"], after["heads"]
+    assert list(new.columns) == list(old.columns)
+    assert {c: t for c, t in new.columns.items() if t != old.columns[c]} == {
+        "state": old.columns["state"].removesuffix(")") + ", 'taken_back' = 6)"
+    }
+    assert (new.indexes, new.clauses, new.settings) == (old.indexes, old.clauses, old.settings)
+
+
+def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path) -> None:
     a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
     a.write_text(
         "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8\n)\nENGINE = MergeTree\nORDER BY x\n"
@@ -342,9 +410,135 @@ def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
     assert content_schema.views([a, b]) == {
         "v": "CREATE MATERIALIZED VIEW v TO t\nAS SELECT x FROM s;\n"
     }
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16;\n")
+    assert content_schema.tables([a, b])["t"].columns == {"x": "UInt16"}
+    b.write_text("ALTER TABLE t MODIFY COLUMN `z` UInt16;\n")
+    with pytest.raises(ValueError, match="no column z"):
+        content_schema.tables([a, b])
     b.write_text("TRUNCATE TABLE t;\n")
     with pytest.raises(ValueError, match="does not fold"):
         content_schema.tables([a, b])
+
+
+def test_the_generator_replaces_or_adds_a_tables_ttl(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `d` DateTime\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nTTL d + toIntervalDay(1)\n"
+        "SETTINGS index_granularity = 8;\n"
+        "CREATE TABLE IF NOT EXISTS u\n(\n    `d` DateTime\n)\nENGINE = MergeTree\nORDER BY d\n"
+        "SETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t MODIFY TTL d + toIntervalDay(2) DELETE WHERE x != 0\n"
+        "SETTINGS materialize_ttl_after_modify = 0;\n"
+        "ALTER TABLE u MODIFY TTL d + toIntervalDay(3);\n"
+    )
+    found = content_schema.tables([a, b])
+    assert found["t"].clauses == [
+        "ENGINE = MergeTree",
+        "ORDER BY x",
+        "TTL d + toIntervalDay(2) DELETE WHERE x != 0",
+    ]
+    assert found["t"].settings == {"index_granularity": "8"}
+    assert found["u"].clauses == ["ENGINE = MergeTree", "ORDER BY d", "TTL d + toIntervalDay(3)"]
+    b.write_text(
+        "ALTER TABLE u MODIFY TTL d + toIntervalDay(4) SETTINGS materialize_ttl_after_modify = 0;\n"
+    )
+    assert content_schema.tables([a, b])["u"].clause("TTL") == "d + toIntervalDay(4)"
+    # Another setting, on the TTL's line or the next, would change the table's settings.
+    for gap in ("\n", " "):
+        b.write_text(
+            f"ALTER TABLE t MODIFY TTL d + toIntervalDay(2){gap}SETTINGS index_granularity = 4;\n"
+        )
+        with pytest.raises(ValueError, match="does not fold"):
+            content_schema.tables([a, b])
+
+
+def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8\n)\nENGINE = MergeTree\n"
+        "ORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS `z` UInt8 EPHEMERAL;\n"
+        "ALTER TABLE t MODIFY COLUMN `x` UInt8 DEFAULT z;\n"
+    )
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns == {"x": "UInt8 DEFAULT z", "y": "UInt8", "z": "UInt8 EPHEMERAL"}
+    # A column the table does not have is no modification.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `w` UInt8;\n")
+    with pytest.raises(ValueError, match="no column w"):
+        content_schema.tables([a, b])
+
+
+@pytest.mark.parametrize(
+    ("modify", "refusal"),
+    [
+        # ClickHouse keeps the default a type-only change does not name.
+        ("`x` UInt16", "drops CODEC, DEFAULT"),
+        # ...and the type a default-only change does not name.
+        ("`x` DEFAULT 7", "names no type"),
+        ("`x` UInt8 DEFAULT 5", "drops CODEC"),
+        # A change of one part leaves the rest as it was, the type included.
+        ("`x` REMOVE DEFAULT", "names no type"),
+        ("`x` MODIFY SETTING max_compress_block_size = 1048576", "names no type"),
+        ("`x` SETTINGS (max_compress_block_size = 1048576)", "names no type"),
+        ("`x` STATISTICS(tdigest)", "names no type"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) AFTER `y`", "moves the column"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) FIRST", "moves the column"),
+    ],
+)
+def test_the_generator_refuses_a_modified_column_it_cannot_restate_whole(
+    tmp_path: Path, modify: str, refusal: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8 DEFAULT 5 CODEC(ZSTD(1)),\n"
+        "    `y` UInt8\n)\nENGINE = MergeTree\nORDER BY y\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN {modify};\n")
+    with pytest.raises(ValueError, match=f"002_b.sql: t.x: a MODIFY COLUMN {refusal}"):
+        content_schema.tables([a, b])
+    # Restated whole, another kind of default included, it replaces the line.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16 MATERIALIZED y CODEC(ZSTD(3));\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["x"] == "UInt16 MATERIALIZED y CODEC(ZSTD(3))"
+
+
+@pytest.mark.parametrize(
+    ("clause", "kind"),
+    [
+        ("STATISTICS(tdigest)", "STATISTICS"),
+        ("SETTINGS (max_compress_block_size = 1048576)", "SETTINGS"),
+    ],
+)
+def test_the_generator_keeps_a_column_s_statistics_and_settings(
+    tmp_path: Path, clause: str, kind: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        f"CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 {clause}\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    # ClickHouse keeps the clause a type-only change does not name.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16;\n")
+    with pytest.raises(ValueError, match=f"t.y: a MODIFY COLUMN drops {kind}"):
+        content_schema.tables([a, b])
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN `y` UInt16 {clause};\n")
+    assert content_schema.tables([a, b])["t"].columns["y"] == f"UInt16 {clause}"
+
+
+def test_the_generator_reads_no_clause_in_a_string_literal(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 COMMENT 'TTL note'\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16 COMMENT 'kept AFTER x';\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["y"] == "UInt16 COMMENT 'kept AFTER x'"
 
 
 def test_codes_centres_bitmaps_counts_and_access() -> None:
@@ -354,11 +548,25 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
         *("doc_key", "content_version", "chunk"),
     )
     assert "group_index" in TABLES["vector_codes"].columns
+    # An org list's code row: the code row's columns, and `summed` closing the key, so a
+    # writer's row never replaces the one its generation's re-list placed.
+    org = TABLES["vector_codes_org"]
+    assert org.clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
+    assert _key("vector_codes_org") == (
+        *("org_id", "model", "list", "ns_id"),
+        *("doc_key", "content_version", "chunk", "summed"),
+    )
+    assert set(org.columns) == set(TABLES["vector_codes"].columns) | {"summed"}
+    assert org.columns["summed"] == "UInt8 DEFAULT 0"
     assert _key("vector_centres") == ("org_id", "ns_id", "model", "generation", "level", "list")
     bitmaps = TABLES["access_principal_groups"]
     assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
     assert _key("access_principal_groups") == ("org_id", "ns_id", "principal", "source")
-    assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
+    # A batch inserts a row's indexes as plain values, which `groups` folds into its state.
+    assert bitmaps.columns["groups"] == (
+        "AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes)"
+    )
+    assert bitmaps.columns["indexes"] == "Array(UInt32) EPHEMERAL"
     assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
     assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
     # Counted by the postings' level.
@@ -391,6 +599,14 @@ def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> 
             "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
         )
     }
+
+
+def test_every_table_a_view_reads_is_a_view_source_of_the_shard_inserts() -> None:
+    """An insert into a table a view reads pins the view's deduplication
+    (`shard_writes.insert`): a new view on another table adds it to `VIEW_SOURCES`."""
+    found = [re.search(r"\bFROM\s+(\w+)", sql) for sql in content_schema.views().values()]
+    assert found and all(found)
+    assert shard_writes.VIEW_SOURCES == {m[1] for m in found if m} == {"term_df"}
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:
@@ -433,7 +649,9 @@ def test_the_pass_tables() -> None:
     assert {"source_id", "entry"} <= set(sets.columns)
     assert "list" not in sets.columns
     assert sets.clause("PARTITION BY") == "run"
-    assert sets.clause("TTL") == "toDateTime(ins_time) + toIntervalDay(30)"
+    # An abandoned run's keys expire; the restores' markers, partition 0, leave only with
+    # their namespace's drop.
+    assert sets.clause("TTL") == "toDateTime(ins_time) + toIntervalDay(30) DELETE WHERE run != 0"
     for name in ("hold_waits", "pass_sets"):
         own = set(TABLES[name].columns) - set(IDENTITY) - {"ins_time"}
         assert not [c for c in own if re.search(r"text|content$|_enc$|^enc$|by$|email", c)], name
@@ -444,6 +662,8 @@ def test_partitions_projections_and_skip_indexes() -> None:
         partition = table.clause("PARTITION BY")
         if name in PARTITIONED:
             assert partition == "ns_id % 64", name
+        elif name in ORG_ORDERED:
+            assert partition == "list % 64", name
         elif name == "pass_sets":
             assert partition == "run"
         elif name == "term_changes":
@@ -480,7 +700,8 @@ def test_discussion_turns_keep_speaker_keys_plain_and_seal_the_rest() -> None:
 
 def test_a_moved_table_keeps_the_cell_tables_columns() -> None:
     assert set(DROPPED) == {t for t in MOVED if f"loom.{t}" in label_scope.CARRYING_DERIVED}
-    assert {c for cols in DROPPED.values() for c in cols} == set(label_scope.DEPENDENT_COLUMNS)
+    dropped = {c for cols in DROPPED.values() for c in cols}
+    assert dropped == {*label_scope.DEPENDENT_COLUMNS, "withheld"}
     for name in MOVED:
         cell, shard = cell_columns(name), TABLES[name].columns
         kept = {c for c in cell if c in shard}
@@ -532,7 +753,8 @@ def test_every_table_is_in_the_erasure_census() -> None:
         assert census.PERSON_ID_TABLES[f"content.{name}"] == members
     # Derived from a document's text, with no person column: content, which no person
     # erasure step names.
-    for name in ("vectors", "vector_codes", "vector_centres", "chunk_terms", "postings"):
+    derived = ("vectors", "vector_codes", "vector_centres", "chunk_terms", "postings")
+    for name in (*derived, "pair_postings"):
         assert f"content.{name}" in census.content_tables(), name
         assert f"content.{name}" not in census.PERSON_ID_TABLES, name
     assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
@@ -540,7 +762,8 @@ def test_every_table_is_in_the_erasure_census() -> None:
     # a posting's by the first 8 bytes of their keys.
     for name in ("segments", "vectors", "vector_codes", "chunk_terms"):
         assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS, name
-    assert rows["content.postings"].user_pred == census._OF_USER_HEADS_KEY8
+    for name in ("postings", "pair_postings"):
+        assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS_KEY8, name
     assert census._OF_USER_HEADS_KEY8 == census._OF_USER_HEADS.replace(
         "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key,",
         "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, "

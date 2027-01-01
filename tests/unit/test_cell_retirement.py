@@ -520,7 +520,12 @@ def test_retirement_writers_and_accepting_command_roots_are_an_explicit_census()
                 commands.add(relative)
             if name == "participant_command":
                 plain.add(relative)
-            if name == "stopped" and isinstance(func, ast.Attribute):
+            if (
+                name == "stopped"
+                and isinstance(func, ast.Attribute)
+                # a restore's mark on a move, not a participant's stop
+                and relative != "router/moves.py"
+            ):
                 stopped.add(relative)
     assert constructors == {"core/retirement.py"}
     assert writers == {"insights/app/provider_barrier.py"}
@@ -930,13 +935,14 @@ async def test_websocket_lifetime_and_shutdown_refusal_share_the_same_counter():
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def _request_clock():
+async def _request_clock(request):
     """Loop time moves only while every task waits: these tests' waits span several
     request task steps, and CPU load on the host must not expire them."""
     import asyncio
 
-    from tests.unit.clock_fake import ManualClock, idle_time
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
 
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock:

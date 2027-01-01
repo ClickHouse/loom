@@ -28,20 +28,50 @@ Query the audit log (tamper-evident per-row hashes).
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
 | `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
-| `cursor` | `str \| None` | `None` | opaque token from prior page |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `since`, `until` and filters as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
 | `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
 | `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
 | `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
-| `mirror_purges` | `bool` | `False` | Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
-| `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
+| `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
+| `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
+| `document_sha256_of` | `dict[str, str] \| None` | With either document check: for each keyed hash in `document_hmacs` whose address's sha256 is known, that sha256, so a client pairs one document's rows of both forms and tells the documents one check value names apart; null otherwise. |
+
+## `audit.mirror_purges`
+
+The `knowledge.document.purged` rows of every mirror `input.namespace` has had, each under the namespace with `mirror: true`: a platform admin's alone, with auth on, as the op's role says…
+
+`POST /v1/audit.mirror_purges` · not served over MCP · role `platform_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace whose mirrors' `knowledge.document.purged` rows to list. |
+| `since` | `datetime \| None` | `None` | only rows ts >= since |
+| `until` | `datetime \| None` | `None` | only rows ts < until |
+| `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `namespace`, `since`, `until` and `document` as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
+| `fields` | `list[str] \| None` | `None` | The output fields the caller reads, as audit.list's; unset, every field. |
+| `document` | `str \| None` | `None` | Only the purges of one document: the address a mirror stores (`<address>#<source id>`), its forms taken with that source's id; a link of a source kind, each form taken with the id of every source of that kind, no worker source among them… |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
+| `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
+| `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
+| `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
+| `document_sha256_of` | `dict[str, str] \| None` | With either document check: for each keyed hash in `document_hmacs` whose address's sha256 is known, that sha256, so a client pairs one document's rows of both forms and tells the documents one check value names apart; null otherwise. |
 
 ## `audit.reads`
 

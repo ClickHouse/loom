@@ -10,22 +10,29 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import mode_steps, pg
+from server.core import label_scope, mode_steps, pg, request_work
+from server.core.errors import LegalHoldError, LoomServerError, RequestDeadlineError
+from server.core.logging_config import request_id_var
 from server.erasure.api.erasure import (
     ErasureRequestInput,
     ErasureRequestOutput,
     ErasureStatusInput,
     ErasureStatusOutput,
 )
-from server.erasure.app import handlers
+from server.erasure.app import handlers, namespace_purge, saga
 from server.erasure.store import writes_left
 from server.erasure.store.exports import Shown
+from server.identity.api.models_collections import CollectionDeleteInput
+from server.identity.app import collections
+from server.identity.workers import namespace_gc
+from server.knowledge.app import legal_holds
 from server.memory.domain.trust import PRINCIPAL_KINDS, principal_subject
 from server.observability import degradations
 from server.operations.base import Role
@@ -112,6 +119,64 @@ def test_the_read_counts_the_memories_the_person_wrote_outside_the_scope(monkeyp
         )
     )
     assert counts == [("team-x", 3), ("team-y", 3)] and not truncated
+
+
+class _Removed:
+    """The person's writes in one namespace, one of them carrying a removal entry."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_k: Any) -> list:
+        insert = (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " value, version, actor, reach_removed) VALUES"
+            f" ('{ORG}', 'team-x', 'a', '-', '-', 'open', '\"v\"', 1, 'human:{USER}', []),"
+            f" ('{ORG}', 'team-x', 'a', '-', '-', 'removed', '\"v\"', 1, 'human:{USER}',"
+            " ['rm:team-x:1'])"
+        )
+        return run([ddl("memory"), insert, ddl("service_accounts")], sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_read_counts_only_what_the_callers_label_scope_admits(monkeypatch) -> None:
+    """Run on clickhouse-local. Fails when a memory a lapsed removal hides from the caller
+    is counted under the caller's label scope: the count would tell of a row the caller is
+    not served. Without a scope (no principal) every row counts."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+
+    def count(label: label_scope.LabelScope | None) -> list[tuple[str, int]]:
+        return asyncio.run(
+            writes_left.memories_written_left(
+                ORG, USER, [USER], shown=Shown(), label=label, ch=_Removed()
+            )
+        )[0]
+
+    assert count(scope) == [("team-x", 1)]
+    assert count(None) == [("team-x", 2)]
+
+
+def test_under_postgres_the_read_takes_the_label_scope_after_the_shown_namespaces(
+    monkeypatch,
+) -> None:
+    """The Postgres count binds the label scope's condition after the shown namespaces'
+    arguments, so a lapsed removal hides the same rows there."""
+    seen: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        seen.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+    asyncio.run(
+        writes_left.memories_written_left(
+            ORG, USER, [USER], shown=Shown(hidden=("vault",)), label=scope
+        )
+    )
+    sql, args = seen[-1]
+    assert "reach_removed" in sql
+    assert args[6] == ["vault"]
+    assert "team-x" in args[7:] and ["rm:team-x:1"] in args[7:]
 
 
 def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
@@ -276,15 +341,25 @@ def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monke
 
 
 class _Left:
-    """A stand-in for the read and the directory, recording what the read was asked."""
+    """A stand-in for the read and the directory, recording what the read was asked, and
+    the label scope each read took (`labels`)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.asked: list[tuple[str, str, list[str], Shown]] = []
+        self.labels: list[label_scope.LabelScope | None] = []
         self.fail = False
         self.hidden: list[str] = ["vault"]
 
-        async def read(org: str, user_id: str, spellings: list[str], *, shown: Shown):
+        async def read(
+            org: str,
+            user_id: str,
+            spellings: list[str],
+            *,
+            shown: Shown,
+            label: label_scope.LabelScope | None = None,
+        ):
             self.asked.append((org, user_id, spellings, shown))
+            self.labels.append(label)
             if self.fail:
                 raise TimeoutError("read timed out")
             return [("team-x", 2)], False
@@ -379,6 +454,28 @@ async def test_a_user_erasures_status_names_the_memories_the_person_wrote(
     assert degradations.current() == []
 
 
+async def test_the_count_takes_the_callers_label_scope_decided_first(
+    monkeypatch: pytest.MonkeyPatch, left: _Left
+) -> None:
+    """Fails when the count a caller with a principal reads takes rows a lapsed removal
+    hides from it: the read takes the request's org-wide label scope, which decides the
+    request's store figures before the read (`request_work.decided_scope`). With auth off
+    it takes none: no row is hidden from that caller."""
+    scope = label_scope.LabelScope(targets=None, unheld={"team-x": ("rm:team-x:1",)})
+    decided: list[tuple[str, object]] = []
+
+    async def decide(org: str, targets: object) -> label_scope.LabelScope:
+        decided.append((org, targets))
+        return scope
+
+    monkeypatch.setattr(request_work, "decided_scope", decide)
+    await _status(monkeypatch, _row("user_id", USER))
+    assert (decided, left.labels) == ([(ORG, None)], [scope])
+    set_current_auth(None)
+    await _status(monkeypatch, _row("user_id", USER))
+    assert (len(decided), left.labels[-1]) == (1, None)
+
+
 @pytest.mark.parametrize("cause", ["read", "hidden", "tokens_uncopied"])
 async def test_a_failed_read_answers_the_status_with_the_counts_null(
     monkeypatch: pytest.MonkeyPatch, left: _Left, cause: str
@@ -430,7 +527,7 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     monkeypatch.setattr(handlers, "saga_session", session)
     monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
-    monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+    monkeypatch.setattr(handlers.authz, "org_reach", lambda *_a: True)
 
     async def no_plan(org: str, names: Any) -> str:
         return ""
@@ -445,3 +542,175 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
         ErasureRequestInput(org=ORG, scope_type="namespace", scope_value="team-x", requester="a")
     )
     assert out.memories_written_left == [] and len(left.asked) == 1
+
+
+_SCOPES = ["namespace", "session", "user_id", "namespace_list"]
+
+
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch, left: _Left) -> None:
+    """A registration that succeeds, with every check before it passed."""
+
+    async def begin(input: ErasureRequestInput, **_: Any):
+        return input, {}, _ID, _AT
+
+    async def nothing(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield
+
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    monkeypatch.setattr(handlers, "saga_session", session)
+    monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
+    monkeypatch.setattr(handlers, "require_session_rollout", nothing)
+    monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
+    monkeypatch.setattr(handlers.authz, "org_reach", lambda *_a: True)
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
+
+
+def _steps_that_raise(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    async def steps(run: Any, _residue: Any) -> None:
+        run.completed |= {"b.delete", "a.delete"}
+        raise error
+
+    monkeypatch.setattr(saga, "_run_steps", steps)
+
+
+async def _erase(scope_type: str) -> ErasureRequestOutput:
+    if scope_type == "session":
+        return await handlers.erase_session(ORG, "team-x", "s", requester="a")
+    if scope_type == "namespace_list":
+        return await handlers.erase_namespace(ORG, "team-x", requester="a")
+    return await handlers.handle_erasure_request(
+        ErasureRequestInput(org=ORG, scope_type=scope_type, scope_value="team-x", requester="a")
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [pg.PostgresUnavailableError("Postgres did not answer"), RuntimeError("no such state")],
+    ids=["a store's outage", "a fault"],
+)
+@pytest.mark.parametrize("scope_type", _SCOPES)
+async def test_a_run_that_raises_once_recorded_answers_its_id_in_progress(
+    monkeypatch: pytest.MonkeyPatch, recorded: None, error: Exception, scope_type: str
+) -> None:
+    """Fails when an erasure whose request is recorded answers an error, so the caller is not
+    told that recovery will run it, nor under which id, or leaves out the steps it finished."""
+    _steps_that_raise(monkeypatch, error)
+    out = await _erase(scope_type)
+    assert (out.erasure_id, out.status, out.completed_at) == (_ID, "in_progress", None)
+    assert out.steps_completed == ["a.delete", "b.delete"]
+
+
+@pytest.mark.parametrize("scope_type", _SCOPES)
+async def test_a_registration_that_fails_raises(
+    monkeypatch: pytest.MonkeyPatch, recorded: None, scope_type: str
+) -> None:
+    """Fails when an erasure nothing recorded answers `in_progress`."""
+
+    async def begin(*_: Any, **__: Any) -> Any:
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    with pytest.raises(pg.PostgresUnavailableError):
+        await _erase(scope_type)
+
+
+@pytest.mark.parametrize("scope_type", _SCOPES)
+async def test_a_cancelled_run_is_not_answered(
+    monkeypatch: pytest.MonkeyPatch, recorded: None, scope_type: str
+) -> None:
+    """Fails when a cancellation, as of a call whose lease is lost, is taken for an answer."""
+    _steps_that_raise(monkeypatch, asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await _erase(scope_type)
+
+
+async def test_a_collection_pass_fails_with_its_run_and_a_named_erasure_does_not(
+    monkeypatch: pytest.MonkeyPatch, recorded: None
+) -> None:
+    """Fails when a namespace_gc pass whose erasure raised ends as a pass that worked, or
+    when `person.remove`, which names the erasure, gets the error."""
+
+    async def none_held(*_: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(legal_holds, "namespaces_with_active_holds", none_held)
+    _steps_that_raise(monkeypatch, pg.PostgresUnavailableError("Postgres did not answer"))
+    found: Any = [SimpleNamespace(org=ORG, namespace="team-x", rows=1)]
+    cfg = namespace_gc.GcConfig(batch=10, sagas_per_pass=5, requester="gc", external=False)
+    with pytest.raises(pg.PostgresUnavailableError):
+        await namespace_gc._erase(found, cfg, namespace_gc.GcResult())
+    out = await namespace_purge.erase_namespaces(
+        ORG, ["team-x"], requester="a", external=False, answers_its_id=True
+    )
+    assert (out.erasure_id, out.status) == (_ID, "in_progress")
+
+
+async def test_a_run_no_call_answers_for_raises_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the recovery worker or the CLI no longer sees why a run stopped."""
+    _steps_that_raise(monkeypatch, RuntimeError("no such state"))
+    with pytest.raises(RuntimeError, match="no such state"):
+        await saga.run_saga(
+            input=ErasureRequestInput(
+                org=ORG, scope_type="namespace", scope_value="team-x", requester="a"
+            ),
+            row={},
+            erasure_id=_ID,
+            requested_at=_AT,
+            previously_completed=set(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (None, ""),
+        (pg.PostgresUnavailableError("Postgres did not answer"), "POSTGRES_UNAVAILABLE"),
+        (RequestDeadlineError("past its deadline"), "REQUEST_DEADLINE"),
+        (LegalHoldError("held", hold_ids=["H-1"]), "LEGAL_HOLD"),
+        (RuntimeError("no such state"), "INTERNAL_ERROR"),
+    ],
+    ids=["removed", "a store's outage", "the deadline", "a hold", "a fault"],
+)
+async def test_a_collection_delete_names_its_recorded_erasure(
+    monkeypatch: pytest.MonkeyPatch, recorded: None, error: Exception | None, code: str
+) -> None:
+    """Fails when the removal that follows a recorded erasure raises without its id, or
+    under another code than its own."""
+
+    async def remove(org: str, namespace: str) -> Any:
+        if error is not None:
+            raise error
+        return SimpleNamespace(deleted=True)
+
+    async def not_held(*_: Any, **__: Any) -> None:
+        return None
+
+    _steps_that_raise(monkeypatch, pg.PostgresUnavailableError("Postgres did not answer"))
+    monkeypatch.setattr(legal_holds, "assert_namespace_not_held", not_held)
+    monkeypatch.setattr(collections, "resolve_subject", lambda _org: "u")
+    monkeypatch.setattr(collections, "delete_namespace", remove)
+    delete = collections.handle_collection_delete(CollectionDeleteInput(org=ORG, namespace="col-x"))
+    if error is None:
+        out = await delete
+        assert (out.erasure_id, out.erasure_status, out.deleted) == (_ID, "in_progress", True)
+        return
+    bound = request_id_var.set("r-1")
+    try:
+        with pytest.raises(LoomServerError) as raised:
+            await delete
+    finally:
+        request_id_var.reset(bound)
+    detail = raised.value.to_detail()
+    # An uncoded error's answer names the request, as the transport's own does.
+    assert detail.get("request_id") == ("r-1" if code == "INTERNAL_ERROR" else None)
+    assert (detail["code"], detail["erasure_id"]) == (code, _ID)

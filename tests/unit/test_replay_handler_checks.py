@@ -795,7 +795,9 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
-    async def _join(inp: Any, _subject: str, _others: Any) -> tuple[NamespaceJoinOutput, None]:
+    async def _join(
+        inp: Any, _subject: str, _others: Any
+    ) -> tuple[NamespaceJoinOutput, None, None]:
         joined.append(inp.namespace)
         filed = NamespaceJoinOutput(
             joined=False,
@@ -806,7 +808,7 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             pending_admins=["ann"],
             joined_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
-        return filed, None
+        return filed, None, None
 
     monkeypatch.setattr(namespace_membership, "_caller_rows", _no_rows)
     monkeypatch.setattr(namespace_membership, "grant_change", _claimed)
@@ -1006,7 +1008,7 @@ def _an_org_admin_reads(
             session_id="sid-1",
             first_party=True,
         )
-        assert token.own_sign_in and authz.org_wide_admin(token, "o")
+        assert token.own_sign_in and authz.org_reach(token, "o")
         _sign_in(served.env, monkeypatch, token)
     else:
         _an_org_admin(served, monkeypatch, (name,))
@@ -1645,18 +1647,26 @@ def test_a_key_in_use_is_answered_before_the_recorded_checks(
 @_TRANSPORTS
 @pytest.mark.parametrize(
     ("token_org", "role"),
-    [("o", Role.VIEWER), ("*", Role.VIEWER), ("another", Role.PLATFORM_ADMIN)],
+    [("o", Role.VIEWER), ("*", Role.PLATFORM_ADMIN), ("another", Role.PLATFORM_ADMIN)],
 )
 def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
     served: _Served, monkeypatch: pytest.MonkeyPatch, token_org: str, role: Role, transport: str
 ) -> None:
-    """Fails when the stored answer of a call made in org `o` by a token of `o`, a token
-    of every org or a platform admin of another org is filed under another org than `o`,
-    when its key is hashed over another org than the token's, or when the repeat, whose
-    key is hashed the same way, is not served it."""
+    """Fails when the stored answer of a call made in org `o` by a token of `o`, or by a
+    platform admin's token of every org or of another org through its platform grant on the
+    namespace, is filed under another org than `o`, when its key is hashed over another org
+    than the token's, or when the repeat, whose key is hashed the same way, is not served
+    it."""
     filed: list[str] = []
     hashed: list[str] = []
     store, scoped_key = idempotency.store, idempotency.scoped_key
+
+    async def _platform_grant(org: str, subject: str) -> Any:
+        assert (org, subject) == ("o", "platform:alice")
+        return SimpleNamespace(rank=lambda ns: grant_rank("viewer") if ns == "home" else 0)
+
+    if token_org != "o":
+        monkeypatch.setattr("server.core.grant_cache.grant_map", _platform_grant)
 
     async def _store(*args: Any, **kw: Any) -> None:
         filed.append(kw["org"])
@@ -1696,17 +1706,12 @@ _NOTES_NOTHING = {
         "judges the request's narrowed audience and the bot's working namespaces, not the "
         "caller's role"
     ),
-    "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
-    "holds_org_admin": "reads the token's own flat role, which a stored answer does not record",
     "org_admin_of": "reads the token's own flat role, which a stored answer does not record",
-    "own_reach": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
     "check_preamble": "refuses and admits nobody; `check_authorized` runs it and notes the verdict",
-    "wielding_admits": "words a refusal",
-    "wielding_admits_read": "words a refusal",
-    "scope_refusal": "words a refusal",
     "unwielded_note": "words a refusal",
+    "holds_unwielded": "words a refusal",
     "claim_cap": "a grant reader",
     "live_claims": "a grant reader",
     "creator_grant": "a grant reader for a delegated token's creator",
@@ -1728,8 +1733,6 @@ _NOTES_NOTHING = {
 _DECIDES_NOTHING = {
     **dict.fromkeys(
         [
-            "_refusal",
-            "_holds_unwielded",
             "_missing_words",
             "_denied_message",
             "_creator_named",
@@ -1745,7 +1748,6 @@ _DECIDES_NOTHING = {
             "_refused",
             "_not_org_admin_of",
             "_org_admin_way_in",
-            "_wielding_passes",
         ],
         "words a refusal",
     ),
@@ -1796,13 +1798,10 @@ _DECIDES_UNNOTED = (_AUTHZ_PRIVATE - set(_DECIDES_NOTHING)) | {
     "restricted_refusal",
     "restricted_verdict",
     "claims_reach",
-    "platform_reach",
     "org_reach",
-    "holds_org_admin",
     "org_admin_of",
     "creator_grant",
     "lists_as_flat_admin",
-    "own_reach",
     "grant_role_for",
     "read_grant_role",
     "subject_grant_role",
@@ -1844,8 +1843,9 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     """Fails when a name of `authz.__all__` that answers whether the calling principal
     holds a role on a namespace keeps no check for a true verdict and is not listed with
     its reason: a stored answer its verdict decided would be served with no check. Fails
-    also when `CachedGate.admits_without_reach` keeps a check for a platform admin: it
-    asks for a token lowered to writer, which no request carries."""
+    also when `CachedGate.admits_without_reach` keeps no check for a platform admin, who
+    reaches past no claim: its answer is the gate's own, as for any token without an org
+    admin's reach."""
 
     async def _no_grants(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(rank=lambda _namespace: 0)
@@ -1883,9 +1883,10 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     platform = dataclasses.replace(_caller(), roles=(Role.PLATFORM_ADMIN,))
     monkeypatch.setattr(auth_context, "current_auth", lambda: platform)
     unlowered = authz.CachedGate(platform, "o").admits_without_reach
-    assert _held(monkeypatch, lambda: unlowered("n", Role.WRITER)) == {}
+    assert _held(monkeypatch, lambda: unlowered("n", Role.WRITER)) == kept
 
 
+_OWN_ROLE = "admits by the token's own flat role, which a stored answer does not record"
 # Each function `_unnoted_callers` finds, with why a stored answer records no check of
 # it, or which function notes its verdict.
 _UNNOTED_CALLERS = {
@@ -1925,12 +1926,9 @@ _UNNOTED_CALLERS = {
         "named, whom `owner_completes` admits by the row and the grants of others, records "
         "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
-    ("server/identity/app/org_admin.py", "own_authority"): (
-        "admits by the token's own flat role, which a stored answer does not record"
-    ),
-    ("server/memory/app/blacklist.py", "_require_scope_authority"): (
-        "admits by the token's own flat role, which a stored answer does not record"
-    ),
+    ("server/identity/app/embedding_endpoint.py", "_require_reach"): _OWN_ROLE,
+    ("server/identity/app/org_admin.py", "own_authority"): _OWN_ROLE,
+    ("server/memory/app/blacklist.py", "_require_scope_authority"): _OWN_ROLE,
     ("server/identity/app/scim_groups.py", "_caller"): (
         "authenticates the group routes, which are no op and store no answer"
     ),
@@ -1939,6 +1937,10 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/namespace_classification.py", "may_administer"): (
         "decides the claim release and adoption routes, which are no op and store no answer"
+    ),
+    ("server/identity/app/admin_account_routes.py", "revoke_subject"): (
+        "takes the org admin path of `/v1/admin/revoke_subject`, a route that is no op and "
+        "stores no answer"
     ),
     ("server/insights/app/admin_routes.py", "hidden_namespaces"): (
         "filters the listings of admin routes, which store no answer"
@@ -1957,8 +1959,15 @@ _UNNOTED_CALLERS = {
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
     ),
+    ("server/identity/app/grants.py", "_check_platform"): (
+        "its verdict is noted (`authz.note_admitted` at org_admin)"
+    ),
     ("server/identity/app/grants.py", "_claim_names"): (
         "scopes a listing's statement by the token's own claim"
+    ),
+    ("server/identity/app/platform_grants.py", "handle_org_platform_grants"): (
+        "an org-wide listing: its stored answer goes back only to the subject of the org it "
+        "was read for, past the org_admin role gate"
     ),
     ("server/tracker/app/sources.py", "_holds_admin"): "its verdict is noted by `_admits`",
     ("server/tracker/app/sources.py", "_administers_restricted"): (
@@ -1998,6 +2007,13 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/originals.py", "deletes_namespace"): (
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
+    ),
+    ("server/knowledge/app/item_links_read.py", "_unnoted"): (
+        "resolves the finding records and decisions at the ends of the rows a links read "
+        "holds, before the owner check drops some of them, and keeps none of its checks "
+        "(`handler_checks_unnoted`), so none depends on a row the reader may not read; "
+        "each namespace one resolves in is one of the links read's scope, whose plan and "
+        "label scope noted their checks; it admits nobody"
     ),
     ("server/code/app/repo_admin.py", "_inheritance_widening_refusal"): (
         "asks the restricted gate at admin on the op's own namespace, which the role gate "
@@ -2047,6 +2063,9 @@ _UNNOTED_CALLERS = {
     ),
     ("server/auth/namespace_labels.py", "reach"): (
         "the reach `declassifies` asks for `/v1/whoami`, a route that is no op and stores no answer"
+    ),
+    ("server/auth/routes.py", "whoami"): (
+        "reports the token's org reach on a route that stores no answer"
     ),
     ("server/auth/sharing.py", "holds_own_grant"): (
         "answers `/v1/whoami`, a route that is no op and stores no answer"
@@ -2120,13 +2139,34 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "_shared_read"): (
         "runs the read of `_caller_reads` in a task of its own"
     ),
-    ("server/auth/namespace_labels.py", "_grant_primitives"): (
+    ("server/auth/namespace_labels.py", "_read_primitives"): (
         "reads the grants of everyone and the public principal for a removal rule's facts; it "
         "judges no caller"
     ),
     ("server/auth/namespace_labels.py", "_gate_check"): (
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
+    ),
+    ("server/auth/namespace_labels.py", "apart_from_request"): (
+        "builds the scope a write's citation reads a cited namespace's shadow under "
+        "(`citing`), which decides which cited rows the write's label takes, and the scopes "
+        "of search validation's private read (`pg_validation._read_apart`), which decide "
+        "which hits fill the places of hidden ones, not a namespace the call acts on, and "
+        "keeps none of their checks (`handler_checks_unnoted`), so none depends on a row the "
+        "caller may not read; it admits nobody"
+    ),
+    ("server/insights/app/audit_pages.py", "decided"): (
+        "decides which of the rows an audit page reads it serves, not a namespace the call "
+        "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
+        "checks the rows it serves again"
+    ),
+    ("server/knowledge/app/link_targets.py", "_held_check"): (
+        "`readable_rows` records the viewer check with `note_admitted` only for a namespace "
+        "with a target the caller can read"
+    ),
+    ("server/memory/app/id_namespace.py", "apart_blocks"): (
+        "the lookup builds scopes even for holders the caller cannot reach. The read that "
+        "serves the row builds its scope again and records its checks"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
@@ -2167,6 +2207,52 @@ _UNNOTED_CALLERS = {
     ("server/tracker/app/sources.py", "_creator_grants"): (
         "words the roles of `tracker.source.list`, a read-only listing, which stores no answer"
     ),
+    ("server/insights/app/admin_routes.py", "admin_namespace_adopt"): (
+        "decides the namespace adoption route, which is no op and stores no answer"
+    ),
+    # An org admin's own authority over its org (`authz.org_reach`, `authz.org_admin_of`).
+    ("server/code/app/repo_admin.py", "_require_reach_admin"): _OWN_ROLE,
+    ("server/code/app/repo_admin.py", "may_turn_on_inheritance"): _OWN_ROLE,
+    ("server/code/app/repo_audience.py", "validate_change"): _OWN_ROLE,
+    ("server/erasure/app/count_state.py", "reader"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_administers_any"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_authorize_status_read"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_erasure_list"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_export_shown"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_list_scope"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "_reads_unnamed"): _OWN_ROLE,
+    ("server/erasure/app/handlers.py", "handle_erasure_request"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "_withheld"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "admin_namespaces"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "hold_fields"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "holds_partial"): _OWN_ROLE,
+    ("server/erasure/app/person_export.py", "_view"): _OWN_ROLE,
+    ("server/erasure/app/person_export.py", "person"): _OWN_ROLE,
+    ("server/erasure/app/speaker_authz.py", "_admitted"): _OWN_ROLE,
+    ("server/erasure/app/speaker_preview.py", "_left_outside"): _OWN_ROLE,
+    ("server/erasure/app/speaker_preview.py", "_may_erase"): _OWN_ROLE,
+    ("server/erasure/app/speaker_preview.py", "authorized_namespaces"): _OWN_ROLE,
+    ("server/erasure/app/speaker_preview.py", "speaker_preview"): _OWN_ROLE,
+    ("server/erasure/app/speaker_saga.py", "authorize"): _OWN_ROLE,
+    ("server/identity/app/credentials.py", "org_wide"): _OWN_ROLE,
+    ("server/identity/app/delegation.py", "_opt_out"): _OWN_ROLE,
+    ("server/identity/app/delegation.py", "_org_admin_person"): _OWN_ROLE,
+    ("server/identity/app/delegation.py", "_revoker"): _OWN_ROLE,
+    ("server/identity/app/delegation.py", "handle_delegation_list"): _OWN_ROLE,
+    ("server/identity/app/label_settings.py", "_require_org_admin"): _OWN_ROLE,
+    ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
+    ("server/identity/app/org_public_grants.py", "handle_org_set_public_grants"): _OWN_ROLE,
+    ("server/identity/app/orgs.py", "_deleter"): _OWN_ROLE,
+    ("server/identity/app/public_grant.py", "handle_public_grant"): _OWN_ROLE,
+    ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
+    ("server/knowledge/app/consolidate.py", "_require_admin"): _OWN_ROLE,
+    ("server/knowledge/app/legal_holds.py", "_org_wide_scope"): _OWN_ROLE,
+    ("server/knowledge/app/source_health.py", "handle_knowledge_source_list_org"): _OWN_ROLE,
+    ("server/knowledge/app/sources.py", "_require_org_admin"): _OWN_ROLE,
+    ("server/knowledge/app/sources.py", "_require_registrant_or_org_admin"): _OWN_ROLE,
+    ("server/live/app/sources.py", "_org_admin"): _OWN_ROLE,
+    ("server/memory/app/labels.py", "reach_plan"): _OWN_ROLE,
+    ("server/transport/gates.py", "_admits_own_org_admin"): _OWN_ROLE,
 }
 
 
@@ -2229,9 +2315,9 @@ def test_every_function_that_decides_with_a_check_that_keeps_nothing_is_listed()
     token and so keeps nothing (`CachedGate.admits_without_reach`,
     `CachedGate.verdict_without_reach`), are not found. It does not follow a call into
     another function: a handler that admits through a function it finds is not found itself.
-    Nor does it see a handler that admits by a flat org-wide or platform role read off the
-    token (`authz.org_wide_admin`, `authz.is_platform_admin`,
-    `authz.require_platform_admin`), by the token's own role map or write claim
+    The scan includes `authz.org_reach`. It misses a handler that admits by a platform
+    role (`authz.is_platform_admin`, `authz.require_platform_admin`), by the token's
+    own role map or write claim
     (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
     `sharing.roles`), by `agents.owns`, by a collection's `owner`, by a rule of the
     namespace (the join rule of `namespace.join`), by a grant map read through

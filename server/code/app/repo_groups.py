@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.auth.authz import may_act_in_org, row_in_scope, scope_refusal
+from server.auth.authz import may_act_in_org, row_in_scope
 from server.auth.context import current_auth
 from server.code.api.models_repo_groups import (
     CodeRepoGroupDeleteInput,
@@ -71,7 +71,7 @@ async def _claim(org: str) -> AsyncIterator[None]:
     """The deployment-wide claim on the org's groups, for the reads, checks and write of
     one edit: one per org, so the cap check and the insert of a create see every other
     create. 503 when another edit holds it past the wait."""
-    # An edit is three reads, at most 32 grant checks and one insert; the TTL is margin.
+    # An edit is three reads, at most 128 grant checks and one insert; the TTL is margin.
     async with leases.holding(f"code.repo_group/{org}", ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(
@@ -119,9 +119,7 @@ async def _require_admin(
     gates = await listing_gates(current_auth(), org, refused)
     named = [m for m in refused if gates.get(m) is not None or m in typed]
     hidden = len(refused) - len(named)
-    err = await scope_refusal(
-        refusal_text(op, "maintain", name, named, hidden), Role.ADMIN, org, *refused
-    )
+    err = AuthInsufficientError(refusal_text(op, "maintain", name, named, hidden))
     err.extra.update(repo_group=name, not_maintained=named, hidden_members=hidden)
     raise err
 

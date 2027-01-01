@@ -50,7 +50,11 @@ def _reader(*, platform: bool = False, scoped: bool = False) -> AuthInfo:
         ("namespace_list", json.dumps({"namespaces": ["team", MIRROR], "external": True})),
     ],
 )
-@pytest.mark.parametrize("reader", [None, _reader(), _reader(platform=True, scoped=True)])
+# A platform admin too: the role counts at no tenant view, and a mirror's counts would tell
+# its size to a reader its source does not admit.
+@pytest.mark.parametrize(
+    "reader", [None, _reader(), _reader(platform=True), _reader(platform=True, scoped=True)]
+)
 async def test_a_mirrored_scope_s_status_keeps_codes_only(
     registry: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -79,19 +83,17 @@ async def test_a_mirrored_scope_s_status_keeps_codes_only(
     assert MIRROR not in out.model_dump_json()
 
 
-@pytest.mark.parametrize("namespace,platform", [("ordinary", False), ("team", True)])
-async def test_an_ordinary_scope_or_platform_reader_keeps_the_receipt(
-    registry: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    namespace: str,
-    platform: bool,
+async def test_an_ordinary_scope_keeps_the_receipt(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader(platform=platform))
+    # With auth off: a caller with a principal reads a namespace receipt without its counts
+    # (`receipts.counts_withheld`), whether or not it counts a mirror.
+    monkeypatch.setattr(context, "current_auth", lambda: None)
     out = await _status(
         monkeypatch,
         _status_row(
-            scope_value=namespace,
-            mirror_marked=namespace == "team",
+            scope_value="ordinary",
+            mirror_marked=False,
             residue_count=47,
             residue='{"loom.documents": 47}',
             census='{"loom.documents": 47}',
@@ -108,7 +110,8 @@ async def test_the_list_uses_the_persisted_mark_without_a_registry_read(
     registry: list[list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader())
+    # With auth off, which keeps an ordinary namespace receipt's counts.
+    monkeypatch.setattr(context, "current_auth", lambda: None)
 
     async def scope(*a: Any, **kw: Any) -> Any:
         return "1", {}
@@ -130,7 +133,7 @@ async def test_a_mirrored_request_keeps_no_counts_in_an_idempotent_answer(
     registry: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader(platform=True))
+    monkeypatch.setattr(context, "current_auth", lambda: _reader())
     row = _status_row()
 
     async def begin(value: Any, **_: Any) -> Any:

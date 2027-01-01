@@ -89,6 +89,9 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "memory.import_evidence",
         {**_IDENT, "chunks": [{"session_id": "s", "content": "a chunk"}]},
     ),
+    # Its conflict rows are ClickHouse's alone, but its page passes the erasure fence, read
+    # from the erasure ledger, which Postgres holds under its authority.
+    "memory.record.conflicts": ("memory.record.conflicts", {"org": "o", "namespace": "n"}),
     "memory.pin": ("memory.pin", _TEXT),
     "memory.unpin": ("memory.unpin", _KEY),
     "memory.lock": ("memory.lock", {**_KEY, "reason": "held"}),
@@ -232,6 +235,16 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
     # The registry its pages are read from is Postgres's under its authority.
     "knowledge.source.list_org": ("knowledge.source.list_org", {"org": "o"}),
+    # The registrations it names are read from the registry, Postgres's under its
+    # authority, before any copy is counted.
+    "knowledge.source.consolidate": (
+        "knowledge.source.consolidate",
+        {
+            "org": "o",
+            "survivor": {"namespace": "n", "name": "wiki"},
+            "retiring": [{"namespace": "m", "name": "wiki"}],
+        },
+    ),
     # The namespace's mirrored sources are read from the registry, Postgres's under its
     # authority, before the item's document head.
     "knowledge.access.explain": (
@@ -375,7 +388,6 @@ EXEMPT: dict[str, str] = {
             "memory.extraction_status_mine",
             "memory.link",
             "memory.recall",
-            "memory.record.conflicts",
             "memory.record.history",
             "memory.record.query",
             "memory.record.write",
@@ -690,6 +702,20 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
     assert down["attempts"], f"{case} answered 503 without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+def test_a_conflict_read_whose_erasure_ledger_read_fails_answers_503(
+    down: dict[str, Any],
+) -> None:
+    # Fails when memory.record.conflicts answers the page it read from ClickHouse while the
+    # erasure ledger, Postgres's under its authority, cannot be read: a conflict that
+    # quotes a record of a user an unfinished erasure names would be served.
+    op, body = BODIES["memory.record.conflicts"]
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    sent = [s.sql for s in down["ch"].calls]
+    assert any("FROM loom.memory_record_conflicts" in sql for sql in sent), sent
 
 
 # The reads sent again over a ClickHouse that holds no row. A covering read of a Markdown

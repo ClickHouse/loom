@@ -461,7 +461,16 @@ A source's terms are one of `allowed` (copies with no bound), `bounded` (copies 
 a number of days) or `forbidden` (no copies). An admin may tighten the spec's terms and
 never loosen them: `tighter_terms` keeps the stricter of the two, and of two bounded
 terms the fewer days. An admin's terms as strict as the spec's are kept, so the admin's
-note is the one shown; `looser_terms` judges the storage and days alone, never the note.
+note is the one shown; `looser_terms` judges the storage, days and `outside_bodies` alone,
+never the note.
+
+Terms may also say whether a mail source stores the bodies of messages from senders
+outside the organization: `outside_bodies` is `allow`, `deny`, or left out. Of the spec's
+and the admin's, `tighter_terms` keeps `deny` when either says it and `allow` only from the
+spec, so an admin's terms that leave it out keep the spec's word, and an admin's `allow`
+over a spec that denies it or leaves it out is refused `terms_looser`. A body is stored
+only under `allow` ([mail sources](../guides/mail-sources.md#senders)). A worker declares
+the word only once the server lists `mail_terms` among a claim's `server_features`.
 
 ## Modes
 
@@ -549,7 +558,8 @@ other card field of the call:
 - `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
   `discoverability_s`, `deletion_s`), 60 to 31,536,000.
 - `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
-  `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
+  `note` and an optional `outside_bodies` (`allow` or `deny`), taken only once every live
+  process reads it. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
   with no link allowed since the view reads no origin of the source, and a refusing
   finding refuses the call with reason `description_lint` before the checks below.
 - `deletion_lag_action`: what reads do once the deletion clock is past its bound. `flag`,
@@ -573,7 +583,7 @@ contract and the words it is proven to keep, and refuses the first check that fa
 | `unknown_data_set`         | a rung for a data set the source does not declare; the message lists those it does                                                                                                                                                                                                                  |
 | `mode_not_built`           | the reserved rung `delegated`                                                                                                                                                                                                                                                                       |
 | `lag_bound_looser`         | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds`                                                                                                                                                |
-| `terms_looser`             | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                                                                                                                                                                          |
+| `terms_looser`             | terms looser than the spec's by storage, days or `outside_bodies` (`looser_terms`); the note is not compared                                                                                                                                                                                        |
 | `rung_unproven`            | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it. A copy rung over an `access` this build does not know has no word set and misses nothing (`detail.missing` is empty)                                      |
 | `terms_ceiling`            | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                                                                                                                                                                         |
 | `cache_ttl_over_bound`     | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound                                                                                                                                                |
@@ -711,11 +721,11 @@ deletes its advice. Only the leg and an admin's mode change write advice; a card
 never does.
 
 The card's `mode_advice` holds the newest generation's moves that still apply, with
-`computed_at` the time their figures were read: a move shows while its data set is read
-at the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals` go to a namespace or platform admin alone, since
-they include spend, and `applicable` is true for a caller with the namespace's admin
-grant, the check `knowledge.source.update` makes. An admin applies a move by sending its
-`to` unchanged, which `RungChoice` takes as it is:
+`computed_at` the time their figures were read: a move shows while its data set is read at
+the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals`
+go to a namespace admin alone, since they include spend, and `applicable` is true for a
+caller with the namespace's admin grant, the check `knowledge.source.update` makes. An admin
+applies a move by sending its `to` unchanged, which `RungChoice` takes as it is:
 
 ```bash
 loom call knowledge.source.update namespace=support name=team-wiki \
@@ -857,11 +867,14 @@ from the content clock's bound.
 | `github`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `service_auth`, `live_ops`                                       | `subscriptions` | 30 minutes       |
 | `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`       | 1 hour           |
 | `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —               | 30 minutes       |
-| `recording`  | none                                                                                                                                                                  | —               | —                |
+| `recording`  | `document_permissions`                                                                                                                                                | —               | —                |
 | `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —               | 1 day            |
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
-it needs no `document_permissions`.
+it needs no `document_permissions`. The `recording` row is a participants audience's: each
+meeting's copy is read by its host, its participants with an email and the source's
+groups. A namespace audience's copies are namespace-wide, so it needs no word, and the
+kind declares no other, so its card shows no word CI does not prove.
 
 ### Release proof
 
@@ -872,8 +885,12 @@ adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
 `show_file`) as calls by those names. The `github` adapter walks each epoch as a turn
 does, by `updated_at` from the stamp the epoch before left, proves a deletion by the
 issue's own lookup, records the installation's read-only permissions as its granted
-scopes, and replays the fresh read of a cited issue as its live operation. A word no
-adapter proves stays unproven on every card:
+scopes, and replays the fresh read of a cited issue as its live operation. The
+`recording` adapter lists one person's meetings over the first window a turn of a
+source that reads people lists, then reads each meeting's participants as the turn
+does. It records one epoch, which `document_permissions` alone reads, with a meeting
+whose participants the store does not report, which only its host and the groups read.
+A word no adapter proves stays unproven on every card:
 
 - `identities`: no adapter records an identity reader.
 - `live_ops`: only the `github` adapter records a live operation.
@@ -887,6 +904,7 @@ adapter proves stays unproven on every card:
 | `github`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `complete_enumeration`, `service_auth`, `live_ops` | —                                                                           |
 | `linear`     | `listing`, `revisions`, `removal_evidence`                                                                     | `list_changes`, `complete_enumeration`, `document_permissions`              |
 | `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                                                     | —                                                                           |
+| `recording`  | `document_permissions`                                                                                         | —                                                                           |
 | `repository` | `listing`, `revisions`, `complete_enumeration`                                                                 | `list_changes`, `removal_evidence`                                          |
 | `slack`      | `listing`, `removal_evidence`                                                                                  | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
 

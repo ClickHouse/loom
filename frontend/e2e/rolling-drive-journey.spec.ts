@@ -3,15 +3,16 @@ import { installApi, isRecord } from "./fixtures";
 import { journeyAnswer, journeyRefusal } from "./sourceSetupSteps";
 
 // A rolling Drive source read with the namespace's shared credential, from its add to an
-// org admin's terms attestation: Library → Sources adds it, and its contract shows the terms'
-// 30-day ceiling and its 28-day window with mining off; its details keep the age of its
-// oldest copy below the window; its row says the purge a revoked credential started and
-// when it ended, and Holds and erasures lists the purge's receipt; Regression suites refuses
-// to pin one of its documents; and the attestation lifts the ceiling. Every answer and
-// refusal another plane serves is a `journeys/` file, which
-// `tests/unit/test_journey_fixtures.py` holds to its op's output model or to the server's
-// error body for its reason; the fake server answers from the step's, as the upstream, the
-// governance worker and the suite store would leave them.
+// org admin's terms attestation: Library → Sources adds it with its mining switch off, its
+// contract shows the terms' 30-day ceiling and its 28-day window, and its details say what
+// turning mining on purges; its details keep the age of its oldest copy below the window;
+// its row says the purge a revoked credential started and when it ended, and Holds and
+// erasures lists the purge's receipt; Regression suites refuses to pin one of its
+// documents; and the attestation lifts the ceiling. Every answer and refusal another plane
+// serves is a `journeys/` file, which `tests/unit/test_journey_fixtures.py` holds to its
+// op's output model or to the server's error body for its reason; the fake server answers
+// from the step's, as the upstream, the governance worker and the suite store would leave
+// them.
 
 const NAME = "acme-decks";
 const FOLDER = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp";
@@ -20,6 +21,10 @@ const SUITE = "decks";
 const WINDOW = 28;
 const REFERENCE = "contract 12";
 const ATTESTED = "2026-12-02T09:00:00Z";
+// The mining switch's label, and what it says under it for a rolling source.
+const MINING = "Mine decisions from these documents";
+const ROLLING_MINING =
+  "On: decisions and what is derived from them are purged with the window, even when confirmed. Needs a window of at least 4 days.";
 // The refusal `knowledge.suites.publish` answers a pin of a rolling source's document.
 const PIN_ROLLING = journeyRefusal("rolling-drive-pin-refused.json");
 
@@ -144,8 +149,9 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
     return route.fulfill(PIN_ROLLING);
   });
 
-  // Library → Sources → Add a source adds the shared Drive source. Its contract shows the
-  // terms' 30-day ceiling and the 28-day window its sync keeps, and it is not mined.
+  // Library → Sources → Add a source adds the shared Drive source. Its mining switch starts
+  // off and says what turning it on purges, and the add sends no switch. Its contract shows
+  // the terms' 30-day ceiling and the 28-day window its sync keeps.
   await page.goto("/library?sources=open");
   await page.getByRole("button", { name: "Add a source", exact: true }).click();
   const add = page.getByRole("dialog", { name: /^Add a document source/ });
@@ -154,14 +160,15 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
   await add.getByLabel(/^Name /).fill(NAME);
   await add.getByLabel(/^Service account key/).fill(KEY);
   await add.getByLabel("Content links (one per line)").fill(FOLDER);
-  await expect(add.getByText("Off: rolling sources are not mined")).toBeVisible();
+  await expect(add.getByRole("switch", { name: MINING })).not.toBeChecked();
+  await expect(add.getByText(ROLLING_MINING)).toBeVisible();
   await add.getByRole("button", { name: "Check", exact: true }).click();
   await expect(add.getByRole("button", { name: "Add source", exact: true })).toBeEnabled();
   await add.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(add).toHaveCount(0);
-  expect(sent.add.map((b) => [b.kind, b.name, b.dry_run])).toEqual([
-    ["gdrive", NAME, true],
-    ["gdrive", NAME, false],
+  expect(sent.add.map((b) => [b.kind, b.name, b.dry_run, b.mine_decisions])).toEqual([
+    ["gdrive", NAME, true, undefined],
+    ["gdrive", NAME, false, undefined],
   ]);
   await page.getByRole("tab", { name: "Catalogue" }).click();
   const card = page.getByRole("region", { name: NAME });
@@ -178,7 +185,14 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
     );
     await expect(valueOf(overview(details), "Terms")).toHaveText("Derived copies kept at most 30 days");
     await expect(valueOf(details.getByRole("region", { name: "Contract" }), "Terms")).toHaveText("bounded (30 days)");
-    await expect(valueOf(overview(details), "Decision mining")).toHaveText("Off: rolling sources are not mined");
+    const mining = details.getByRole("region", { name: "Decision mining" });
+    await expect(mining.getByRole("switch", { name: MINING })).not.toBeChecked();
+    await expect(mining.getByText(ROLLING_MINING)).toBeVisible();
+    await expect(
+      mining.getByText(
+        "Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
+      ),
+    ).toBeVisible();
   });
 
   // The oldest copy is younger than the window.

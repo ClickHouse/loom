@@ -13,9 +13,14 @@ backfilled: its stored documents are paged into `pending` rows over as many pass
 they take, and it is mined only once its whole backlog is known, so its newest documents
 go first. A native source's first backfill takes the revisions its sync state records as
 mined, so nothing is mined again. A removed document's row is deleted when the scan reads
-its tombstone. Orgs are scanned in turn while the pass's first half lasts, and a backfill
-pages only then, resuming at the next pass where it stands; an org not scanned in it
-mines the sources its last scan left ready.
+its tombstone. The scan and the backfills read each home's derived shadow too, where a
+document written under a label that names a namespace or a person, or carries items, is
+stored: no decision is mined from one, since a decision is kept only in its namespace
+itself, so it takes no row, and the pass's outcome counts those of its sources with no
+live document at their address in the home (`stored_apart`), naming none. Orgs are
+scanned in turn while the pass's first half lasts, and a backfill pages only then,
+resuming at the next pass where it stands; an org not scanned in it mines the sources its
+last scan left ready.
 
 Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
 source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
@@ -24,6 +29,13 @@ documents wrote it (`sources.SOURCE_ACTORS`) or a machine did (`mining.machine_a
 its backfill pages the namespace's live uploads, and it mines with the deployment's quiet
 period and daily budget under its own lease, its spend and ledger rows booked to its id.
 Turning the switch off stops it before its next document, as a source's does.
+
+Per-item sources. A per-item source's documents live in its namespace's mirror
+(`mining.mines_per_item`): its scan and backfill read the mirror, and each document is
+mined into the mirror, each decision keyed by the document's list origin and read only by
+the people that list admits. Until every live process reads such a decision there
+(`decision_gates.per_item_ready`), its rows wait in state `waiting` with reason
+`rollout`, no model called.
 
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
@@ -50,8 +62,15 @@ start gets the most of that pass. A document whose decisions a mining of another
 scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compare`) is
 mined again at its revision, comparing them as decisions that run no link from it yet.
 Once it is mined, a key stays only for a decision the run left on the document without
-comparing it (`ExtractReport.asked_left`), for the document's next mining. Nothing runs
-before every live process runs `DECISION_MINING_MIGRATION`.
+comparing it (`ExtractReport.asked_left`), for the document's next mining. A rolling
+source mines only once an admin turned mining on for it, a per-item source a worker
+feeds never under a window (`mining.switch_of`): before its
+copies are mined, each one's revision and derivation time is recorded in its sync state,
+which the governance pass stamps the decisions by before the copy's window ends, and a
+copy whose decisions would come due too soon waits for its next derivation
+(`_record_rolling`); a turn does not start while the pass asks for the source's lease,
+and yields it once asked (`_stamp_wanted`). Nothing runs before every live process runs
+`DECISION_MINING_MIGRATION`.
 
 Options and budget. A source's mining options skip what they leave out
 (`mining.not_mined_for`: a container not selected, a facet value excluded); a turn that
@@ -90,25 +109,26 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.anchor_reads import Cursor
 from server.code.app.reads import code_index
-from server.core import instances, leases, org_registry, source_context
+from server.core import instances, leases, naming, org_registry, source_context
 from server.core.background import TaskSet, gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
-from server.knowledge.app import mining_budget
+from server.knowledge.app import collection_wide_ack, mining_budget, mirrors, source_windows
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
-from server.knowledge.domain import failures, mining
+from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
-    is_assigned,
+    has_home,
+    home,
     json_object,
     served,
 )
@@ -219,6 +239,10 @@ class MiningPassResult:
     # (`no_entry`), as the table holds them after the pass.
     held_notice: int = 0
     held_no_entry: int = 0
+    # (org, shadow, address) of each document of a mining source the scans and backfills
+    # found stored in its home's derived shadow alone (`_stored_apart`): never mined, and
+    # counted with no address in the outcome.
+    stored_apart: set[tuple[str, str, str]] = field(default_factory=set)
     errors: list[str] = field(default_factory=list)
     # What stops every org's mining: a hold on every org's calls, no model, or a stop.
     stop: str = ""
@@ -448,19 +472,33 @@ async def mining_sources(
     """The sources of `eligible` that mine, with their quiet periods and options: one
     controls read for all of them, since a native source's options are in its controls
     too. A controls row that does not decode reads as no mining option: an assigned source
-    does not mine, a native one mines with the deployment's quiet period and budget. Then
-    the uploads of each of the namespaces `uploads`, with the deployment's quiet period and
-    budget."""
+    does not mine, a native one mines with the deployment's quiet period and budget. An
+    assigned source whose switch no admin set, and a per-item one whatever its switch,
+    mines only while no window bounds its copies (`mining.window_holds`): the windows of
+    those are read once, a read that fails failing the org's pass. A source withheld for
+    an acknowledgement or a declaration past its deadline (`collection_wide_ack.withheld`)
+    mines nothing until a person acknowledges or declares. Then the uploads of each of the
+    namespaces `uploads`, with the deployment's quiet period and budget. A per-item source
+    names its namespace's mirror, where its documents live; one whose namespace has no
+    mirror holds no document and is left out."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
-    found = []
-    for s in eligible:
+    found, held = [], []
+    # A per-item source's documents live in its namespace's mirror; one with none holds none.
+    for s in await mirrors.homed_all(org, eligible):
+        if not has_home(s):
+            continue
         raw = controls_domain.mining_json_of(
             rows.get((s.namespace, s.name)), kind=s.kind, source_id=s.source_id
         )
-        if mining.mines(s, raw):
+        if mining.mines(s, raw) and not collection_wide_ack.withheld(s):
             options = controls_domain.MiningOptions.parse(raw)
             quiet = options.quiet_s(settings.knowledge_mining_quiet_period_seconds)
             found.append(Mining(s, quiet, options))
+            if mining.window_holds(s, raw):
+                held.append(s)
+    if held:
+        windows = await source_windows.windows(held)
+        found = [m for m in found if windows.get(m.sid) is None]
     quiet_s = settings.knowledge_mining_quiet_period_seconds
     found.extend(Mining(mining.uploads_source(org, ns), quiet_s) for ns in uploads)
     return found
@@ -474,9 +512,9 @@ async def discover(
 ) -> list[Mining]:
     """Make pending the documents of `sources` written since the org's last scan, and page
     each source in backfill further while `clock`'s discovery share lasts; the sources
-    whose backfill has ended, which may be mined. One scan of the sources' homes, never one
-    a source, by one process at a time: while another scans the org, the sources its last
-    scan left ready."""
+    whose backfill has ended, which may be mined. One scan of the sources' homes and their
+    derived shadows (`_Homes.scanned`), never one a source, by one process at a time: while
+    another scans the org, the sources its last scan left ready."""
     try:
         async with leases.cluster_lease(_discovery_lease(org), ttl_s=MINING_LEASE_TTL_S):
             return await _discover(org, sources, clock, result)
@@ -529,7 +567,7 @@ async def _discover(
         )
     for _ in range(DISCOVERY_PAGES):
         found = await documents.written_since(
-            org, version, limit=DISCOVERY_PAGE, namespaces=homes.namespaces
+            org, version, limit=DISCOVERY_PAGE, namespaces=homes.scanned
         )
         await _pend(org, homes, [(ns, uri) for ns, uri, _ in found], result)
         if len(found) < DISCOVERY_PAGE:
@@ -575,18 +613,27 @@ async def _forget_stopped(kept: set[str], result: MiningPassResult) -> None:
 
 
 class _Homes:
-    """Where an org's mining sources' documents live: each source by its namespace and
-    the tag that marks a document its own (`copy_tag`), and a namespace's uploads by the
-    namespace."""
+    """Where an org's mining sources' documents live: each source by its home (`home`: its
+    namespace, or a per-item source's mirror) and the tag that marks a document its own
+    (`copy_tag`), and a namespace's uploads by the namespace. A home that is no mirror has
+    a derived shadow, where a document of its sources written under a label that names a
+    namespace or a person, or carries items, is stored (`shadows`, by name): the scan reads
+    it beside the homes (`scanned`), to count what it holds and never mine it."""
 
     def __init__(self, sources: Iterable[Mining]) -> None:
         sources = list(sources)
-        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources if not m.is_uploads}
+        self.by_tag = {home(m.src): m for m in sources if not m.is_uploads}
         self.uploads = {m.src.namespace: m for m in sources if m.is_uploads}
         self.by_namespace: dict[str, list[Mining]] = defaultdict(list)
-        for m in [*self.by_tag.values(), *self.uploads.values()]:
-            self.by_namespace[m.src.namespace].append(m)
+        for (namespace, _tag), m in self.by_tag.items():
+            self.by_namespace[namespace].append(m)
+        for namespace, m in self.uploads.items():
+            self.by_namespace[namespace].append(m)
         self.namespaces = sorted(self.by_namespace)
+        self.shadows = {
+            naming.shadow_of(ns): ns for ns in self.namespaces if not naming.is_reserved_name(ns)
+        }
+        self.scanned = sorted([*self.namespaces, *self.shadows])
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
         """The mining source a live document of `namespace` is the sync's copy of, or the
@@ -606,28 +653,47 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     """Page `m`'s stored documents (a namespace's uploads: its live uploads) into pending
     rows from where its backfill stands, up to BACKFILL_PAGES pages while `clock`'s
     discovery share lasts, keeping where it stands after each full page; whether the source
-    has no more."""
+    has no more. A source's documents are read at its home (`home`), and those stored in
+    the home's derived shadow beside them, which are counted and never mined (`_pend`): a
+    page of each name from the same address, the page ending at the smaller last address
+    of the full reads, so neither name's addresses past it are skipped."""
     src = m.src
     key = _position_key(m.sid)
+    stored_at = src.namespace if m.is_uploads else home(src)[0]
+    shadow = naming.shadow_of(stored_at)
+    names = [stored_at, *([shadow] if shadow in homes.shadows else [])]
     # Its last writer, a reset at the start or a page, may be another process's pass a
     # moment ago: a replica behind on a reset answers where an earlier backfill ended.
     with sequential_reads():
         after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
-        if m.is_uploads:
-            uris = await source_store.upload_addresses(src.org, src.namespace, after, BACKFILL_PAGE)
-        else:
-            uris = await source_store.page_addresses(
-                src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
-            )
-        await _pend(src.org, homes, [(src.namespace, u) for u in uris], result)
-        if len(uris) < BACKFILL_PAGE:
+        pages = [await _page(m, name, after) for name in names]
+        end = min((uris[-1] for uris in pages if len(uris) == BACKFILL_PAGE), default=None)
+        keys = [
+            (name, u)
+            for name, uris in zip(names, pages, strict=True)
+            for u in uris
+            if end is None or u <= end
+        ]
+        await _pend(src.org, homes, keys, result)
+        if end is None:
             return True
-        after = uris[-1]
+        after = end
         await code_index().set_state(src.org, src.namespace, key, after)
         if not clock.time_to_scan():
             break
     return False
+
+
+async def _page(m: Mining, namespace: str, after: str) -> list[str]:
+    """The next BACKFILL_PAGE addresses past `after` in `namespace`, a home of `m` or its
+    derived shadow, that hold a document of `m`: a copy its sync wrote, or an upload."""
+    src = m.src
+    if m.is_uploads:
+        return await source_store.upload_addresses(src.org, namespace, after, BACKFILL_PAGE)
+    return await source_store.page_addresses(
+        src.org, namespace, copy_tag(src), after, BACKFILL_PAGE
+    )
 
 
 async def _import_mined(m: Mining) -> None:
@@ -671,29 +737,90 @@ async def _import_mined(m: Mining) -> None:
 
 
 async def _clear_mined(src: KnowledgeSource) -> None:
-    """Remove the `mined` and `extract_waits` keys from a native source's sync state under
-    the namespace's sources lease: the one write of the worker that takes it."""
+    """Remove the `mined` and `extract_waits` keys from a native source's sync state
+    (`sources.update_sync_state`)."""
     from server.knowledge.app import sources as source_ops  # it imports the sync
 
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            if await source_ops.current_native_source(src) is None:
-                return
-            states = await source_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}, maps=True
-            )
-        current = states.get(src.name) or {}
-        detail = json_object(current.get("detail", ""))
+    def clear(detail: dict[str, Any]) -> None:
         detail.pop("mined", None)
         detail.pop("extract_waits", None)
-        await source_store.write_state(
+
+    await source_ops.update_sync_state(src, clear)
+
+
+async def _record_rolling(
+    turn: _Turn,
+    window: rolling.Rolling | None,
+    rows: Sequence[MiningRow],
+    heads: Mapping[tuple[str, str], MiningHead],
+) -> dict[str, rolling.Recorded | None] | None:
+    """Before the turn of a source under `window` (`source_windows.window`) mines its
+    `rows`, record in one state write the revision and derivation time of each copy it
+    hands to the extractor (`rolling.MINED_KEY`, `rolling.record_mined`), under the
+    source's mining lease the caller holds: the governance pass judges the edges under
+    that lease, so it never reads an edge of a copy this turn mines before the copy's
+    range. Address -> the copy recorded, at the revision the extractor mines, or None for
+    one whose decisions would come due within `rolling.MINING_MARGIN`, which is not mined;
+    an address the read of the live revisions missed is absent. None for a source under no
+    window (docs/architecture/source-governance.md#rolling-sources)."""
+    if window is None:
+        return None
+    src = turn.m.src
+    handed = []
+    for r in rows:
+        head = heads.get((r.doc_namespace, r.source_uri))
+        if head is None or head["gone"]:
+            continue
+        turn.judged[r.key] = await _settle_as(turn, r, head, mining.mined_revision(head))
+        if turn.judged[r.key] is None:
+            handed.append(r.source_uri)
+    if not handed:
+        return {}
+    namespace, tag = home(src)
+    with sequential_reads():
+        states = await source_store.read_states(
             src.org,
             src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=current.get("state_value", ""),
-            detail=detail,
+            {src.name: src.source_id},
+            entries={src.name: {rolling.MINED_KEY: handed}},
         )
+        live = await source_store.revisions_at(src.org, namespace, tag, handed)
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
+    stored = rolling.mined_map(detail)
+    soonest = utc_now() + rolling.MINING_MARGIN
+    recorded: dict[str, rolling.Recorded | None] = {}
+    added: dict[str, list[list[Any]]] = {}
+    for d in live:
+        uri, revision = d["source_uri"], int(d["revision"])
+        at = rolling.counted_from(parse_iso_aware(d["derived_at"]), since)
+        if at is None or (copy := rolling.Recorded.of(revision, at, window)).due <= soonest:
+            recorded[uri] = None
+            continue
+        recorded[uri] = copy
+        ranges = stored.get(uri, [])
+        if (more := rolling.record_mined(ranges, revision, at)) != ranges:
+            added[uri] = rolling.stored_ranges(more)
+    if added:
+        from server.knowledge.app import sources as source_ops  # it imports the sync
+
+        def record(latest: dict[str, Any]) -> None:
+            kept = latest.get(rolling.MINED_KEY)
+            latest[rolling.MINED_KEY] = (kept if isinstance(kept, dict) else {}) | added
+
+        await source_ops.update_sync_state(src, record)
+    return recorded
+
+
+async def _stamp_wanted(src: KnowledgeSource) -> bool:
+    """Whether the governance pass found a turn of the rolling source holding its mining
+    lease within `rolling.STAMP_WAIT` (`rolling.STAMP_WANTED_KEY`): its decision step
+    waits for the lease, so the turn stops before its next document."""
+    with sequential_reads():
+        states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    wanted = parse_iso_aware(detail.get(rolling.STAMP_WANTED_KEY))
+    return wanted is not None and utc_now() - wanted < rolling.STAMP_WAIT
 
 
 async def _pend(
@@ -701,11 +828,18 @@ async def _pend(
 ) -> None:
     """Bring the rows of the documents `keys` (namespace, address) up to their heads: a
     removed document's row is deleted, a live one whose revision is neither the row's nor
-    the one last mined becomes pending. A document no mining source wrote is left out."""
+    the one last mined becomes pending. A document no mining source wrote is left out, and
+    one in a home's derived shadow takes no row (`_stored_apart`)."""
     by_ns: dict[str, set[str]] = defaultdict(set)
+    apart: dict[str, set[str]] = defaultdict(set)
     for ns, uri in keys:
         if ns in homes.by_namespace:
             by_ns[ns].add(uri)
+        elif ns in homes.shadows:
+            apart[ns].add(uri)
+    for shadow, uris in sorted(apart.items()):
+        found = await _stored_apart(org, homes, shadow, sorted(uris))
+        result.stored_apart.update((org, shadow, uri) for uri in found)
     for ns, uris in sorted(by_ns.items()):
         heads = await documents.mining_heads(org, ns, sorted(uris))
         live = [(m, h) for h in heads if not h["gone"] and (m := homes.owner(ns, h))]
@@ -737,6 +871,24 @@ async def _pend(
         ]
         await store.write(org, writes)
         result.discovered += len(writes)
+
+
+async def _stored_apart(org: str, homes: _Homes, shadow: str, uris: Sequence[str]) -> list[str]:
+    """Those of `uris` whose live document in `shadow`, a home's derived shadow, is a
+    mining source's (`_Homes.owner`) while the home holds no live document there: one
+    stored under a label that names a namespace or a person, or carries items. No decision
+    is mined from it, since a decision is kept only in its namespace itself and would carry
+    that label (`decision_extract.extract_document` refuses one), so it takes no row: the
+    pass counts it. One beside a live document of the home, a person's kept version of
+    it, is no such document: the home's is mined. Keyed reads of the heads, no text."""
+    target = homes.shadows[shadow]
+    heads = await documents.mining_heads(org, shadow, uris)
+    owned = [h["source_uri"] for h in heads if not h["gone"] and homes.owner(target, h)]
+    if not owned:
+        return []
+    shared = await documents.mining_heads(org, target, owned)
+    live = {h["source_uri"] for h in shared if not h["gone"]}
+    return [uri for uri in owned if uri not in live]
 
 
 async def _rows(
@@ -945,7 +1097,8 @@ async def mine_batch(
 class _Turn:
     """One source as a pass mines it under its lease: its channel entries a chat
     document's notice hold reads, its budget for the turn, the facets of its chosen
-    documents an exclusion rule names, and how many rows its options left out."""
+    documents an exclusion rule names, its window and a rolling source's recorded
+    revisions, and how many rows its options left out."""
 
     m: Mining
     # `mining.notice_entries`: {} for a source of another kind.
@@ -954,7 +1107,19 @@ class _Turn:
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]]
+    # The source's window as the turn read it (`source_windows.window`), by which the
+    # extractor judges each copy with no read of its own.
+    window: rolling.Rolling | None
+    # A rolling source's copies recorded before they are mined (`_record_rolling`): address
+    # -> the copy recorded, None for one whose decisions would come due too soon. None for
+    # a source that is not rolling.
+    rolling_copies: Mapping[str, rolling.Recorded | None] | None = None
+    # Row key -> how `_settle_as` judged it when `_record_rolling` read it, which
+    # `_settled` takes in place of judging it again: what it reads holds for the turn.
+    judged: dict[tuple[str, str, str], MiningRow | None] = field(default_factory=dict)
     left_out: int = 0
+    # Whether a per-item source's documents may be mined (`decision_gates.per_item_ready`).
+    per_item_ready: bool = False
 
     def not_mined(self, row: MiningRow, head: MiningHead) -> str:
         """Why the source's options leave the document out, or leave it to wait for its
@@ -1051,9 +1216,13 @@ async def _mine_source(
     """Mine one source's chosen rows in order under its lease, as the source's work
     (`as_source`: its tenant's model calls, the sync's writer actor, which wrote the
     decisions mined before); a busy lease leaves them to the process that holds it, and
-    the rows a stop leaves are chosen again. The source's budget is read once the lease is
-    held, so it counts what every earlier turn of the source spent. A turn whose options
-    left rows out checks them against the stored ones before the lease goes (`_rejudge`)."""
+    the rows a stop leaves are chosen again. The turn of a source under a window
+    (`source_windows.window`, a worker-fed source's from its terms in force) does not
+    start while the governance pass waits for the lease (`_stamp_wanted`), and its copies
+    are recorded before any is mined (`_record_rolling`). The source's budget is read once the
+    lease is held, so it counts what every earlier turn of the source spent. A turn whose
+    options left rows out checks them against the stored ones before the lease goes
+    (`_rejudge`)."""
     src = m.src
     if _HELD.left((src.org, src.namespace)) > 0:
         await _wait_all(src.org, rows, "held", result)
@@ -1077,10 +1246,20 @@ async def _mine_source(
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
 
+                # A read that fails fails the turn, which mines nothing.
+                window = (await source_windows.windows([src]))[src.source_id]
+                # A window that bounded the copies since the pass read it keeps a per-item
+                # source from being mined (`mining.window_refuses`).
+                if window is not None and mining.window_refuses(src):
+                    return
+                if window is not None and await _stamp_wanted(src):
+                    return  # the lease goes to the decision step; the rows are chosen again
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
-                turn = _Turn(m, channels, budget, facets)
+                ready = mining.mines_per_item(src) and await decision_gates.per_item_ready()
+                turn = _Turn(m, channels, budget, facets, window, per_item_ready=ready)
+                turn.rolling_copies = await _record_rolling(turn, window, rows, heads)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
                 finally:
@@ -1186,11 +1365,14 @@ async def _mine_row(
         report = await asyncio.create_task(
             _mine_one(
                 src,
+                row.doc_namespace,
                 row.source_uri,
                 clock.read_deadline,
                 may_write,
                 spend,
                 compare_again=row.compare_keys,
+                rolling_copy=(turn.rolling_copies or {}).get(row.source_uri),
+                window=turn.window,
             )
         )
     except LLMDisabledError:
@@ -1276,56 +1458,96 @@ async def _record(
     return None
 
 
+def _mined_there(row: MiningRow, revision: str) -> bool:
+    """Whether the row was mined at `revision` with no decision asked to be compared again.
+    A row never mined has '' too: a document with no revision is mined, and once mined
+    `pending_row` keeps it from being pending again at ''."""
+    return bool(revision) and revision == row.mined_revision and not row.compare_keys
+
+
 async def _settled(
     turn: _Turn, row: MiningRow, head: MiningHead, revision: str, result: MiningPassResult
 ) -> bool:
-    """Settle a row that is not mined at `revision`: mined there already with no decision
-    asked to be compared again, left out by the source's options, machine-authored, or
-    waiting (for its facets, its chunks, its channel's notice or every live build to keep
-    its label); whether it did."""
-    org = turn.m.src.org
-    # A row never mined has '' too: a document with no revision is mined, and once mined
-    # `pending_row` keeps it from being pending again at ''.
-    if revision and revision == row.mined_revision and not row.compare_keys:
-        await _settle(org, row, _at(row, revision, state="mined", reason=""))
-        return True
+    """Settle a row that is not mined at `revision` (`_settle_as`, as the turn judged it
+    already when it recorded a rolling source's copies), or a rolling copy the turn may not
+    mine now (`_rolling_wait`). Whether it did."""
+    if row.key in turn.judged:
+        settled = turn.judged.pop(row.key)
+    else:
+        settled = await _settle_as(turn, row, head, revision)
+    if settled is None and turn.rolling_copies is not None:
+        settled = _rolling_wait(row, revision, turn.rolling_copies)
+    if settled is None:
+        return False
+    if settled.state == "waiting":
+        result.waiting += 1
+    elif settled.reason == _MACHINE_AUTHORED:
+        result.skipped += 1
+    elif settled.state == "skipped":
+        result.left_out += 1
+        turn.left_out += 1
+    await _settle(turn.m.src.org, row, settled)
+    return True
+
+
+def _rolling_wait(
+    row: MiningRow, revision: str, copies: Mapping[str, rolling.Recorded | None]
+) -> MiningRow | None:
+    """A rolling copy the turn may not mine now, judged right before its model calls, or
+    None. One whose decisions come due within `rolling.MINING_MARGIN` now, recorded or not
+    (`_record_rolling`), waits for its next derivation, never given up, checked again only
+    at the longest wait, since only that derivation, which makes it pending anyway, or a
+    new clock moves its due time. One the turn did not record for another reason (the
+    read of the live revisions missed it, or it was settled when the turn recorded its
+    copies) waits for a later turn to record it, as any wait."""
+    if row.source_uri not in copies:
+        return _waited(row, revision, _ROLLING_UNRECORDED)
+    copy = copies[row.source_uri]
+    if copy is None or copy.due <= utc_now() + rolling.MINING_MARGIN:
+        return _waited(row, revision, _ROLLING_WAIT, wait_s=mining.LAST_WAIT_S)
+    return None
+
+
+async def _settle_as(
+    turn: _Turn, row: MiningRow, head: MiningHead, revision: str
+) -> MiningRow | None:
+    """The row as it is settled at `revision` with no model call: mined there already with
+    no decision asked to be compared again, left out by the source's options,
+    machine-authored, or waiting (for its facets, its chunks, its channel's notice, every
+    live build to read a per-item decision in its mirror (`_PER_ITEM_ROLLOUT_WAIT`) or every
+    live build to keep its label); None for a row that goes to the extractor, a
+    rolling copy's wait aside (`_rolling_wait`). The one judgement both the settling and a
+    rolling source's record of what its turn mines (`_record_rolling`) read."""
+    if _mined_there(row, revision):
+        return _at(row, revision, state="mined", reason="")
     if left_out := turn.not_mined(row, head):
         if left_out == mining.FACETS_PENDING:
             # Derived after its write, or again: it waits, never judged on facets it may
             # not hold, and is never given up.
-            result.waiting += 1
-            await _settle(org, row, _waited(row, revision, left_out))
-        else:
-            result.left_out += 1
-            turn.left_out += 1
-            await _settle(org, row, _at(row, revision, state="skipped", reason=left_out))
-        return True
+            return _waited(row, revision, left_out)
+        return _at(row, revision, state="skipped", reason=left_out)
     if mining.machine_authored(head):
-        result.skipped += 1
-        await _settle(org, row, _at(row, revision, state="skipped", reason="machine_authored"))
-        return True
+        return _at(row, revision, state="skipped", reason=_MACHINE_AUTHORED)
     if not head["searchable"]:
         # Its chunks are written after its row, or embedded again: it waits, never given up.
-        result.waiting += 1
-        await _settle(org, row, _waited(row, revision, "not_searchable"))
-        return True
+        return _waited(row, revision, "not_searchable")
     if hold := mining.notice_hold(turn.m.src, row.source_uri, turn.channels):
-        result.waiting += 1
-        await _settle(org, row, _waited(row, revision, _HOLD_REASONS[hold]))
-        return True
+        return _waited(row, revision, _HOLD_REASONS[hold])
+    if mining.mines_per_item(turn.m.src) and not turn.per_item_ready:
+        # No decision of a mirror is read through its item's list on an older build.
+        return _waited(row, revision, _PER_ITEM_ROLLOUT_WAIT)
     fleet_wait = (row.reason, row.revision) == (_ROLLOUT_WAIT, revision)
     if fleet_wait and not await decision_gates.removals_ready():
         # Its label would wait again: no model call before every live build keeps it.
-        result.waiting += 1
-        await _settle(org, row, _waited(row, revision, _ROLLOUT_WAIT))
-        return True
-    return False
+        return _waited(row, revision, _ROLLOUT_WAIT)
+    return None
 
 
 async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
     """Why the source mines no document now, as `_mine_row` answers: no model, the cap,
-    its switch turned off since the pass read it, or its budget spent or paused; None
-    when it mines."""
+    its switch turned off since the pass read it, the governance pass waiting for a
+    rolling source's lease (`_stamp_wanted`), or its budget spent or paused; None when it
+    mines."""
     if settings.llm_disabled():
         result.stop = "no_model"  # applied mid-pass: the rest waits with no try spent
         return _STOPPED
@@ -1333,6 +1555,8 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
         return _Stop("over_cap")
     if not await _still_mines(turn.m):
         return _STOPPED  # turned off since the pass read it: no later document
+    if turn.rolling_copies is not None and await _stamp_wanted(turn.m.src):
+        return _STOPPED  # the lease goes to the decision step; the rows are chosen again
     # After the cap and the holds, which leave the rows waiting: checked before every
     # document, with this pass's spend for the source counted.
     reason = turn.budget.left().reason
@@ -1341,8 +1565,17 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
 
 # Why a chat document waits for its channel's notice, by `mining.notice_hold`'s answer.
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
+# Why a per-item source's row waits for every live build to read a decision in a mirror
+# through its item's list (`decision_gates.per_item_ready`).
+_PER_ITEM_ROLLOUT_WAIT = "rollout"
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
+# Why a rolling source's copy waits: for its next derivation, the decisions mined from it
+# now coming due too soon, or for a later turn to record it (`_rolling_wait`).
+_ROLLING_WAIT = "rolling_due"
+_ROLLING_UNRECORDED = "rolling_unrecorded"
+# Why a row a machine wrote is skipped.
+_MACHINE_AUTHORED = "machine_authored"
 # Why a row waits for a decision a candidate would be placed onto, which its remaining
 # sources are stating again after a privacy removal (`ExtractReport.rederive_wait`).
 _REDERIVE_WAIT = "rederiving"
@@ -1436,20 +1669,26 @@ async def _queue(
 
 async def _mine_one(
     src: KnowledgeSource,
+    doc_namespace: str,
     uri: str,
     read_deadline: float,
     may_write: Callable[[], bool],
     spend: _Spend,
     *,
     compare_again: Sequence[str] = (),
+    window: rolling.Rolling | None,
+    rolling_copy: rolling.Recorded | None = None,
 ) -> ExtractReport:
-    """`extract_document` on one document, comparing the decisions `compare_again` names
-    with the link scopes again (`MiningRow.compare_keys`), its spend billed to the
-    source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
-    raises. Run as its own task, so the cost accumulator it binds leaves the pass's own as
-    it was. Once its writes finished, the decisions it recorded from a held document that
-    quote a person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is
-    not held."""
+    """`extract_document` on one document of `src` stored in `doc_namespace` (its
+    namespace, or a per-item source's mirror), comparing the decisions `compare_again` names
+    with the link scopes again (`MiningRow.compare_keys`), a rolling copy as
+    `_record_rolling` recorded it alone (`rolling_copy`), the copy judged with no read by
+    `src` and `window`, the window its turn read, its spend billed to the source's
+    namespace, which the cap reads, and kept in `spend`, whether the run ends or raises.
+    Run as its own task, so the cost accumulator it binds leaves the pass's own as it was.
+    Once its writes finished, the decisions it recorded from a held document that quote a
+    person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not
+    held."""
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -1460,7 +1699,7 @@ async def _mine_one(
     try:
         report = await extract_document(
             src.org,
-            src.namespace,
+            doc_namespace,
             uri,
             dry_run=False,
             read_deadline=read_deadline,
@@ -1469,6 +1708,8 @@ async def _mine_one(
             # `_mine_row` left out the documents the channels' notices hold back.
             notice_checked=True,
             compare_again=compare_again,
+            rolling_copy=rolling_copy,
+            mined_for=(src, window),
         )
     finally:
         try:
@@ -1480,7 +1721,7 @@ async def _mine_one(
             emit_worker_cost_event_for(
                 org=src.org, namespace=src.namespace, operation=f"worker.{WORKER}", started=started
             )
-    await speaker_saga.after_mined(src.org, src.namespace, uri)
+    await speaker_saga.after_mined(src.org, doc_namespace, uri)
     return report
 
 
@@ -1502,8 +1743,9 @@ async def _over_cap(src: KnowledgeSource) -> bool:
 
 
 async def _still_mines(m: Mining) -> bool:
-    """Whether the source still mines as its registration and controls read now; a
-    namespace's uploads, as its `mine_uploads` reads now."""
+    """Whether the source still mines as its registration and controls read now, and is
+    not withheld for an acknowledgement past its deadline; a namespace's uploads, as its
+    `mine_uploads` reads now."""
     src = m.src
     if m.is_uploads:
         return await upload_mining.mines(src.org, src.namespace)
@@ -1513,13 +1755,13 @@ async def _still_mines(m: Mining) -> bool:
             return False
         rows = (
             await controls_store.read_controls(src.org, src.namespace, [src.name])
-            if is_assigned(fresh)
+            if mining.switch_in_controls(fresh)
             else {}
         )
     raw = controls_domain.mining_json_of(
         rows.get(src.name), kind=fresh.kind, source_id=fresh.source_id
     )
-    return mining.mines(fresh, raw)
+    return mining.mines(fresh, raw) and not collection_wide_ack.withheld(fresh)
 
 
 def _at(row: MiningRow, revision: str, *, state: str, reason: str) -> MiningRow:
@@ -1535,11 +1777,11 @@ def _at(row: MiningRow, revision: str, *, state: str, reason: str) -> MiningRow:
     )
 
 
-def _waited(row: MiningRow, revision: str, reason: str) -> MiningRow:
-    """`row` waiting for `reason` at `revision`, chosen again after `mining.wait_s` of its
-    waits there: no try counted."""
+def _waited(row: MiningRow, revision: str, reason: str, *, wait_s: int | None = None) -> MiningRow:
+    """`row` waiting for `reason` at `revision`, chosen again after `wait_s`, else
+    `mining.wait_s` of its waits there: no try counted."""
     waited = _at(row, revision, state="waiting", reason=reason)
-    ripe = utc_now() + timedelta(seconds=mining.wait_s(waited.waits))
+    ripe = utc_now() + timedelta(seconds=mining.wait_s(waited.waits) if wait_s is None else wait_s)
     return dataclasses.replace(waited, waits=min(waited.waits + 1, 65_535), ripe_at=ripe)
 
 

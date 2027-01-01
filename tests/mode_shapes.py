@@ -48,7 +48,6 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
-from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -218,9 +217,11 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
-    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
+    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows. A
+    # new decision's verdict follows its answer (`set_after_answer`) and reads its peers
+    # itself, with no commit admitted against them.
     *_kept(
-        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _ACCEPT),
+        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _DECISION, _ACCEPT),
         ["final:memory_embeddings"],
         _VECTORS,
     ),
@@ -251,6 +252,8 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
+            # The operands stated beside the redacted text, which it counts and deletes.
+            *_seq("memory.store.redaction.purge_derived_facts", "derived_facts"),
             # The suggestions bound to the redacted text, which it drops and then purges.
             *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),
             *_seq("memory.store.link_suggestions.purge_redacted_text", "memory_suggestions"),
@@ -270,7 +273,7 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED, _DECISION, _ACCEPT),
+        (*_SET, _PROPOSED, _ACCEPT),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
     ),
@@ -370,12 +373,14 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     *_kept(
         ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "chunks",
-            "datasets",
-            "chunk_supersessions",
-        ),
+        _seq("knowledge.app.writes.handle_knowledge_delete", "chunks", "chunk_supersessions"),
+        _CH_ROWS,
+    ),
+    # The ids of the deleted document's datasets, which key the snapshot rows its delete
+    # names: the read's own scope, whichever caller deletes snapshots.
+    *_kept(
+        ("knowledge.delete",),
+        _seq("knowledge.store.datasets._ids", "datasets"),
         _CH_ROWS,
     ),
     *_kept(
@@ -385,9 +390,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
     ),
     # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's
-    # check and its funnel's backstop, and an admin's read of a document's hold fields.
+    # check and its funnel's backstop, an add's read before its claim and under it, which
+    # it sends whatever its address holds, and an admin's read of a document's hold fields.
     *_kept(
-        ("knowledge.delete",),
+        ("knowledge.delete", "knowledge.add"),
         _seq("knowledge.app.legal_holds._active_holds", "legal_holds"),
         _CH_ROWS,
     ),
@@ -461,21 +467,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The edges naming a deleted or restored document: the pages built from it.
-    *_kept(
-        ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "document_link_targets",
-            "document_links",
-        ),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
-        _CH_ROWS,
-    ),
     # A deleted or restored document's own edges: a delete ends its replaces edges.
     *_kept(
         ("knowledge.delete", "knowledge.restore"),
@@ -488,7 +479,7 @@ P_KEPT: tuple[Kept, ...] = (
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.anchoring.revive", "document_links", "document_marks"),
+            *_seq("knowledge.app.anchoring._revived", "document_links", "document_marks"),
         ],
         _CH_ROWS,
     ),
@@ -510,15 +501,6 @@ P_KEPT: tuple[Kept, ...] = (
         ("knowledge.search", "knowledge.get"),
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
-    ),
-    # The org's field class declarations, which a process keeps until a profile apply
-    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
-    # sends the read.
-    *_kept(
-        ("knowledge.search", "knowledge.get"),
-        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
-        _CH_ROWS,
-        sent_by="some_request",
     ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
@@ -565,16 +547,6 @@ P_KEPT: tuple[Kept, ...] = (
     # no key: they have no head and live in ClickHouse alone.
     *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
-        _GET,
-        _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("memory.list",),
-        _seq("memory.app.query.handle_memory_list", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),
         _BARRIER,
@@ -588,11 +560,12 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
+            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_reinforcement",
+            "memory_folds",
             "memory_user_corrections",
             "session_summaries",
         ),
@@ -639,6 +612,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_group_members",
+                "knowledge_presenter_listing",
+                "knowledge_presenter_sets",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "knowledge_source_presenters",
@@ -646,6 +621,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
+            # the same user's erasures that wait for a replay: this one takes their pinned
+            # hashes and ends those it covers
+            *_seq("erasure.store.ledger.waiting", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",
@@ -674,6 +652,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_ledgers.delete_presenters_by_user",
                 "knowledge_source_presenters",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_listing_by_user",
+                "knowledge_presenter_listing",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_sets_by_user",
+                "knowledge_presenter_sets",
             ),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
@@ -716,6 +702,13 @@ P_KEPT: tuple[Kept, ...] = (
                 "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_compliance_exports.blank_by_user", "compliance_exports"),
+            # the bindings that name the user as accountable: the registry rows the first
+            # boot copied, then every older version of the registry's rows
+            *_seq("knowledge.store.sources.admission_holders", "knowledge_sources"),
+            *_seq(
+                "erasure.store.steps_knowledge_sources.delete_replaced_accountable",
+                "knowledge_sources",
+            ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the links, aliases, facet values, derivation records and audit samples the
             # user wrote or that name the user, each table pair read by whole key
@@ -813,8 +806,7 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, the copy of the memory rows that search and advice read
-# in both modes, or both: the org's memory and vector class index states (ClickHouse's,
-# for `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# in both modes, or both: an agent's mentor profile (its runs and the memory copy, for
 # `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
 # minute).
 CACHED_SCANS: frozenset[str] = frozenset(
@@ -851,19 +843,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
-        *(
-            "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model,"
-            " JSONExtractUInt(detail, 'total') AS total, written_at"
-            f" FROM loom.{table} FINAL WHERE org = 'o'"
-            for table in (
-                "memory_vector_state",
-                "code_vector_state",
-                "conversations_vector_state",
-                "entities_vector_state",
-                "tracker_vector_state",
-                "other_vector_state",
-            )
-        ),
     )
 )
 

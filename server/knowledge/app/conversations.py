@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.fanout import namespaces_to_search
 from server.clients._http_errors import (
     ConfigurationRefused,
@@ -23,7 +23,7 @@ from server.clients._http_errors import (
     refused_key,
 )
 from server.clients._retry import last_failure
-from server.core import ch_params, governance_journal, naming, pg
+from server.core import ch_params, governance_journal, label_scope, naming, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -117,6 +117,11 @@ from server.knowledge.domain.conversations import (
     clickhouse_refuses,
     metadata_object,
 )
+from server.knowledge.domain.data_uris import (
+    SENSITIVITY_CHANGE,
+    SensitivityChange,
+    elide_data_uris,
+)
 from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
@@ -126,8 +131,9 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
 )
-from server.knowledge.store import pg_threads, session_lexical
+from server.knowledge.store import erasure_hold, pg_threads, session_lexical
 from server.llm import customer
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write, labels
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.labels import LabelSet, Outcome
@@ -713,6 +719,28 @@ def _with_outcome(
     return out.model_copy(update=_outcome(label))
 
 
+async def _existing_turn(
+    repo: Any, body: ConversationAppendInput, msg_id: str, writer: str, expected: TurnHome | None
+) -> TurnHome | None:
+    if expected is None:
+        home: TurnHome | None = await repo.message_home(
+            body.org, body.namespace, body.agent, body.thread_id, msg_id, writer=writer
+        )
+        return home
+    # A transfer has no reader identity. Only the exact restricted copy,
+    # including a tombstone, can satisfy its retry.
+    if await repo.message_exists(
+        body.org,
+        expected.namespace,
+        body.agent,
+        body.thread_id,
+        msg_id,
+        label_sets=expected.label_sets,
+    ):
+        return expected
+    return None
+
+
 async def _append_turn(
     input: ConversationAppendInput,
     *,
@@ -720,6 +748,9 @@ async def _append_turn(
     ts: datetime | None = None,
     source_class: str = "",
     once_per_identity: bool = False,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
+    imported_label: LabelSet | None = None,
 ) -> ConversationAppendOutput:
     """Shared implementation for `conversation.append` and `conversation.import` (`op`). A
     turn is addressed by its msg_id in its thread's namespace and that namespace's derived
@@ -752,15 +783,10 @@ async def _append_turn(
         retention_days = await _conversation_retention_days(input.org, input.namespace)
         expired = retention_days > 0 and msg_ts < now - timedelta(days=retention_days)
 
+    writer = session_owner() if mapped_writer is None else mapped_writer
+    expected = _turn_home(input.namespace, imported_label) if imported_label else None
     with traced("ch.query.conversation_message_exists"):
-        found = await conversation_repo.message_home(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            msg_id,
-            writer=session_owner(),
-        )
+        found = await _existing_turn(conversation_repo, input, msg_id, writer, expected)
     if found is not None:
         key = _key(input.org, found, input.agent, input.thread_id, msg_id)
         if once_per_identity:
@@ -781,13 +807,17 @@ async def _append_turn(
     if expired:
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted")
 
-    label, user_id = await _turn_label(
-        input.org,
-        input.namespace,
-        op,
-        user_id=input.user_id,
-        requested=input.per_item_outcome,
-    )
+    label: LabelSet | None
+    if imported_label is not None:
+        label, user_id = imported_label, input.user_id
+    else:
+        label, user_id = await _turn_label(
+            input.org,
+            input.namespace,
+            op,
+            user_id=input.user_id,
+            requested=input.per_item_outcome,
+        )
     home = _turn_home(input.namespace, label).namespace
     if ts is not None and home != input.namespace:
         # Stored in the shadow, the turn is held to the window the sweep applies there as
@@ -797,6 +827,14 @@ async def _append_turn(
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    # A mapped writer marks a stored turn that an instance transfer moves: its text stays.
+    if mapped_writer is None:
+        # Derive the id from the original turn. Different images can have the same header.
+        try:
+            content = await asyncio.to_thread(elide_data_uris, input.content)
+        except SensitivityChange as exc:
+            raise ValidationError(SENSITIVITY_CHANGE) from exc
+        input = input.model_copy(update={"content": content})
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -816,7 +854,9 @@ async def _append_turn(
         metadata=json.dumps(meta, sort_keys=True),
         tokens=input.tokens,
         ts=msg_ts,
-        writer=session_owner(),
+        writer=writer,
+        is_saved=saved_at is not None,
+        saved_at=saved_at,
         **_turn_columns(label),
     )
     out = await _store_turn(
@@ -828,6 +868,7 @@ async def _append_turn(
         retention_days=retention_days,
         now=now,
         once_per_identity=once_per_identity,
+        expected=expected,
     )
     return _with_outcome(out, label)
 
@@ -842,6 +883,7 @@ async def _store_turn(
     retention_days: int | None,
     now: datetime,
     once_per_identity: bool,
+    expected: TurnHome | None = None,
 ) -> ConversationAppendOutput:
     """`_append_turn` once its row is built for a msg_id the request found under neither
     name of its thread's namespace: `label` recorded right before the row is written
@@ -871,9 +913,7 @@ async def _store_turn(
     held = False
     async with conversation_repo.saved_message_write_lock(org, input.namespace, thread_id):
         with traced("ch.query.conversation_message_exists"):
-            found = await conversation_repo.message_home(
-                org, input.namespace, agent, thread_id, msg_id, writer=msg_row.writer
-            )
+            found = await _existing_turn(conversation_repo, input, msg_id, msg_row.writer, expected)
         if found is None:
             if not never_embedded:
                 with traced("ch.query.conversation_embedding_state"):
@@ -894,6 +934,9 @@ async def _store_turn(
                 if existing_emb.key_other_agent > 0 or existing_emb.key_other_turn > 0:
                     _raise_embedding_key_conflict(thread_id, msg_id)
                 held = existing_emb.key_held > 0
+            if expected is not None and label is not None:
+                # A transferred label names items that have not yet landed locally.
+                await labels.record_items(org, label, counted=False)
             await _record_label(org, input.namespace, label)
             await _insert_message_row(
                 conversation_repo, msg_row, input, msg_id, once_per_identity=True
@@ -1127,13 +1170,18 @@ async def finish_turn_embedding(key: TurnKey) -> TurnEmbedding:
     vector, `failed` when it stored a failed embed's row, and `left` when it stored nothing
     (the turn deleted, expired or never embedded, or its key given a vector or another
     owner's row meanwhile, before or during the embed). The repair walk's entry point: an
-    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored."""
+    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored, and so
+    is ErasureUnfinished, read before the embed spends a call whose vector the store would
+    refuse (`erasure_hold`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
     _, owed = await _owed_vector(conversation_repo, key, user_id=SENTINEL, msg_ts=now, now=now)
     if owed is None:
         return "left"
+    await erasure_hold.hold(
+        key.org, key.namespace, what="A conversation turn's vector", sessions=(key.thread_id,)
+    )
     done = await _embed_and_store(conversation_repo, key, owed, hold=True)
     if not done.wrote:
         return "left"
@@ -1152,12 +1200,29 @@ async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
+    return await import_turn(input)
+
+
+async def import_turn(
+    input: ConversationImportInput,
+    *,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
+    imported_label: LabelSet | None = None,
+) -> ConversationAppendOutput:
+    """Only a verified instance transfer supplies a saved flag and a mapped owner.
+    Apply both on the first insert. A retry must respect a later unsave."""
+    if imported_label is not None and (not imported_label.items or not imported_label.item_set_id):
+        raise ValueError("a mirrored turn needs its item set")
     return await _append_turn(
         input,
         op="conversation.import",
         ts=input.ts,
         source_class="imported",
         once_per_identity=True,
+        saved_at=saved_at,
+        mapped_writer=mapped_writer,
+        imported_label=imported_label,
     )
 
 
@@ -1276,7 +1341,9 @@ async def _embed_turns(
             turns=len(excerpts),
             excerpt_len=sum(len(excerpt) for excerpt in excerpts),
         ):
-            vectors = await document_vectors(embedder, excerpts, path="conversation")
+            vectors = await document_vectors(
+                embedder, excerpts, path="conversation", stored=Stored(org, namespace)
+            )
     except Exception as e:
         # A failed embed is returned to the caller, not raised, unless `hold` lets it out.
         # Telling whose failure it is can cost a probe, sent only where the answer changes
@@ -2009,8 +2076,10 @@ async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutp
 # sagas a page (`refusals.py`), so a person cannot fill it.
 SESSION_SAGAS_PER_REQUESTER = 3
 
-# The steps that delete a session's rows; the saga's census step deletes nothing.
-_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+# The steps that delete a session's rows, which the answer counts: the saga's census step
+# deletes nothing, and `instance_transfers.drop` drops the org's transfer bundles whole,
+# which only a platform admin reads.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS) - {"instance_transfers.drop"}
 
 
 async def handle_conversation_delete(
@@ -2023,12 +2092,20 @@ async def handle_conversation_delete(
     shadow those the caller reads alone, and of the evidence turns there those the caller
     wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
     and is erased with the session. A caller who wrote none of it is answered as for a
-    missing session, never with a 403 that would confirm it exists.
+    missing session, never with a 403 that would confirm it exists, unless an unfinished
+    delete of it is their own: they are answered that one, whose turns may be gone already.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
     refused with a retryable 503 until one ends. Until every replica knows the session scope,
-    `erase_session` answers a retryable 503 (rolling upgrades)."""
+    `erase_session` answers a retryable 503 (rolling upgrades).
+
+    The erasure deletes the turns of every label set in the derived shadow, and the evidence
+    turns and chunks a capture stored there, whatever the caller is served, so the answer
+    counts what each step deleted only in an org that holds no labelled row
+    (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere a count
+    would tell the caller how many rows the session held that they cannot read. It never
+    counts the org's transfer bundles the erasure drops (`_SESSION_STEPS`)."""
     from fastapi import HTTPException
 
     from server.knowledge.store import conversations as conversation_repo
@@ -2047,9 +2124,11 @@ async def handle_conversation_delete(
             },
         )
     me = session_owner()
-    await _authorize_session_delete(org, namespace, session_id, me)
-
     requester = me or "conversation.delete"
+    own = await _authorize_session_delete(org, namespace, session_id, me, requester)
+    if own is not None:
+        return _unfinished_delete(session_id, own)
+    counted = not await label_scope.may_hold_labelled_rows(org)
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -2057,11 +2136,7 @@ async def handle_conversation_delete(
         )
         for saga in open_sagas:
             if (saga["namespace"], saga["session_id"]) == (namespace, session_id):
-                return ConversationDeleteOutput(
-                    thread_id=session_id,
-                    erasure_id=str(saga["erasure_id"]),
-                    status="failed" if saga["state"] == "failed" else "in_progress",
-                )
+                return _unfinished_delete(session_id, saga)
         held = sum(saga["requester"] == requester for saga in open_sagas)
         if held >= SESSION_SAGAS_PER_REQUESTER:
             raise OverloadedError(
@@ -2073,6 +2148,8 @@ async def handle_conversation_delete(
                 org, namespace, session_id, requester=requester
             )
     rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
+    if not counted:
+        rows = {}
     return ConversationDeleteOutput(
         thread_id=session_id,
         erasure_id=out.erasure_id,
@@ -2084,10 +2161,23 @@ async def handle_conversation_delete(
     )
 
 
-async def _authorize_session_delete(org: str, namespace: str, session_id: str, me: str) -> None:
+def _unfinished_delete(session_id: str, saga: dict[str, Any]) -> ConversationDeleteOutput:
+    """The answer for a session whose erasure `saga` (`open_session_sagas`) will still run."""
+    return ConversationDeleteOutput(
+        thread_id=session_id,
+        erasure_id=str(saga["erasure_id"]),
+        status="failed" if saga["state"] == "failed" else "in_progress",
+    )
+
+
+async def _authorize_session_delete(
+    org: str, namespace: str, session_id: str, me: str, requester: str
+) -> dict[str, Any] | None:
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
-    one who wrote part of it, which they already read."""
+    one who wrote part of it, which they already read. In place of the 404, `requester`'s
+    own unfinished erasure of the session, whose rows it may have deleted: one another
+    person asked for is not told."""
     found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
@@ -2101,16 +2191,19 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
         apart=found.apart.get(session, set()),
     )
     if verdict == "allowed":
-        return
+        return None
+    if verdict == "none":
+        for saga in await ledger_reads.open_session_sagas(
+            org, namespace, session_id, requester=requester
+        ):
+            if (saga["requester"], saga["namespace"], saga["session_id"]) == (requester, *session):
+                return saga
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if verdict == "part":
-        raise await authz.scope_refusal(
+        raise AuthInsufficientError(
             f"part of session {quoted_name(session_id)} was written by another writer or "
-            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it",
-            Role.ADMIN,
-            org,
-            namespace,
+            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it"
         )
     raise NotFoundError(f"no session {session_id} of yours in {namespace}")
 
@@ -2124,10 +2217,11 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    found, admin_flags = await asyncio.gather(
-        session_lexical.session_writers(org, sorted(sessions)),
-        asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
-    )
+    with keeping_unverified():
+        found, admin_flags = await asyncio.gather(
+            session_lexical.session_writers(org, sorted(sessions)),
+            asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
+        )
     admin_of = {ns for ns, admin in zip(namespaces, admin_flags, strict=True) if admin}
     return {
         session
@@ -2781,7 +2875,10 @@ async def handle_conversation_search_saved_messages(
 async def handle_conversation_list_saved_messages(
     input: ConversationListSavedMessagesInput,
 ) -> ConversationListSavedMessagesOutput:
-    """List one user's saved messages, newest first, a page at a time."""
+    """List one user's saved messages, newest first, a page at a time: those inside the
+    caller's session reach, as `conversation.search_saved_messages` finds them. A
+    namespace directory that cannot be read refuses the call (`session_reach`), as it
+    refuses `conversation.list`."""
     from server.knowledge.store import conversations as conversation_repo
     from server.settings import settings
 
@@ -2793,6 +2890,7 @@ async def handle_conversation_list_saved_messages(
         ts, ids = _decode_cursor(input.cursor)
         thread_id, _, msg_id = ids.partition("\x1f")
         before = (ts, thread_id, msg_id)
+    reach = await session_reach(input.org, [input.namespace])
     with traced("ch.query.conversation_list_saved"):
         async with state_publish.conversation_reads(input.org, [input.namespace]):
             rows = await conversation_repo.list_saved_messages(
@@ -2807,6 +2905,7 @@ async def handle_conversation_list_saved_messages(
                 conversation_id=input.conversation_id,
                 before=before,
                 limit=input.limit + 1,  # +1 to detect "more"
+                reach=reach,
             )
     page = rows[: input.limit]
     # Listed without the text when it reads as high, as memory.list lists a
@@ -2836,10 +2935,14 @@ async def handle_conversation_list_saved_messages(
 async def handle_conversation_saved_status(
     input: ConversationSavedStatusInput,
 ) -> ConversationSavedStatusOutput:
-    """Report which of one conversation's messages this user has saved."""
+    """Report which of one conversation's messages this user has saved, among the turns
+    inside the caller's session reach: a saved turn outside it is not reported, as
+    `conversation.list_saved_messages` does not list it. A namespace directory that cannot
+    be read refuses the call (`session_reach`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     scope = _conversation_read_scope()
+    reach = await session_reach(input.org, [input.namespace])
     with traced("ch.query.conversation_saved_status", asked=len(input.message_ids)):
         async with state_publish.conversation_reads(input.org, [input.namespace]):
             saved = await conversation_repo.saved_message_ids(
@@ -2850,6 +2953,7 @@ async def handle_conversation_saved_status(
                 input.message_ids,
                 scope=scope,
                 user_id=input.user_id,
+                reach=reach,
             )
     return ConversationSavedStatusOutput(
         saved=[m for m in dict.fromkeys(input.message_ids) if m in saved]

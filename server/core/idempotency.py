@@ -7,23 +7,22 @@ time the answer is stored: a duplicate arriving meanwhile, on any replica, is
 answered IDEMPOTENT_IN_PROGRESS (retry after a moment) instead of running the
 handler twice. A keyed call fails closed: a stored answer that cannot be read, or a
 claim store that cannot answer, refuses it with 503 BACKEND_UNAVAILABLE, since running
-it could apply its write a second time. Read-only ops, ops declared `replays=False`
-and a dry run of an op declared `dry_run_replays=False` bypass the cache. Storing the
-answer stays best-effort: the write has applied by then,
-so a failed store lets one resend run again, except for the ops that record their key
-with their write. Under Postgres the ops in `COMMITTED_REPLAY_OPS` commit it with their
-revisions (the update ops once every replica reads such a commit,
-`server.memory.app.update._commits_key`); under ClickHouse only the ops in
-`ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
+it could apply its write a second time. Read-only ops, ops declared `replays=False` and
+a call its op's `keeps_answer` answers false for bypass the cache. Storing the answer
+stays best-effort: the write has applied by then, so a failed store lets one resend run
+again, except for the ops that record their key with their write. Under Postgres the
+ops in `COMMITTED_REPLAY_OPS` commit it with their revisions; under ClickHouse only the
+ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
 
 A stored answer belongs to whoever caused it: the row key
-is `scoped_key` over the caller's org, subject, the end user its token is
+is `scoped_key` over the caller's own org and subject, the end user its token is
 pinned to, the parties its call runs through, the operation and the client's key,
-the row carries the org the call acted in and that subject for erasure, and both
-transports consult the cache only after the token, authorization and policy gates
-have admitted the call. A replay therefore never reaches an anonymous caller,
-another tenant, another end user of the same subject, a call of the subject
-through another party or another operation.
+the row carries the org the call acted in and the caller as it is there
+(`principals.subject_in`), and both transports consult the cache only after the
+token, authorization and policy gates have admitted the call. A replay therefore
+never reaches an anonymous caller, another tenant, another end user of the same
+subject, a call of the subject through another party or another operation. The body
+hash holds the audience a content call was answered for (`request_hash`).
 
 The row of a call to an op addressed by a row's id also records, in `row_namespace`,
 the namespace its handler's check admitted the caller on as the one that holds that
@@ -63,7 +62,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 from cryptography.exceptions import InvalidTag
 
@@ -72,6 +71,7 @@ from server.core import (
     election_fence,
     governance_journal,
     leases,
+    naming,
     org_registry,
     pg,
     request_work,
@@ -93,7 +93,7 @@ TTL = timedelta(hours=24)
 # The label of the key a body that holds a credential is hashed under (`request_hash`).
 _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
-# sent before with another body or other tool arguments.
+# sent before with another body or other tool arguments, or for another audience.
 CONFLICT_MESSAGE = "Idempotency key reused with different arguments"
 
 
@@ -103,7 +103,8 @@ class CacheHit:
     body: dict[str, Any] | list[Any] | str | int | float | bool | None
     headers: dict[str, str]
     # The namespace the row records (`store`), or that holds the row a committed
-    # memory.update_by_id revised (`_committed_hit`): "" where it records none.
+    # memory.update_by_id revised, a shadow's target for a row of a derived shadow
+    # (`_committed_hit`): "" where it records none.
     row_namespace: str = ""
     # The checks the row records (`store`): namespace to role name; empty for none.
     handler_checks: dict[str, str] = field(default_factory=dict)
@@ -138,6 +139,24 @@ _releases = TaskSet()
 # transaction.
 _bound: ContextVar[tuple[str, str, int] | None] = ContextVar("loom_idempotency_key", default=None)
 _bound_op: ContextVar[str] = ContextVar("loom_idempotency_op", default="")
+
+
+class CommittedRow(NamedTuple):
+    """A row this request committed under its key, which a repeat of the request answers,
+    or, with `lost`, may have: that error lost the answer of its commit."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    status: str
+    lost: Exception | None = None
+
+
+# What this request committed under its key so far, in commit order: one list a claim, so
+# the tasks a handler starts note into it too.
+_committed: ContextVar[list[CommittedRow] | None] = ContextVar(
+    "loom_idempotency_committed", default=None
+)
 # Under the ClickHouse authority, the operations whose revision carries the request's key
 # (`client_op_id`): a resend whose stored answer is missing is answered from that revision.
 ROW_REPLAY_OPS = frozenset({"memory.update", "memory.update_by_id"})
@@ -160,6 +179,30 @@ _OUTCOMES: Counter[tuple[str, str]] = Counter()
 def bound_key() -> tuple[str, str, int] | None:
     """The claim a commit marks committed, when the request's operation replays one."""
     return _bound.get() if _bound_op.get() in COMMITTED_REPLAY_OPS else None
+
+
+def note_committed(rows: Iterable[Mapping[str, Any]], *, lost: Exception | None = None) -> None:
+    """Note `rows`, which a commit stored and marked this request's key with, or may have
+    when `lost` lost its answer."""
+    noted = _committed.get()
+    if noted is not None:
+        noted += [
+            CommittedRow(
+                str(r["memory_key"]),
+                str(r["memory_id"]),
+                int(r["version"]),
+                str(r.get("status") or "active"),
+                lost,
+            )
+            for r in rows
+        ]
+
+
+def committed() -> Sequence[CommittedRow]:
+    """What this request committed, or may have, under its key: once it holds a row, a
+    repeat of the request can answer these rows and run nothing. Empty with no key, or for
+    an operation whose commits do not mark it."""
+    return _committed.get() or ()
 
 
 def bind_row_key(operation: str, key: str, body_hash: str) -> None:
@@ -186,6 +229,7 @@ def unbind() -> None:
     calls in one), so a call without a key commits under none."""
     _bound.set(None)
     _bound_op.set("")
+    _committed.set(None)
     _row_key.set(None)
 
 
@@ -226,7 +270,7 @@ def request_hash(
     payload: Any,
     *,
     unset: tuple[str, ...] = (),
-    audience: str = "",
+    audience: str | dict[str, str | bool] = "",
     sent: Mapping[str, str] | None = None,
 ) -> str:
     """The hash an idempotency row keys a request's body on: the op's
@@ -236,13 +280,15 @@ def request_hash(
     argument defaults) that reset to the model default first — they say which
     connection carried the call, not what was asked. `memory.set`'s `wait_for_verdict`
     is hashed only when it is true, so a call without it hashes as on a build that has
-    no such field. `audience` is the audience a content read was
-    resolved for (`server.auth.reach`), which a header or a token's claim names outside
-    the input: it stands in the input's `AudienceInput.audience` field, so a retry for
-    another audience is another request and never replays an answer narrowed for the
-    first; a call for none hashes as the same body on a model without the field. `sent`
-    holds the fields the server addressed elsewhere (a private note's namespace), as the
-    caller sent them.
+    no such field. `audience` is the audience a content call was answered for
+    (`server.auth.reach`), which a header or a token's claim names outside the input: a
+    group, `everyone` or `public` as sent, and a person as sent with the principal the
+    name resolved to and whether the reach narrows. It stands in the input's
+    `AudienceInput.audience` field, so a retry for another audience, or for a person
+    audience that resolves or narrows otherwise, is another request and never replays the
+    answer of the first; a call for none hashes as the same body on a model without the
+    field. `sent` holds the fields the server addressed elsewhere (a private note's
+    namespace), as the caller sent them.
     A body with a credential field, at any depth, is hashed under a key only the
     deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
     to test a guessed password or token against."""
@@ -304,10 +350,12 @@ def scoped_key(
 @dataclass(frozen=True)
 class Scope:
     """One request's replay row: its key, and the org and subject the row is stamped
-    with. The key is a hash of the caller's org, subject and pinned end user, the
+    with. The key is a hash of the caller's own org and subject, its pinned end user, the
     parties its call runs through, the op and the client's key. `org` is the org the
-    row is filed under, the one the call acted in, and `subject` the caller's:
-    erasure finds an org's or a principal's cached answers by them."""
+    row is filed under, the one the call acted in, and `subject` the caller as it is in
+    that org (`principals.subject_in`), so an operator there is never named as the member
+    who shares its handle. Erasure deletes an org's rows whole, by `org`
+    (`delete_idempotency_by_user`)."""
 
     key: str
     org: str
@@ -323,13 +371,14 @@ def scope(
     pinned_user: str,
     acting_parties: Mapping[str, str],
     filed_under: str,
+    filed_as: str,
 ) -> Scope:
     """The replay row of a request by (org, subject, `pinned_user`) through
     `acting_parties` to `operation`. `pinned_user` is "" for a caller with no pin and
-    `acting_parties` empty for a call through no party; neither has a default, so a
-    call site that leaves one out fails the type check. `filed_under` is the org the
-    call acted in, which the row carries; the key is hashed over `org`, the caller's
-    own."""
+    `acting_parties` empty for a call through no party; no parameter has a default, so
+    a call site that leaves one out fails the type check. The key is hashed over `org`
+    and `subject`, the caller's own. The row carries `filed_under`, the org the call
+    acted in, and `filed_as`, the caller as it is there (`principals.subject_in`)."""
     key = scoped_key(
         client_key,
         org=org,
@@ -338,7 +387,7 @@ def scope(
         pinned_user=pinned_user,
         acting_parties=acting_parties,
     )
-    return Scope(key=key, org=filed_under, subject=subject)
+    return Scope(key=key, org=filed_under, subject=filed_as)
 
 
 def _to_str(v: Any) -> str:
@@ -492,8 +541,8 @@ async def store(
     applied, so a refusal now would invite another attempt. A failed insert means the next
     retry runs the handler again (`store_failed`), unless its op committed its key with
     the write.
-    `org` is the org the call acted in and `subject` the admitted caller's (the
-    `Scope` the key was made from), so erasure can delete the row. `row_namespace`:
+    `org` is the org the call acted in, by which erasure deletes the row, and `subject`
+    the admitted caller as it is there (the `Scope`'s). `row_namespace`:
     for an op addressed by a row's id, the namespace its handler's check admitted the
     caller on as the one that holds the row, or "-" for none; "" records nothing.
     `handler_checks`: each other namespace the call's handler was admitted on, with the
@@ -664,7 +713,8 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
     committed before its answer was lost, replayed as such (`_committed_hit`).
     `running` or `committed` under a live lease: IDEMPOTENT_IN_PROGRESS. `running`
     past its lease: taken over under the next token, so the request it replaces
-    can no longer commit under the key. Another body under the key: a conflict."""
+    can no longer commit under the key. Another body hash under the key: a
+    conflict."""
     from server.core import request_tail
 
     in_request = request_tail.active()
@@ -734,6 +784,7 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
         raise unanswered() from None
     _bound.set((owner.org, owner.key, int(token)))
     _bound_op.set(operation)
+    _committed.set([])
     renewing = _releases.spawn(
         _pg_renew(owner.org, owner.key, int(token)), name="loom-idempotency-renew"
     )
@@ -803,7 +854,9 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     and hash for memory.update and memory.update_by_id, marked
     `idempotent_replay: committed`. memory.update_by_id is addressed by the row's id, so
     its answer records the namespace that holds the row, as its stored answer does
-    (`gates._stored_answer_admitted`). Their ClickHouse rows are the publication lanes'
+    (`gates._stored_answer_admitted`): for a row of a derived shadow its target, the one
+    the handler admits the caller on (`id_namespace.namespace_for_id`), since no caller
+    holds a role on the shadow's reserved name. Their ClickHouse rows are the publication lanes'
     to send, as for any commit. The memory journal keeps each revision for as long as
     its answer is kept (`pg_journal_partitions`). The answer touched a labelled row when
     one of its revisions is labelled (`_labelled_revision`), or when it names none."""
@@ -854,7 +907,7 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
         if operation == "memory.update":
             body |= {"memory_id": first["memory_id"], "memory_key": first["memory_key"]}
         else:
-            row_namespace = first["namespace"]
+            row_namespace = naming.target_of(first["namespace"])
     else:  # memory.set's: the row at the top level
         body = {**(revisions[0] if revisions else {}), "revisions": revisions}
     body["idempotent_replay"] = "committed"
@@ -939,8 +992,8 @@ async def _pg_store(
 
 # A marker is a row under a scoped key whose operation is never replayed (the generic
 # gate never reads its key): it records that the request's answer completed, as a run id
-# and a state, never question or answer text. It is filed under the org and subject as
-# every row is, so an erasure of either deletes it, and it lives `ttl_s`, at most `TTL`.
+# and a state, never question or answer text. It is filed under the org as every row
+# is, so the org's erasure deletes it, and it lives `ttl_s`, at most `TTL`.
 _PG_MARKER_READ = (
     "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
     "WHERE org = $1 AND key_hash = $2 AND state = 'done'"

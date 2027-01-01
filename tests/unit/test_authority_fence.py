@@ -491,9 +491,8 @@ class _UserCH:
         self.events.append(("ch", sql))
         on = f" ON CLUSTER `{self.cluster}`" if self.cluster else ""
         assert sql.startswith(f"ALTER USER `u`{on} HOST "), sql
-        assert (settings or {}).get("distributed_ddl_output_mode") == (
-            "throw" if self.cluster else None
-        )
+        # `execute` gives an ON CLUSTER statement its output mode.
+        assert settings is None
         if self.refuse is not None and not self.landed:
             raise self.refuse
         hosts = _hosts_of(sql)

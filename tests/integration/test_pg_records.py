@@ -5,10 +5,11 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; the residue census counts heads and field rows; and a finding's
+whatever the order given; the residue census counts heads and field rows; a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
-its end, a kind's excepted, to a links read or a confirmation, while its record write's read
-finds an ended one."""
+its end, a kind's excepted, to a links read or a confirmation, while its record write's
+read finds an ended one; and the probe of whether a namespace holds a decision counts its
+decision heads alone, of any writer."""
 
 from __future__ import annotations
 
@@ -513,6 +514,21 @@ async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores:
     assert [r["rid"] for r in left] == [theirs]
 
 
+async def test_the_decision_probe_counts_only_the_namespace_s_decision_heads(
+    stores: str,
+) -> None:
+    """Fails when the probe of whether a namespace holds a decision (`any_head`, which the
+    per-item reads ask of a mirror) counts a head of another schema or another namespace,
+    or misses a decision head of a writer other than the extractor."""
+    org = unique_org("records")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "vendor:acme")
+    await _head(org, "decision:a", namespace="other", schema_name="decision")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "decision:a", schema_name="decision")
+    assert await pg_records.any_head(org, NS, "decision")
+
+
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:
     """How many advisory locks the session `pid` holds once it waits for another."""
     for _ in range(200):
@@ -627,7 +643,7 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
     """The finding plane's reads of a record on Postgres, through
     `records.scoped_record_rows`: a links read (`resolve_records`) resolves no finding whose
     record's `valid_to` has passed and the confirmation's read finds none, so it answers as
-    for a missing one, while the read a finding's record write links by still finds it.
+    for a missing one, while the record write's read still finds it.
     Fails when `scoped_record_rows` serves an ended head to a read, or none to a write."""
     org = unique_org("records")
     held = await _head(org, "k-held", schema_name="finding")
@@ -637,12 +653,14 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
         "WHERE org = $1 AND memory_key = 'k-ended'",
         org,
     )
-    live, gone = FindingRef(NS, "finding", "k-held"), FindingRef(NS, "finding", "k-ended")
-    addresses = [finding_address(*live), finding_address(*gone)]
+    held_ref = FindingRef(NS, "finding", "k-held")
+    ended_ref = FindingRef(NS, "finding", "k-ended")
+    addresses = [finding_address(*held_ref), finding_address(*ended_ref)]
 
     resolved = await findings.resolve_records(org, [NS], addresses)
-    confirmed = await findings._head(org, live)
-    written = await findings._head(org, gone, for_write=True)
+    confirmed = await findings._head(org, held_ref)
+    confirmed_ended = await findings._head(org, ended_ref)
+    written = await findings._head(org, ended_ref, for_write=True)
 
     # No schema is registered: the node is titled `<schema>/<key>`, and a head that stores
     # no class is served as copied text.
@@ -651,5 +669,5 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
         addresses[1]: None,
     }
     assert confirmed is not None and confirmed.record_id == held
-    assert await findings._head(org, gone) is None
+    assert confirmed_ended is None
     assert written is not None and written.record_id == ended

@@ -58,10 +58,10 @@ export function useTrunkRepository(
   return { loading: false, repository: trunkRepository(namespace, read.rows) };
 }
 
-/** The caller as the server stamps the rows it writes (`trust.actor_for`), which the code
- *  member rule compares a row's `actor` with (`member_writes.assert_own_row`): a trunk's
- *  reader edits and deletes the rows it wrote. null with sign-in off or no subject, where no
- *  member rule applies. */
+/** The caller as the server stamps the rows it writes (`principals.actor_for`), which the
+ *  code member rule compares a row's `actor` with (`member_writes.assert_own_row`): a
+ *  trunk's reader edits and deletes the rows it wrote. null with sign-in off or no subject,
+ *  where no member rule applies. */
 export function callerActor(whoami: WhoAmI | null): string | null {
   if (!whoami?.authenticated || !whoami.subject) return null;
   return `${whoami.is_service_account === true ? "process:" : "human:"}${whoami.subject}`;
@@ -69,8 +69,8 @@ export function callerActor(whoami: WhoAmI | null): string | null {
 
 /** `useWriterReason` beside a repository's trunk code namespace `trunk` of `org`
  *  (`repository` its `owner/name`). A repository grants no writer: a write on its trunk needs
- *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org or
- *  platform admin's own reach never gives, and the line names the repository in its words.
+ *  its maintainer, by the repository's own role (`useRepositoryRoleRead`), which an org
+ *  admin's own reach never gives, and the line names the repository in its words.
  *  A role that is not known there (`roleGap`) locks no write; rows that are read and hold no
  *  role on the repository lock it, with the line every other control gives (`needsRole`).
  *  One in another namespace keeps that namespace's reason. With `trunk` "" it is

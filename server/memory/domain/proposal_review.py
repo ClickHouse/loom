@@ -9,11 +9,28 @@ from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_row_value, sha256_value
-from server.core.naming import key_names, target_of
+from server.core.naming import other_key_name, target_of
 
 _permits: ContextVar[frozenset[tuple[Any, ...]]] = ContextVar(
     "proposal_review_permits", default=frozenset()
 )
+_automatic: ContextVar[bool] = ContextVar("automatic_promotion", default=False)
+
+
+@contextmanager
+def automatic() -> Iterator[None]:
+    """An automatic decision cannot use a grader's identity or override a review rule."""
+    token = _automatic.set(True)
+    try:
+        yield
+    finally:
+        _automatic.reset(token)
+
+
+def is_automatic() -> bool:
+    return _automatic.get()
+
+
 _PENDING = frozenset({"proposed"})
 _Key = tuple[str, str, str, str, str, str]  # `rows.IdentityKey`
 _SERVED = frozenset({"active", "conflicted"})
@@ -43,8 +60,7 @@ def other_name(key: tuple[str, ...]) -> _Key:
     """The identity key `key` has under the other of its two names: a target's under the
     derived shadow, and a shadow's under the target."""
     org, namespace, agent, user_id, session_id, memory_key = key
-    [other] = (name for name in key_names(namespace) if name != namespace)
-    return org, other, agent, user_id, session_id, memory_key
+    return org, other_key_name(namespace), agent, user_id, session_id, memory_key
 
 
 def served_sha256(row: Any) -> str:

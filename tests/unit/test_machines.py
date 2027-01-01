@@ -25,8 +25,9 @@ from server.auth import (
     pg_machines,
     revocation,
 )
-from server.core import grant_cache, instances
+from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
+from server.core.tenant_pool import TenantPool
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
@@ -1271,11 +1272,28 @@ def test_an_agent_refused_at_its_own_limit_spends_none_of_the_trusts(bots, monke
 
 
 def test_an_exchange_this_process_is_too_busy_to_count_is_answered_busy(bots, monkeypatch) -> None:
-    monkeypatch.setattr(attempts, "_semaphore", lambda: asyncio.Semaphore(0))
+    full = TenantPool(lambda: 1)
+    assert full.take("org-b")
+    monkeypatch.setattr(attempts, "_slots", lambda: full)
     monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.01)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots))
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
     assert r.headers["Retry-After"] == "5"
+
+
+def test_an_exchange_takes_its_check_slot_under_the_org_of_its_trust(bots, monkeypatch) -> None:
+    """Fails when the check slot of a workload token exchange counts under another key
+    than the org of the trust its token proved."""
+    held_at: list[dict[str, int]] = []
+    count = bots["attempts"].query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        held_at.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(bots["attempts"], "query_all", counted)
+    assert _exchange(TestClient(oauth_app()), _ci_token(bots)).status_code == 200
+    assert held_at and all(held == {"acme": 1} for held in held_at), held_at
 
 
 def test_exchanges_age_out_of_the_limit(bots, monkeypatch) -> None:
@@ -1324,7 +1342,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
         monkeypatch.setattr(auth_attempts, "query_all", held)
         try:
-            renewals = [oauth._admit_exchange("fleet", "a1") for _ in range(3)]
+            renewals = [oauth._admit_exchange("fleet", "a1", org="acme") for _ in range(3)]
             return await asyncio.gather(*renewals, return_exceptions=True)
         finally:
             monkeypatch.setattr(auth_attempts, "query_all", count)
@@ -1336,7 +1354,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
     def admitted(agent: str) -> bool:
         try:
-            asyncio.run(oauth._admit_exchange("fleet", agent))
+            asyncio.run(oauth._admit_exchange("fleet", agent, org="acme"))
         except oauth.OAuthError as e:
             assert e.status_code == 429
             return False
@@ -1376,13 +1394,13 @@ def test_a_release_that_fails_leaves_the_exchange_charged(auth_attempts, monkeyp
     monkeypatch.setattr(auth_attempts, "query_all", racing)
     monkeypatch.setattr(auth_attempts, "insert", no_release)
     with pytest.raises(BackendUnavailableError):  # refused at its recount, then unreleased
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     monkeypatch.setattr(auth_attempts, "insert", insert)
     # Once the other replica's row is out of the window, only this exchange's
     # unreleased row is left, and it still counts: a1's next one is refused.
     auth_attempts.now += 20
     with pytest.raises(oauth.OAuthError) as refused:
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     assert refused.value.status_code == 429
 
 
@@ -1636,57 +1654,6 @@ def test_a_bot_without_the_flag_is_one_without_the_role(bots, monkeypatch) -> No
     asyncio.run(machines.save(bots["registered"]["deploy"], by="op", active=True))
     assert saved[0]["platform_admin"] == 0
     assert machines._machine({**saved[0], "platform_admin": None})["platform_admin"] is False
-
-
-def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a gate asked on every request reads the heartbeats more than once per
-    period for one migration, answers one migration from another's read, or keeps a
-    fleet it could not read, which would hold the gate shut for a whole period."""
-    from server.core import ttl_cache
-
-    clock = ManualClock(t=100.0)
-    answers: dict[int, bool | None] = {305: True, 306: None}
-    reads: list[int] = []
-
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        reads.append(migration)
-        return answers[migration]
-
-    def ask(migration: int) -> bool:
-        return asyncio.run(instances.fleet_at_cached(migration))
-
-    monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    assert (ask(305), ask(305), ask(306), ask(306)) == (True, True, False, False)
-    assert reads == [305, 306, 306]
-    answers[306] = False
-    assert (ask(306), ask(306)) == (False, False)
-    assert reads == [305, 306, 306, 306]
-    clock.advance(instances.FLEET_CACHE_S)
-    assert ask(305) is True and reads[-1] == 305
-
-
-def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the cached state answers a fleet that cannot be read as one behind,
-    which a gate deciding what to retire must tell apart, keeps that unread answer, or
-    reads the heartbeats again for a behind answer it holds."""
-    answers: dict[int, bool | None] = {305: False, 306: None}
-    reads: list[int] = []
-
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        reads.append(migration)
-        return answers[migration]
-
-    def ask(migration: int) -> bool | None:
-        return asyncio.run(instances.fleet_state_cached(migration))
-
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    assert (ask(305), ask(305), ask(306), ask(306)) == (False, False, None, None)
-    assert reads == [305, 306, 306]
 
 
 @pytest.mark.parametrize("idempotent", [True, False])

@@ -414,8 +414,8 @@ export interface WorklistItem {
   source_class: string;
   sensitivity: string;
   updated_at: string;
-  /** Retrieval reads over the window that returned any live copy of the row's key; the
-   *  copies of a key share the count. */
+  /** Retrieval reads over the window that returned any live copy of the row's key stored
+   *  under the row's name that the caller may read; the copies stored there share the count. */
   served_count: number;
   served_agents: number;
   last_served_at: string | null;
@@ -447,9 +447,10 @@ export interface WorklistItem {
 }
 
 /** One waiting thing that is not a memory row. It carries no value or text of the thing it
- *  names but the names it quotes (under `decision_owner_inactive` the owner's, in `label`),
- *  and no count but an entity kind's open suggestions or a person's open decisions, in
- *  `open_count`. */
+ *  names but the names it quotes in `label` (under `decision_owner_inactive` the owner's,
+ *  under `definition_dispute` the names its definitions hold, under the channel kinds the
+ *  channel's, under `stale_section` the section's headings), and no count but an entity
+ *  kind's open suggestions or a person's open decisions, in `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -475,7 +476,10 @@ export interface WorklistEntry {
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
   /** Under `entity_suggestion`, the entity kind's open suggestions; under
-   *  `decision_owner_inactive`, the person's open decisions, and under
+   *  `decision_owner_inactive`, the person's open decisions; under `decision_orphaned`, the
+   *  collection's decisions no one can read, at least this many when `state` is `capped`;
+   *  under `decision_owner_unadmitted`, the private decisions you review whose owner can no
+   *  longer read them, at least this many when `state` is `capped`; and under
    *  `kept_person_inactive`, on the person's first entry, the memories kept for the person
    *  (the person is `label`). Absent under every other kind, on the person's other entries
    *  and from a server a release behind. */
@@ -508,12 +512,12 @@ export interface NamespaceWorklist {
   /** The kinds that were not read for the caller, in the fixed order. */
   not_listed?: WorklistNotListed[];
   unknown_kinds?: string[];
-  /** False when the namespace recorded no served read in the window: every count is 0 and
-   *  the order is by last write. */
+  /** False when no served read of a row the caller may read is recorded in the window:
+   *  every count is 0 and the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
-  /** Every served read the namespace recorded in the window, of any key. A server a
-   *  release behind sends none of the fields below. */
+  /** Every served read in the window of the rows the caller may read, of any key; null
+   *  when it could not be summed. A server a release behind sends none of the fields below. */
   served_total?: number | null;
   /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
    *  `unavailable`. */
@@ -597,6 +601,10 @@ export interface NamespaceFindingsHistory {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
+  /** True when the caller's labels may hide a row of the namespace or of its shadow: the pass
+   *  counted every row, so `codes`, `days` and `not_shown` are empty, not read. A server without
+   *  the field sends none. */
+  counts_withheld?: boolean;
 }
 
 /** The windows the audit card offers for the stored counts, in days, and the op's default. */
@@ -815,7 +823,8 @@ export interface PostingsState {
   reset_requested_at: string | null;
 }
 
-/** Decisions the cascade handled after their documents were removed. */
+/** Decisions the cascade handled after their documents were removed, of those the caller
+ *  is served. */
 export interface CascadeCounts {
   retired: number;
   deleted: number;

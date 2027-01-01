@@ -20,6 +20,24 @@ ClickHouse:
 
 Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
+The server stores no chat with the assistant, so a backup holds none: the dashboard keeps a
+person's chats in that person's browser for 30 days from last use
+([what is kept](../features/memory/retention-and-erasure.md#what-is-kept-and-for-how-long)).
+The chat app keeps its rows, which hold no message text, in a store of its own, a Postgres
+database or a SQLite file ([store modes](../architecture/chat-app.md#store-modes)): they are
+no Loom table, so a Loom backup does not cover them and a restore of Loom's tables leaves
+them as they are. A backup does hold what a chat source copied from a channel the chat app
+answers in, as that source's documents: the questions people posted there, like any other
+message, and the app's answers only where the source's `exclude_authors` does not name
+`answer_app`, which each source starts with
+([authors left out](../features/provenance.md#authors-a-chat-source-leaves-out)).
+`loom.answer_feedback` holds the record of an answer (the hash of its text, the namespaces
+it read, what it cited, its audience and its asker), its labels with their notes and the
+online judge's rows (a label, a verdict for each criterion and a fingerprint), with no text
+of a question or an answer
+([answer feedback](../architecture/assistant.md#answer-feedback)). The table is in the
+`content` group ([native backups](#native-backups)) and comes back with it.
+
 ## Choosing a backup
 
 | Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
@@ -35,11 +53,11 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 `loom backup run` takes ClickHouse's native `BACKUP` of Loom's tables in three table
 groups, each on its own schedule, and records every attempt in `loom.backup_points`:
 
-| Group        | Tables                                                                                                                                                                                                            | Backed up        | Recovery point                                                                                            |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the namespaces' label settings, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour; 24 hours for the address history a restore takes from a content path ([layouts](#backup-layouts)) |
-| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                                                     | every 30 minutes | 1 hour                                                                                                    |
-| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands, and the namespaces' label settings again                                                                                 | daily            | 24 hours                                                                                                  |
+| Group        | Tables                                                                                                                                                                                                                                            | Backed up        | Recovery point                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the namespaces' label settings, the org's public grants switch, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour; 24 hours for the address history a restore takes from a content path ([layouts](#backup-layouts)) |
+| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                                                                                     | every 30 minutes | 1 hour                                                                                                    |
+| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands, and the namespaces' label settings again                                                                                                                 | daily            | 24 hours                                                                                                  |
 
 `server/core/backup_groups.py` lists the first two groups. A table joins a group when it
 lands and stays in it; one that must be backed up more often later joins a second group as
@@ -49,15 +67,18 @@ the governance backups hold from backup layout 1 on ([layouts](#backup-layouts))
 namespaces' label settings (`loom.namespace_label_settings`) were a content table when
 native backups began and joined the governance group at backup layout 1, so a restore loses
 at most an hour of their changes; a restore of a backup taken before then still finds them
-in the content backup ([layouts](#backup-layouts)). The KeeperMap
-tables (leases, heartbeats, latches) and the migration runner's `_` tables hold
-coordination state that a restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
-table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
-restore brings back only the tables the migrations create, and the rollback copy is the
-rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
-only the rollback copy holds is in no backup. A group's recovery point is the most data a
-restore of its newest backup loses; each group is backed up at half of it or more often,
-so one failed 30-minute backup stays inside the hour.
+in the content backup ([layouts](#backup-layouts)). The org's public grants switch
+(`loom.org_public_grants`) joined the governance group at backup layout 2, in the
+change that created it, so a restore loses at most an hour of its changes, a turn off
+included. The KeeperMap tables (leases, heartbeats, latches) and the migration
+runner's `_` tables hold coordination state that a restored deployment writes again,
+and are not backed up. Nor are a rebuild's copies of a table, the twin
+`loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a restore
+brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A
+change only the rollback copy holds is in no backup. A group's recovery point is the
+most data a restore of its newest backup loses; each group is backed up at half of it
+or more often, so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of
@@ -135,9 +156,14 @@ the order given. For each group it:
    waits only for the parts the connected replica has still to fetch: when a replica that
    is down alone holds one, the backup would lack it, and the sync fails the run after
    `receive_timeout`;
-7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends. One still in progress
-   12 hours after the point fails the run, so no later run reads its `running` row as
-   stale while it goes on; the server goes on with the backup;
+7. sends `BACKUP … ASYNC`, with no time limit of its own, and polls `system.backups` until it
+   ends. One still in progress 12 hours after the point fails the run, so no later run
+   reads its `running` row as stale while it goes on; the server goes on with the backup.
+   With `allow_concurrent_backups` off, every later run fails until that backup ends.
+   To end one that hangs, and the run with it, read its `query_id` from `system.backups`
+   and send `KILL QUERY WHERE query_id = '<query_id>'`, both on the replica that takes it.
+   The settings profile of the user Loom connects as must allow `max_execution_time` 0, or
+   ClickHouse refuses each backup and restore;
 8. flushes the part log on every replica that answers within 30 seconds, skipping one
    that is down, and looks for a patch part written from the point until the backup
    ended. One found records the backup as failed and takes it once more with `-r1`, whose
@@ -242,7 +268,8 @@ content backup takes hours.
 
 A backup layout names which group's backups hold each table. Layout 0 is every path with
 no `-g`, as each build before the first move wrote; from layout 1 the governance backups
-hold `loom.namespace_label_settings` too, and the content backups keep holding it.
+hold `loom.namespace_label_settings` too, and from layout 2 `loom.org_public_grants`, and
+the content backups keep holding both.
 `loom backup restore` reads the layout from each path and takes every table from one path:
 the label settings from the governance path where its layout holds them, else from the
 content path. Any set of paths of one head restores the label settings, whichever build
@@ -322,9 +349,11 @@ vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.
 `LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
 whether the ClickHouse user may turn on `enable_quantized_codec` and
 `allow_suspicious_codecs` ([gated
-settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
-table whose definition differs from the one in the backup, and its message names the
-table. The target is a fresh database, either on another ClickHouse whose Keeper or
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). For the governance
+group, set `LOOM_STORAGE_AUTHORITY` as the source had it: under `postgres` the restore
+drops the fetch token column of `loom.code_repos` where the backup lacks it. The restore
+refuses a table whose definition differs from the one in the backup, and its message names
+the table. The target is a fresh database, either on another ClickHouse whose Keeper or
 `keeper_map_path_prefix` is its own, or on the same server after
 `RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a drop of
 each KeeperMap table and each materialized view of the renamed copy, by its full name:
@@ -352,8 +381,13 @@ restore names that volume.
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table; a server without the database passes,
-   and the migrate creates it;
+   names, a database that already holds a table, and a server where a materialized view of
+   another database names a table of this one, such as a view left in the renamed copy: the
+   refusal lists the `DROP TABLE` of each. A view that uses the database's name as an alias
+   of its own, where `IN (loom.x)` may be a column or a table, is listed to be checked, with
+   no drop. The views of the database
+   `LOOM_CH_TELEMETRY_DATABASE` names are the deployment's own and stay. A server without
+   the database passes, and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;
@@ -363,17 +397,28 @@ With `--apply` it:
    refuses a set that holds no copy ([layouts](#backup-layouts)); then empties each
    group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
-   tables under), then records every `running` backup row the governance group brought
-   back as failed. Two differences come from the running deployment, not the migrations,
-   so each table they may touch first takes what it carried in the backup, from a copy of
+   tables under, and no time limit: one that hangs is ended as a backup is, by its
+   `query_id`, and the command fails), then records every `running` backup row the
+   governance group brought back as failed. Four differences come from the running
+   deployment, not the migrations, so each table they may touch first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
    creation refused its migration kept its layout without them, while the restore's
    migrate created it empty with them: it is exchanged for its copy, and the restored
-   deployment rewrites its parts on a retention restamp, as the source did. `RESTORE`
-   then refuses any other difference between a table's definition in the backup and the
-   one the migration gave it, such as a vector index of another width. The retention
+   deployment rewrites its parts on a retention restamp, as the source did. A table that
+   takes sequential quorum inserts takes its copy's `remove_empty_parts`, which
+   `loom migrate` turns off on self-hosted replicas and a backup taken before that
+   lacks; step 7 turns it off again. A build from before that step refuses a backup
+   taken with it off, so restore such a backup with a build that has the step. `RESTORE`
+   compares the settings in their order too, so the table also takes the copy's order of
+   the settings after this one. Under the Postgres authority the first boot rebuilt
+   `loom.code_repos` without the fetch token, which Postgres alone holds: where the copy
+   lacks that column the restore drops it from the table. A restore under the ClickHouse
+   authority leaves it, so `RESTORE` refuses such a backup, which needs the Postgres
+   that holds the registry. `RESTORE` then refuses any other difference between a
+   table's definition in the backup and the one the migration gave it, such as a vector
+   index of another width. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
    `loom.retention_tables`) come back with the content group but describe the rows of
    every group, whose points may be older: each ledger entry written after the point of
@@ -427,7 +472,7 @@ destination, so none of these may be production's:
 The governance journal is read from a copy too, taken after the last of the backups so it
 holds every record from their points on, since each journal store is one of those stores:
 
-- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+- a bucket journal sits in the document bucket, under `<prefix>-governance-journal/`
   (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
   to the same key in the drill's bucket, and nothing else of production's: the drill reads
   its journal from its own document bucket;
@@ -995,6 +1040,22 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                                                                     | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                                                                                   | the HA manager's or the service's base backups and WAL archive |
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows, the marks of document sections whose code changed | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again: a dataset's, and an uploaded file, which `loom rechunk` skips; a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
+A deployment with content shards backs each shard up with its warehouse's services: a
+ClickHouse Cloud warehouse by its service's own backups, whose configuration the start
+checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTINATION`, an
+S3 API bucket prefix without which the deployment refuses to start
+([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
+lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
+since ([restore](../architecture/content-shards.md#restore)). A whole shard's restore brings
+its namespaces back several at once and recounts their term counts on the writer replicas of
+the service it restores into, up to `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY`
+statements at once (8 by default). On replicas of at least 2 × 32 vCPU a shard of 10^9
+chunks serves again in about 3 hours: scale them up before the run and back once it ends. On
+unscaled replicas the recount alone takes about 5 hours and slows the shard's other writes.
+Scale the target of a
+[split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
+before its step 4.
+
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
 either store, `loom reconcile` writes into it the holds the other store holds at a newer
@@ -1103,22 +1164,26 @@ says; then:
    them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
    says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
-   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
-   the point and a row whose entry the restored summary lacks would be read by every
-   reader its removal leaves out
-   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
-   every table whose rows carry removals, so an applied reconcile of either store runs
+   removal entry a ClickHouse row carries, or a decision purge recorded of a purged
+   decision's label, since ClickHouse keeps the rows published after the point and a row
+   whose entry the restored summary lacks would be read by every reader its removal leaves
+   out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read
+   scans every table whose rows carry removals, so an applied reconcile of either store runs
    under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, with
-   `detail.reason: "head_unpublished"` for a text write or a delete, or `conflict` for a
-   write or a delete with `expected_revision`), a privacy removal that names it (409, with
-   no removal record written), and a hold release, or the store leg, the stale-copy step or
-   the owed thread purges of a governance pass, that would close a removal record, drop a
-   stale-copy entry, or settle an owed purge with nothing purged, at its address (the
-   namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again.
+   `detail.reason: "head_unpublished"` for a text write, a metadata edit or a delete, or
+   `conflict` for a write or a delete with `expected_revision`), a privacy removal that
+   names it (409, with no removal record written), and a hold release, or the store leg,
+   the stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again. `knowledge.bulk_delete`
+   from a caller who is not served that head, at an address where the caller is served no
+   live document, answers instead, as it does at that address without the head, but neither
+   answers nor retires a chunk there, which stays for whoever is served the head
+   ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1175,7 +1240,7 @@ returns the holds of every org to the backup's time: a hold placed since is abse
 released since is active, and a change of targets since is undone. After the restore, and
 before any worker or deleting request runs, start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
-holds of each org, as its org admin or a platform admin.
+holds of each org, as its org admin on its own token (`authz.org_reach`).
 `SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
 each org and namespace that holds one.
 `loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
@@ -1284,7 +1349,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the user's name on other writers' documents (`document_people.scrub`) whatever that
   checkpoint lists, and rewrites only a name set up to the second the erasure completed
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
-  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  that second is a write the erasure did not cover. It runs a user erasure's
+  `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
+  cached model responses alone, which the next call stores again, so run again it
+  deletes nothing a user wrote. It runs a `namespace` or `namespace_list` erasure's
+  `ask_precedents.delete` and `llm_response_cache.delete` whatever that checkpoint lists
+  as well: the two steps delete `memory.ask` precedents and cached model responses
+  alone, which the next ask or call stores again. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
   `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of
@@ -1556,7 +1627,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
-  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  the copy may still hold. A version an `anonymize` expiry wrote is one of those
+  redactions only where a redaction scrubbed it ([scrubbing
+  history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)),
+  and that redaction runs again with no reason and no actor, while each row the expiry
+  stamped keeps its reason. A user erasure's replay ends with the Postgres side of the
   rewrite of the user's name on other writers' documents (`document_people.scrub`),
   whatever the restored ledger row records: `<erased>` stands in for a name set up to
   the second the erasure completed in, in the restored heads and owed rows but those of a
@@ -1832,6 +1907,7 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them                                                                                                        |
 | Vocabulary code refs and their confirmations             | from a backup                    | `loom.ontology_code_refs` holds each ref's baseline, its flag and the last confirmation, which no other table holds; the `ontology_code_refs_reconcile` worker writes a row again for a stored ref that has none, baselined at the indexed head, so a change made before the loss flags nothing |
 | The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                                                                                                                                    |
+| The stored finding counts of a namespace                 | from a backup                    | `loom.namespace_finding_counts` is in the `content` group and keeps one row a namespace and UTC day for 400 days; a curator pass stores only the row of the day it started, so nothing writes a lost earlier day again                                                                          |
 | Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                                                                                                                          |
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                                                                                                                       |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                                                                                                               |
@@ -2036,11 +2112,15 @@ revocations are in force first, each in journal order:
   a new request after a ClickHouse restore. Without the Postgres authority a speaker
   erasure finds the decisions that quote the person again from the preview record its saga
   erases by, since the restore took back the items its saga recorded, and its residue
-  census follows, as does every erasure's, counted as the erasure's own census counts it
-  and bounded at the second the erasure was recorded in: what the person wrote after
-  asking is theirs. Under the Postgres authority one store was restored, and a census
-  would count the person's later writes in the other. The evidence records (a checkpoint,
-  a pack's manifest, a receipt, a restore) change nothing and are never made again;
+  census follows, as does every erasure's, counted as the erasure's own census counts it:
+  the counts that census bounds in time stop at the second the erasure was recorded in
+  ([the residue census](../features/memory/retention-and-erasure.md#the-residue-census)),
+  and every other table is counted for whatever the scope holds. An erasure the restored
+  ledger shows completed before the restore point, its census included, is not counted:
+  its deletes are in the restored store, and what its scope stored after it is not the
+  erasure's. Under the Postgres authority one store was restored, and a census would count
+  the person's later writes in the other. The evidence records (a checkpoint, a pack's
+  manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
@@ -2056,7 +2136,14 @@ The run lists for the operator (`re-issue`):
   ledger too), a document deletion or move (which take its datasets), a held value's or an
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
-  it;
+  it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
+  records whatever it matched. Make it again with `blacklist.add` of the same pattern with
+  `sweep`, or with `blacklist.sweep` where `blacklist.list` still shows the pattern, since
+  the restored blacklist need not hold it, and call `blacklist.sweep` again while the
+  answer reads `swept_truncated` or `truncated`. Either removes the matching rows the
+  restore brought back. Without the Postgres authority it matches ClickHouse's rows. Under
+  the Postgres authority after a Postgres restore it matches the authority's heads, which
+  ClickHouse still holds deleted, and tombstones them, so `memory.get` stops serving them;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have
@@ -2243,11 +2330,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
-  namespace's readers and an org's event to the org's admins and to platform admins. A
-  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
-  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
-  names `-` reads its own org. The report of each run of the restore lists every event for
-  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  namespace's readers and an org's event to the org's admins; a token of one org that names
+  `-` reads its own org. A deployment's event (a revocation lifted, a rate limit, budget or
+  setting raised) is read by no token through `audit.list`, since `platform_admin` reaches
+  no org's reads: the report of each run of the restore lists every event for the operator
+  who ran it. A change filed on a namespace the restore lacks is filed on its
   org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
   request id may name the namespace): that namespace's readers went with it, and the org's
   admins may not read the namespace or what it holds. The report names the namespace, the

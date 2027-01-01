@@ -168,7 +168,7 @@ Three writers write the row, each a whole row with every column:
   then the close has credited the run's usage, which a retry would count again, and
   every reader takes the status from the run row.
 
-An MCP session's run and a curator's (`is_reserved_run_id` in
+An MCP session's run, a curator's and a pipeline's (`is_reserved_run_id` in
 `server/tasks/domain/session_runs.py`) get no row.
 
 A begin or a report that names a Loom task id (a UUID) also stores the task's inbox in
@@ -299,9 +299,9 @@ message, never 403, so an answer never confirms that such a run exists:
   a writer, so a run of another namespace is one of these);
 - a run outside a narrowed token's read scope (`_run_in_scope` in
   `server/tasks/app/run.py`);
-- an MCP session's run or a curator's (`is_reserved_run_id`), which the server opens
-  and which has no live state; their ids are refused before any read
-  (`refuse_reserved`).
+- an MCP session's run, a curator's or a pipeline's (`is_reserved_run_id`), which the
+  server opens or writes under and which has no live state; their ids are refused before
+  any read (`refuse_reserved`).
 
 ## States
 
@@ -430,7 +430,7 @@ which reads `loom.agent_events`:
 1. `namespace_states` in `server/tasks/store/run_state.py` reads `loom.run_state FINAL`
    by the sort-key prefix `(org, namespace)`, newest activity first, at most
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
-   the server's own runs, an MCP session's and a curator's, have no row
+   the server's own runs, an MCP session's, a curator's or a pipeline's, have no row
    ([live state](#live-state)).
    Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
@@ -690,7 +690,9 @@ left out and counted in `hidden`.
 any link read: a run's goal and decisions are not filtered by user, so a narrowed token
 reads no link and lists no run. It then requires the repository registry to have been
 read, takes the namespace's repository id and calls `linked_runs`; a failure, an unread
-registry included, is noted `<op>: runs_unread` and the answer serves without runs.
+registry included, is noted `<op>: runs_unread` and the answer serves without runs. A
+`code.review_brief` call does not reach it with the registry unread: it answers the
+registry's 503 before it holds a brief to list runs for.
 `code.history` (`server/code/app/symbol/history.py`) reads the runs of a page's pull
 requests once, at most five a pull request, with no checks or decisions: beside the
 review read for a path or symbol lookup, and after the number reads for `numbers`.

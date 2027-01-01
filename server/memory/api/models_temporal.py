@@ -127,6 +127,9 @@ class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # At most this many entries in each returned list.
     limit: int = Field(default=20, ge=1, le=200)
+    # Read only `dependents_total`, every list left empty and every other count 0;
+    # default false.
+    dependents_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _BacklinkVersion(BaseModel):
@@ -159,7 +162,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
     # True when the key has at least one stored version; a key whose rows you do not read
-    # answers as one nothing names, false with nothing listed or counted.
+    # answers as one nothing names, false with nothing listed or counted. False under
+    # `dependents_only`, which reads no version.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
@@ -179,7 +183,8 @@ class MemoryBacklinksOutput(AudienceEcho):
     # and relation, however many rows that key holds. A change here raises an upstream
     # note through each. Uncapped, unlike `links_in`.
     dependents_total: int = 0
-    # Distinct live evidence items (belief sources) that support this key.
+    # Distinct live evidence items (belief sources) of the key's live memories you read;
+    # those of a deleted memory or of a row you do not read are not counted.
     evidence_count: int = 0
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).
@@ -258,6 +263,8 @@ class _MemoryHistoryRow(BaseModel):
     # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
     rejection_reason: Annotated[str | None, CONTENT] = None
     conflict_with: list[str] = Field(default_factory=list)
+    # The version's tags. One whose text is not returned (redacted, `withheld`), of a key
+    # with a `high` version, lists no `decision:owner:` or `decision:maker:` tag.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     verified_at: datetime | None = None
     verified_by: str = ""
@@ -373,6 +380,10 @@ class MemoryHistoryOutput(AudienceEcho):
     decision_versions: list[DecisionVersionOut] = Field(
         default_factory=list, exclude_if=lambda versions: not versions
     )
+    # `per_item` when the key is a decision mined from a per-item source of the namespace:
+    # only the people the list of the item it governs from admits read its history. Left
+    # out otherwise.
+    access: str = Field(default="", exclude_if=lambda access: not access)
     # The cursor that reads on below a version, which a reply cut to its budget names in
     # its continuation.
     _cursor_below: Callable[[int], str] | None = PrivateAttr(default=None)
@@ -527,12 +538,19 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     # The row's class when it was copied from outside Loom (`imported` or `external`), so
     # over MCP its excerpt and type are fenced as data; '' otherwise.
     source_class: str = ""
+    # `per_item` on a decision mined from a per-item source of the namespace: only the
+    # people the list of the item it governs from admits read it, and `namespace` names the
+    # namespace asked. Left out on every other event.
+    access: str = Field(default="", exclude_if=lambda access: not access)
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
     # The namespace's own rows that match, in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
-    # Total matches before top_k truncation, so callers can detect "there's more".
+    # Total matches before top_k truncation, so callers can detect "there's more". It adds
+    # the per-item decisions you read among the first twice top_k (1,000 at most) matching
+    # decisions of the namespace's per-item sources; a decision past them is neither served
+    # nor counted, and a narrower since or until reaches it.
     total_matching: int = 0
     # The `entity` asked, when the namespace's identity widened it to more stored names
     # or a person hides it (then no event matches it); omitted otherwise.
@@ -618,7 +636,10 @@ class MemoryOutcomeRunInput(BaseModel):
 
 class MemoryOutcomeRunOutput(BaseModel):
     applied: int  # rows an event was recorded for (evidence / used / harm)
-    keys_matched: int  # distinct keys recalled under the run
+    # Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels
+    # hide, keys no row holds, keys that name no memory row and keys whose trace names none
+    # of the namespace's own rows.
+    keys_matched: int
     run_id: str
 
 

@@ -13,7 +13,9 @@ stored column `content_lc`.
 
 A read of recorded turns takes its namespace condition from the request's label scope,
 loaded once into `TurnFilter.label` (`load_label`); the projection's rows and the evidence
-hold no label column and are named by the namespaces alone.
+hold no label column and are named by the namespaces alone. Such a read takes the rows under
+the scope's names and applies its condition after, so each scope it reads under decides the
+request's store figures before its statement (`request_work.decided_scope`).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import bm25, label_scope, naming, pg
+from server.core import bm25, label_scope, naming, pg, request_work
 from server.core.ch import caller_shaped
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
@@ -118,17 +120,20 @@ class TurnFilter:
 
 
 async def load_label(f: TurnFilter) -> TurnFilter:
-    """`f` with the request's label scope over its namespaces."""
-    return replace(f, label=await label_scope.scope(f.org, f.namespaces))
+    """`f` with the request's label scope over its namespaces, which decides the request's
+    store figures first (`request_work.decided_scope`): every statement over the recorded
+    turns of `f` takes the rows under the scope's names and applies its condition after."""
+    return replace(f, label=await request_work.decided_scope(f.org, f.namespaces))
 
 
 def _label(f: TurnFilter) -> label_scope.LabelScope:
     """The label scope a statement over `f`'s recorded turns reads under. One never loaded
-    is refused while a loader is installed, so a read cannot take the plain filter by
+    is refused while a loader answers `label_scope.scope` (`label_scope.scoped`: one
+    installed, or a `judged_as` binding), so a read cannot take the plain filter by
     omission; without one (unit tests, the CLI) it is the plain filter."""
     targets = tuple(sorted(set(f.namespaces)))
     if f.label is None:
-        if label_scope.installed():
+        if label_scope.scoped():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
         return label_scope.every_row(*targets)
     if f.label.targets != targets:
@@ -496,7 +501,7 @@ async def sessions_with_conversations(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
-    label = await label_scope.scope(org, {ns for ns, _ in pairs})
+    label = await request_work.decided_scope(org, {ns for ns, _ in pairs})
     held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
         f"""
@@ -594,13 +599,21 @@ async def session_writers(
     delete the session tells them nothing of a turn they cannot read. The shadow's evidence
     turns, those a capture stored with its facts, carry no label to judge them by, so their
     writers are answered apart (`SessionWriters.apart`): the verdict counts one only for its
-    writer and an admin (`delete_verdict`)."""
+    writer and an admin (`delete_verdict`).
+
+    Each session is read under every name of its namespace and judged after, so the rows
+    and bytes read grow with a turn there the caller is not served: a shadow's turn of a
+    label set the request does not read, or an evidence turn. The request's scope decides
+    its store figures before the read (`request_work.decided_scope`): one that reads a
+    label column holds them back, and the plain filter holds them back where the org may
+    hold a labelled row."""
     found = SessionWriters({}, {})
     if not pairs:
         return found
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
+    scope = await request_work.decided_scope(org, {ns for ns, _ in pairs})
+    names = label_scope.namespaces_sql(scope, params)
     held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
         f"""
@@ -647,7 +660,7 @@ async def conversation_turn_numbers(
         # The turns of `keys` under either name of their thread's namespace.
         "held": naming.under_every_key_name(keys),
     }
-    names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
+    names, key = await request_work.decided_terms(params, org=org, targets={ns for ns, _ in pairs})
     turns = _conversation_turns(
         f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
         "(namespace, thread_id, msg_id) IN {held:Array(Tuple(String, String, String))}",
@@ -705,7 +718,7 @@ async def session_source(
     serves none of them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sid": session_id}
-    label = await label_scope.scope(org, namespaces)
+    label = await request_work.decided_scope(org, namespaces)
     key = label_scope.key_sql(label, params)
     held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
@@ -761,7 +774,7 @@ async def conversation_window(
     text: the turns are picked by number after the numbering, and only those are sent."""
     ch = ch or _default_client()
     params = _window_params(org, session_id, numbers, writers)
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     turns = _conversation_turns(f"{key} AND thread_id = {{sid:String}}", "true", names)
     mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
     return await ch.query_all(
@@ -885,7 +898,8 @@ async def thread_titles(
     params: dict[str, Any] = {"org": org, "pairs": sorted(set(pairs))}
     # A title carries the removals of the turns it was written from: the condition is
     # tested on each thread's newest version.
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
+    label = await request_work.decided_scope(org, {ns for ns, _ in pairs})
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT namespace, thread_id, argMax(title, updated_at) AS title,

@@ -3,7 +3,8 @@
 Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
-client under a statement still running on it; the pool has a slot gate that
+client under a statement still running on it, and a disconnect cut while that
+client's close waits leaves no client open; the pool has a slot gate that
 fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
 never waits for a slot.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -43,7 +45,7 @@ class _FakeAsync:
         self.gen = gen
         self.plan = plan or {}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
-        self.closed = False
+        self.closed = self.forced = False
 
     async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
         self.calls.append((kind, key, dict(settings or {})))
@@ -60,6 +62,8 @@ class _FakeAsync:
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         await self._act("query", sql, settings)
+        if sql == ch_mod.TOTAL_REPLICAS:
+            return SimpleNamespace(column_names=("n",), result_rows=[(2,)])
         return _Result()
 
     async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
@@ -85,6 +89,9 @@ class _FakeAsync:
 
     async def close(self) -> None:
         self.closed = True
+
+    def _force_close(self) -> None:
+        self.closed = self.forced = True
 
 
 class _Stream:
@@ -369,6 +376,45 @@ async def test_an_insert_sent_without_dedup_gets_no_token(
     assert sent["min_insert_block_size_rows"] == 10
 
 
+async def test_an_on_cluster_statement_fails_without_rows_and_is_read_whole_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ON CLUSTER statement that names no output mode takes the server's
+    'throw': the status rows of the replicas that finished go out first and the error of one
+    that did not comes mid-body, which the client takes for a dropped connection and sends
+    the statement again."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    for sql in (
+        "SYSTEM FLUSH LOGS ON CLUSTER 'c' part_log",
+        "KILL QUERY on cluster 'c' WHERE query_id = '1' SYNC",
+        "SYSTEM SYNC REPLICA ON\nCLUSTER c db.t LIGHTWEIGHT",
+    ):
+        await c.execute(sql)
+    await c.execute("SYSTEM FLUSH LOGS part_log")
+    await c.execute("INSERT INTO loom.t (a) SELECT 1")
+    sent = [s for k, _t, s in fake.calls if k == "command"]
+    for cluster in sent[:3]:
+        assert cluster["distributed_ddl_output_mode"] == "none"
+        assert cluster["wait_end_of_query"] == 1
+    for alone in sent[3:]:
+        assert "distributed_ddl_output_mode" not in alone and "wait_end_of_query" not in alone
+
+
+async def test_a_named_output_mode_is_kept_and_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller's own output mode is replaced, or when a mode that sends status
+    rows is not read whole: its error would then come mid-body after the rows."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    mode = {"distributed_ddl_output_mode": "null_status_on_timeout_only_active"}
+    await c.execute("SYSTEM FLUSH LOGS ON CLUSTER 'c' part_log", settings=mode)
+    [sent] = (s for k, _t, s in fake.calls if k == "command")
+    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
+    assert sent["wait_end_of_query"] == 1
+
+
 async def test_execute_answers_the_rows_its_summary_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -558,7 +604,9 @@ async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_
         with ch_mod.quorum_writes():
             await c.insert("loom.t", [{"a": 1}])
 
-    cut = await _cut_once(lambda: [k for _, k, _s in fake.calls if "system.replicas" in k], _insert)
+    cut = await _cut_once(
+        lambda: [k for _, k, _s in fake.calls if k == ch_mod._ACTIVE_REPLICAS], _insert
+    )
     assert ch_mod.timeout_cut_a_write(cut) is True
     assert [k for k, _key, _s in fake.calls].count("insert") == 1
 
@@ -1623,6 +1671,28 @@ async def test_disconnect_closes_retired_and_current(monkeypatch: pytest.MonkeyP
     await c.disconnect()
     assert fake.closed and c.fakes[1].closed and c._client is None
     await slow
+
+
+async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retired driver's close waits for the statement still running on it, so a cut
+    can land there: every retired driver and the current one are force-closed."""
+    c = _client(monkeypatch, _FakeAsync())
+    slow = []
+    for generation in range(2):  # each is retired under a slow statement
+        c.fakes[generation].plan = {"SELECT slow": [0.5], "SELECT fail": [OperationalError(_NET)]}
+        slow.append(asyncio.create_task(c.query_all("SELECT slow")))
+        await asyncio.sleep(0.02)
+        await c.query_all("SELECT fail")
+    first, later, current = c.fakes
+    assert list(c._retired.values()) == [first, later]
+    monkeypatch.setattr(first, "close", asyncio.Event().wait)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await c.disconnect()
+    assert (first.forced, later.forced, current.forced, c.connected) == (True, True, True, False)
+    await asyncio.gather(*slow)
 
 
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(

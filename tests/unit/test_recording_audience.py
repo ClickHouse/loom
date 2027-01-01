@@ -33,6 +33,7 @@ from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceProbe,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSetRetentionInput,
     KnowledgeSourceUpdateInput,
@@ -75,7 +76,16 @@ from tests.unit.test_knowledge_source_recordings import _source as _ids_source
 from tests.unit.test_knowledge_source_recordings import stores as stores  # the fixture
 from tests.unit.test_knowledge_source_sync import _detail, _World, rules_in_force  # noqa: F401
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _auth, _Governed, _Store
+from tests.unit.test_knowledge_sources import (
+    NS,
+    ORG,
+    SECRET,
+    _add,
+    _auth,
+    _Governed,
+    _group_audience,
+    _Store,
+)
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads  # the fixture
@@ -183,10 +193,14 @@ def test_the_form_shows_the_refusal_s_sentence_word_for_word() -> None:
 
 
 def test_the_edit_shows_the_audience_change_refusal_s_sentence_word_for_word() -> None:
-    """The edit names the field as the form does, the refusal as the wire does."""
-    field, sentence = recording_scope.AUDIENCE_CHANGE_TEXT.split(" ", 1)
-    assert field == "config.audience"
-    assert f'"Who reads the copies {sentence}"' in FORM.read_text()
+    """The edit names the audience as Add a source's Who reads control does, the rest of
+    the refusal as the wire does."""
+    text = recording_scope.AUDIENCE_CHANGE_TEXT
+    named = {"config.audience": "Who reads", "the other audience": "the other Who reads choice"}
+    for wire, form in named.items():
+        assert text.count(wire) == 1, wire
+        text = text.replace(wire, form)
+    assert f'"{text}"' in FORM.read_text()
 
 
 def test_a_reader_of_the_namespace_sees_the_walk_s_progress_and_never_its_cursor() -> None:
@@ -277,6 +291,40 @@ def test_only_a_namespace_administrator_is_shown_the_groups(
         assert all("audience_groups" not in c for c in asyncio.run(answers()))
     with acting_as(_auth(Role.ADMIN)):
         assert all(c["audience_groups"] == GROUPS for c in asyncio.run(answers()))
+
+
+def test_an_update_narrowed_to_an_audience_answers_an_empty_probe_and_no_people_of_a_source_read_by_its_attendees(
+    fake: _Store, mirrored_on: Any, no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a recording source read by its attendees, narrowed to an audience,
+    answers an empty probe of the config it changes and that config whole, as the call
+    sent it; one that sends no `config` answers the config as a list answers it to that
+    audience, without the people and the groups. An update that is not narrowed answers
+    what its probe found."""
+    asyncio.run(app.handle_knowledge_source_add(_add_attendees()))
+    stored = fake.rows[(ORG, NS, "calls")].config
+
+    async def answers(**sent: Any) -> tuple[Any, dict[str, Any]]:
+        out = await app.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="calls", **sent)
+        )
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        return out, listed.sources[0].config
+
+    with acting_as(_auth(Role.ADMIN)):
+        shorter = stored | {"backfill_days": 7}
+        with _group_audience(monkeypatch):
+            out, _ = asyncio.run(answers(config=shorter))
+        assert out.probe == KnowledgeSourceProbe()
+        assert out.config == shorter == fake.rows[(ORG, NS, "calls")].config
+        with _group_audience(monkeypatch):
+            out, listed = asyncio.run(answers(recording_links=False))
+        assert out.config == listed
+        assert not {"users", "audience_groups"} & out.config.keys()
+        out, _ = asyncio.run(answers(config=stored | {"backfill_days": 5}))
+        assert (out.probe.documents, out.probe.users) == (2, 3)
 
 
 def test_an_attendees_add_needs_mirrored_sources_and_a_participants_scope(
@@ -1241,7 +1289,7 @@ def test_removing_one_of_two_attendees_sources_retires_its_copies_alone(
     monkeypatch.setattr(app, "_require_no_erasure", _no_erasure)
     now = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=100)
-    asyncio.run(source_retirements._retire(entry, run))
+    asyncio.run(source_retirements._retire(entry, run, source_retirements.Expired()))
     assert cleared == [leads.source_id] and _copies(world) == kept
     mirrored.rows.clear()
     asyncio.run(source_sync.run_sync())

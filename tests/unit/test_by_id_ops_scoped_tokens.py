@@ -294,7 +294,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # decision.review where it finds the decision its id names, erasure.list and
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
-    # protocol words, credentials.list in the view each row is shown through,
+    # protocol words, live.query in the function that resolves each of its calls,
+    # credentials.list in the view each row is shown through,
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
@@ -744,7 +745,18 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
 
-    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any) -> Any:
+    async def _write(
+        input: Any,
+        existing: MemoryRow,
+        ch: Any,
+        *,
+        op: str,
+        shared: Any,
+        own_actor: str,
+        labelled: bool,
+    ) -> Any:
+        assert own_actor == "process:sa:alerts-bot"
+        assert labelled  # a wire call's revision takes its writer's label
         seen.append(existing.namespace)
         return MemoryUpdateByIdOutput(updated=True, memory_id=existing.memory_id)
 
@@ -1031,12 +1043,12 @@ def redact_targets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             return None
         return HistoryTarget.from_row({**row, "org": org, "memory_id": memory_id})
 
-    async def _head(identity: Any, key: str, **_: Any) -> MemoryRow:
+    async def _heads(identity: Any, key: str, **_: Any) -> list[MemoryRow]:
         reached.append(identity.namespace)
-        return _row(_OWN, identity.namespace)  # version 7 == the target → refused_head
+        return [_row(_OWN, identity.namespace)]  # version 7 == the target → refused_head
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     assert _memory_curation is not None
     return reached
 

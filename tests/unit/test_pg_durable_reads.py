@@ -98,6 +98,9 @@ _CALLERS = {
     "sends nothing",
     "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
     "and dates a beat it compares; sends nothing",
+    "server/memory/workers/redacted_operands.py": "Postgres's clock stamps the sweep's start "
+    "and dates a beat it compares; the heads its delete is judged by are read through "
+    "`reads.live_heads_of_key`, strong, as `memory.redact` reads them",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",
@@ -105,6 +108,8 @@ _CALLERS = {
     "read decides which job to take, and a run's read under its token decides a save, "
     "which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/content_sync.py": "the age of an org's oldest open extraction job "
+    "decides whether a sync turn of its sources pauses; sends nothing",
     "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
     "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
@@ -143,6 +148,15 @@ _CALLERS = {
     "server/memory/app/code_unlinked.py": "the heads' seqs tell a read memory from an "
     "unread one for a report; sends nothing",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
+    "server/memory/app/decision_moves.py": "a decision's move stops while the journal holds a "
+    "version ClickHouse does not hold yet; the versions it copies are read from ClickHouse",
+    "server/memory/app/decision_narrowing.py": "the mirror's heads at the keys a narrowing "
+    "copies or moves a decision to, and the keys that hold a head of its ids, decide which keys "
+    "a decision purge clears first, the ids it leases and deletes by, and the key a move takes; "
+    "the purge reads each key's head again and deletes in Postgres before ClickHouse, and a "
+    "move's versions are read from ClickHouse; a head a failover loses may leave the decision "
+    "for a later run, send its move beside its key or to the lost head's key, or have a purge "
+    "take the mirror's copy of a decision the collection still holds or leftovers no head holds",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
@@ -150,19 +164,31 @@ _CALLERS = {
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
+    "server/memory/app/consolidate.py": "a comparison still owed keeps both its rows out of a "
+    "merge; the merge commits",
+    "server/memory/app/copy_ops.py": "the policy generations a copy hands its commit, "
+    "taken before its first pass and again after a contended one; the commit rechecks them",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
-    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
-    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
+    "server/memory/app/projection_failures.py": "a live head keeps a belief-source failure, "
+    "and a vector a delivery still owes a search mirror's repair, open for a later pass; "
+    "sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
+    "server/memory/app/evidence_reads.py": "the open-axis key head and the source heads "
+    "`memory.evidence` serves; a `high` head's `memory.sensitive_read` audit row names its "
+    "id and label, never content, and may name a revision a failover loses",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",
     "server/memory/app/graph_relink.py": "the oldest owed row's commit only moves a sweep's "
     "start earlier; sends nothing",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
+    "server/memory/app/key_holders.py": "only leaves out more of a search trace's hits "
+    "or a run's stored keys that name no row, while the shadow owes ClickHouse a row of "
+    "another set or holds an unconfirmed direct write to a table they are judged by; "
+    "sends nothing",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
     "server/memory/app/period_digest.py": "decides a write, which commits",
@@ -188,8 +214,9 @@ _CALLERS = {
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
-    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
-    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
+    "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
+    "and refuses it while a delivery is parked; `unsettled` only withholds a duplicate "
+    "group's bulk review while ClickHouse trails the heads; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
@@ -198,7 +225,9 @@ _CALLERS = {
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
-    "are read durably before it writes or deletes ClickHouse links",
+    "are read durably before it writes or deletes ClickHouse links; the ids and heads of a "
+    "search's hits decide the link state its answer shows, the ids bound into a ClickHouse "
+    "read: no row is sent",
     "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
     "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "

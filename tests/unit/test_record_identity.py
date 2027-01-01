@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,30 @@ def test_other_fields_squash_to_alphanumerics_and_keep_digits() -> None:
     assert canonical_value("amount", 12.0) == "12" and canonical_value("amount", 12.5) == "125"
     assert canonical_value("tags", ["b", "A"]) == "a|b", "lists sort"
     assert canonical_value("x", None) == "" and canonical_value("x", "   ") == ""
+
+
+def test_an_integer_of_any_size_has_a_canonical_value() -> None:
+    """Fails when the canonical value of an integer goes through a float: one past a
+    float's range raises there, where a text field stores its digits. An integer is keyed
+    by its digits, the value every integer a float holds had, and one of more digits than
+    Python writes as decimal text by its hexadecimal form, which no field stores."""
+    past = 10**400
+    assert canonical_value("n", past) == str(past) == canonical_value("n", -past)
+    assert canonical_record_key("s", {"n": past}) == canonical_record_key("s", {"n": str(past)})
+    longer = 10 ** (sys.get_int_max_str_digits() + 700)
+    assert canonical_value("n", longer) == hex(longer)
+    for value, text in [
+        (5, "5"),
+        (5.0, "5"),
+        (-0.0, "0"),
+        (2.5, "25"),
+        (True, "true"),
+        (2**53 + 1, "9007199254740993"),
+        (1e22, "10000000000000000000000"),
+        (float("inf"), "inf"),
+        (float("nan"), "nan"),
+    ]:
+        assert canonical_value("n", value) == text, value
 
 
 def test_key_is_stable_prefixed_and_order_free() -> None:
@@ -150,10 +175,13 @@ class _CH:
 
 
 def _write(
-    fields: dict[str, dict[str, Any]], memory_key: str = "", removals: tuple[str, ...] = ()
+    fields: dict[str, dict[str, Any]],
+    memory_key: str = "",
+    removals: tuple[str, ...] = (),
+    schema_name: str = "invoice",
 ) -> tuple[Any, _CH]:
-    """memory.record.write of `fields`, or the record write of a writer whose row carries
-    `removals`."""
+    """memory.record.write of `fields` under the schema `schema_name`, or the record
+    write of a writer whose row carries `removals`."""
     from server.memory.api.models_records import MemoryRecordWriteInput
     from server.memory.app import records as h
 
@@ -190,7 +218,7 @@ def _write(
     inp = MemoryRecordWriteInput(
         org="o",
         namespace="n",
-        schema_name="invoice",
+        schema_name=schema_name,
         memory_key=memory_key,
         fields={k: v for k, v in fields.items()},
     )
@@ -256,6 +284,34 @@ def test_caller_key_wins_and_missing_identity_is_rejected() -> None:
     assert ei.value.detail["code"] == "MISSING_IDENTITY_FIELD" and ei.value.detail["fields"] == [
         "vendor_name"
     ]
+
+
+@pytest.mark.parametrize(
+    ("schema", "written"),
+    [
+        pytest.param("invoice", "'invoice'", id="ordinary"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("i" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_the_missing_identity_refusal_names_the_schema_as_one_quoted_name(
+    schema: str, written: str
+) -> None:
+    """Fails when the refusal of a record whose identity field holds no concrete value
+    writes the schema's name outside `quoted_name`: the message holds it whole between
+    single quotes with a quote mark written as its escape, or says the name is not
+    shown. The fields beside it read as the list the answer's `fields` holds."""
+    from fastapi import HTTPException
+
+    fields = {"invoice_number": {"value": "X"}, "vendor_name": {"state": "unknown"}}
+    with pytest.raises(HTTPException) as ei:
+        _write(fields, schema_name=schema)
+    assert ei.value.status_code == 400
+    assert ei.value.detail == {
+        "code": "MISSING_IDENTITY_FIELD",
+        "message": f"identity fields need a concrete value for {written}: ['vendor_name']",
+        "fields": ["vendor_name"],
+    }
 
 
 def test_an_identity_value_of_punctuation_alone_is_a_missing_identity() -> None:
@@ -541,13 +597,13 @@ async def _history(record_ids: list[str]) -> list[tuple[str, str]]:
 def _writer_reads(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Each statement, with its parameters, that `kept` is sent from here on to read the
-    writers of the records a read asks (`record_query.hidden_records`)."""
+    """Each statement, with its parameters, that `kept` is sent from here on that reads the
+    writers' memory rows of the records it judges (`loom.memory FINAL`)."""
     sent: list[tuple[str, dict[str, Any]]] = []
     query_all = kept.query_all
 
     async def recorded(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> list[Any]:
-        if "identity_agent AS agent" in sql:
+        if "loom.memory FINAL" in sql:
             sent.append((sql, dict(params or {})))
         return await query_all(sql, params, **kw)
 
@@ -591,13 +647,13 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     that carries one. Neither record stores the removal, yet memory.record.query, at
     present and at a world time, and memory.record.history serve a reader who does not
     hold it nothing of the key's active record: they judge it by its writer's row too, and
-    each record query reads the records' writers by the schema and keys of its page, the
-    table's sort key. The record the second write superseded is judged by the label it was
-    written with, as a closed version is under Postgres, so its history is still served.
-    Fails when the active record is judged by its own label alone, which serves it to a
-    reader its writer's row now hides until the key's next record write, or when a record
-    query reads the writers without the schema or the keys, which reads the namespace's
-    or the schema's whole range of records."""
+    each record query judges it in its one statement, reading the records' writers by the
+    schema it asks, a prefix of the table's sort key. The record the second write
+    superseded is judged by the label it was written with, as a closed version is under
+    Postgres, so its history is still served. Fails when the active record is judged by its
+    own label alone, which serves it to a reader its writer's row now hides until the key's
+    next record write, or when a record query reads the writers without the schema, which
+    reads the namespace's whole range of records."""
     kept, reader = _vendor_records(tmp_path, monkeypatch)
     await kept.insert("loom.memory", [_writer_row(1)])
     first, second = await _rated("4"), await _rated("5")
@@ -609,11 +665,12 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     reader[0] = _LACKING
     sent = _writer_reads(kept, monkeypatch)
     assert await _served() == await _served(as_of=later) == []
-    keyed = [(p.get("schema"), p.get("memory_keys")) for _, p in sent]
-    assert keyed == [("vendor", ["vendor:x"])] * 2
-    for sql, _ in sent:
-        assert "schema_name = {schema:String}" in sql
-        assert "memory_key IN {memory_keys:Array(String)}" in sql
+    # The empty past-time page then asks where the record history starts.
+    queries = [(sql, p) for sql, p in sent if "AS oldest" not in sql]
+    assert [p.get("schema") for _, p in queries] == ["vendor"] * 2
+    for sql, _ in queries:
+        assert "r.schema_name = {schema:String}" in sql
+        assert "w.schema_name = {schema:String}" in sql
     assert await _history(ids) == sorted(superseded)
 
 
@@ -737,8 +794,14 @@ def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
     assert ch.inserts == []
 
 
-def test_a_decision_record_still_supersedes_key_wide() -> None:
+def test_a_decision_record_still_supersedes_key_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    taken = held_leases(monkeypatch)
     ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
     out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
+    assert [lock.name for lock in taken] == [record_lock_name("o", "n", "decision", "hyp:x")]
+    assert taken[0].released
     assert "agent" not in ch.reads[0] and "agent" not in ch.executes[0]
     assert out.superseded_record_id == "rec-0"

@@ -76,7 +76,15 @@ from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, held_items, legal_holds, pg_documents
+from server.knowledge.store import (
+    blobs,
+    chunks,
+    document_label_heads,
+    documents,
+    held_items,
+    legal_holds,
+    pg_documents,
+)
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +223,7 @@ PURGED_TABLES: Final = (
     "loom.link_audit_labels",
     "loom.document_blobs",
     "loom.documents",
+    "loom.document_label_heads",
     "copy:loom.knowledge_heads",
     "copy:loom.knowledge_datasets",
 )
@@ -363,6 +372,7 @@ _ITEM_SCOPE: Final = (
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
 _FLOORED: Final = (
     ("loom.documents", "revs", REV),
+    ("loom.document_label_heads", "revs", REV),
     ("loom.chunks", "vers", VER),
     ("loom.chunk_ivf", "vers", VER),
     ("loom.chunk_supersessions", "vers", VER),
@@ -373,6 +383,11 @@ _FLOORED: Final = (
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
 )
+# The tables a chunk version leaves by its (source, version) pair: the chunk rows, the
+# coded copies of their vectors and the retirement rows (`chunks.delete_versions`,
+# then step 3). A pass reads the pairs below each floor from all three, so it names a
+# version while any of them holds a row of it.
+_VERSIONED: Final = ("loom.chunks", "loom.chunk_ivf", "loom.chunk_supersessions")
 # Extractor audit samples of a purged address: a sample below the floor names a match in
 # text the purge removes. Its owner is (owner_namespace, owner_uri), the namespace its
 # source's. A whole address's floor is one past the highest revision step 0 saw (FULL
@@ -448,6 +463,7 @@ _MUTATED: Final = (
     "run_reads",
     "link_audit_labels",
     "documents",
+    "document_label_heads",
     "document_blobs",
 )
 
@@ -798,16 +814,19 @@ async def _purge_slice(
     due_by: datetime | None,
     sagas: Sequence[str],
 ) -> int:
-    """Steps 1-10 for one slice, in order: the authority first, `loom.documents` last.
+    """Steps 1-11 for one slice, in order: the authority first, `loom.documents` and the
+    label heads it feeds last.
     Answers the statements sent."""
     with sequential_reads():
         versions = sorted(
             {
                 (str(r["source_uri"]), int(r["doc_version"]))
                 for r in await ch.query_all(
-                    f"SELECT DISTINCT source_uri, doc_version FROM loom.chunks WHERE {_SCOPE}"
-                    f" AND {VER} UNION DISTINCT SELECT DISTINCT source_uri, doc_version"
-                    f" FROM loom.chunk_supersessions WHERE {_SCOPE} AND {VER}",
+                    " UNION DISTINCT ".join(
+                        f"SELECT DISTINCT source_uri, doc_version FROM {table}"
+                        f" WHERE {_SCOPE} AND {VER}"
+                        for table in _VERSIONED
+                    ),
                     plan.bind(org, namespace, "vers"),
                 )
             }
@@ -921,6 +940,9 @@ async def _purge_slice(
     bound = {**plan.bind(org, namespace, "revs"), "revs": revs}
     await ch.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_BELOW}{_SYNC}", bound)
     await ch.execute(f"DELETE FROM loom.documents WHERE {_SCOPE} AND {REV}{_SYNC}", bound)
+    # 11: each address's label head, written again from the row that is now its newest,
+    # none where no row is left: no view sees the delete
+    sent += await document_label_heads.refresh(org, namespace, plan.uris, ch=ch)
     return sent + 2
 
 
@@ -1185,7 +1207,8 @@ _AUDIT_PAIRS: Final = (
 # Each table of _FLOORED, the pairs that name a revision's rows in it and its predicate,
 # by the floor the whole purge keys it by: what `purge_revisions` deletes and
 # `revision_residue` counts. The chunks go a slice of versions at a time with their
-# vector copies, postings and supersessions, and the documents last.
+# vector copies, postings and supersessions, the documents last, and each document's
+# label head is written again after them.
 _PAIRED: Final = {
     "revs": ("pairs", _PAIRS),
     "vers": ("vpairs", _VPAIRS),
@@ -1193,7 +1216,13 @@ _PAIRED: Final = {
 }
 _NAMED: Final = tuple((table, *_PAIRED[floor]) for table, floor, _below in _FLOORED)
 _NAMED_APART: Final = frozenset(
-    {"loom.documents", "loom.chunks", "loom.chunk_ivf", "loom.chunk_supersessions"}
+    {
+        "loom.documents",
+        "loom.document_label_heads",
+        "loom.chunks",
+        "loom.chunk_ivf",
+        "loom.chunk_supersessions",
+    }
 )
 
 
@@ -1318,6 +1347,9 @@ async def purge_revisions(
     await client.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_PAIRS}{_SYNC}", bound)
     await _delete_originals(org, namespace, plan.shas, client)
     await client.execute(f"DELETE FROM loom.documents WHERE {_NS} AND {_PAIRS}{_SYNC}", bound)
+    # ClickHouse's newest row may be a named one while a newer head is undelivered, and no
+    # view sees the delete
+    await document_label_heads.refresh(org, namespace, floors, ch=client)
     if not pg.enabled():
         await _leave_copy(org, namespace, client)
     return plan

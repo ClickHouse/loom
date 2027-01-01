@@ -168,7 +168,8 @@ LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_sdk_per_item_recall.py \
 	--ignore=tests/integration/test_per_item_census.py \
 	--ignore=tests/integration/test_cross_principal_leakage.py \
-	--ignore=tests/integration/test_read_scope_isolation.py
+	--ignore=tests/integration/test_read_scope_isolation.py \
+	--ignore=tests/integration/test_role_matrix.py
 test-integration-lite:
 	$(PYTHON) -m tests.integration._lite_server $(or $(ARGS),$(LITE_IT_ARGS))
 
@@ -178,7 +179,7 @@ test-integration-lite:
 # may pin one package incompatibly. SDK_ADAPTERS_RESOLUTION=lowest-direct installs
 # every direct requirement (the SDK's own, the extra's, pytest) at its lower bound.
 # mypy is the [dev] pin. `make test-sdk-adapter-crewai` runs one.
-SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat dspy
+SDK_ADAPTER_EXTRAS := agno haystack langchain llamaindex openai-agents crewai autogen pydantic-ai ag2 agent-framework claude-memory google-adk pipecat dspy semantic-kernel
 SDK_ADAPTERS_VENV ?= .venv-sdk-adapters
 SDK_ADAPTERS_PYTHON ?= 3.12
 SDK_ADAPTERS_RESOLUTION ?= highest

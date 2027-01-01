@@ -34,7 +34,7 @@ from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
 from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
-from server.core import hosts, leases, naming, org_registry
+from server.core import hosts, leases, naming, org_admins, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -50,6 +50,7 @@ from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer, Result
 from server.insights.store import security_canary as store
 from server.knowledge.domain.screen import SCREEN_TERMS_MIGRATION
+from server.memory.app.provenance import acting_as
 from server.observability import metrics, metrics_gauges
 from server.observability.problems import CanaryHealth
 from server.settings import settings
@@ -80,6 +81,11 @@ class RoundRunning(Exception):
 class OrgElsewhere(Exception):
     """This server does not take security_canary_org's work: another cell holds the org, or
     it is suspended or being deleted."""
+
+
+class OrgAbsorbing(Exception):
+    """An absorb begun here brings security_canary_org and has not landed it: each of its
+    passes deletes the org's rows here (`org_admins.absorb_brings`)."""
 
 
 class _Capped(Exception):
@@ -744,9 +750,12 @@ async def _run_and_release(org: str, round_id: str, lease: leases.Lease) -> None
 async def start_or_attach(org: str) -> tuple[str, bool]:
     """(round id, started): a new round of `org` in the background under the round's
     lease, or the round already running in the deployment, which holds it. `OrgElsewhere`
-    where this server does not take the org's work, and nothing starts."""
+    where this server does not take the org's work, and `OrgAbsorbing` while an absorb
+    begun here brings the org; nothing starts."""
     if not await takes_org(org):
         raise OrgElsewhere
+    if await org_admins.absorb_brings(org):
+        raise OrgAbsorbing
     ttl = settings.security_canary_round_timeout_s + 60
     for _ in range(3):
         round_id = uuid.uuid4().hex
@@ -808,14 +817,14 @@ async def results(round_id: str) -> CanaryResultsOutput:
 
 
 async def remove(org: str, by: str) -> CanaryRemoveOutput:
-    """Disable the canary principal, then erase, in one namespace-list erasure, each
-    active namespace of the pair that is the canary's own (`_holds_other`), in `org`
+    """Disable the canary principal, then erase, in one namespace-list erasure, each active
+    namespace of the pair that is the canary's own (`_holds_other`), in `org`
     (security_canary_org), and delete them once the erasure completed; a namespace that is
-    not the canary's, a principal of the canary's name in another org, and a bot of its
-    name that a round did not make, are never touched. The caller's auth is the request's
-    (the erasure checks it). It holds the round's lease throughout, so no round starts
-    meanwhile: `RoundRunning` while a round holds it. `OrgElsewhere` where this server does
-    not take the org's work."""
+    not the canary's, a principal of the canary's name in another org, and a bot of its name
+    that a round did not make, are never touched. The erasure is the canary's own act
+    (`canary.ACTOR`), not the caller's: a platform admin holds no role in the canary org. It
+    holds the round's lease throughout, so no round starts meanwhile: `RoundRunning` while a
+    round holds it. `OrgElsewhere` where this server does not take the org's work."""
     if not await takes_org(org):
         raise OrgElsewhere
     holder = f"{leases.default_holder()}#{_REMOVING}"
@@ -849,7 +858,8 @@ async def _remove(org: str, by: str) -> CanaryRemoveOutput:
                 own.append(ns)
     if not own:
         return out
-    erased = await erase_namespaces(org, own, requester=by, external=True)
+    with acting_as(canary.ACTOR):
+        erased = await erase_namespaces(org, own, requester=by, external=True)
     out.erasure_id, out.erasure_status = erased.erasure_id, erased.status
     if erased.status != "completed":
         # Left in place: `erasure.status` follows the erasure, and a removal again retries.

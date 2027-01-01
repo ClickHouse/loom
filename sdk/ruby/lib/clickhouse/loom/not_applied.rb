@@ -41,7 +41,10 @@ module ClickHouse
         names = missing(checked, payload, answer, audience_header: audience?(headers))
         return if names.empty?
 
-        raise NotAppliedError.new(op, names.map { |field| bare(field) }, !Generated::OPS.fetch(op).read_only,
+        preview = op == "decision.review" && payload["dry_run"] == true && answer["dry_run"] == true &&
+                  !names.include?("dry_run")
+        stored = !Generated::OPS.fetch(op).read_only && !preview
+        raise NotAppliedError.new(op, names.map { |field| bare(field) }, stored,
                                   status: status, request_id: request_id.to_s)
       end
 

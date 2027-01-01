@@ -100,9 +100,14 @@ async def test_an_allow_is_one_upsert_under_the_namespaces_refusal_locks(store: 
     sql = store.sql()
     assert sql[0] == "BEGIN" and sql[-1] == "COMMIT"
     (try_args,) = [a for s, a in store.statements if s == refusals._TRY_SHARED]
-    # The namespace's lock, and the erasure lock of no user, which no user erasure takes.
+    # The namespace's lock under both names its keys are held under, and the erasure lock
+    # of no user, which no user erasure takes.
     assert try_args == (
-        [refusals._scope("namespace", "o", "n"), refusals._scope("user_erasure", "o", "-")],
+        [
+            refusals._scope("namespace", "o", "n"),
+            refusals._scope("namespace", "o", "n~derived"),
+            refusals._scope("user_erasure", "o", "-"),
+        ],
     )
     (upsert,) = [(s, a) for s, a in store.statements if s.startswith("INSERT")]
     statement, args = upsert
@@ -196,9 +201,14 @@ async def test_the_conflict_checks_peer_read_reads_postgres(store: Store) -> Non
     # The hash kept for the key first, then the one kept for the peer.
     assert peers == {"a": ("2", "1"), "z": ("3", "4")}
     ((sql, args),) = store.statements
-    assert "(memory_key_a = $3 OR memory_key_b = $3)" in sql
+    assert "(memory_key_a = ANY($3::text[]) OR memory_key_b = ANY($3::text[]))" in sql
     assert "confirmed_sha256_a = '' AND confirmed_sha256_b = ''" in sql
-    assert args == ("o", "n", "k")
+    assert args == ("o", "n", ["k"])
+
+    store.statements.clear()
+    values = await conflicts.allowlisted_values("o", "n", ["a", "z"], ch=NoClickHouse())
+    assert values == {("a", "1"), ("k", "2"), ("k", "3"), ("z", "4")}
+    assert store.statements == [(sql, ("o", "n", ["a", "z"]))]
 
 
 async def test_the_list_pairs_and_dispute_reads_read_postgres(store: Store) -> None:

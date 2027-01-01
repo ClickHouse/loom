@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  declaresRights,
   addedNotMined,
-  MIRRORED_NOT_MINED,
+  addedPerItem,
+  minesPerItem,
   ROLLING_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
@@ -29,6 +31,7 @@ import {
   copiesExpired,
   commentsChoice,
   addFileType,
+  allFileTypesChecked,
   DEFAULT_FILE_TYPES,
   containerLabel,
   containerLine,
@@ -38,6 +41,7 @@ import {
   credentialLabel,
   cutLine,
   durationWords,
+  observedLines,
   emptyAssignmentDraft,
   emptySourceForm,
   evidenceWords,
@@ -63,6 +67,7 @@ import {
   termsAttested,
   termsLine,
   ROLLING_DEFAULT_LINE,
+  ALL_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypePatterns,
@@ -70,6 +75,7 @@ import {
   NO_FILE_TYPE,
   mediaKindsNotice,
   parseFileTypes,
+  pressAllFileTypes,
   kindLabel,
   laggingLine,
   databaseIds,
@@ -80,6 +86,7 @@ import {
   pageIds,
   pageStoreDashedId,
   participantsUnavailableLine,
+  turnMapped,
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
@@ -93,6 +100,11 @@ import {
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceAddSent,
+  PATH_POLICY,
+  pathWord,
+  readerPolicyShort,
+  renewMessage,
   sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -111,10 +123,15 @@ import {
   type KnowledgeSourceSync,
   type SourceCaller,
   type SourceForm,
+  type SourceExposure,
   effectiveRetentionLine,
   keptWithoutRetention,
   noRetentionLabel,
   pendingChangeLine,
+  pendingWhat,
+  foundNothing,
+  storeFollowToast,
+  seriesRuleToast,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -122,6 +139,7 @@ import {
   retentionSavedToast,
   retentionSentence,
   retentionSummary,
+  quietSentence,
   retireRetentionLines,
   takesRetention,
   waitingLine,
@@ -134,6 +152,7 @@ import {
   unshareFields,
   unshareLine,
   unshareSeconds,
+  underWindow,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
   windowLine,
@@ -515,15 +534,18 @@ describe("syncBadge", () => {
     expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
       "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
     );
-    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", removed: 12, purged: 12 };
     expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
     expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
     );
-    // A caller who is not an admin is not told which holds.
+    // An answer that counts the deferred copies and names no hold.
     expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
+    // A signed-in caller is answered no count and no hold: the line says so.
+    const withheld = { ...times, state: "done" as const, done_at: done.done_at, hold_ids: null };
+    expect(revocationLine({ revocation: withheld })).toBe("Purged Apr 1, 2026, 09:40 UTC; counts withheld");
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
     expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
@@ -1271,7 +1293,7 @@ describe("the file types field", () => {
   // its kind with nothing under the field to say so.
   it("says that one audio or video extension transcribes every file of its kind", () => {
     expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
-      "Every audio file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.",
+      "Every audio file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
     );
     expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
     expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");
@@ -1325,6 +1347,36 @@ describe("the file types field", () => {
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
   });
 
+  // Fails when All file types leaves out a type the server reads, names one out of the
+  // server's order, or stands for every type with one token, which a later server would
+  // widen without an admin acting.
+  it("All file types names every type the server reads, audio and video included, in its order", () => {
+    const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
+    expect(allFileTypesChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
+    expect(pressAllFileTypes(DEFAULT_FILE_TYPES, "")).toBe(all);
+    expect(parseFileTypes(all).include).toEqual([...ALL_FILE_TYPES]);
+    expect(fileTypesProblem(all)).toBe("");
+    expect(allFileTypesChecked(all)).toBe(true);
+    // Typed in another order, or by other extensions, the field still names them all.
+    expect(allFileTypesChecked("mov wav html csv txt md xlsx gsheet docx pptx pdf gslides gdoc")).toBe(true);
+    // A field that names no type is unchecked and takes them all.
+    for (const typed of ["", " ,, ", "*.zip"]) expect(allFileTypesChecked(typed)).toBe(false);
+    expect(pressAllFileTypes("*.zip", "")).toBe(all);
+    expect(allFileTypesChecked("*.mp3")).toBe("indeterminate");
+  });
+
+  // Fails when unticking All file types drops the types the admin named before the tick,
+  // or puts back a field the form refuses, which would leave it empty or invalid.
+  it("unticked, All file types puts back the field as it stood at the tick, else the defaults", () => {
+    const all = pressAllFileTypes("*.pdf", "");
+    expect(pressAllFileTypes(all, "*.pdf")).toBe("*.pdf");
+    expect(pressAllFileTypes(all, "PDF; .wav")).toBe("PDF; .wav");
+    for (const before of ["", " ,, ", "*.pdf, *.zip", "report.pdf"])
+      expect(pressAllFileTypes(all, before)).toBe(DEFAULT_FILE_TYPES);
+    // A tick ignores the earlier field.
+    expect(pressAllFileTypes("*.pdf", "*.gdoc")).toBe(all);
+  });
+
   it("words a Drive filter's kinds as the field's patterns", () => {
     expect(sourceItemText({ type: "filter", name_contains: "Roadmap", kinds: ["pdf", "docs"] })).toBe(
       "Files matching name contains: Roadmap file types: *.gdoc, *.pdf",
@@ -1375,23 +1427,50 @@ describe("the comments choice", () => {
 describe("a new source never mined", () => {
   const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
-    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+  it("is rolling with copies that each have their own readers alone", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "mirrored" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "observed" })).toBe(ROLLING_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
-    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
-    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "notion", access: "mirrored" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe("");
   });
 
-  it("sends no mining switch, whatever was chosen", () => {
+  it("is read per item when kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedPerItem({ ...on, kind: "slack", privateChannels: "members" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "slack", privateChannels: "namespace" })).toBe(false);
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedPerItem({ ...teams, privateTeams: "members" })).toBe(true);
+    expect(addedPerItem({ ...teams, privateTeams: "namespace" })).toBe(false);
+    expect(addedPerItem({ ...on, kind: "recording", audience: "participants" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "recording", audience: "namespace" })).toBe(false);
+  });
+
+  it("is read per item when its Who reads pick is mirrored or observed", () => {
+    expect(addedPerItem({ ...on, kind: "notion", access: "observed" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "notion", access: "mirrored" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "notion", access: "namespace" })).toBe(false);
+    expect(addedPerItem({ ...on, kind: "notion", access: "" })).toBe(false);
+  });
+
+  it("sends the mining switch chosen, a per-item source's too, and none for a rolling one left off or kept per item", () => {
     const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
-    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).toHaveProperty("mine_decisions", true);
     expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
-    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "gdrive" })).not.toHaveProperty("mine_decisions");
+    const perItem = { ...on, kind: "gdrive" as const, access: "mirrored", mineRolling: true };
+    expect(sent(perItem)).not.toHaveProperty("mine_decisions");
+  });
+
+  it("mines per item for a mirrored or observed source that is no connected account", () => {
+    expect(minesPerItem({ access: "mirrored", credential_mode: "shared" })).toBe(true);
+    expect(minesPerItem({ access: "observed", credential_mode: "shared" })).toBe(true);
+    expect(minesPerItem({ access: "mirrored", credential_mode: "crawl" })).toBe(true);
+    expect(minesPerItem({ access: "mirrored", credential_mode: "connected" })).toBe(false);
+    expect(minesPerItem({ access: "namespace", credential_mode: "shared" })).toBe(false);
   });
 });
 
@@ -1402,6 +1481,28 @@ describe("a rolling Drive source", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
+  });
+
+  it("is under its window unless an attested source sets none", () => {
+    const attested = "2026-01-05T00:00:00+00:00";
+    expect(underWindow({ kind: "gdrive" })).toBe(true);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested })).toBe(false);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested, kind_options: { rolling_days: 90 } })).toBe(true);
+    expect(underWindow({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(underWindow({ kind: "notion" })).toBe(false);
+  });
+
+  // The server mines a rolling source only when the add sends mining on: it takes no
+  // default, whatever another source's choice reads.
+  it("sends mining on an add only when its own switch is on", () => {
+    const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+    expect(sourceAddBody("o", "n", drive, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineDecisions: "on" }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineRolling: true }, true)).toMatchObject({ mine_decisions: true });
+    const notion = { ...drive, kind: "notion" as const, pages: PAGE };
+    expect(sourceAddBody("o", "n", notion, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineRolling: true }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineDecisions: "off" }, true)).toMatchObject({ mine_decisions: false });
   });
 
   it("answers its window only where the server states it", () => {
@@ -1633,6 +1734,12 @@ describe("a transcription projection", () => {
     `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
     "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
     "routes in document_extractors_json).";
+  const unpriced = {
+    text:
+      "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+      "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+    warning: true,
+  };
 
   it("says a Drive source's window and first sync", () => {
     expect(transcriptionLines(drive)).toEqual([
@@ -1688,24 +1795,177 @@ describe("a transcription projection", () => {
       "That is more than the daily quota transcribes in 28 days (knowledge_stt_daily_audio_seconds): copies " +
         "expire before they are transcribed again.",
     ]);
-    expect(none.map((l) => l.warning)).toEqual([false, false, true]);
+    expect(none.map((l) => l.warning)).toEqual([false, true, true]);
   });
 
-  it("says only a warning when no transcriber or no price takes the media", () => {
+  it("says only a warning when no transcriber, or only an unpriced one, takes the media", () => {
     expect(transcriptionLines({ ...drive, route: "none" })).toEqual([
       { text: noRoute("audio or video file"), warning: true },
     ]);
     expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
       { text: noRoute("meeting without a transcript"), warning: true },
     ]);
-    expect(transcriptionLines({ ...drive, route: "unpriced" })).toEqual([
+    // Not every process transcribes a source's media yet: no kind is named, and the
+    // warning names no missing transcriber.
+    for (const t of [drive, recording])
+      expect(transcriptionLines({ ...t, route: "none", files_counted: 0, untranscribed: [] })).toEqual([
+        {
+          text:
+            "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+            "transcribed for now; a later dry run or check names any kind no transcriber takes.",
+          warning: true,
+        },
+      ]);
+    // Nothing counted, as a connected source's answer has it: the warning alone.
+    expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0, untranscribed: [] })).toEqual([
+      unpriced,
+    ]);
+  });
+
+  // Fails when a connected source's answer at a daily quota of 0, which counts nothing, is
+  // told hours of 0.0 h, or nothing at all: the quota transcribes none of its media.
+  it("says a quota of 0 transcribes nothing when no file was counted", () => {
+    const uncounted = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      daily_quota_hours: 0,
+      fits: false,
+      files_counted: 0,
+      backfill_hours: 0,
+      backfill_days_at_quota: null,
+      untranscribed: [],
+    };
+    const noQuota = {
+      text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+      warning: true,
+    };
+    expect(transcriptionLines(uncounted)).toEqual([noQuota]);
+    expect(transcriptionLines({ ...uncounted, route: "unpriced" })).toEqual([unpriced, noQuota]);
+  });
+
+  // Fails when a recording source at a daily quota of 0 is not warned that nothing is
+  // transcribed, as a Drive source is: in its backfill's line when meetings were counted,
+  // and in place of the hours when none was.
+  it("warns a recording source at a quota of 0 as it warns a Drive source", () => {
+    const zero = { ...recording, daily_quota_hours: 0, backfill_days_at_quota: null };
+    const lines = transcriptionLines(zero);
+    expect(lines.map((l) => l.text)).toEqual([
+      "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this namespace transcribes up to 0.0 h " +
+        "a day.",
+      "First backfill: about 3,703.5 h of audio over the last 90 days, about $1,333.26, and this namespace " +
+        "transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+      "That is more than the daily quota transcribes in 30 days (knowledge_stt_daily_audio_seconds): meetings " +
+        "wait longer and longer for a transcript.",
+    ]);
+    expect(lines.map((l) => l.warning)).toEqual([false, true, true]);
+    const none = {
+      ...zero,
+      audio_hours_per_window: 0,
+      files_counted: 0,
+      backfill_hours: 0,
+      fits: true,
+      cost_usd_per_window: 0,
+      backfill_cost_usd: 0,
+    };
+    expect(transcriptionLines(none)).toEqual([
       {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
+        text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
         warning: true,
       },
     ]);
+  });
+
+  // Fails when the cost of a projection some of whose hours a local transcriber takes reads
+  // as the cost of every hour: it prices only the remote transcriber's (`partly_local`).
+  it("says a cost covers only the remote transcriber's hours when a local one takes the rest", () => {
+    const share = " for the hours the remote transcriber takes";
+    expect(transcriptionLines({ ...recording, partly_local: true }).map((l) => l.text)).toEqual([
+      `About 1,234.5 h of audio to transcribe every 30 days, about $444.42${share}; this namespace transcribes up ` +
+        "to 24.0 h a day.",
+      `First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days at the daily quota, about $1,333.26${share}.`,
+      "That is more than the daily quota transcribes in 30 days (knowledge_stt_daily_audio_seconds): meetings " +
+        "wait longer and longer for a transcript.",
+    ]);
+    const once = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      daily_quota_hours: 0,
+      backfill_hours: 30,
+      backfill_days_at_quota: null,
+      backfill_cost_usd: 10.8,
+      route: "remote" as const,
+      partly_local: true,
+    };
+    expect(transcriptionLines(once).map((l) => l.text)).toEqual([
+      "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 0.0 h a day.",
+      `First sync: about 30.0 h of audio, about $10.80${share}, and this namespace transcribes nothing until ` +
+        "knowledge_stt_daily_audio_seconds is raised.",
+    ]);
+  });
+
+  // Fails when a source with some media types of a kind on an unpriced remote route and the
+  // rest on a local one is told nothing is transcribed, or not told the rest's hours.
+  it("says what an unpriced route leaves untranscribed before the hours of the rest", () => {
+    const lines = transcriptionLines({ ...drive, route: "unpriced", untranscribed: [] });
+    expect(lines).toEqual([unpriced, ...transcriptionLines(drive)]);
+    expect(lines.some((l) => /nothing is transcribed/.test(l.text))).toBe(false);
+  });
+
+  // Fails when a previous build's answer, which has no `untranscribed` and counts the files
+  // an unpriced route never transcribes, is told those hours or the quota they pass.
+  it("says only the unpriced warning of a previous build's answer", () => {
+    expect(transcriptionLines({ ...drive, route: "unpriced", fits: false })).toEqual([unpriced]);
+  });
+
+  // Fails when a kind no file of which is transcribed is not warned of on a route that
+  // transcribes the rest, or is warned of twice for one cause.
+  it("warns once for each reason a kind is not transcribed", () => {
+    const noRouteFor = (kinds: string) => ({
+      text:
+        `${kinds} files are not transcribed: no transcriber on this deployment takes them, so each is counted ` +
+        "no_extractor. An operator adds a route for them (document_extractors_json).",
+      warning: true,
+    });
+    const unpricedFor = (kinds: string) => ({
+      text:
+        `${kinds} files are not transcribed: the remote transcriber that takes them has no price ` +
+        "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform admin sets the price.",
+      warning: true,
+    });
+    const hours = transcriptionLines(drive);
+    expect(transcriptionLines({ ...drive, untranscribed: [{ kind: "video", reason: "no_route" }] })).toEqual([
+      noRouteFor("Video"),
+      ...hours,
+    ]);
+    // The kind named stands for the unpriced route's general warning.
+    expect(
+      transcriptionLines({ ...drive, route: "unpriced", untranscribed: [{ kind: "video", reason: "unpriced" }] }),
+    ).toEqual([unpricedFor("Video"), ...hours]);
+    const uncounted = { ...drive, files_counted: 0, route: "unpriced" as const };
+    expect(
+      transcriptionLines({
+        ...uncounted,
+        untranscribed: [
+          { kind: "video", reason: "unpriced" },
+          { kind: "audio", reason: "unpriced" },
+        ],
+      }),
+    ).toEqual([unpricedFor("Audio and video")]);
+    expect(
+      transcriptionLines({
+        ...uncounted,
+        untranscribed: [
+          { kind: "video", reason: "no_route" },
+          { kind: "audio", reason: "unpriced" },
+        ],
+      }),
+    ).toEqual([noRouteFor("Video"), unpricedFor("Audio")]);
+    // On `none` every kind is named no_route: its one warning says so.
+    expect(
+      transcriptionLines({ ...drive, route: "none", untranscribed: [{ kind: "audio", reason: "no_route" }] }),
+    ).toEqual([{ text: noRoute("audio or video file"), warning: true }]);
   });
 
   it("says the hours of an unread route and that its cost is not known", () => {
@@ -1736,6 +1996,19 @@ describe("a transcription projection", () => {
         warning: false,
       },
       { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
+    ]);
+    // A daily quota of 0 transcribes nothing: its line warns, though no window outruns it.
+    expect(transcriptionLines({ ...once, daily_quota_hours: 0, backfill_days_at_quota: null })).toEqual([
+      {
+        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 0.0 h a day.",
+        warning: false,
+      },
+      {
+        text:
+          "First sync: about 30.0 h of audio, about $10.80, and this namespace transcribes nothing until " +
+          "knowledge_stt_daily_audio_seconds is raised.",
+        warning: true,
+      },
     ]);
   });
 
@@ -1779,6 +2052,12 @@ describe("retiredMessage", () => {
     expect(retiredMessage("d", 0, false, "mirrored")).toBe(
       "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
+  });
+
+  // Fails when an assigned source's withheld count reads as every copy removed.
+  it("withholds an assigned source's count when the answer does", () => {
+    expect(retiredMessage("d", null, true, "namespace", true)).toBe("Retired d; its copies are being removed");
+    expect(retiredMessage("d", 0, true, "namespace", true)).toBe("Retired d; its copies are removed");
   });
 });
 
@@ -1876,6 +2155,103 @@ describe("detailsHidden", () => {
     expect(detailsHidden({ credential_mode: "later-mode", items: [] })).toBe(true);
     expect(detailsHidden({ credential_mode: "crawl", items: [{ type: "folder", id: "f" }] })).toBe(false);
     expect(detailsHidden({ credential_mode: "shared", items: [] })).toBe(false);
+  });
+});
+
+// Fails when the Library column, the Add dialog's radios or the source card name one path
+// two ways, or an acknowledged collection-wide source drops its readers or date.
+describe("readerPolicyShort and pathWord", () => {
+  const rule = (reader_policy: string, more: Record<string, unknown> = {}) => ({
+    reader_policy,
+    reason: "",
+    ...more,
+  });
+
+  it("words each policy in the column's few words", () => {
+    expect(readerPolicyShort(rule("source_permission_checked"))).toBe("Per item");
+    expect(readerPolicyShort(rule("collection_wide"))).toBe("Collection-wide");
+    expect(readerPolicyShort(rule("owner_only"))).toBe("Own account");
+    expect(readerPolicyShort(rule("current_team_access"))).toBe("Own account");
+    expect(readerPolicyShort(rule("presenters_listed"))).toBe("Observed");
+    expect(readerPolicyShort(null)).toBe("—");
+  });
+
+  it("names an acknowledged collection-wide source's readers and date", () => {
+    const at = "2026-12-01T09:30:00Z";
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 12, acknowledged_at: at }))).toBe(
+      `Collection-wide · 12 readers · acknowledged ${listTimeTitle(at)}`,
+    );
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 1, acknowledged_at: at }))).toBe(
+      `Collection-wide · 1 reader · acknowledged ${listTimeTitle(at)}`,
+    );
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 12 }))).toBe("Collection-wide");
+    expect(
+      readerPolicyShort(rule("collection_wide", { reader_count: 12, acknowledged_at: at, public_grant: true })),
+    ).toBe(`Collection-wide · public grant · acknowledged ${listTimeTitle(at)}`);
+    expect(readerPolicyShort(rule("collection_wide", { public_grant: true }))).toBe("Collection-wide · public grant");
+  });
+
+  it("words every offer as the column words its policy", () => {
+    for (const [access, policy] of Object.entries(PATH_POLICY))
+      expect(pathWord({ access })).toBe(readerPolicyShort(rule(policy)));
+    expect(pathWord({ access: "elsewhere" })).toBe("elsewhere");
+  });
+
+  it("states an observed source's rule", () => {
+    expect(accessRuleWords({ reader_policy: "presenters_listed", reason: "" }, "collection")).toMatchObject({
+      stated: true,
+    });
+  });
+
+  it("names the readers and the roots a renewal acknowledges", () => {
+    const exposure: SourceExposure = {
+      roots: [{ id: "r1", title: "Handbook", kind: "space", items: 3 }],
+      more_roots: 2,
+      other: 0,
+      counted: 3,
+      complete: true,
+    };
+    const message = renewMessage(1, exposure);
+    expect(message).toContain("1 reader now");
+    expect(message).toContain("It exposes 3 roots: Handbook.");
+    expect(renewMessage(4, null)).not.toContain("exposes");
+  });
+
+  it("names a mail source's mailboxes with the members its worker listed in full", () => {
+    const exposure: SourceExposure = {
+      roots: [
+        { id: "help@acme.example.com", title: "", kind: "mailbox", items: 30, members: 12 },
+        { id: "sales@acme.example.com", title: "", kind: "mailbox", items: 0, members: null },
+      ],
+      more_roots: 0,
+      other: 0,
+      counted: 30,
+      complete: true,
+    };
+    expect(renewMessage(2, exposure)).toContain(
+      "It exposes 2 mailboxes: help@acme.example.com (12 members); sales@acme.example.com.",
+    );
+  });
+});
+
+// Fails when the add sends the default path, which an older server names in ignored_args,
+// or drops a narrower pick.
+describe("the add's Who reads pick", () => {
+  const form = (access: string) => ({ ...emptySourceForm(), name: "wiki", access });
+
+  it("sends a pick only when it is not the collection", () => {
+    for (const access of ["", "namespace"]) {
+      expect(sourceAddBody("o", "code-x", form(access), false)).not.toHaveProperty("access");
+      expect(sourceAddSent(form(access))).not.toContain("access");
+    }
+    for (const access of ["mirrored", "observed"]) {
+      expect(sourceAddBody("o", "code-x", form(access), false)).toMatchObject({ access });
+      expect(sourceAddSent(form(access))).toContain("access");
+    }
+  });
+
+  it("keeps the check across a pick", () => {
+    expect(sourceFormFingerprint(form("mirrored"))).toBe(sourceFormFingerprint(form("")));
   });
 });
 
@@ -2218,11 +2594,11 @@ describe("sourceActions", () => {
     sync: sync(),
   };
   const assigned = { ...registered, worker: null, worker_subject: "sa:fleet:scout", managed_by: "sa:host-control" };
-  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
   const writer = { ...reader, writer: true };
   const admin = { ...writer, admin: true };
   const registrant = { ...writer, subject: "sa:host-control" };
-  const platformAdmin = { ...reader, platformAdmin: true };
+  const orgAdmin = { ...reader, orgAdmin: true };
   const names = (...args: Parameters<typeof sourceActions>) => sourceActions(...args).map((item) => item.action);
 
   // Fails when a caller is offered an item the server refuses them, or loses one it serves.
@@ -2238,7 +2614,7 @@ describe("sourceActions", () => {
     expect(names(owned, reader)).toEqual([]);
     expect(names(registered, writer)).toEqual([]);
     expect(names(registered, registrant)).toEqual([]);
-    expect(names(registered, platformAdmin)).toEqual([]);
+    expect(names(registered, orgAdmin)).toEqual([]);
     expect(names(registered, reader)).toEqual([]);
     // A worker row the server reads as neither kind carries no `worker` block: the server
     // refuses its pause and its refresh, and removes it.
@@ -2257,7 +2633,7 @@ describe("sourceActions", () => {
     expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
     expect(names(assigned, writer)).toEqual(["sync"]);
-    expect(names(assigned, platformAdmin)).toEqual(["retire"]);
+    expect(names(assigned, orgAdmin)).toEqual(["retire"]);
     expect(names(assigned, reader)).toEqual([]);
     // The server's flag decides the owner: an assigned source has none.
     expect(names({ ...assigned, owned_by_caller: true }, writer)).toEqual(["sync"]);
@@ -2271,7 +2647,7 @@ describe("sourceActions", () => {
     expect(names({ ...registered, owned_by_caller: true }, { ...writer, ...closed })).toEqual(["retire"]);
     expect(names(registered, { ...admin, ...closed })).toEqual(["retire"]);
     expect(names(assigned, { ...registrant, ...closed })).toEqual(["retire"]);
-    expect(names(assigned, { ...platformAdmin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...orgAdmin, ...closed })).toEqual(["retire"]);
     expect(names(assigned, { ...writer, ...closed })).toEqual([]);
     expect(names(registered, { ...writer, ...closed })).toEqual([]);
   });
@@ -2332,7 +2708,7 @@ describe("sourceActions", () => {
     // A writer, the place's administrator and a platform admin who did not assign it.
     expect(names(assigned, writer)).toEqual(["sync"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
-    expect(names(assigned, { ...admin, platformAdmin: true })).toEqual(["sync", "retire"]);
+    expect(names(assigned, { ...admin, orgAdmin: true })).toEqual(["sync", "retire"]);
     // The assignment asks the admin role of the subject that assigned it too.
     expect(names(assigned, registrant)).not.toContain("edit-assignment");
     // A caller with no subject matches no entry.
@@ -2364,7 +2740,7 @@ describe("sourceActions", () => {
   // the server refuses, hides it from a reader, or lists it for a source that holds nothing.
   it("accept the loss is listed only while a retirement is held, with a reason for everyone but the registrant and a platform admin", () => {
     const held = { ...assigned, sync: sync({ status: "ok", absent_held: 12, copies: 40 }) };
-    const only = "Only sa:host-control, who assigned this source, or a platform administrator can accept the loss.";
+    const only = "Only sa:host-control, who assigned this source, or an org admin can accept the loss.";
     expect(acceptAbsentOnly("sa:host-control")).toBe(only);
     expect(sourceActions(held, registrant)).toEqual([
       { action: "pause" },
@@ -2372,14 +2748,14 @@ describe("sourceActions", () => {
       { action: "accept-absent" },
       { action: "retire" },
     ]);
-    expect(sourceActions(held, platformAdmin)).toEqual([{ action: "accept-absent" }, { action: "retire" }]);
+    expect(sourceActions(held, orgAdmin)).toEqual([{ action: "accept-absent" }, { action: "retire" }]);
     expect(sourceActions(held, writer)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
     expect(sourceActions(held, admin)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
     expect(sourceActions(held, reader)).toEqual([{ action: "accept-absent", reason: only }]);
     // Not held, and a server that sends no field: no item for any of them.
     const settled = { ...assigned, sync: sync({ status: "ok", absent_held: 0, copies: 0 }) };
     for (const source of [settled, assigned])
-      for (const caller of [registrant, platformAdmin, writer, reader])
+      for (const caller of [registrant, orgAdmin, writer, reader])
         expect(names(source, caller)).not.toContain("accept-absent");
     // A source worker's registration holds no retirement, whatever its entry carries.
     const registration = { ...registered, owned_by_caller: true, sync: held.sync };
@@ -2396,7 +2772,7 @@ describe("sourceActions", () => {
       action: "accept-absent",
       reason: "Paused by sa:host-control",
     });
-    expect(accept({ ...held, paused: true }, platformAdmin)?.reason).toBe("Paused by sa:host-control");
+    expect(accept({ ...held, paused: true }, orgAdmin)?.reason).toBe("Paused by sa:host-control");
     expect(accept({ ...held, sync: { ...held.sync, status: "revoked" } }, registrant)?.reason).toBe(
       "Access was withdrawn at the provider. Assign the source again to sync it.",
     );
@@ -2448,7 +2824,7 @@ describe("sourceActions", () => {
   it("an administrator is also offered a reader's unlink, the owner included", () => {
     expect(names(team, admin)).toEqual(["pause", "link", "unlink", "unlink-reader", "retire"]);
     expect(names({ ...team, owned_by_caller: true }, admin)).toEqual(["pause", "unlink-reader", "retire"]);
-    expect(names(team, platformAdmin)).toEqual(["link", "unlink"]);
+    expect(names(team, orgAdmin)).toEqual(["link", "unlink"]);
   });
 
   // Fails when a source no member can link is offered a link the server answers `denied`.
@@ -2541,7 +2917,7 @@ describe("a source's exclusion list", () => {
     worker_subject: "sa:docs-sync",
     managed_by: "sa:host-control",
   };
-  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 
   // Fails when a source the server refuses the op for is offered a list (a mirrored
   // source, another person's connected one, a source worker's registration), or when one
@@ -2558,13 +2934,12 @@ describe("a source's exclusion list", () => {
   });
 
   // Fails when a caller the server refuses is offered the buttons with no reason, when
-  // the subject that assigned the source or a platform admin is told they cannot, or when
+  // the subject that assigned the source or an org admin is told they cannot, or when
   // a namespace's administrator is taken for an assigned source's manager.
   it("only the source's manager changes its list, and everyone else is told who can", () => {
-    const only =
-      "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+    const only = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
     expect(exclusionRefusal(assigned, { ...reader, subject: "sa:host-control" }, "namespace")).toBeNull();
-    expect(exclusionRefusal(assigned, { ...reader, platformAdmin: true }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, orgAdmin: true }, "namespace")).toBeNull();
     expect(exclusionRefusal(assigned, { ...reader, admin: true, writer: true }, "namespace")).toBe(only);
     expect(exclusionRefusal(assigned, reader, "namespace")).toBe(only);
     // A caller with no subject is never the one an empty `managed_by` would name.
@@ -2625,11 +3000,49 @@ describe("an assignment typed in Add a source", () => {
       maxDocuments: "2000",
       paused: false,
       access: "namespace",
+      upstreamRights: "",
       trust: "",
       trustUnit: "hours",
       ownerWebhook: "",
       derived: false,
     });
+  });
+});
+
+describe("an observed source's presenters", () => {
+  // Fails when a count of nobody is shown, or the cadence and requests line is dropped.
+  it("words the counts it has and always the cadence", () => {
+    expect(
+      observedLines({
+        presenters: 12,
+        stale: 2,
+        waiting: 1,
+        in_progress: 3,
+        cadence_s: 1800,
+        smallest_cadence_s: 900,
+        listing_requests_per_day: 4800,
+      }),
+    ).toEqual([
+      "12 people presenting their own account",
+      "3 still on their first listing",
+      "2 past the listing bound: they read nothing until their next listing",
+      "1 person waiting until the source's rate can list them",
+      "Each listed every 30 minutes (the rate meets 15 minutes at the least) · about 4,800 listing requests a day",
+    ]);
+    expect(
+      observedLines({
+        presenters: 1,
+        stale: 0,
+        waiting: 0,
+        in_progress: 0,
+        cadence_s: 3600,
+        smallest_cadence_s: 900,
+        listing_requests_per_day: 24,
+      }),
+    ).toEqual([
+      "1 person presenting their own account",
+      "Each listed every 1 hour (the rate meets 15 minutes at the least) · about 24 listing requests a day",
+    ]);
   });
 });
 
@@ -2720,6 +3133,47 @@ describe("a source's retention in words", () => {
     );
   });
 
+  // Fails when a preview whose counts are withheld reads as deleting nothing, prints a
+  // count, or is saved without the typed confirm the server asks of it.
+  it("says a withheld preview deletes what it reaches and asks for the confirm", () => {
+    const counts = ["documents", "by_type", "decisions_deleted", "decisions_kept", "decisions_exact"] as const;
+    const withheld = {
+      ...W,
+      ...Object.fromEntries(counts.map((k) => [k, null])),
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    };
+    expect(previewSentences(withheld, "gdrive", "all", 30)).toEqual([
+      "Your labels may hide documents of this namespace, so no count is shown. Everything older than 30 days, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    expect(previewSentences(withheld, "recording", "all", 0, true)[0]).toContain(
+      "Every transcript Zoom deleted, including what you cannot read,",
+    );
+    expect(previewDeletes(withheld)).toBe(true);
+  });
+
+  // Fails when a change whose counts the server withholds reads as "0 documents will be
+  // deleted", or a change it answered no preview of claims no document is past it.
+  it("words a withheld change by what it reaches, with no count", () => {
+    const change = { id: "pc_3", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(retentionSavedToast(30, { ...change, cause: "retention" }, "recording")).toMatch(
+      /^Retention set to 30 days\. The documents past retention will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine({ ...change, cause: "retention" }, "slack")).toMatch(
+      /^A deletion is pending: the documents past retention will be deleted on /,
+    );
+    expect(pendingWhat({ ...change, cause: "store_check" })).toBe("the transcripts Zoom deleted");
+    expect(pendingWhat({ ...change, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [{ ...change, cause: "retention" }])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(quietSentence("recording", "all", 90, false)).toBe(
+      "This change deletes no meeting transcript the retention in force keeps. They will be deleted as they pass 90 days.",
+    );
+  });
+
   // Fails when a pending change that only cuts threads reads as "0 documents will be
   // deleted", which tells an admin nothing goes while a cut that cannot be undone waits.
   it("words a pending change that cuts threads as the cut", () => {
@@ -2732,7 +3186,57 @@ describe("a source's retention in words", () => {
     );
     const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
     expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
-    expect(pendingChangeLine(cut, "recording")).toMatch(/^0 documents will be deleted on /);
+    expect(pendingChangeLine(cut, "recording")).toMatch(/^The retention change takes effect on .+\.$/);
+    const rule = { ...cut, cause: "rule" };
+    expect(pendingChangeLine(rule, "slack")).toBe(pendingChangeLine(rule, "recording"));
+    expect(pendingChangeLine(rule, "slack")).toMatch(/takes effect on .+\.$/);
+  });
+
+  // Fails when a change that found nothing when it was confirmed, which waits its hour in an
+  // org with labelled documents, reads as "0 documents will be deleted" anywhere it is shown.
+  it("words a pending change that found nothing by when it takes effect", () => {
+    const none = { id: "pc_4", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(foundNothing(none)).toBe(true);
+    expect(foundNothing({ ...none, by_type: { meeting_transcript: 0 } })).toBe(true);
+    expect(foundNothing({ ...none, documents: null, by_type: null })).toBe(false);
+    expect(foundNothing({ ...none, documents: 2, by_type: { meeting_transcript: 2 } })).toBe(false);
+    expect(retentionSavedToast(30, none, "recording")).toMatch(
+      /^Retention set to 30 days\. It takes effect on .+, and deletes what is older than 30 days then\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine(none, "recording")).toMatch(
+      /^A change is pending: the retention change takes effect on .+\. Stop it, or wait until it applies\.$/,
+    );
+    expect(pendingChangeLine({ ...none, cause: "store_check" }, "recording")).toMatch(
+      /^Deleting what Zoom deleted takes effect on /,
+    );
+    expect(pendingWhat(none)).toBe("the documents past retention");
+    expect(pendingWhat({ ...none, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [none])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(storeFollowToast("board-calls", { ...none, cause: "store_check" }, true)).toMatch(
+      /^board-calls starts deleting the transcripts Zoom has deleted on .+\.$/,
+    );
+    expect(seriesRuleToast("board-calls", "8812", { ...none, cause: "rule:r_2" })).toMatch(
+      /^board-calls never reads meeting 8812 again\. The rule takes effect on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(retentionSavedToast(30, none, "slack", 0)).toMatch(
+      /^Retention set to 30 days\. Older messages of chat threads/,
+    );
+  });
+
+  // Fails when a source whose counts the server withheld shows its turn times as none, or
+  // a source whose documents get no turn map shows a line for them.
+  it("says withheld turn times were not counted", () => {
+    expect(turnTimesLine("recording", {}, true)).toBe("Not counted: your labels may hide documents of this namespace.");
+    expect(turnTimesLine("recording", {}, false)).toBe("");
+    // Only a source whose documents get turn maps, as the server decides: a recording
+    // source of a removed provider gets none, so no reader is shown a line for it.
+    expect(turnMapped({ kind: "recording", config: { provider: "zoom" } })).toBe(true);
+    expect(turnMapped({ kind: "recording", config: { provider: "meet" } })).toBe(false);
+    expect(turnMapped({ kind: "gdrive", config: {} })).toBe(true);
+    expect(turnMapped({ kind: "github", config: {} })).toBe(false);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the
@@ -3025,5 +3529,15 @@ describe("unfurl", () => {
       active: true,
     };
     expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
+  });
+});
+
+// Fails when a source running a mapped spec, which the server takes no declaration from,
+// is asked to declare its upstream's rights, or any other worker source is not.
+describe("declaresRights", () => {
+  it("is false for a mapped spec's reader alone", () => {
+    expect(declaresRights("mcp_mapped")).toBe(false);
+    expect(declaresRights(" http_mapped ")).toBe(false);
+    for (const reader of ["table", "push", "wiki_pages", ""]) expect(declaresRights(reader)).toBe(true);
   });
 });

@@ -14,7 +14,7 @@ gets only what is left of that budget, so queueing never stretches the reply pas
 (`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
 runs, because the transport bound only `namespace`: one unreadable namespace refuses
 the whole request; nothing is silently dropped. A repository group's members arrive
-authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them. Each
+authorized (`groups.scope_of`, on the caller's own grants), up to 64 of them. Each
 namespace authorized here counts as one the reply serves from (`request_work.note_served`),
 whatever its search finds: the run's record of its reads names every namespace the answer
 speaks of.
@@ -51,6 +51,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from contextvars import ContextVar
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -86,6 +87,8 @@ SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 # The wire model's own cap on `namespaces`; the setting may only lower it.
 MAX_NAMESPACES = 8
 INTERLEAVE = "rank"
+# A later result in a member may fall outside the joined page.
+FANOUT_MEMBER = ContextVar("code_search_fanout_member", default=False)
 _RISK_ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "abstain": 3}
 
 # (output, wall ms) per namespace that answered inside the deadline
@@ -387,7 +390,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     is refused (403) — never trimmed to the readable subset. Shared with the presence
     mode of code.symbol / code.grep. Once admitted, each counts as one the reply serves
     from."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
+    from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
 
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
@@ -399,11 +403,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             named = f"namespace(s) [{listed}]"
         else:
             named = f"{len(refused)} of the namespaces named"
-        raise await scope_refusal(
-            f"{op}: not authorized to read {named} in org {quoted_name(org)}",
-            Role.VIEWER,
-            org,
-            *refused,
+        raise AuthInsufficientError(
+            f"{op}: not authorized to read {named} in org {quoted_name(org)}"
         )
     for ns in namespaces:
         request_work.note_served(ns)
@@ -479,7 +480,11 @@ def validate(inp: CodeSearchInput, namespaces: list[str], *, cap: int | None = N
 
 async def _timed(ns: str, call: Awaitable[CodeSearchOutput]) -> tuple[str, CodeSearchOutput, int]:
     t0 = time.monotonic()
-    out = await call
+    token = FANOUT_MEMBER.set(True)
+    try:
+        out = await call
+    finally:
+        FANOUT_MEMBER.reset(token)
     return ns, out, int((time.monotonic() - t0) * 1000)
 
 

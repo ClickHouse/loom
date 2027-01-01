@@ -4,9 +4,10 @@ shards of the test's own (LOOM_PG_DSN, LOOM_CH_*). Documents chunked as the writ
 them and stored by a test writer read back as each document's text and each chunk's window
 text; a page of them sends one statement on each shard that holds them and one Postgres
 statement, a preview alone too; a version whose newest head holds no key, whose source key
-was deleted, or whose write left out a segment answers as missing, to a preview too. A
-BEIR corpus that `bench/beir_knowledge.py` fetches reads back too, and its stored segment
-bytes are within 15% of its segments' text compressed and sealed alone."""
+was deleted, or whose write left out a segment answers as missing, to a preview too, and a
+segment stored twice with the same bytes reads back once. A BEIR corpus that
+`bench/beir_knowledge.py` fetches reads back too, and its stored segment bytes are within
+15% of its segments' text compressed and sealed alone."""
 
 from __future__ import annotations
 
@@ -159,12 +160,18 @@ def _head(
 
 
 async def _write(
-    entry: Entry, source_id: uuid.UUID, docs: Planned, *, short: Collection[str] = ()
+    entry: Entry,
+    source_id: uuid.UUID,
+    docs: Planned,
+    *,
+    short: Collection[str] = (),
+    resent: bool = False,
 ) -> None:
     """Each document of `docs` at `VERSION`, as a writer stores it under the source's key
     on the shard its writer bucket names: a head holding a fresh document key wrapped under
     the source key, and the document's segments sealed under the document key, the last
-    one left out for the documents of `short`."""
+    one left out for the documents of `short`. `resent`: the segments are inserted again
+    with the same bytes, as a retried insert sends them, so the shard stores each twice."""
     key_no, key = await _key(entry.org, entry.namespace, source_id)
     wrap_key, _ = cs.subkeys(key)
     heads: dict[int, list[dict[str, Any]]] = {}
@@ -184,6 +191,9 @@ async def _write(
         client = await content_directory.writer_client(shard)
         await client.insert("heads", held)
         await client.insert("segments", rows[shard])
+        if resent:
+            # Each insert draws a token of its own, so the table's deduplication keeps both.
+            await client.insert("segments", rows[shard])
 
 
 def _at(docs: Planned) -> dict[str, tuple[int, bool]]:
@@ -194,13 +204,13 @@ async def _read_back(org: str, namespace: str, docs: Planned) -> None:
     """Every document of `docs` reads back as its text, and every chunk's window as its
     chunk's text."""
     at = _at(docs)
-    read = await shard_segments.segments_at(org, namespace, at)
+    read = await shard_segments.versions_at(org, namespace, at)
     assert read.keys() == docs.keys()
     for uri, (text, chunks) in docs.items():
-        assert sg.join(read[uri]) == text, uri
-        windows = [sg.window_text(read[uri], i) for i in range(len(chunks))]
+        assert sg.join(read[uri].segments) == text, uri
+        windows = [sg.window_text(read[uri].segments, i) for i in range(len(chunks))]
         assert windows == [c.text for c in chunks], uri
-    texts = await shard_segments.text_at(org, namespace, at)
+    texts = await shard_segments.text_at(org, namespace, at, columns=("content",))
     assert {u: t["content"] for u, t in texts.items()} == {u: t for u, (t, _) in docs.items()}
 
 
@@ -208,7 +218,7 @@ async def _statements(
     org: str,
     namespace: str,
     at: dict[str, tuple[int, bool]],
-    columns: tuple[str, ...] = shard_segments.TEXT_COLUMNS,
+    columns: tuple[str, ...] = ("content", "content_preview"),
 ) -> tuple[int, int]:
     """The ClickHouse and Postgres statements a read of `columns` of `at` sends once the
     process holds the directory's rows."""
@@ -291,6 +301,25 @@ async def test_a_version_missing_its_last_segment_answers_as_missing_to_a_previe
         assert read.keys() == docs.keys() - {short}, columns
 
 
+async def test_a_segment_stored_twice_with_the_same_bytes_reads_back_once(
+    shards: Shards,
+) -> None:
+    """Segments inserted twice with the same bytes, as a retried insert or a replay sends
+    them, read back as each document's text: the read takes each row once."""
+    org = unique_org("segments-twice")
+    entry = await _place(org, "papers", shards.pooled[0])
+    docs = _synthetic(3)
+    await _write(entry, cs.DIRECT, docs, resent=True)
+    client = await content_directory.writer_client(shards.pooled[0])
+    [stored] = await client.query_all(
+        "SELECT count() AS n, uniqExact(doc_key, chunk) AS chunks FROM segments "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    assert int(stored["n"]) == 2 * int(stored["chunks"]) > 0
+    await _read_back(org, "papers", docs)
+
+
 async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_sealed_alone(
     shards: Shards, corpus: Planned
 ) -> None:
@@ -302,7 +331,10 @@ async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_s
     await _write(entry, cs.DIRECT, corpus)
     await _read_back(org, "papers", corpus)
 
-    read = await shard_segments.segments_at(org, "papers", _at(corpus))
+    read = {
+        u: v.segments
+        for u, v in (await shard_segments.versions_at(org, "papers", _at(corpus))).items()
+    }
     client = await content_directory.search_client(shards.pooled[0])
     stored = await client.query_all(
         "SELECT count() AS n, sum(length(enc)) AS bytes FROM segments "

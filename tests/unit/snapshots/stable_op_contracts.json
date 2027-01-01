@@ -1189,7 +1189,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -2440,7 +2441,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -3529,7 +3531,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -4456,7 +4459,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -5818,7 +5822,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -7386,6 +7391,12 @@
       "string"
      ]
     },
+    "outcomes[].note": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "outcomes[].outcome": {
      "enum": [
       "published",
@@ -8199,7 +8210,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -9699,6 +9711,17 @@
     "repository_sets[].contract.terms.note": {
      "required": false,
      "type": [
+      "string"
+     ]
+    },
+    "repository_sets[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },
@@ -11922,6 +11945,17 @@
     "sources[].contract.terms.note": {
      "required": false,
      "type": [
+      "string"
+     ]
+    },
+    "sources[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },
@@ -16431,6 +16465,13 @@
       "object"
      ]
     },
+    "graph.nodes[].access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "graph.nodes[].address": {
      "required": true,
      "type": [
@@ -16795,7 +16836,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -19824,7 +19866,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -25612,7 +25655,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -27247,7 +27291,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -28210,7 +28255,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -29186,7 +29232,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -33697,7 +33744,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -35030,6 +35078,13 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "knowledge.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "knowledge.results[].linked[].node.address": {
@@ -36560,6 +36615,13 @@
       "object"
      ]
     },
+    "memory.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "memory.results[].linked[].node.address": {
      "required": true,
      "type": [
@@ -37596,7 +37658,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -39827,7 +39890,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -42253,7 +42317,8 @@
       "cut",
       "date_not_stated",
       "below_precision",
-      "todays"
+      "todays",
+      "access_unchecked"
      ],
      "required": true,
      "type": [
@@ -43206,6 +43271,43 @@
       "boolean"
      ]
     },
+    "delegation": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "delegation.deployment_enabled": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "delegation.redirect_uris": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "delegation.redirect_uris[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "delegation.registered": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "delegation.unread": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
     "delegation_id": {
      "required": false,
      "type": [
@@ -43387,6 +43489,12 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "org_reach": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "private_notes": {

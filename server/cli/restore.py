@@ -1072,6 +1072,7 @@ async def _reconcile(
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
+        tally.failed += await _org_lists_reset(steps)
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(
             after,
@@ -1617,7 +1618,8 @@ async def _leave_held_back(journal: JournalRun) -> int:
     written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`),
     then a row that waits written from the entry of each user or namespace erasure held
     back that the ledger holds no row of (`erasure_replay.leave_waiting`), one entry a
-    call, so an entry that raises is printed and the others get their rows.
+    call, so an entry that raises is printed with its erasure id and the others get their
+    rows.
     Nothing is written to Postgres: the erasure is still owed. While it waits, the policy
     read of the memory write path refuses the intake it may reach where it lists a ledger
     row of the erasure with no terminal state, its ClickHouse row with no Postgres
@@ -1634,9 +1636,11 @@ async def _leave_held_back(journal: JournalRun) -> int:
     from server.erasure.store import ledger as erasure_ledger
 
     failed = await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) == "failed"
-    for entry in journal.held.values():
+    for (_, erasure_id), entry in journal.held.items():
         waiting = erasure_replay.leave_waiting([entry], started_at=journal.report.started_at)
-        failed |= await _run_entry(waiting) == "failed"
+        if await _run_entry(waiting) == "failed":
+            failed = True
+            print(f"  erasure {erasure_id}: no waiting row written", file=sys.stderr)
     if not failed:
         return 0
     print(
@@ -1662,6 +1666,24 @@ async def _index_reset(
         print("  document vector indexes: reset")
     if journal is not None:
         journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
+    return 0
+
+
+async def _org_lists_reset(steps: list[StepTime]) -> int:
+    """Under the Postgres authority, every org's content IVF lists dropped from the restored
+    ClickHouse: their sums may predate subtractions whose rows the restore lost. Whole-org
+    searches read the namespaces' own lists until each org trains again. 1 when that did
+    not complete."""
+    from server.core import pg
+    from server.knowledge.app import org_lists
+
+    if not pg.enabled():
+        return 0
+    with timed(steps, "org_lists_reset"):
+        if await _run_entry(org_lists.after_restore()) == "failed":
+            print("  content org lists: failed")
+            return 1
+        print("  content org lists: dropped, each org trains again")
     return 0
 
 

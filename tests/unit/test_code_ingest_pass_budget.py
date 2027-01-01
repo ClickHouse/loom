@@ -31,6 +31,7 @@ from server.code.app.index.round_reads import RoundReads, rounds
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from server.workers import pass_context, status_store
+from tests.unit.claims_fake import held_leases
 from tests.unit.code_fixtures import repo_config
 
 
@@ -84,8 +85,11 @@ def _wire_run(
     cost: float = 0.0,
 ) -> list[str]:
     """`_run` over fakes: `_run_repo` returns the plan named per namespace
-    and advances the clock by `cost`; the legs record their order."""
+    and advances the clock by `cost`; the legs record their order. Each entry's refresh
+    lease is free."""
     import server.code.app.index.repo_registry as rr
+
+    held_leases(monkeypatch)
 
     order: list[str] = []
 
@@ -150,10 +154,10 @@ def test_every_entrys_commits_run_before_any_bootstrap_slice_before_any_walk(
         "commits:code-b",
         "commits:code-c",
         "bootstrap:code-b",
-        "walk:code-a",
-        "walk:code-c",
-        "post:code-a",
         "post:code-b",
+        "walk:code-a",
+        "post:code-a",
+        "walk:code-c",
         "post:code-c",
     ]
     assert result.partial is False and result.resume == ""
@@ -588,12 +592,42 @@ class _ReadRepo:
             "q": [("sid-q", "q", "function")],
             "r": [("sid-r", "r", "function")],
         }
-        return {n: table[n] for n in names if n in table}
+        # A symbol this double was asked to write is what a later read of that name
+        # returns. The stub stands in only until the round writes the name.
+        written: dict[str, list[tuple[str, str, str]]] = {}
+        for stored, rows in self.inserts:
+            if stored != "code_symbols":
+                continue
+            for row in rows:
+                if row.get("tombstoned_at"):
+                    continue
+                symbol_id = str(row.get("symbol_id") or "")
+                name = str(row.get("name") or "")
+                if not symbol_id or not name:
+                    continue
+                written[name] = [
+                    (
+                        symbol_id,
+                        str(row.get("qualified_name") or name),
+                        str(row.get("kind") or ""),
+                    )
+                ]
+        return {
+            n: written[n] if n in written else table[n] for n in names if n in written or n in table
+        }
 
     async def name_candidate_views(
-        self, org: str, ns: str, names: list[str]
+        self,
+        org: str,
+        ns: str,
+        names: list[str],
+        *,
+        pending: dict[str, list[dict[str, Any]]] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         candidates = await self.name_candidates(org, ns, names)
+        for name in names:
+            for row in (pending or {}).get(name, ()):
+                candidates[name] = [(row["symbol_id"], row["qualified_name"], row["kind"])]
         return candidates, candidates
 
     async def live_edges_for_path(
@@ -732,16 +766,20 @@ def test_a_name_the_round_did_not_prefetch_is_read_on_the_miss_and_a_symbol_inse
         again = await reads.name_candidates("o", "code-ns", ["f"])
         await reads.insert_rows("code_symbols", [{"name": "f", "qualified_name": "f"}])
         after = await reads.name_candidates("o", "code-ns", ["f"])
-        return {"first": first, "again": again, "after": after}
+        buffered = list(repo.inserts)
+        await reads.flush()
+        return {"first": first, "again": again, "after": after, "buffered": buffered}
 
     out = asyncio.run(run())
     assert out["first"] == {"f": [("sid-f", "f", "function")]} and out["again"] == out["first"]
+    # The row names no symbol, so the re-read is the store's group, not a blank candidate.
     assert out["after"] == out["first"]
     name_reads = [r for r in repo.reads if r.startswith("code_symbol_names")]
     assert name_reads == ["code_symbol_names:f,zz", "code_symbol_names:f"], (
         "the miss read once (zz absent stays known-absent); the insert forced a re-read of f"
     )
-    assert [t for t, _ in repo.inserts] == ["code_symbols"], "inserts pass through"
+    assert out["buffered"] == [], "the row stays buffered until the round flushes"
+    assert [t for t, _ in repo.inserts] == ["code_symbols"], "the flush writes the buffered row"
     assert reads.hits == 1 and reads.misses == 2
 
 
@@ -846,6 +884,16 @@ class _OwedRepo:
         if not self.owed:
             return {}
         return {"dependents_owed": {"detail": json.dumps({"at": 1, "paths": self.owed})}}
+
+    async def orphan_paths(
+        self, org: str, ns: str, table: str, grace_s: int, limit: int
+    ) -> list[str]:
+        return []  # no facet row outlived its file
+
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
+    ) -> list[str]:
+        return []
 
 
 def _wire_owed(
@@ -1005,10 +1053,10 @@ def test_entries_with_queued_dependents_drain_before_any_walk_each_in_an_equal_s
         "drain:code-a",
         "drain:code-c",
         "walk:code-a",
-        "walk:code-b",
-        "walk:code-c",
         "post:code-a",
+        "walk:code-b",
         "post:code-b",
+        "walk:code-c",
         "post:code-c",
     ]
     # the walk counts as a third turn: a third of the 675 s for the first, then half of the

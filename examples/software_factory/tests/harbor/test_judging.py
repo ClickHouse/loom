@@ -203,6 +203,17 @@ class BlindJudging(unittest.TestCase):
         judge.assert_not_called()
         self.assertEqual(list((self.root / "judgements").glob("*.intent.json")), [])
 
+    def test_spend_cap_stop_before_a_pair_dispatches_nothing(self):
+        meter = Mock()
+        meter.summary.return_value = {"complete": True}
+        stop = Mock(side_effect=PermissionError("could pass --max-spend-usd"))
+        with patch("examples.software_factory.harbor.judging.native_judge") as judge:
+            with self.assertRaisesRegex(PermissionError, "--max-spend-usd"):
+                run_judging(self.protocol, self.entries, meter=meter, before_pair=stop)
+        stop.assert_called_once_with()
+        judge.assert_not_called()
+        self.assertEqual(list((self.root / "judgements").glob("*.intent.json")), [])
+
     def test_partial_judge_receipts_remain_known_when_another_pair_is_unsettled(self):
         study = self.root / "study"
         folder = study / "judgements"

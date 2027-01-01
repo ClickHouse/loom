@@ -1885,6 +1885,7 @@
               "actor": "x",
               "written_at": "2001-02-03T04:05:06Z"
             },
+            "note": "x",
             "refused": {
               "code": "x",
               "reason": "x",
@@ -2300,7 +2301,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -2702,7 +2704,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -5025,7 +5028,8 @@
                 "params": {
                   "k": "x"
                 }
-              }
+              },
+              "access": "x"
             }
           ],
           "edges": [
@@ -8324,7 +8328,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],
@@ -8554,7 +8559,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],

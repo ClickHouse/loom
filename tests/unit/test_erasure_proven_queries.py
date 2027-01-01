@@ -6,9 +6,10 @@ wrote a version at in either store, and purges the rest by key with no lineage, 
 mutations tagged; a key left unconfirmed is purged again once the step's own mutations
 finish, or with none of those, once another writer's do; a mutation still running once
 the step's one wait ran out fails it with its attempt counted, and a key still left with
-nothing running fails it; the census counts the records left from the step's own read,
-once and with its own client, so it leaves the keys the step leaves, and reopens the
-step; an evidence census files a failed read under the store that failed."""
+nothing running fails it with a reason that counts the records left, which the ledger
+keeps; the census counts the records left from the step's own read, once and with its
+own client, so it leaves the keys the step leaves, and reopens the step; an evidence
+census files a failed read under the store that failed."""
 
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import pg
+from server.core.ch_params import folded_names
+from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.store import census, pg_spellings, steps_pg, steps_proven
@@ -56,7 +59,7 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read.sql
         # No request names the trace, and a version that holds another text drops it.
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
-        assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
+        assert f" AND has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     # No spelling, no read.
     none = asyncio.run(steps_proven.proven_query_rows(ORG, [], ch=ch))  # type: ignore[arg-type]
     assert none == {"loom.memory": {}, "loom.memory_versions": {}}
@@ -69,7 +72,7 @@ def test_a_key_another_writer_wrote_a_version_at_is_shared() -> None:
     assert shared == {B}
     (read,) = ch.calls
     assert read.params == {"org": ORG, "spellings": SPELLINGS, "keys": [A, B]}
-    assert f"{ACTOR_SUBJECT} NOT IN {{spellings:Array(String)}}" in read.sql
+    assert f" AND NOT has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in read.sql
     # No key, no read.
     assert asyncio.run(steps_proven.shared_keys(ORG, SPELLINGS, set(), ch=ch)) == set()  # type: ignore[arg-type]
@@ -558,14 +561,39 @@ def test_a_run_purges_again_only_until_its_wait_runs_out(purge: _Purge) -> None:
     assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
 
 
-def test_a_key_still_left_with_nothing_running_fails_the_step_after_one_more_purge(
+def test_a_purge_whose_two_mutation_rounds_each_ended_at_once_is_confirmed(
     purge: _Purge,
 ) -> None:
-    with pytest.raises(RuntimeError, match="2 of 2 proven-query records") as raised:
+    """Fails when the step gives up with the rows gone: the entity rows' mutation ended
+    before the first look for one and the history's before the second, so neither wait found
+    a mutation, and only the third purge finds nothing left."""
+    purge.rounds = [set(), set(), {A[1], B[1]}]
+    assert _run() == 2
+    assert len(purge.calls) == 3 and purge.waited == []
+
+
+def test_a_purge_that_confirmed_a_key_gives_the_rest_their_rounds_again(purge: _Purge) -> None:
+    purge.rounds = [set(), {A[1]}, set(), {B[1]}]
+    assert _run() == 2
+    assert [len(c["keys"]) for c in purge.calls] == [2, 2, 1, 1]
+
+
+def test_a_key_still_left_with_nothing_running_fails_the_step_after_its_rounds(
+    purge: _Purge,
+) -> None:
+    """Fails when the step reports done with records left, or when the ledger keeps the
+    error's kind alone: the reason counts the records left, for the reader of the
+    erasure's status."""
+    with pytest.raises(BackendUnavailableError) as raised:
         _run()
-    assert len(purge.calls) == 2
+    assert len(purge.calls) == 3
     assert not isinstance(raised.value, MutationsAhead)
-    assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
+    failed = ErasureStepError(steps_proven.PROVEN_STEP, raised.value)
+    assert str(failed) == (
+        f"{steps_proven.PROVEN_STEP}: BACKEND_UNAVAILABLE: "
+        "2 of 2 proven-query records are not confirmed purged"
+    )
+    assert not saga._gives_back_attempt(failed)
 
 
 def test_outside_a_saga_no_mutation_is_the_step_s(purge: _Purge) -> None:

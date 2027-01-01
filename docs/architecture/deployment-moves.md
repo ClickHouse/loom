@@ -14,12 +14,12 @@ keeps every identifier, hash chain, key, token and timestamp, so nothing has to 
 re-keyed or re-signed, and the copy can be checked row for row. The alternatives each lose
 something:
 
-| Alternative                                                                                    | Cost                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | built to merge orgs into a deployment that serves others: it maps subjects to the target's accounts and leaves history, runs, tasks and conversations behind |
-| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                                               |
-| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                                               |
-| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                                   |
+| Alternative                                                                                    | Cost                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | map subjects to the target's accounts and optionally carry memory revisions, plain conversation turns and pending tasks on ClickHouse alone |
+| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                              |
+| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                              |
+| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                  |
 
 The move streams each store's rows through the process that runs it, so the source and
 the target never connect to each other, and a Lite directory, a server behind a firewall
@@ -65,6 +65,96 @@ namespaces and subjects and write through the target's own write paths. It fetch
 bundle from a Lite directory, a settings file or a running deployment's servers, and keeps
 it between the reviewed dry run and the apply: a second export would be a later bundle,
 with another plan digest.
+
+With `--with-memory-history`, each memory in the ClickHouse bundle carries a
+list of its earlier revisions. Bundle version 5 requires the list. A reader
+of version 4 refuses this bundle so it cannot silently discard the revisions.
+The exporter takes the contiguous part of the current life that the source's
+history checks allow, stopping at the first withheld or labelled revision.
+The importer maps every revision through the restore row builder with imported
+provenance. The key, memory id and creation instant must match within the
+source group. In a fresh namespace the head goes
+first in one insert into a single partition under the write fences of the key
+and its derived shadow. Both names must still be free. The history view takes
+every version, and only the head schedules embedding and lifecycle work.
+An insert can span several blocks. The apply checks every version against
+the history view, including when a retry finds a matching key held already.
+A partial copy cannot complete the namespace's import.
+
+When a map merges into an existing namespace, the target admits new heads
+through `memory.bulk_set`. The importer adds revisions only for an exact
+live key with no shadow or label. It checks both names with the write fences
+and inserts missing versions into `memory_versions`. Writing an older
+version to the live table could leave it in a different monthly partition
+from the head. Reasserting the destination value first keeps it current if
+the source has a later version. History suppresses repeated states only
+when adjacent on the key's timeline so this reassertion stays visible.
+The check for collisions covers both the key's version and the org-wide
+pair of memory id and version used by redaction.
+
+Activity bundles record whether the memories carry revisions. Version 6
+holds ordinary turns and unclaimed tasks. Version 7 adds mapped end users,
+saved turns and a separate section for work requiring review. A reader
+that would lose a save or run a claimed task refuses this version.
+The import waits for the destination retention clause before writing
+historical turns. It writes a mapped save on the initial insert so an
+unsave between attempts stands. Turns tied to runs stay on the source.
+
+Versions 8 and 9 put mirrored turns in their own section. Each item names the
+mirror's owning namespace, source registration name and upstream address.
+Version 8 requires an exact copy of the stored access list. Version 9
+binds the address, document text, host id and registration policy to each
+grant's type and value in a digest. The destination must have a subset of
+those grants. Independent sync times can differ. The destination still
+checks freshness and group membership at read time. The plan checks each
+active counterpart and binds its mirror and registration id to the plan
+digest, along with the destination grants for version 9. Apply checks the copies
+again and writes the local item set and label before the message in the
+derived shadow. An exact retry looks under that label even when the CLI
+has no reader identity. A private turn requires the mapped user's exact
+directory handle so a user erasure reaches it. No access list or membership
+is installed from the bundle.
+
+With `--defer-wider-access`, the plan digest includes the affected
+version 9 turns by source namespace and row digest. Apply skips only
+those turns. An unexpected widening still stops the write. The importer
+withholds the completion receipt for that namespace and leaves the
+bundle available for retry. Other namespaces complete independently.
+
+A local export of explicit namespaces can proceed during a disjoint namespace,
+namespace list or session erasure. The first ledger read records request
+ids and the scopes of unfinished requests. The export checks them against the
+requested names, then against the full selection including accounts,
+and again after the last read with the namespaces the memory labels name.
+A request that finished during the copy
+still counts. A pending request that reaches a newly discovered account
+or label uses the remaining wait time. The writer discards the partial
+bundle and restarts the export from the first read. User, speaker,
+reserved and unknown scopes keep the
+org-wide check.
+
+For a ClickHouse import the plan includes the completed erasure ids of
+every destination org that receives a namespace. Accounts and grants can
+reach beyond the destination namespace. An unfinished request stops the
+plan. A new request changes the digest even if it completes before apply,
+while its receipt is visible. Session requests count for six days. Other
+receipts expire after 90 days. The importer checks the ledger before
+writing, after waiting for retention clauses and before recording
+completion. The importer maps receiving orgs to 32 stable Keeper keys
+and takes their renewable leases in sorted order before the first check.
+This bounds renewal threads even for large imports. Orgs sharing a key
+may wait for each other. A registered
+erasure waits for earlier imports to release those leases or for their
+last writes to expire before it starts its steps. A later importer sees
+the request under the lease. The erasure covers matching rows from
+interrupted imports and leaves unrelated rows alone. A queued import
+discards its saved map when a destination request interrupts it.
+
+The task row and the Keeper lease must agree on the inbox, id, fence and
+idle state for a task to enter the backlog. Every other eligible task
+requires owner review even when the destination trusts the poster. The
+destination creates its own task ids and leases. Thread names, inbox names
+and task idempotency keys include the source and mapped destination.
 
 ## Versions
 
@@ -312,38 +402,52 @@ instead of replacing:
 - **Which tables.** Every table with an `org` column the live schema has, read from
   `system.columns`, as an org's erasure reads them, except `NOT_CARRIED`: the moves' and
   absorbs' own records, leases and claims of the source's processes, caches, request
-  replays, sign-in sessions, the governance outbox and the grants to SQL users. A grant
-  names a ClickHouse user, which this deployment's ClickHouse may hold under the same name
-  for someone else, so the operator grants each again here. The outbox's records of
-  removals serve restores of the source's own backups and are read in its commit order: a
-  back-dated row would land behind this deployment's reads, and a restore here holds none
-  of the orgs' rows from before the absorb. A KeeperMap table holds only leases and is
-  skipped.
+  replays, sign-in sessions, the governance outbox, the grants to SQL users and the term
+  statistics, org lists and batch logs of the source's content shards. A grant names a
+  ClickHouse user, which this deployment's ClickHouse may hold under the same name for
+  someone else, so the operator grants each again here. The outbox's records of removals
+  serve restores of the source's own backups and are read in its commit order: a back-dated
+  row would land behind this deployment's reads, and a restore here holds none of the orgs'
+  rows from before the absorb. The content shards' tables are keyed by the numeric org ids
+  of the source's content directory, which stays behind, and the same id can be another
+  org's here. A KeeperMap table holds only leases and is skipped.
+- **Embedding routes.** The source's host approvals apply only there. An absorb leaves
+  `org_embedding_endpoints` behind in both ClickHouse and Postgres. An org admin sets
+  the [embedding route](embedding-routes.md) again here, subject to this deployment's
+  host checks.
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
   directory row a start gives each org its configuration names, at version 1 with no claim
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
-  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so
-  until the absorb lands the org has no directory row here and the writes that read one
-  refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
-  and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
-  a pass or an abandon ends, done or failed, still holding the absorb's lease, each
-  configured org with no row that no absorb begun here brings gets the start's row back
-  (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
-  brings, every org of an abandoned absorb, and an org that landed from a source that held
-  no directory row of it, as on a deployment with auth off. The host's command gives an org
-  in use its row, a configured one included. The start's audit row is the deployment's (org
-  `-`), so no absorb copies or deletes it. A later pass refuses the same of each org new to
-  the absorb's record, one the source took on since, before the claim names it, and one
-  another absorb of the source began here (`_refuse_beside_named`): each pass deletes the
-  orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every pass
-  also refuses an org new to its record that an absorb from another deployment claims here
-  and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
-  first rows land, and until it lands each of its passes deletes the org's rows here, those
-  of an org of the same name another absorb landed meanwhile included. Once it landed, the
-  org's rows are held here, refused as above. The refusal names that absorb's source. Under
+  and its checks passed, the pass deletes that row under the org's lease, which every write
+  of an org's directory and admin rows takes with no router, after it read those rows again
+  (`instance_absorb._drop_started`). A write made under the lease before the pass took it
+  has landed or can no longer land, as each settles its inserts before the lease is free: a
+  start's row, or the same `config` row the host's command writes, is the row the pass
+  deletes, and any other, of `org.create`, `org.update`, an admin grant or the `backfill`
+  row the host's command writes for an org the configuration does not name, refuses the
+  org. A write after the pass finds the claim or no row. So until the absorb lands the org
+  has no directory row here and the writes that read one refuse it, as before the start
+  wrote it: `org.update`, `org.admin.add`, a claim's redeem and the host's
+  `loom org admin add`; no start writes the row again and no grant writes an admin row;
+  the pass says so. Once a pass or an abandon ends, done or failed, still holding the
+  absorb's lease, each configured org with no row that no absorb begun here brings gets
+  the start's row back (`instance_absorb.give_rows_back`), and the run names them: an org
+  the absorb no longer brings, every org of an abandoned absorb, and an org that landed
+  from a source that held no directory row of it, as on a deployment with auth off. The
+  host's command gives an org in use its row, a configured one included. The start's audit
+  row is the deployment's (org `-`), so no absorb copies or deletes it. A later pass
+  refuses the same of each org new to the absorb's record, one the source took on since,
+  before the claim names it, and one another absorb of the source began here
+  (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
+  own (`instance_absorb._preflight`). Every pass also refuses an org new to its record that
+  an absorb from another deployment claims here and has not landed
+  (`_refuse_begun_elsewhere`): that absorb claims an org before its first rows land, and
+  until it lands each of its passes deletes the org's rows here, those of an org of the
+  same name another absorb landed meanwhile included. Once it landed, the org's rows are
+  held here, refused as above. The refusal names that absorb's source. Under
   the ClickHouse authority it offers
   `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
   which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
@@ -369,23 +473,41 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import or a
-  create that checked before the claim and writes after the pass's second check, and N-1,
-  serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
-  import worker read no absorb's claim: no import, merge, org create or sign-up names the
-  orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,
-  every content key starts with `org`, and accounts are rows of their org. Each source
-  partition's rows of the orgs are read into a staging copy of this deployment's table,
-  checked there against the source's by count and row-hash sum (the source's part set
-  unchanged across the read and the check; a collapsing engine's rows copied a part at a
-  time in block order and read with `FINAL` alike, as in a move), and attached with
-  `ATTACH PARTITION … FROM`, which appends parts beside the other orgs' and fires no
-  materialized view; the views' own tables are copied as tables. A table the two sides
-  partition differently (a deployment moved to ClickHouse and Postgres keeps the
-  partitions a deployment created under Postgres lacks) is one unit, over the source
-  partitions that hold the orgs' rows: its record, the part set its read is checked by and
-  its verdict after the commit leave out the partitions of other orgs' rows alone, so
-  their writes neither keep a pass reading nor refuse it.
+  are refused as well. Under the ClickHouse authority a person's first account there, made
+  by a sign-up, a first single sign-on sign-in or the personal namespace a token of the
+  org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
+  first single sign-on sign-in is asked to sign in again, and no personal namespace is
+  made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
+  (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
+  starts there until then. Every call that names no org acts in the org
+  `LOOM_SELF_SIGNUP_ORG` names: with auth off each call without a token, with auth on a `*`
+  token's off an org host. So every pass refuses that org until the absorb lands or its
+  Postgres copy commits (`instance_absorb._refuse_default_org`, which reads the pass's own
+  settings, so run it with the servers'): set `LOOM_SELF_SIGNUP_ORG` to a name no org uses
+  on every process here, on ClickHouse alone land the org under another name with
+  `--as-org`, or let a begun absorb go with `--abandon`. An invitation is a row of its org,
+  which the checks refuse. A token of the org issued elsewhere, such as an upstream
+  minter's, is otherwise not refused: an account it registers (`namespace.register`) and its
+  writes under its namespace claims land, and the absorb's next pass deletes them, as it
+  deletes what a call that names the org writes with auth off, or a platform admin's write
+  under a platform grant an earlier pass copied, so point the org's clients here once it
+  lands. Two cases are not covered: an import, a first account of these kinds or a security
+  canary round that checked or started before the absorb's claim and writes after the pass's
+  second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
+  `org.create`, first accounts and import worker read no absorb's claim: no import, merge or
+  org create names the orgs of an absorb under way, and no first account is made in one.
+  Rows of orgs new here collide with none: ids are random, every content key starts with
+  `org`, and accounts are rows of their org. Each source partition's rows of the orgs are
+  read into a staging copy of this deployment's table, checked there against the source's by
+  count and row-hash sum (the source's part set unchanged across the read and the check; a
+  collapsing engine's rows copied a part at a time in block order and read with `FINAL`
+  alike, as in a move), and attached with `ATTACH PARTITION … FROM`, which appends parts
+  beside the other orgs' and fires no materialized view; the views' own tables are copied as
+  tables. A table the two sides partition differently (a deployment moved to ClickHouse and
+  Postgres keeps the partitions a deployment created under Postgres lacks) is one unit, over
+  the source partitions that hold the orgs' rows: its record, the part set its read is
+  checked by and its verdict after the commit leave out the partitions of other orgs' rows
+  alone, so their writes neither keep a pass reading nor refuse it.
 - **Roll-ups.** A refreshable view folds its source tables into its own table past a
   watermark, and the absorb copies both. Most keep the watermark in a sentinel row of org
   `''`, which no absorb copies; one that reads it as the largest value across every org's
@@ -446,13 +568,57 @@ instead of replacing:
   record comes back when its origin next writes its key here, hashed under this
   deployment's key, and until then the copied alias rows of its address lead to no record.
   The entity pairs (`loom.entity_pairs`), keyed by org and address, are copied with the
-  admins' decisions they hold. An open suggestion is written again once its records are; a
-  decided pair keeps its person keys under the source's key, which no erasure step reads:
-  a user erasure finds the pairs its user wrote or revoked by name.
-  Values derived from the org's name (person tags, personal collection names, suppression
-  hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
-  on the way in would have to recompute each of them, so a rename goes through
-  `loom instance merge`.
+  admins' decisions they hold. An open suggestion is written again once its records are.
+  A ClickHouse CLI absorb with `--org A --as-org B` reads and fences A but claims,
+  checks, copies and announces B. The record key ends in `*=A=B` so a pass cannot
+  change that mapping. Both names must be DNS labels. Staging takes the whole org
+  per table because a partition key can depend on the org. The copy rewrites
+  object paths, revocation keys and queued extraction requests, rebuilds address
+  keys, and verifies each audit hash under A before computing the hash under B.
+  Category links follow the catalog's display name. Uploads and their mining
+  spend follow the same namespace-derived id. Reverse link indexes take their
+  keys from verified forward addresses. An unresolved mapping stops the copy.
+  Expiry and sensitivity retries carry full identities in their payloads.
+  The plan checks the original org and staging changes only the org field
+  in each identity. Owner claims bind the issuer and the name. Staging
+  clears their hashes and validity windows and retains the claim version
+  for reissue. Completed session, namespace and user receipts and document
+  removals keep their original evidence.
+  For a rename, each pass derives a mapping from verified accounts, aliases,
+  linked sign-in addresses and verified participant addresses. The pass
+  can also translate a pending alias, password contact or unverified
+  discussion address whose source identifier already appears in the
+  directory, address history, a suppression or a completed email receipt.
+  A discussion participant's own email can also reproduce its stored
+  person key. This match translates only that key, even when other turns
+  refer to it. It supplies no directory, title or suppression mapping.
+  A local `--person-addresses-file` can supply addresses missing from
+  the source. Each address must reproduce a referenced identifier or
+  person key to translate it. Unmatched entries add no rows. None of
+  these matches changes ownership or verification. The pass
+  recomputes email, title and form
+  hashes under the destination org and translates the person keys of
+  participants, entity pairs and decision sources under the destination
+  entity key. The pass checks the full participant key set against each
+  discussion row. It applies the same address mapping to history, directory
+  rows, email suppressions and completed speaker receipts. The pass checks
+  preview metadata for completed email-only receipts and translates the
+  identifiers. It archives the original preview and any copy under distinct
+  item kinds so neither can authorize a new deletion. The copy record marks
+  archived previews so a retry replaces any unmarked copy even if the
+  source parts stayed the same. A completed request's
+  document work list retains its original kinds for hold releases. Work
+  on runs outside the scope stops the rename. An unmatched
+  identifier stops the pass before it claims the name. Staging checks each
+  mapping again. Person tags and personal collection names still require
+  the original name. The
+  [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
+  describes the checks.
+- **Source erasures.** Every ClickHouse-only absorb checks the original
+  org names for unfinished erasures before copying. It records the completed
+  request ids in memory and checks again before releasing accounts and
+  at the end of each copy, including a live pass. Even a request that
+  finishes between checks stops that pass.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,
@@ -827,7 +993,9 @@ instead of replacing:
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the
-  deployment until it is upgraded, and this build upgrades it in place; 200,000 agent
+  deployment until it is upgraded (while this build carries a migration the release
+  lacks), and this build upgrades it in place, first running the table rebuild such a
+  migration declares for a table that holds rows; 200,000 agent
   events over three months and 3,000 memories are added; then the deployment moves onto
   another ClickHouse, takes Postgres beside it through the switch, and moves onto another
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
@@ -839,8 +1007,9 @@ instead of replacing:
   stopped, one org at a time from a team that keeps serving its other org, which then
   refuses the absorbed one, and a third merged in by its address under another org name;
   on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
-  started on the newest release is refused until it is upgraded in place (on ClickHouse
-  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  started on the newest release is upgraded in place first (on ClickHouse and Postgres,
+  the upgrade of that type), and is refused until then while this build carries a
+  migration the release lacks. The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
   code index and original files, and each source left empty refuses to boot; the first

@@ -25,12 +25,12 @@ from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
-from server.core import label_scope, per_item_scope, ratelimit, tenant_slots
+from server.core import label_scope, per_item_scope, ratelimit, request_work, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.content_disposition import content_disposition
 from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
-from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.identity.domain.read_scope import pinned_user
 from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -116,6 +116,7 @@ async def knowledge_download(
             # Outside the gate's refusals: an audience refusal keeps its status and reason.
             bound = await _reach(request, auth, org)
             scope.enter_context(reach.bound(bound))
+            request_work.ensure()  # where the gate keeps a platform grant's admission
             with _gate_refusals():
                 await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
             if not token_org:
@@ -124,7 +125,7 @@ async def knowledge_download(
                 "knowledge.get",
                 namespace,
                 org=token_org or org,
-                actor=getattr(auth, "subject", None),
+                actor=ratelimit.bucket_actor(auth, org),
                 label="knowledge.download",
                 traffic_class=cls,
                 org_tier=not ratelimit.org_charged(),
@@ -136,6 +137,7 @@ async def knowledge_download(
             await note_restricted_access(
                 auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
             )
+            await note_platform_access(auth, op="knowledge.download", transport="http")
             ratelimit.keep_charge()
 
         from server.knowledge.app import source_downloads
@@ -200,6 +202,9 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
 
     plan = await source_access.prepare(org, [namespace])
     person = review_policy.is_person(document_rules.review_actor())
+    # The document is read counted whatever label columns it carries and judged after, so
+    # the request's store figures are held back by the target's scope and the org first.
+    scope = await documents_repo.judged_scope(org, namespace)
     # A withheld document is not read: the download answers as for an address that
     # holds nothing.
     doc = (
@@ -207,7 +212,7 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         if await copy_freshness.hidden(org, namespace, source_uri)
         else await documents_repo.get_one(org, namespace, source_uri)
     )
-    if doc is not None and not await label_scope.admits_row(org, namespace, doc):
+    if doc is not None and not label_scope.admits(doc, scope):
         doc = None
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)

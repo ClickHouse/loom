@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
@@ -202,7 +203,9 @@ class AuthorizationClaims:
     # Priority/order lives in `namespaces` (a list), not here.
     ns_roles: tuple[tuple[str, str], ...] = ()
     # Bearer's real subject under X-Loom-On-Behalf-Of (`subject` holds the one it acts
-    # for); the gate refuses a subject it may not act for (`authz.check_acted_for`).
+    # for); the gate refuses a subject it may not act for (`authz.check_acted_for`). An
+    # assistant answer's token keeps the bot of the call it answers in a claim of the same
+    # name (`_impersonated_by_claim`).
     impersonated_by: str = ""
     # `read_scope` claim: the widest read this token may make inside a
     # namespace it holds — "" / "namespace" (every row: membership is the read
@@ -330,26 +333,35 @@ class AuthorizationClaims:
     signing_authority: SigningAuthority | None = field(default=None, repr=False)
 
     def has_role(self, required: Role) -> bool:
-        return any(r.value >= required.value for r in self.wielded_roles)
+        """Whether the token holds `required` or a role above it. `platform_admin` is an
+        operations role: it counts only where `required` is platform_admin itself, so a
+        tenant check (a namespace, a collection, a repository, an org-level role) counts the
+        token as it would without it."""
+        if required is Role.PLATFORM_ADMIN:
+            return Role.PLATFORM_ADMIN in self.wielded_roles
+        return any(r.value >= required.value for r in self.tenant_roles)
 
     @property
     def wielded_roles(self) -> tuple[Role, ...]:
-        """`roles` as every check counts them. `platform_admin` spans every org, so it
-        counts only on a token whose principal wields it itself: an unscoped token (no
-        `ns_roles`) that acts for no other subject and was made from no other token (no
-        `creator` or `parents`), minted outside a sign-in session or in one of Loom's own
-        (`first_party`: the dashboard, `loom login`). On any other token, a third-party
-        client's session included, it counts as `writer`, the role a sign-in carries
-        without it (`login.platform_roles`): an admin reach over every org would let such
-        a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
-        counts as `org_admin`, and the token acts in the host's org alone: one of that org is
-        its org admin there, one of `*` the org admin of no org (`authz.org_admin_of`)."""
+        """`roles` as the checks count them, as `/v1/whoami` lists them. `platform_admin`
+        spans every org, so it is listed only on a token whose principal wields it itself:
+        an unscoped token (no `ns_roles`) that acts for no other subject and was made from
+        no other token (no `creator` or `parents`), minted outside a sign-in session or in
+        one of Loom's own (`first_party`: the dashboard, `loom login`), and never on an org
+        host (`server.auth.org_host`), where calls across orgs do not run. Anywhere else the
+        role counts as nothing: a sign-in carries the person's own member role beside it
+        (`login.platform_roles`)."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
         if self.wields_platform_admin and not org_host.current():
             return self.roles
-        lowered = Role.ORG_ADMIN if self.wields_platform_admin else Role.WRITER
-        return tuple(lowered if r is Role.PLATFORM_ADMIN else r for r in self.roles)
+        return tuple(r for r in self.roles if r is not Role.PLATFORM_ADMIN)
+
+    @property
+    def tenant_roles(self) -> tuple[Role, ...]:
+        """The roles a tenant check counts: `roles` without `platform_admin`, which reaches
+        no namespace, collection, repository or org-level role (`has_role`)."""
+        return tuple(r for r in self.roles if r is not Role.PLATFORM_ADMIN)
 
     @property
     def wields_platform_admin(self) -> bool:
@@ -359,11 +371,11 @@ class AuthorizationClaims:
 
     @property
     def principal_own(self) -> bool:
-        """Whether its principal uses this token itself, the condition for an authority
-        over other people's namespaces (platform reach, an org admin's reach): no
-        `ns_roles`, acting for no other subject, made from no other token (no `creator`
-        or `parents`), and minted outside a sign-in session or in one of Loom's own
-        (`first_party`: the dashboard, `loom login`)."""
+        """Whether its principal uses this token itself, the condition for the operations
+        role (`wielded_roles`) and for an org admin's reach over its org
+        (`authz.org_reach`): no `ns_roles`, acting for no other subject, made from no other
+        token (no `creator` or `parents`), and minted outside a sign-in session or in one of
+        Loom's own (`first_party`: the dashboard, `loom login`)."""
         return not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
             not self.session_id or self.first_party
         )
@@ -376,8 +388,8 @@ class AuthorizationClaims:
         subject and made from no other token. The restricted gate counts it as naming every
         restricted namespace of its org, so the person's live grant decides there
         (`authz._check_restricted`). A third-party client's session counts too: it reads
-        with the person's grants, and only the reach over other people's namespaces
-        (`principal_own`) stays out of it."""
+        with the person's grants, and only an org admin's reach and the operations role
+        (`principal_own`) stay out of it."""
         derived = self.impersonated_by or self.creator or self.parents
         return not (derived or self.ns_roles or self.write_namespaces) and (
             self.sign_in_client == DASHBOARD_SIGN_IN or bool(self.session_id)
@@ -388,13 +400,19 @@ class AuthorizationClaims:
         (a "scoped" token). False for flat/wildcard tokens."""
         return bool(self.ns_roles)
 
+    def claims_org(self, org: str) -> bool:
+        """Whether the token's namespace claims (`namespaces`, `ns_write`, `ns_roles`) name
+        namespaces of `org`: only of its own org. A token of `*` claims no org's, `*`
+        included: a namespace of another org only shares a claimed name."""
+        return self.org == org != "*"
+
     def effective_role(self, org: str, namespace: str) -> Role | None:
         """Per-namespace role from the `ns_roles` claim, or None when the token
         carries no map for this namespace. Authoritative when present — the
         token's role on `namespace`, already capped to the minter's grant. An
         entry naming anything but a grant role (org_admin, platform_admin, a
         typo) confers nothing: a per-namespace role is at most admin."""
-        if self.org != "*" and self.org != org:
+        if not self.claims_org(org):
             return None
         for ns, role_name in self.ns_roles:
             if ns == namespace:
@@ -413,8 +431,8 @@ class AuthorizationClaims:
         return best
 
     def can_access(self, org: str, namespace: str) -> bool:
-        # `org="*"` / `namespaces=["*"]` are opt-in cross-org wildcards.
-        if self.org != "*" and self.org != org:
+        # `namespaces=["*"]` covers every namespace of the token's own org.
+        if not self.claims_org(org):
             return False
         return namespace in self.namespaces or "*" in self.namespaces
 
@@ -426,7 +444,7 @@ class AuthorizationClaims:
         """
         if not self.write_namespaces:
             return self.can_access(org, namespace)
-        if self.org != "*" and self.org != org:
+        if not self.claims_org(org):
             return False
         return namespace in self.write_namespaces or "*" in self.write_namespaces
 
@@ -488,6 +506,7 @@ def mint_token(
     aud_principal: str = "",
     delegation_group: str = "",
     credential_kind: str = "",
+    impersonated_by: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -526,7 +545,9 @@ def mint_token(
     set. `live_accounts`: the token runs live legs of its creator's accounts as its creator
     (`AuthorizationClaims.live_accounts`), only beside `reads_as_creator`.
     `credential_kind`: the kind of credential the token is (`principals.CREDENTIAL_KINDS`),
-    the `ck` claim, written only when set.
+    the `ck` claim, written only when set. `impersonated_by`: on an assistant answer's
+    token, the bot whose call for the subject the answer serves (`_impersonated_by_claim`),
+    written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -599,6 +620,7 @@ def mint_token(
         ("saves_to", saves_to),
         ("aud_principal", aud_principal),
         ("ck", credential_kind),
+        ("impersonated_by", impersonated_by),
     ):
         if text:
             payload[name] = text
@@ -717,6 +739,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         ns_roles=tuple(ns_roles),
         roles=tuple(roles),
         is_service_account=_bool_claim(decoded, "sa"),
+        impersonated_by=_impersonated_by_claim(decoded),
         read_scope=_read_scope_claim(decoded),
         read_user_id=_optional_str_claim(decoded, "read_user_id"),
         token_id=token_id_of(token, decoded.get("jti")),
@@ -960,6 +983,7 @@ _NOT_FOR_END_USERS = (
     "delegation_group",
     "ns_working",
     "aud_principal",
+    "impersonated_by",
 )
 
 
@@ -1376,6 +1400,30 @@ def _creator_claim(decoded: dict[str, Any]) -> str:
     if creator and (refused := subject_refusal(creator)):
         raise TokenError(f"claim 'creator': {refused}")
     return creator
+
+
+def _impersonated_by_claim(decoded: dict[str, Any]) -> str:
+    """The bot an assistant answer's token reads for its subject through (`sa:<bot>`): the
+    trusted bot whose `X-Loom-On-Behalf-Of` call the answer serves, so each tool call names
+    the bot and the person as that call did; '' for a token that carries none. Any other
+    token carrying it is refused: one that is no answer's (its `jti`), was made from no
+    other token (no `creator`) or is a delegation token (`act`), whose bot reads as the
+    person and never acts for them."""
+    bot = decoded.get("impersonated_by")
+    if bot is None:
+        return ""
+    jti = decoded.get("jti")
+    if (
+        not isinstance(bot, str)
+        or not bot.startswith("sa:")
+        or bot == "sa:"
+        or not isinstance(jti, str)
+        or not jti.startswith(ANSWER_JTI_PREFIX)
+        or not _creator_claim(decoded)
+        or "act" in decoded
+    ):
+        raise TokenError("claim 'impersonated_by' is carried only by an answer for a bot's call")
+    return bot
 
 
 # A consent id: 32 lower-case hex characters (`consent.grant`).

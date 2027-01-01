@@ -26,6 +26,7 @@ from tests.integration import _in_process
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
 from tests.integration.test_knowledge_sources import FOLDER
+from tests.unit._fleet import lowest_live
 
 KEY_A = "AKIA" + "Q7" * 8
 KEY_B = "AKIA" + "R8" * 8
@@ -48,10 +49,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()
@@ -100,7 +98,7 @@ class Place:
         )
         self.headers = {"Authorization": f"Bearer {token}"}
         from server.auth.jwt import verify_token
-        from server.memory.domain.trust import actor_for
+        from server.core.principals import actor_for
 
         auth = verify_token(token)
         # The writer the server records for this admin's calls.
@@ -264,11 +262,23 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     await p.sync(monkeypatch, files, "2026-02-01T00:00:00.000Z")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"] and "A later line." in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(a)) == released_a
+    # The sync of a rolling source purges the versions below the head it wrote, so the
+    # release is stored again at that head without the purged revisions' text.
+    assert _held_row(ch_client, p, _uri(a)) == {
+        **released_a,
+        "sealed_span": "",
+        "preview": "",
+        "char_starts": [],
+        "revision": got.json()["revision"],
+    }
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(b)})
     assert "A later line." in got.json()["content"] and KEY_B not in got.json()["content"]
     assert "[secret removed: cloud_key]" in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(b)) == purged_b
+    head_b = got.json()["revision"]
+    assert head_b > revision and _held_row(ch_client, p, _uri(b)) == {
+        **purged_b,
+        "revision": head_b,
+    }
     assert (await p.held()).json()["items"] == []
 
     # A purge of the released document's older versions (an attribution opt-out's) keeps
@@ -293,7 +303,7 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     await p.sync(monkeypatch, files, "2026-03-01T00:00:00.000Z")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"] and "Another line." in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(a)) == kept_a
+    assert _held_row(ch_client, p, _uri(a)) == {**kept_a, "revision": got.json()["revision"]}
     assert (await p.held()).json()["items"] == []
 
 

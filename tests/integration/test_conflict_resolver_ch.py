@@ -64,7 +64,7 @@ class _ScriptedLLM:
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
         from types import SimpleNamespace
 
-        key = re.search(r"NEW note \(key ([^,)]+)", user).group(1)  # type: ignore[union-attr]
+        key = re.search(r"NEW note \(key ([^,)]*)", user).group(1)  # type: ignore[union-attr]
         self.calls.append(key)
         verdict, confidence = _SCRIPT.get(key, ("related", 0.5))
         peers = re.findall(r"^\[(p\d+)\]", user, re.M)
@@ -669,34 +669,49 @@ async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monk
         assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
 
 
+@pytest.mark.parametrize(
+    ("other_key", "key"),
+    [
+        ("office_session", "office_session"),
+        ("", ""),
+        ("office_session", ""),
+        ("", "office_session"),
+    ],
+)
+@pytest.mark.parametrize("third_first", [True, False])
 async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again(
-    ch, wired, monkeypatch
+    ch, wired, monkeypatch, third_first: bool, other_key: str, key: str
 ) -> None:
     from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
     from server.memory.app import after_write, conflicts
     from server.memory.app import conflict_resolver as resolver
     from server.memory.app.conflicts_ops import handle_conflicts_list, handle_conflicts_resolve
     from server.memory.workers.conflict_resolver import run_pass
+    from server.settings import settings
 
     org, _ = wired
-    key = "office_session"
     _policy(monkeypatch, "manual_review")
     monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
-    await _pair(ch, org, key, key, 211)
+    await _pair(ch, org, other_key, key, 211)
     assert (await run_pass())["flagged"] == 1
     listing = ConflictsListInput(org=org, namespace=NS, fresh=True)
     a, b = (await handle_conflicts_list(listing)).rows
-    allowed = await handle_conflicts_resolve(
-        ConflictsResolveInput(
-            org=org,
-            namespace=NS,
-            decision="allow",
-            memory_id=a.memory_id,
-            peer_id=b.memory_id,
-            reason="Each office has its own schedule",
+
+    async def allow_pair() -> None:
+        allowed = await handle_conflicts_resolve(
+            ConflictsResolveInput(
+                org=org,
+                namespace=NS,
+                decision="allow",
+                memory_id=a.memory_id,
+                peer_id=b.memory_id,
+                reason="Each office has its own schedule",
+            )
         )
-    )
-    assert allowed.resolved
+        assert allowed.resolved
+
+    if not third_first:
+        await allow_pair()
     third = await _set(org, "s3", "office_other", "The new office is located in Madrid.")
     await after_write.drain()
     await _place(ch, org, "s3", "office_other", _vec((211, 0.9), (212, 0.4359)), owed=False)
@@ -709,9 +724,17 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
         )
         == "conflict"
     )
+    if third_first:
+        await allow_pair()
+    after = await handle_conflicts_list(listing)
+    counts = await handle_conflicts_list(listing.model_copy(update={"count_only": True}))
+    assert len(after.rows) == counts.total == 3
+    assert counts.open_conflicts == 2
     for record in (a, b):
         current = await resolver._head(org, NS, record.memory_id)
-        assert current.status == "conflicted" and third in current.conflict_with
+        assert current.status == "conflicted" and list(map(str, current.conflict_with)) == [
+            str(third)
+        ]
 
     # The third record still needs a comparison. Neither earlier
     # statement changed, so the judge must not see that pair again.
@@ -726,6 +749,13 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     monkeypatch.setattr(resolver, "judge", compare)
     monkeypatch.setitem(_SCRIPT, key, ("update", 1.0))
     await _place(ch, org, "s2", key, _vec((211, 0.8), (212, 0.6)), owed=True)
+    # During the handover the old resolver must leave this work for the
+    # new one. It cannot recognise an allowed pair with both links gone.
+    with monkeypatch.context() as paused:
+        paused.setattr(settings, "memory_conflict_resolver_enabled", False)
+        idle = await run_pass()
+        assert idle["judged"] == idle["retired"] == idle["flagged"] == 0
+        assert not seen
     outcome = await run_pass()
     assert outcome["retired"] == 0, outcome
     assert seen and all(third in pair for pair in seen)
@@ -1061,7 +1091,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
             org,
             namespace=NS,
             retire=[],
-            activate=ids,
+            survivors={mid: ("active", []) for mid in ids},
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
@@ -1087,9 +1117,8 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
 
     after = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
-    # A settled row keeps its `conflict_with`, as a resolve leaves it.
     for mid, peer in (ids, ids[::-1]):
-        assert after[mid].conflict_with == [peer]
+        assert after[mid].conflict_with == ([] if change == "none" else [peer])
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 
@@ -1960,6 +1989,54 @@ async def test_a_retirement_owes_its_follow_until_the_follow_lands(
         assert retry.resolved, retry
 
 
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+async def test_a_low_confidence_comparison_explains_both_flags_and_keeps_them(
+    ch, wired, monkeypatch, verdict: str
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.app import after_write, conflicts
+    from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, llm = wired
+    _policy(monkeypatch, "manual_review")
+    for key in ("first_city", "other_city"):
+        monkeypatch.setitem(_SCRIPT, key, (verdict, 0.42))
+    await _pair(ch, org, "first_city", "other_city", 211, gap=False)
+    seed = await _rows(ch, org)
+    assert (
+        await conflicts.mark_peers_conflicted(
+            org=org,
+            namespace=NS,
+            new_memory_id=seed["other_city"]["id"],
+            peer_ids=[seed["first_city"]["id"]],
+        )
+        == "conflict"
+    )
+    await after_write.drain()
+    before = await _rows(ch, org)
+    result = await run_pass()
+    assert result["errored"] == 0 and result["skipped_no_action"] > 0
+    assert await _rows(ch, org) == before
+    assert await _marks(ch, org) == {"first_city": 2, "other_city": 2}
+
+    queue = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS, fresh=True))
+    hashes = {r.memory_id: r.content_sha256 for r in queue.rows}
+    assert set(hashes) == {r["id"] for r in before.values()} and all(hashes.values())
+    events = await _audit(ch, org, "memory.conflict_resolver")
+    assert len(events) == len(llm.calls) > 0
+    for event in events:
+        (pair,) = event["pairs"]
+        assert {event["memory_id"], pair["peer_id"]} == set(hashes)
+        assert pair["action"] == "nothing" and pair["reason"] == "low_confidence"
+        assert pair["verdict"] == verdict and pair["confidence"] == 0.42
+        assert pair["memory_sha256"] == event["content_sha256"] == hashes[event["memory_id"]]
+        assert pair["peer_sha256"] == hashes[pair["peer_id"]]
+    assert not await _audit(ch, org, "memory.auto_supersede")
+    assert (await run_pass())["judged"] == 0
+    assert len(llm.calls) == len(events)
+
+
 async def test_a_flagged_pair_is_judged_once_from_both_sides(ch, wired, monkeypatch) -> None:
     from server.memory.workers.conflict_resolver import run_pass
 
@@ -2138,8 +2215,15 @@ async def test_a_retirement_clears_the_winners_flag_against_the_retired_row(
         params={"org": org},
     )
     assert [r["status"] for r in status] == ["active"]
-    (acted,) = await _audit(ch, org, "memory.conflict_resolver")
-    assert [(p["action"], p.get("flag_cleared")) for p in acted["pairs"]] == [("retire", True)]
+    # The pass may judge the older row as well, before its retirement lands; that event
+    # takes no action.
+    judged = [
+        (e["memory_id"], [(p["action"], p.get("flag_cleared")) for p in e["pairs"]])
+        for e in await _audit(ch, org, "memory.conflict_resolver")
+    ]
+    retired = (str(winner["id"]), [("retire", True)])
+    left = (str(after["office_city"]["id"]), [("nothing", None)])
+    assert sorted(judged) in ([retired], sorted([retired, left]))
 
 
 @pytest.mark.parametrize("cut_times", [1, 2])
@@ -2200,7 +2284,7 @@ async def test_the_by_id_reads_use_the_memory_id_skip_index(ch, wired) -> None:
         # The anchored read's id lookup, on its own: EXPLAIN does not show a set's plan.
         "anchored": (queue._FLAGGED_IDENTITIES_SQL, base),
         "protected": (queue._PROTECTED_SQL, base),
-        "asserted": (queue._HISTORY_SQL, base | {"rows": [(i, "") for i in ids]}),
+        "asserted": (queue._HISTORY_SQL, base | {"rows": [(i, "") for i in ids], "sessions": ids}),
     }
     for name, (sql, params) in statements.items():
         plan = await ch.query_all("EXPLAIN indexes = 1 " + sql, params=params)

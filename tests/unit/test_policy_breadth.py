@@ -522,15 +522,16 @@ def test_a_rule_keyed_by_user_counts_a_search_query_of_a_pinned_token_under_its_
 def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels_of_the_call():
     """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
     to another set of labels than the one the exposure rows carry (`exposed_as`) and the
-    one the call's ledger row is filed under (the context's own three): a marked read
-    files no exposure row, and its ledger row carries the label the call sent. Fails also
-    when the exposure read is pinned to another label than the exposed one, when a
-    context with no `exposed_as` reads the marked calls under more than its own label, or
-    when a leaf keyed by actor reads them by another pin than the token's subject. Fails
-    also when either read of a leaf that names an operation lacks the org pin, the
-    namespace pin or the operation filter, or when a leaf keyed by user or session reads
-    the marked calls of a label with white space around it under another pair than the
-    label without it and the label as sent."""
+    one the call's ledger row is filed under (the context's own three): a marked read's
+    exposure rows name none of what it read in a mirror, and a read that served no
+    other key files none, while the call's ledger row carries the label the call sent.
+    Fails also when the exposure read is pinned to another label than the exposed one,
+    when a context with no `exposed_as` reads the marked calls under more than its own
+    label, or when a leaf keyed by actor reads them by another pin than the token's
+    subject. Fails also when either read of a leaf that names an operation lacks the org
+    pin, the namespace pin or the operation filter, or when a leaf keyed by user or
+    session reads the marked calls of a label with white space around it under another
+    pair than the label without it and the label as sent."""
     exposed, filed = ("*", "u-read", "s-read"), ("-", "u1", "s1")
     own = dict(zip(("agent", "user_id", "session_id"), filed, strict=True))
     scope = (
@@ -862,7 +863,12 @@ def test_a_failed_recount_is_logged_and_the_next_call_counts_again(clock, caplog
 
 
 def test_the_count_runs_outside_the_callers_context(clock):
+    """Every caller in the namespace shares the count: it carries its own tag, the org's
+    quota key and tenant key, and no caller's deadline. Fails when it counts under the `-`
+    tenant key, so the counts of every org share the slots the tenant reserve leaves one
+    key."""
     from server.core import ch as ch_mod
+    from server.core import tenant_pool
 
     seen: dict = {}
 
@@ -870,6 +876,7 @@ def test_the_count_runs_outside_the_callers_context(clock):
         async def query_one(self, sql, params=None):
             seen.update(
                 quota=ch_mod.quota_key_var.get(),
+                tenant=tenant_pool.current_key(),
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
@@ -886,7 +893,12 @@ def test_the_count_runs_outside_the_callers_context(clock):
 
     assert asyncio.run(call()) == "memory.search req-1"
     # The caller's deadline stays behind: the count sees the default.
-    assert seen == {"quota": "acme:", "tag": "policy.namespace_rows", "timeout": 0.0}
+    assert seen == {
+        "quota": "acme:",
+        "tenant": "acme",
+        "tag": "policy.namespace_rows",
+        "timeout": 0.0,
+    }
 
 
 def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
