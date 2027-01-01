@@ -1,12 +1,12 @@
 """`loom.sql_v1_memory_history` withholds `value` and `content_sha256` of every version of a
 key at or below the newest version an `anonymize` expiry wrote, as `memory.history` does,
 and answers `value_withheld` `'redacted'` for each. The expiry writes one version, whose
-`redaction_reason` starts with `expire_reasons.ANONYMIZED_REASON`, and rewrites no version
-below it, so the view reads the key's newest such version beside its other two aggregates
-over a key. A version written above it is served as any other, and a key no expiry
-anonymized reads by its versions' own columns. The view is otherwise the one the migration
-before left, column for column. The rows are read on clickhouse-local through the view as
-the migration states it."""
+`redaction_reason` starts with `expire_reasons.ANONYMIZED_REASON`, and the view reads the
+key's newest such version beside its other two aggregates over a key. A version written
+above it is served as any other, and a key no expiry anonymized reads by its versions' own
+columns. The view is otherwise the one the migration before left, column for column. The
+rows are read on clickhouse-local through the view as the migration states it and, for a
+key written again, as the schema dump holds it."""
 
 from __future__ import annotations
 
@@ -41,8 +41,9 @@ NOW = "560_sql_history_anonymized_keys.sql"
 # The migration that last stated the view.
 BEFORE = "549_sql_views_high_row_tags.sql"
 
-# The test the view before serves a value and its hash by, the one it answers `'redacted'`
-# by, and the last of its aggregates over a key with the window all of them read.
+# The places of the statement the marker joins: the test a value and its hash are served
+# by, the test of `'redacted'`, and the last aggregate over a key with the window the
+# aggregates share.
 _SERVED = "redacted_at IS NULL AND NOT ever_high,"
 _REDACTED = "redacted_at IS NOT NULL,"
 _OVER_A_KEY = "OVER ( PARTITION BY org, namespace, agent, user_id, session_id, memory_key)"
@@ -74,10 +75,11 @@ def test_the_view_differs_from_the_one_before_in_the_marker_alone() -> None:
     assert before.count(_SERVED) == 2
     assert before.count(_REDACTED) == 1 and before.count(_LAST_AGGREGATE) == 1
     marker = f"maxIf(version, startsWith(redaction_reason, '{ANONYMIZED_REASON}'))"
+    aggregates = f"{_LAST_AGGREGATE}, {marker} {_OVER_A_KEY} AS anonymized_through"
     assert _statement(NOW) == (
         before.replace(_SERVED, _SERVED[:-1] + " AND version > anonymized_through,")
         .replace(_REDACTED, _REDACTED[:-1] + " OR version <= anonymized_through,")
-        .replace(_LAST_AGGREGATE, f"{_LAST_AGGREGATE}, {marker} {_OVER_A_KEY} AS anonymized_through")
+        .replace(_LAST_AGGREGATE, aggregates)
     )
 
 
@@ -188,11 +190,13 @@ def _withheld(key: str, version: int, how: str = "redacted") -> Row:
     return ("a", key, version, None, how, None)
 
 
-def _read(where: str) -> list[tuple[Any, ...]]:
+def _read(where: str, source: str = "migration") -> list[tuple[Any, ...]]:
     """(agent, key, version, value, `value_withheld`, hash) of each row matching `where`
-    that the view, as the migration states it, shows a user granted the namespace."""
+    that the view shows a user granted the namespace: the view as the migration states it,
+    or as the schema dump holds it."""
+    statement = _migration_view(NOW) if source == "migration" else schema_view(HISTORY)
     rows = clickhouse_local.run(
-        [*TABLES, _migration_view(NOW), GRANT, *ROWS],
+        [*TABLES, statement, GRANT, *ROWS],
         "SELECT agent, memory_key, version, value, value_withheld, content_sha256"
         f" FROM loom.{HISTORY} WHERE {where} ORDER BY memory_key, agent, version",
     )
@@ -227,10 +231,13 @@ def test_the_newest_expiry_decides_with_a_reason_after_its_marker_too() -> None:
 
 
 @needs_clickhouse
-def test_a_version_written_after_the_expiry_is_served() -> None:
+@pytest.mark.parametrize("source", ["migration", "schema"])
+def test_a_version_written_after_the_expiry_is_served(source: str) -> None:
     """Fails when the view withholds a version above the one the expiry wrote, or serves
-    one at or below it once the key is written again."""
-    assert _read("memory_key = 'rewritten'") == [
+    one at or below it once the key is written again. The schema dump holds the view's
+    newest statement, so its leg fails when a later migration states the view without the
+    key's newest anonymized version."""
+    assert _read("memory_key = 'rewritten'", source) == [
         _withheld("rewritten", 1),
         _withheld("rewritten", 2),
         _served("rewritten", 3),

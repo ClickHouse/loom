@@ -2,16 +2,17 @@
 -- or below the newest version an `anonymize` expiry wrote, and answers `value_withheld`
 -- `redacted` for each, as `memory.history` lists such a version (`past_time.HistoryGuard`).
 -- The expiry writes one version, whose `redaction_reason` starts with `expired:anonymize`
--- (`expire_reasons.ANONYMIZED_REASON`), and rewrites no version below it, so the key's
--- newest such version decides for every version at or below it; a version written above it
--- is served as any other. The view reads that version as `anonymized_through`, a third
--- aggregate over the window its other two read, a key under one namespace, so a filter on
--- one version still sees a later expiry and the key's versions are still read in one pass:
--- the aggregate is 0 for a key no expiry anonymized, below every version. A derived
--- shadow's rows stay outside the view and the aggregate: `memory.history` counts an expiry
--- under the shadow only for a request that reads the shadow's head of the key, by a label
--- a view cannot check. The view is migration 549's with the same columns, sources, scope
--- and filters, but for the aggregate and the three expressions that read it.
+-- (`expire_reasons.ANONYMIZED_REASON`), and the key's newest such version decides for every
+-- version at or below it; a version written above it is served as any other. The view
+-- reads that version as `anonymized_through`, a third aggregate over the window its other
+-- two read, a key under one namespace: a filter on one version sees a later expiry, and
+-- the three are computed in one pass over the table's sort order. The aggregate is 0 for a
+-- key no expiry anonymized, below every version. A derived shadow's rows stay outside the
+-- view and the aggregate: `memory.history` counts an expiry stored under the shadow only
+-- for a request that may read the shadow's head of the key (`past_time.key_wide`), which a
+-- label decides and a view cannot check. The view is migration 549's with the same
+-- columns, sources, scope and filters, but for the aggregate and the three expressions
+-- that read it.
 
 CREATE OR REPLACE VIEW loom.sql_v1_memory_history
 DEFINER = CURRENT_USER SQL SECURITY DEFINER
