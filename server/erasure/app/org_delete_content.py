@@ -19,7 +19,9 @@ ClickHouse-only and Loom Lite never import this module.
    pooled shard, then its database is dropped and, where Loom backs it up, its backups
    deleted; the caches are dropped again and must read back empty on every replica. Each
    cache drop waits for the replicas at most the org's share of the pass
-   (`org_delete._share`). Then the directory rows go (`content_directory.forget_org`).
+   (`org_delete._share`). Then the directory rows go (`content_directory.forget_org`). A
+   shard or service that does not answer is a wait, and so is a replica that does not finish
+   its cache drop in time; any other failure fails the step.
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -41,6 +43,7 @@ from server.core import ch, ch_errors, content_directory, content_placement, ele
 from server.core.content_directory import Entry, Shard, ShardRefused, Warehouse
 from server.core.content_placement import Placed
 from server.core.listed_names import quoted_name
+from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.erasure.store import org_content, org_scope
 from server.erasure.store import org_deletions as store
 from server.erasure.store.org_deletions import PG_BATCHES, Deletion
@@ -197,14 +200,16 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
 
     - the masking pass to drop its namespaces, and the copies their moves left, on the
       pooled shards;
-    - a pooled shard it reads, or a dedicated warehouse's service at its cache drop, to
+    - a pooled shard it reads, a dedicated shard, or a service of a dedicated warehouse, to
       answer;
     - a ClickHouse Cloud service's backup configuration to be read, before any database
       drops;
     - a dedicated warehouse's caches to be dropped and read, before any database drops, and
       to read back empty after: each drop waits for the replicas at most the time `left_s`
       gives, and none starts once it ran out;
-    - a backup its dedicated shard's service still takes."""
+    - a backup its dedicated shard's service still takes.
+
+    Any other failure, such as a login or a grant a service refuses, raises."""
     if not record.content:
         return True
     org, org_id = record.org, int(record.content["org_id"])
@@ -285,12 +290,12 @@ async def _pooled_dropped(
 
 
 def _logged_as_wait(org: str, what: str, e: Exception) -> bool:
-    """Whether `e`, raised by a read of `what` (a pooled shard, or a service of a dedicated
-    warehouse), shows it not answering, which this logs as the org's wait. A pooled shard
-    lost for good waits until a whole restore replaces it, which `_pooled` then leaves out.
-    Any other failure, such as a registry endpoint that is not `host:port`, is the caller's
-    to raise, logged here with `what` and what failed under it: the step's round records the
-    error's own text, which names neither."""
+    """Whether `e`, raised by a call to `what` (a pooled or dedicated shard, or a service of
+    a dedicated warehouse), shows it not answering, which this logs as the org's wait. A
+    pooled shard lost for good waits until a whole restore replaces it, which `_pooled` then
+    leaves out. Any other failure, such as a registry endpoint that is not `host:port`, is
+    the caller's to raise, logged here with `what` and what failed under it: the step's
+    round records the error's own text, which names neither."""
     cause = ch_errors.shard_cause(e)
     if not ch_errors.no_answer(cause):
         log.warning("org_delete: org %r fails on %s: %s", org, what, cause)
@@ -317,32 +322,39 @@ async def _drop_dedicated(
     """Drop dedicated shard `shard` of `warehouse`: the `placement` rows of its namespaces
     `ns_ids` written `dropped`, ids only and naming this cell, on pooled shard `keeper`, and
     read back, then its database dropped, then, where Loom backs it up, its backups deleted.
-    False, logged, while `keeper` does not answer its first read (`_logged_as_wait`), or
-    while the service still takes a backup of the shard. Once its database is gone its ids
-    are kept already: they went in before the drop."""
+    False, logged, while `keeper`, the dedicated shard or a service of `warehouse` does not
+    answer (`_logged_as_wait`), and a later pass runs it again: ids kept already are not
+    written again, and the drop is `IF EXISTS`. False too while the service still takes a
+    backup of the shard. Any other failure raises. Once its database is gone its ids are
+    kept already: they went in before the drop."""
+    at = f"pooled shard {keeper}"
     try:
         kept = await content_directory.writer_client(keeper)
-        done = not ns_ids or await _ids_kept(kept, org_id, ns_ids)
+        if ns_ids and not await _ids_kept(kept, org_id, ns_ids):
+            at = f"dedicated shard {shard.shard}"
+            c = await content_directory.writer_client(shard.shard)
+            found = await content_placement.rows(c, org_id, ns_ids)
+            cell = settings.cell_number
+            dropped = [
+                Placed(
+                    org_id, n, found[n].generation + 1 if n in found else 1, "dropped", cell, "", ""
+                )
+                for n in ns_ids
+            ]
+            at = f"pooled shard {keeper}"
+            await content_placement.insert(kept, dropped)
+            if not await _ids_kept(kept, org_id, ns_ids):
+                raise RuntimeError("a pooled content shard did not take a dropped shard's ids")
+        at = f"a service of warehouse {warehouse.name}"
+        service = await content_directory.warehouse_client(shard.warehouse)
+        await org_content.drop_database(service, shard.database)
+        if warehouse.cloud_service or await content_backups.forget_dropped(shard, service):
+            return True
     except Exception as e:
-        # Only a keeper that does not answer is a wait: any other failure raises.
-        if _logged_as_wait(org, f"pooled shard {keeper}", e):
+        # Only a shard or service that does not answer is a wait: any other failure raises.
+        if _logged_as_wait(org, at, e):
             return False
         raise
-    if not done:
-        c = await content_directory.writer_client(shard.shard)
-        found = await content_placement.rows(c, org_id, ns_ids)
-        cell = settings.cell_number
-        dropped = [
-            Placed(org_id, n, found[n].generation + 1 if n in found else 1, "dropped", cell, "", "")
-            for n in ns_ids
-        ]
-        await content_placement.insert(kept, dropped)
-        if not await _ids_kept(kept, org_id, ns_ids):
-            raise RuntimeError("a pooled content shard did not take a dropped shard's ids")
-    service = await content_directory.warehouse_client(shard.warehouse)
-    await org_content.drop_database(service, shard.database)
-    if warehouse.cloud_service or await content_backups.forget_dropped(shard, service):
-        return True
     log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
     return False
 
@@ -355,13 +367,14 @@ async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) ->
 async def _drop_caches(org: str, warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
     """Drop the filesystem cache of each service of `warehouse`, which holds only `org`'s
     shards, whole, on every replica of `ch_cluster`, and read back the bytes they still
-    cache. None, logged, while one is not read: a service that does not answer the connect
-    (`_logged_as_wait`), a replica that does not answer, or a cluster a service does not
-    know, fails the read, and one replica's answer is never taken for the service's. So does
-    a ClickHouse Cloud warehouse with no cluster set, whose endpoint balances over its
-    replicas. Any other failure to reach a service, such as an endpoint that is not
-    `host:port`, raises. Each drop waits for the replicas at most the time `left_s` gives,
-    and fails past it; none starts once that time ran out."""
+    cache. None, logged, while one is not read: a service or a replica that does not answer
+    (`_logged_as_wait`), a replica that does not finish the drop in time, or a cluster a
+    service does not know, fails the read, and one replica's answer is never taken for the
+    service's. So does a ClickHouse Cloud warehouse with no cluster set, whose endpoint
+    balances over its replicas. Any other failure, at the connect or after it, such as an
+    endpoint that is not `host:port`, a refused login or a missing grant, raises. Each drop
+    waits for the replicas at most the time `left_s` gives, and fails past it; none starts
+    once that time ran out."""
     if warehouse.cloud_service and not settings.ch_cluster:
         log.warning(
             "org_delete: warehouse %s is a ClickHouse Cloud service, one endpoint over its "
@@ -389,9 +402,16 @@ async def _drop_caches(org: str, warehouse: Warehouse, left_s: Callable[[], floa
         try:
             await org_content.drop_cache(c, wait_s)
             replicas, cached = await org_content.cached_bytes(c)
-        except Exception as e:  # noqa: BLE001 — an unread cache holds the step, not a round
-            log.warning("org_delete: warehouse %s's caches not read: %s", warehouse.name, e)
-            return None
+        except Exception as e:
+            cause = ch_errors.shard_cause(e)
+            if ch_errors.timed_out(cause) or ch_errors.error_code(cause) == CLUSTER_DOESNT_EXIST:
+                log.warning("org_delete: warehouse %s's caches not read: %s", warehouse.name, cause)
+                return None
+            # A replica or service that does not answer is a wait too; any other failure,
+            # which every pass would meet again, raises and counts a round.
+            if _logged_as_wait(org, f"a service of warehouse {warehouse.name}", e):
+                return None
+            raise
         if not replicas:
             log.warning("org_delete: no replica of warehouse %s read its cache", warehouse.name)
             return None

@@ -33,6 +33,7 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    caller_text,
 )
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete, org_delete_content
@@ -1623,6 +1624,36 @@ async def test_the_content_shard_step_gives_each_org_a_share_and_keeps_one_for_l
     assert shares == pytest.approx({"a": 200, "b": 200, "c": 100})
     store, _ = job
     assert store.saved == [("b", "erase"), ("c", "erase")]  # a waits with no round
+
+
+@pytest.mark.parametrize("step", ["content_keys", "content_shards"])
+async def test_a_content_step_failure_logs_what_failed_under_the_shard_client(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+) -> None:
+    """Fails when a content step's failure is logged with a shard client's own text alone,
+    which names neither the shard nor what failed under it: the round's reason is only the
+    error's code and message, so the log line is the one place that says why."""
+    failure = BackendUnavailableError("ClickHouse is unavailable")
+    failure.__cause__ = ConnectionRefusedError("connection refused")
+
+    async def _fails(record: Deletion, left_s: Callable[[], float], **_kw: Any) -> bool:
+        raise failure
+
+    monkeypatch.setattr(org_delete_content, "key_step", _fails)
+    monkeypatch.setattr(org_delete_content, "shard_step", _fails)
+    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step=step, rounds=org_delete.ROUNDS - 1)
+    work = org_delete._Pass([record], 600, NOW)
+    with caplog.at_level("WARNING", logger=org_delete.log.name):
+        if step == "content_keys":
+            await org_delete._content_keys(work)
+        else:
+            await org_delete._content_shards(work)
+    assert "failed: ClickHouse is unavailable (connection refused)" in caplog.text
+    # The round's reason is the caller-facing text, as before.
+    assert (record.step, record.cursor) == (org_delete.STUCK, {"failed": caller_text(failure)})
 
 
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
