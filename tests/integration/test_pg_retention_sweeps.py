@@ -492,7 +492,7 @@ async def test_the_horizon_read_needs_no_grant_and_leaves_a_running_vacuum_out(
             async def unheld() -> bool:
                 return bool((await reader.fetchrow(pg._DATABASE_STATS))["backend"] == 0)
 
-            # Nothing holds the horizon, once an autovacuum's analyze, which does, has ended.
+            # An autovacuum's ANALYZE holds the horizon while it runs; wait for it to end.
             await eventually(unheld, description="no backend to hold the horizon")
             vacuum = await asyncpg.connect(dsn)
             try:
