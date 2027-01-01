@@ -131,32 +131,33 @@ def _source(unit: CodeUnit, name: str) -> str:
     return " ".join(code.split())
 
 
-def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
+def _returned(unit: CodeUnit, owner: str, factory: str) -> tuple[str, bool] | None:
+    """Return the wrapper class and whether the factory can reuse the receiver."""
     # A final factory cannot be shadowed when called again on the wrapper.
     declaration, _, body = _source(unit, factory).partition("{")
     if not re.fullmatch(
         rf"public final {re.escape(owner)}(?:<[\w, ]+>)? {re.escape(factory)} *\( *\)",
         declaration.strip(),
     ):
-        return ""
+        return None
     body = re.sub(r" ?([(){}!;.]) ?", r"\1", body.strip())[:-1]
     created: list[tuple[str, str]] = re.findall(r"\breturn new ([A-Z]\w*)\((this)?\);", body)
     if len(created) != 1:
-        return ""
+        return None
     nested, argument = created[0]
     # Only a direct construction or a guard returning the existing
     # wrapper proves the type of the result on every branch.
     create = f"return new {nested}({argument});"
     if body == create:
-        return nested
+        return nested, False
     for name in (nested, f"{owner}.{nested}"):
         guard = f"this instanceof {name}"
         if body in (
             f"if(!({guard})){{{create}}}return this;",
             f"if({guard}){{return this;}}{create}",
         ):
-            return nested
-    return ""
+            return nested, True
+    return None
 
 
 def _signatures(body: str, *, nested: bool = False) -> bool:
@@ -234,7 +235,14 @@ def _override(
 
 
 def _inside(
-    outer: CodeUnit, inner: CodeUnit, factory: CodeUnit, method: CodeUnit, owner: str, nested: str
+    outer: CodeUnit,
+    inner: CodeUnit,
+    factory: CodeUnit,
+    method: CodeUnit,
+    owner: str,
+    nested: str,
+    *,
+    reuses_receiver: bool,
 ) -> bool:
     if any(
         u.kind != "class_skeleton"
@@ -244,6 +252,8 @@ def _inside(
         for u in (outer, inner)
     ):
         return False
+    # An instanceof guard also admits subclasses that override the target.
+    final = "final " if reuses_receiver else "(?:final )?"
     return (
         0 < outer.start_line < factory.start_line <= factory.end_line < outer.end_line
         and outer.start_line < inner.start_line < inner.end_line < outer.end_line
@@ -257,7 +267,7 @@ def _inside(
         )
         and bool(
             re.match(
-                r"\s*(?:private |protected |public )?(?:static )?(?:final )?class "
+                rf"\s*(?:private |protected |public )?(?:static )?{final}class "
                 rf"{re.escape(nested)} extends {re.escape(owner)}(?:<[\w, ]+>)?\s*\{{",
                 inner.body[:MAX_BODY_CHARS],
             )
@@ -360,9 +370,10 @@ def select_java_wrapper(
         or is_ci_or_docs_path(path)
         or is_vendored(path)
         or not _anchored(ranked, found, base)
-        or not (nested := _returned(found, owner, factory))
+        or not (returned := _returned(found, owner, factory))
     ):
         return ()
+    nested, reuses_receiver = returned
     wrapper = f"{base}.{nested}"
     expected = {base, wrapper, f"{wrapper}.{method}"}
     matches: dict[str, int] = {}
@@ -407,7 +418,9 @@ def select_java_wrapper(
             override.via == "both"
             or (override.via == "vector" and 0 < override.vector_rank <= _FIRST_PAGE)
         )
-        or not _inside(outer, inner, found, override, owner, nested)
+        or not _inside(
+            outer, inner, found, override, owner, nested, reuses_receiver=reuses_receiver
+        )
         or (parameter := _override(override, method, argument, outer, inner, declarations)) is None
         or _external_owner(rows, query, method, parameter)
     ):

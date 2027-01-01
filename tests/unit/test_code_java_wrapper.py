@@ -300,6 +300,23 @@ def test_one_type_accounts_for_every_return(body: str) -> None:
     assert select_java_wrapper(rows, query, []) == (7, 5)
 
 
+async def test_a_guard_can_return_a_subclass_with_a_different_override() -> None:
+    rows = _rows()
+    rows[8].body = "public class Buffered extends Source<T> {\n}\n"
+    rows[0].body = "class Logging extends Source.Buffered {\n}\n"
+    rows[0].path, rows[0].symbol = "pkg/Logging.java", "pkg.Logging::Logging"
+    rows[4].path, rows[4].symbol = rows[0].path, "pkg.Logging::Logging.load"
+    query = "My source is a logging subclass of the wrapper and overrides load. " + _QUERY
+    state = _state(1, 2)
+    state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
+    assert not select_java_wrapper(rows, query, [], state.java_methods)
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+    rows[7].body = "public final Source<T> buffered() { return new Buffered(); }\n"
+    rows[7].end_line = rows[7].start_line
+    assert select_java_wrapper(rows, _QUERY, [], state.java_methods) == (7, 5)
+
+
 @pytest.mark.parametrize("declaration", ["var", "final Source<T>", "Source", "final var"])
 def test_the_assignment_type_must_agree_with_the_returned_owner(declaration: str) -> None:
     query = (
