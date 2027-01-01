@@ -1292,18 +1292,16 @@ async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_
         raise ConnectionError("shard went away")
 
     # A later step that fails leaves the run first: the step's cause is still logged.
-    kept = content_holds.forget_done_waits
-    monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     notes.clear()
     caplog.clear()
-    with caplog.at_level("WARNING", logger=cc.log.name):
+    with monkeypatch.context() as m, caplog.at_level("WARNING", logger=cc.log.name):
+        m.setattr(content_holds, "forget_done_waits", forget_done_waits)
         result = await cc.retry(result.failed, result.deferred, started)
     assert result.failed == [5] and notes == [("content shard 5", "shard went away")]
     assert [r.getMessage() for r in caplog.records] == [
         "content compaction: shard 5's daily step failed: memory limit exceeded",
         "content compaction: shard 5 left for the next look: shard went away",
     ]
-    monkeypatch.setattr(content_holds, "forget_done_waits", kept)
     # The pass rewrote the shard: each look runs the step again, and no rewrite.
     _shard_marks(shard, rewrite=NOW)
     for _ in range(2):
