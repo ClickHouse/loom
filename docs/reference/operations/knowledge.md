@@ -624,6 +624,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
+| `note` | `str` | When the delete names the revision a read serves below a newer version no read serves, or finds no document served below one the caller would be served: why reading again and retrying change nothing until it is published. '' otherwise. |
 
 ## `knowledge.draft_decide`
 

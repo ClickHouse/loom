@@ -201,9 +201,9 @@ HANDED: dict[str, str] = {
 # and table: `where` (the ask precedent's evidence, a key's lineage, the ask's vector
 # lookups, the ask's identity predicate for its reader, a key's history), `terms` (the
 # ask's chunk lookup), `fill` (the conflict peers' ids, the pinned peers' filler, a window's
-# changes, the curator's printed lengths), `filled` (the curator's queue, the vectors'
-# entity spellings, a key's `high` versions, a key's versions at a time, the heads the
-# history lacks, the repository keys `memory.instructions` locates), `namespaces_sql` and
+# changes, the curator's queue and printed lengths), `filled` (the vectors' entity
+# spellings, a key's `high` versions, a key's versions at a time, the heads the history
+# lacks, the repository keys `memory.instructions` locates), `namespaces_sql` and
 # `key_sql` (memory.inspect, the mentor's indexed writes, the record history start's
 # writers, a hit's and a lesson's code link heads), `read_names` (a snapshot under
 # Postgres), `where_pg` and `pg_namespaces` (the Postgres heads by key), and

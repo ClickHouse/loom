@@ -1452,9 +1452,11 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 `decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
 `decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
 hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), the
-reads `curator.status` makes at keys, ids and stored revisions (`curator.rows_by_key`,
-`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, and the lookups of
-`failed_keys`, `served_days` and `receipt_reads.broad_readers`), the rows a
+reads `curator.status` and `curator.opinions_request` make at keys, ids and stored revisions
+(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`,
+`cited_evidence`, the lookups of `failed_keys`, `served_days` and
+`receipt_reads.broad_readers`, and the chosen proposals and their texts, `chosen_rows` and
+`opinion_texts`), the rows a
 `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
 recalled keys), the decision heads and the other documents a removal or a restore of
 documents counts by (`decision_lineage._admitted_heads`,
@@ -1469,13 +1471,16 @@ passages (`evidence_support._evidence_support_count`, `payload._source_passages`
 them the plain filter of the names it decides on has the figures held back where labels may
 be, as a read does. The curator's reads decide before they look at what they were asked
 for, an empty list included: the keys and ids a section asks for can come from rows the
-caller is not served, the keys a failed run or the read record names and the ids the
-served-read log holds, so a `pin` section whose log names only a hidden fact carries the
-same figures as one whose log names none. Their reads of the served-read log and of the
-pins' `used` labels by name and id (`curator.served_days_of`, `used_since`) name no label
+caller is not served, the keys a failed run or the read record names, the ids the
+served-read log holds and the ids a request for opinions names, so a `pin` section whose
+log names only a hidden fact carries the same figures as one whose log names none. Their
+reads of the served-read log and of the pins' `used` labels by name and id
+(`curator.served_days_of`, `used_since`) name no label
 and hold the figures back where the org may hold a labelled row, and their scans of the
-namespace (`curator.rows_tagged`, `pinned_rows` and `citing_rows`; the worklist's
-changed-evidence kind also reads `citing_rows`) hold them back by the request's scope. The
+namespace and its history hold them back by the request's scope: `curator.rows_tagged`,
+`pinned_rows` and `citing_rows` (the worklist's changed-evidence kind also reads
+`citing_rows`), the proposal counts `proposal_queue` and `proposals_filed` and the
+proposals a model may be asked about (`opinion_rows`). The
 reads of a namespace's event refs decide the same way
 (`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
@@ -1625,11 +1630,13 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`. Two sections
-of `curator.status` read labelled rows by the names and hold nothing on their own, the
-queue's counts and the rows `opinions` lists, as does the setup checks' read of the
-namespace's documents. The scope and the org decide the store figures once, before the
-first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
+namespace out it does not run and is named in `skipped` as `label_scoped`. In
+`curator.status`, the setup checks' read of the namespace's documents and the `stale`
+section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
+and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
+scope, as the curator store's reads do. The scope and the org decide the store figures
+once, before the first read, whichever sections a call asks for
+(`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
 (`curator_requests.handle_curator_opinions_request`).
@@ -7654,10 +7661,11 @@ tombstoned one included.
     without it would leave the row served to every reader until then. So the refusal
     stays, as `row_key_held` does for a write
     ([kept versions](#kept-versions-and-sharing)), and says nothing of the head's label:
-    a guarded delete's `conflict` names the row the delete read whoever is served the
-    head. Served a document under the derived shadow, it refuses when its read of that
-    document under the claim finds no live row it is served, since a head read so carries
-    no label set ([storage authority](storage-authority.md#knowledge-documents)).
+    a guarded delete's `conflict` names the row the delete read, with the `note` that
+    reading again changes nothing, whoever is served the head. Served a document under
+    the derived shadow, it refuses when its read of that document under the claim finds
+    no live row it is served, since a head read so carries no label set
+    ([storage authority](storage-authority.md#knowledge-documents)).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
