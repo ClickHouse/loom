@@ -9,7 +9,9 @@ the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the observer the outbound host check calls for each call to
 an unlisted host (a metric, a log line and a ledger row), the guard it runs before
-each statement in Postgres mode (the security mirrors' barrier and write guard), the
+each statement in Postgres mode (the security mirrors' barrier and write guard, and the
+refusal of a cell table content shards replace), the content directory's placement a
+namespace's creation runs in Postgres mode, the
 retention stamps it puts on each row of a table under namespace retention, the writer
 a Postgres commit's audit row names and a namespace's review rule judges, the test of a
 person's own call that exempts it from a namespace's memory protection, what adds to that
@@ -37,7 +39,17 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
-    from server.core import governance_journal, hosts, pg, pg_code_repos, pg_mirrors, pg_registry
+    from server.core import (
+        content_placement,
+        governance_journal,
+        hosts,
+        namespace_creation,
+        pg,
+        pg_code_repos,
+        pg_mirrors,
+        pg_registry,
+        shard_replaced_tables,
+    )
     from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
@@ -79,6 +91,10 @@ def wire() -> None:
     hosts.add_refusal_observer(egress.observe)
     if pg.enabled():
         add_statement_guard(pg_mirrors.guard)
+        # Documents live on content shards: a reader still naming a cell table they
+        # replace fails, and every namespace made gets its directory row.
+        add_statement_guard(shard_replaced_tables.guard)
+        namespace_creation.register(content_placement.place_on_creation)
         pg_registry.register_mirror()
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)

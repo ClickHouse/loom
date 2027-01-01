@@ -2037,7 +2037,8 @@ def test_needs_are_held_by_importable_modules_only() -> None:
 
     # A renamed module fails here rather than holding its gates back unseen.
     assert [n.label for n in needs if n.module and not n.held()] == []
-    assert [n.label for n in needs if not n.module] == [gates.CUTOVER.label]
+    assert [n.label for n in needs if not n.module] == []
+    assert gates.CUTOVER.module == "server.knowledge.app.content_ops"
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 
@@ -2057,8 +2058,9 @@ def test_a_gate_whose_need_is_missing_is_held_back(monkeypatch) -> None:
 
 
 def test_rungs_refuse_to_start_without_what_they_need(monkeypatch) -> None:
-    for name in ("L", "H1", "H2"):
+    for name in ("L", "H1", "H2", "H3"):
         assert gates.refusal(gates.RUNGS[name]) is None
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.CUTOVER)
     assert gates.refusal(gates.RUNGS["H3"]) == f"rung H3 needs {gates.CUTOVER.label}"
 
     h2 = gates.RUNGS["H2"]

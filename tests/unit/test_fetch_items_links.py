@@ -346,7 +346,7 @@ async def test_over_mcp_the_least_graph_is_held_beside_the_items_as_loom_op_name
             line_count=text.count("\n"),
         )
         out._served = hidden_text.Served(text, 0, (), False)
-        document_reads._fit_page(out, inp)
+        document_reads.fit_page(out, inp)
         return out
 
     # The call sends its `reply_chars`, so the widest-`reply_chars` padding is 2 characters

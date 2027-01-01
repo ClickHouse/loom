@@ -34,7 +34,7 @@ from server.core import content_directory, hosts, leases, object_store, pg
 from server.core.content_backups import Backup, Destination
 from server.core.content_directory import Shard, Warehouse
 from server.knowledge.app import content_backups as app
-from server.knowledge.app import content_restore, model_switch
+from server.knowledge.app import content_cutover, content_restore, model_switch
 from server.knowledge.store import content_backups as store
 from server.knowledge.store import content_restores
 from server.knowledge.workers import content_backups as worker
@@ -1348,30 +1348,39 @@ async def test_clickhouse_only_checks_no_backup_and_reads_no_backup_setting(
     assert doctor._content_backups_checks() == []
 
 
-async def test_the_boot_checks_the_backups_before_it_switches_models(
+async def test_the_boot_checks_the_tier_and_backups_then_copies_before_it_switches_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps: list[str] = []
     refusing = True
+
+    async def tier() -> None:
+        steps.append("tier")
 
     async def check() -> None:
         steps.append("backups")
         if refusing:
             raise RuntimeError("refusing to start: content warehouses ours")
 
+    async def copy() -> None:
+        steps.append("copy")
+
     async def switch() -> list[Any]:
         steps.append("switches")
         return []
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(boot, "require_content_tier", tier)
     monkeypatch.setattr(app, "check_at_boot", check)
+    monkeypatch.setattr(content_cutover, "copy_all", copy)
     monkeypatch.setattr(model_switch, "start_at_boot", switch)
     with pytest.raises(RuntimeError, match="refusing to start"):
         await boot.start_content_plane()
-    assert steps == ["backups"]
+    assert steps == ["tier", "backups"]
     refusing = False
+    steps.clear()
     await boot.start_content_plane()
-    assert steps == ["backups", "backups", "switches"]
+    assert steps == ["tier", "backups", "copy", "switches"]
 
 
 def test_the_lifespan_checks_the_backups_before_it_enrolls() -> None:

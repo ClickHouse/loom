@@ -3244,6 +3244,9 @@ async def _store_text(
     taken back (`_undo_unlanded`). `built_from`: the `doc_id` of the live document the row
     carries columns from, '' for none. `row` takes what the row's insert sent."""
     body = p.body
+    if pg.enabled():
+        await _commit_content(p, admission, doc_row, head, commit_guard, built_from, held, row)
+        return
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
             # Inside the cleanup: a chunk insert that timed out may land later.
@@ -3270,6 +3273,39 @@ async def _store_text(
             body.org, body.namespace, own, e, p.now, p.embedder.model_name, held, row
         )
         raise
+
+
+async def _commit_content(
+    p: PreparedText,
+    admission: DocumentAdmission,
+    doc_row: DocumentInsertRow,
+    head: DocumentRow | None,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+    built_from: str,
+    held: screening.HeldWrite,
+    row: RowSent,
+) -> None:
+    """`_store_text` on a content shard: the row and the chunker's cut of its text in one
+    batch of its namespace's writers, which build its segments, and whose embedding queue
+    embeds them (`content_ops.commit`). `built_from` names the head's document when the
+    row carries its columns. No chunk goes to the cell."""
+    from server.knowledge.app import content_documents, content_ops
+
+    assert p.text is not None  # a write that stores a row has its text
+    uri = p.body.source_uri
+    carried_from = (
+        [(head.source_uri, head.version)] if head is not None and built_from == head.doc_id else []
+    )
+    async with commit_guard() if commit_guard is not None else nullcontext():
+        await held.insert()
+        with traced("content.commit", namespace=p.body.namespace), row.sending():
+            await content_ops.commit(
+                [doc_row],
+                admission=admission,
+                over={uri: documents_repo.version_of(head)},
+                texts={uri: content_documents.Text(p.text.chunks)},
+                built_from=carried_from,
+            )
 
 
 @dataclass(frozen=True)

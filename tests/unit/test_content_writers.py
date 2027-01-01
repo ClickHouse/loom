@@ -3045,7 +3045,7 @@ async def test_no_listener_starts_without_a_port_and_one_binds_the_first_free_po
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_port", 0)
-    assert await boot.start_content_writers(None) is None
+    assert await boot.start_content_writers() is None
     with writer_listener.bind(0, 1) as held:
         port = held.getsockname()[1]
         with pytest.raises(OSError):

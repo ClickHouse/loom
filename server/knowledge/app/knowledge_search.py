@@ -21,7 +21,7 @@ from server.auth import fanout, namespace_labels, reach, sharing
 from server.auth.context import current_auth
 from server.auth.fail_closed import private_answer
 from server.auth.fanout import AudienceCut, Split
-from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
+from server.core import cut_deadline, ifc, leg_work, pg, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
@@ -937,6 +937,11 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
     check_search_limits(
         top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
     )
+    if pg.enabled():  # documents live on content shards
+        from server.knowledge.app import content_ops
+
+        split, _ = await _search_scope(input)
+        return await content_ops.search(input, split.read)
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):

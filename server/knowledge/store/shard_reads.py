@@ -399,7 +399,8 @@ def list_sql(
     `owned` (`vector_codes.owned_term`), each passing when it is live (or deleted, for
     `keep.deleted`) and passes the head check and `keep`. One row each of the first `limit`
     passing heads, and one of the window's last head (`last`), passing or not, with
-    `scanned`, the heads the window read."""
+    `scanned`, the heads the window read, and `chunk_count`, the chunks of the head's
+    version (its first segment's count; 0 for a version with no text)."""
     params: dict[str, Any] = {
         "org_id": org_id,
         "ns": list(ns_ids),
@@ -429,9 +430,17 @@ def list_sql(
         f"count() OVER () AS scanned FROM (SELECT h.*, toUInt8({' AND '.join(terms)}) AS passed "
         "FROM h)"
     )
+    counts = (
+        "SELECT ns_id, doc_key, content_version, max(chunk_count) AS chunk_count FROM segments "
+        "WHERE content_version IN (SELECT content_version FROM h) AND org_id = {org_id:UInt64} "
+        "AND ns_id IN {ns:Array(UInt64)} AND chunk = 0 GROUP BY ns_id, doc_key, content_version"
+    )
     data = (
-        f"WITH {window_heads} SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
-        f"content_version, {_columns('w')}, passed, rank, last, scanned FROM ({seen}) AS w "
+        f"WITH {window_heads} SELECT 1 AS found, w.ns_id AS ns_id, "
+        "hex(w.doc_key) AS doc_key_hex, w.content_version AS content_version, "
+        f"{_columns('w')}, passed, rank, last, scanned, c.chunk_count AS chunk_count "
+        f"FROM ({seen}) AS w LEFT JOIN ({counts}) AS c ON c.ns_id = w.ns_id "
+        "AND c.doc_key = w.doc_key AND c.content_version = w.content_version "
         "WHERE (passed = 1 AND rank <= {limit:UInt32}) OR last"
     )
     return f"{LIST} {placed(data)}", params

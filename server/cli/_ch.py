@@ -653,15 +653,17 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
     source views pointed at Postgres, with a new password when Loom owns its role
     (`sql_surface_pg.point`; a surface that stays closed is reported, not a failure), then,
     with `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and
-    of the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of
+    of the saved messages (`saved_boot.walk`), with no row bound, the one-time steps of
     the first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry
-    the tables this release moves to Postgres. Here with no startup probe to outlast and
-    before any server starts, so the next boot has none of them to run."""
+    the tables this release moves to Postgres, and steps 1-7 of the content tier's cutover
+    (`content_cutover.copy_all`), once the boot's content tier check passes. Here with no
+    startup probe to outlast and before any server starts, so the next boot has none of
+    them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.insights.app import sql_surface_pg
-    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
+    from server.knowledge.app import content_cutover, saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -696,6 +698,10 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
                 doing = "the first Postgres boot's one-time steps"
                 ran = await boot.carry_moved_queues(ch)
                 print(f"  ✓ Postgres: one-time steps run: {', '.join(ran) or 'none pending'}")
+                doing = "the content tier's cutover copy"
+                await boot.require_content_tier()
+                await content_cutover.copy_all()
+                print("  ✓ Postgres: every org's documents copied onto content shards")
         except pg.AuthorityMismatch as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1

@@ -91,7 +91,7 @@ def _outline(chunks: list[dict[str, Any]]) -> str:
         if not c["hidden"]
     ]
     asked = KnowledgeOutlineInput(org="o", namespace="ns", source_uri=URI)
-    return document_reads._outline_output(asked, "Guide", "asserted", shown, {}).model_dump_json()
+    return document_reads.outline_output(asked, "Guide", "asserted", shown, {}).model_dump_json()
 
 
 @pytest.fixture

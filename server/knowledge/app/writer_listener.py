@@ -32,7 +32,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from server.core import ch, pg
+from server.core import pg
 from server.core.errors import LoomServerError
 from server.knowledge.app import content_writer
 from server.knowledge.app.writer_client import (
@@ -47,7 +47,6 @@ from server.knowledge.domain.content_batch import (
     entry_from_wire,
     vector_from_wire,
 )
-from server.knowledge.store import batch_logs
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -203,15 +202,14 @@ class Listener:
             log.warning("the writer listener did not stop cleanly: %s: %s", type(e).__name__, e)
 
 
-async def start(client: ch.CHClient) -> Listener:
+async def start() -> Listener:
     """Start this process's writer listener. Refuses (RuntimeError) without the Postgres
-    authority or the listener's secret, and when the batch log's table could lose an
-    acknowledged row (`batch_logs.check_replicated`)."""
+    authority or the listener's secret. The boot refused a batch log's table that could
+    lose an acknowledged row before (`boot.require_content_tier`)."""
     if not pg.enabled():
         raise RuntimeError("content_writer_port needs the Postgres authority")
     if not settings.content_writer_secret:
         raise RuntimeError("content_writer_port needs content_writer_secret")
-    await batch_logs.check_replicated(client)
     sock = bind(settings.content_writer_port, settings.content_writer_ports)
     listener = Listener(sock)
     content_writer.set_pod_address(f"{pod_ip()}:{listener.port}")

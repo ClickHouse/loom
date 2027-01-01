@@ -609,24 +609,55 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
 
 
 async def start_content_plane() -> None:
-    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
-    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
-    no API key to read its backup configuration with, and log a Cloud configuration that
-    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
-    another embedding model than `content_embedding_model` names switch to it, a few at a
-    time, and those switching to another model switch to it instead
-    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
-    so does a content model they refuse in a cell with content namespaces; a namespace
-    serving a model this process cannot embed with switches too, and is logged. Under
-    ClickHouse-only, nothing, and no backup setting is read."""
+    """Under the Postgres authority, refuse to start without what the content tier needs
+    (`require_content_tier`), or while a content warehouse Loom backs up has no
+    `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one no API
+    key to read its backup configuration with, and log a Cloud configuration that falls
+    short (`content_backups.check_at_boot`). Then steps 1-7 of the content tier's cutover
+    for every org not copied yet (`content_cutover.copy_all`), which stop the boot while a
+    namespace does not verify. Then the content namespaces that serve another embedding
+    model than `content_embedding_model` names switch to it, a few at a time, and those
+    switching to another model switch to it instead (`model_switch.start_at_boot`). A
+    previous model the settings refuse stops the boot, and so does a content model they
+    refuse in a cell with content namespaces; a namespace serving a model this process
+    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing, and no
+    backup setting is read."""
     from server.core import pg
 
     if not pg.enabled():
         return
-    from server.knowledge.app import content_backups, model_switch
+    from server.knowledge.app import content_backups, content_cutover, model_switch
 
+    await require_content_tier()
     await content_backups.check_at_boot()
+    await content_cutover.copy_all()
     await model_switch.start_at_boot()
+
+
+async def require_content_tier() -> None:
+    """Under the Postgres authority documents live on content shards: refuse to start,
+    naming what is missing, without a batch-log table on the control cell that keeps an
+    acknowledged row (`batch_logs.LogNotReplicated`), or without an active pooled content
+    shard, where a new namespace of an org with no dedicated shard goes (RuntimeError)."""
+    from server.core import content_directory
+    from server.core.ch import get_client
+    from server.knowledge.store import batch_logs
+
+    await batch_logs.check_replicated(get_client())
+    if not await content_directory.has_pooled_shard():
+        raise RuntimeError(
+            "no active pooled content shard is registered: register the first one, with its "
+            "warehouse, by `loom content shard add`"
+        )
+
+
+def start_content_cutover_finish() -> asyncio.Task[None]:
+    """Steps 8 and 9 of the content tier's cutover, while this process serves
+    (`content_cutover.finish_while_serving`); a task that ends at once under
+    ClickHouse-only."""
+    from server.knowledge.app import content_cutover
+
+    return asyncio.create_task(content_cutover.finish_while_serving())
 
 
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
@@ -1816,17 +1847,16 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
-async def start_content_writers(ch: Any) -> Any:
+async def start_content_writers() -> Any:
     """This process's writer listener (LOOM_CONTENT_WRITER_PORT), where the content writers
     it holds take forwarded writes and handover requests; None when the port is unset.
-    Refuses the boot without the Postgres authority or the listener's secret, or when the
-    batch log's table could lose an acknowledged row
+    Refuses the boot without the Postgres authority or the listener's secret
     (docs/architecture/content-writers.md)."""
     if not settings.content_writer_port:
         return None
     from server.knowledge.app import writer_listener
 
-    return await writer_listener.start(ch)
+    return await writer_listener.start()
 
 
 async def open_sealed_values() -> list[asyncio.Task[None]]:

@@ -1,8 +1,9 @@
 """The content tier's cutover (docs/architecture/content-shards.md#the-cutover-copy): each
 namespace of a Postgres-mode org copied from main's document tables onto a content shard,
 sealed and verified, one namespace at a time; a base backup of every shard that holds the
-copies; then the drop of what the cell kept of them. No path calls it yet: the full-stop
-release runs it (`run`), and steps 8 and 9 may run while the deployment serves.
+copies; then the drop of what the cell kept of them. The boot and `loom migrate` run steps
+1-7 before anything serves (`copy_all`), and every serving process then tries steps 8 and 9
+until one finishes them (`finish_while_serving`).
 
 For a namespace it:
 
@@ -133,6 +134,8 @@ _LEASE: Final = "content-cutover"
 _LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
 # not a setting: the pace of step 8's reads while it waits, which changes no outcome
 POLL_S: Final = 30.0
+# not a setting: how long a serving process waits before it tries steps 8 and 9 again
+RETRY_S: Final = 600.0
 # The cell's per-document tables the guard names, which the copy carries to the shard; the
 # link and alias tables stay on the cell.
 CARRIED_TABLES: Final = tuple(
@@ -984,6 +987,42 @@ async def run() -> Report:
     return report
 
 
+async def copy_all() -> None:
+    """Steps 1-7 for every Postgres-mode org, before this process serves: the boot and
+    `loom migrate` run it. Of processes that start together one copies, under the
+    `content-cutover` lease, and the others wait until its copy is recorded.
+    CutoverMismatch when a namespace did not verify, which stops the boot: the deployment
+    serves nothing until every org verifies. Nothing under ClickHouse alone."""
+    if not pg.enabled():
+        return
+    ch.set_query_tag("content_cutover")
+    with shard_replaced_tables.migrating():
+        while not await store.record(store.COPIED):
+            try:
+                async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
+                    await _copied_at(Report())
+            except leases.LeaseBusy:
+                log.info("content cutover: another process copies; waiting for it")
+                await asyncio.sleep(POLL_S)
+
+
+async def finish_while_serving() -> None:
+    """Steps 8 and 9 once the copy is recorded, while the deployment serves: every serving
+    process runs it, one at a time under the lease, until a run finishes. A run that fails,
+    or finds the lease held, tries again `RETRY_S` later. Nothing under ClickHouse alone."""
+    if not pg.enabled():
+        return
+    while True:
+        try:
+            if (await run()).finished:
+                return
+        except leases.LeaseBusy:
+            pass
+        except Exception as e:  # noqa: BLE001 — a failed backup wait or drop is tried again; serving goes on
+            log.warning("content cutover: steps 8 and 9 stopped, tried again later: %s", e)
+        await asyncio.sleep(RETRY_S)
+
+
 async def _copied_at(report: Report) -> datetime:
     """When steps 1-7 ended for every org, running them first where no run ended them."""
     recorded = await store.record(store.COPIED)
@@ -1259,9 +1298,11 @@ __all__ = [
     "Report",
     "ShardLost",
     "back_up_all",
+    "copy_all",
     "cutover_namespace",
     "cutover_org",
     "finish",
+    "finish_while_serving",
     "rebuild",
     "run",
     "verify",

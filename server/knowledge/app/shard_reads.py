@@ -94,6 +94,7 @@ class ListedDocument:
     tags: tuple[str, ...]
     revision: int
     content_version: int
+    chunk_count: int
     deleted: bool
     user_id: str
     agent: str
@@ -492,6 +493,7 @@ def _listed(row: Mapping[str, Any]) -> ListedDocument:
         tags=tuple(row["tags"] or ()),
         revision=int(row["revision"]),
         content_version=int(row["content_version"]),
+        chunk_count=int(row["chunk_count"]),
         deleted=row["state"] != "live",
         user_id=str(row["user_id"]),
         agent=str(row["agent"]),

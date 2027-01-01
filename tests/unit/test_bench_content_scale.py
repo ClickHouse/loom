@@ -72,12 +72,12 @@ from tests.unit.test_bench_content_scale_gates import (
 
 
 def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys, monkeypatch) -> None:
-    # Only the content tier serving searches is missing from this build.
+    # This build serves from the content shards, so H3 starts.
     assert cli.main(["plan", "--rung", "H3"]) == 0
     out = capsys.readouterr().out
 
-    assert f"starts: no, rung H3 needs {gates.CUTOVER.label}\n" in out
-    assert gates.MOVES.label not in out
+    assert "starts: yes\n" in out
+    assert gates.CUTOVER.label not in out and gates.MOVES.label not in out
     assert "leakage cases: " + "; ".join(gates.RUNGS["H3"].leakage) in out
     [judges] = [line for line in out.splitlines() if "judges: " in line]
     assert {"moves", "org_deletion"} <= set(judges.split(": ")[1].split(", "))

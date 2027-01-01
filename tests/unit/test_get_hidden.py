@@ -20,7 +20,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     LineRange,
 )
-from server.knowledge.app.document_reads import _fit_page, _get_output
+from server.knowledge.app.document_reads import _get_output, fit_page
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.store.documents import DocumentRow
@@ -57,7 +57,7 @@ def _lines(row: DocumentRow, start: int, end: int, **asked: bool) -> KnowledgeGe
     """The answer of a read of lines `start` to `end` of `row`, as the handler serves it."""
     out = _get_output(row, "doc://refunds", **asked)
     get = KnowledgeGetInput(org="acme", namespace="docs", source_uri="doc://refunds")
-    _fit_page(out, get.model_copy(update={"lines": LineRange(start=start, end=end), **asked}))
+    fit_page(out, get.model_copy(update={"lines": LineRange(start=start, end=end), **asked}))
     return out
 
 

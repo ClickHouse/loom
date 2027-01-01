@@ -640,6 +640,10 @@ async def _knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
             reason="filter_combination",
             fields=list(fault),
         )
+    if pg.enabled():  # documents live on content shards
+        from server.knowledge.app import content_ops
+
+        return await content_ops.list_documents(input)
     if input.deleted_only:
         from server.knowledge.app import deleted_documents  # it imports this module
 
@@ -1140,6 +1144,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
+    if pg.enabled():  # documents live on content shards
+        from server.knowledge.app import content_ops
+
+        return await content_ops.outline(input)
     scope = await documents_repo.judged_scope(input.org, input.namespace)
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
@@ -1166,7 +1174,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
-        output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
+        output = outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
         output = await anchor_views.outline(output, doc, chunks, anchors, marks)
         await field_masking.mask_outline(input.org, output, (doc.namespace, doc.source_uri))
@@ -1195,7 +1203,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(
+    output = outline_output(
         input, checked.row.title or "", checked.row.source_class, chunks, labels
     )
     output.hidden_omitted = len(admitted) - len(kept)
@@ -1253,7 +1261,7 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
     )
 
 
-def _outline_output(
+def outline_output(
     input: KnowledgeOutlineInput,
     title: str,
     source_class: str,
@@ -1307,7 +1315,7 @@ def _outline_output(
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
-    `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
+    `chars` or `lines` asked, a page at a time past the reply budget (`fit_page`); with
     `known_as_of` or `revision`, the namespace's own document as recorded then
     (`past_time.get_past`), paged the same way when that is its text, and a passage at a
     time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
@@ -1336,6 +1344,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
     check_document(input, past=past)
+    if pg.enabled():  # documents live on content shards
+        from server.knowledge.app import content_ops
+
+        return await content_ops.get(input, keep)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
@@ -1471,7 +1483,7 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
         output.set_changed = True
         input = input.model_copy(update=dict.fromkeys(_CONTINUATION))
     if unit == "chars":
-        _fit_page(output, input)
+        fit_page(output, input)
     elif unit == "passages":
         _fit_passages(output, input)
     output.machine_authored = item_labels.served_by_machine(output)  # as a live read's
@@ -1482,14 +1494,14 @@ async def _fit_answer(
     input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
 ) -> KnowledgeGetOutput:
     """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
-    masked (`field_masking.mask_document`), then paged (`_fit_page`): last, so the page is
+    masked (`field_masking.mask_document`), then paged (`fit_page`): last, so the page is
     measured with every other field the answer carries and cut from the masked text."""
     if input.links is not None and row is not None and row.superseded_at is None:
         await _links(input, row, output)
     # A deleted address's drafts are the address's own.
     held = row if row is not None else input
     await field_masking.mask_document(input.org, output, (held.namespace, held.source_uri))
-    _fit_page(output, input)
+    fit_page(output, input)
     return output
 
 
@@ -2507,7 +2519,7 @@ def _get_output(
     the reader's; '' for the row's own): the one place a row's text is served, without the
     passages the original hid unless `include_hidden` (a person's read), with the
     `properties` of the frontmatter that text holds (`_cut_frontmatter`). The text is
-    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
+    whole; with `paged`, `fit_page` serves the span and page asked and lists the passages
     and counts the controls of that page alone."""
     if row is None:
         return missing_answer(source_uri)
@@ -2552,7 +2564,7 @@ def _get_output(
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
-        hidden_passages=[] if paged else _passages_out(s.passages),
+        hidden_passages=[] if paged else passages_out(s.passages),
         unfurled=_unfurled_out(row, s.cuts),
     )
     output._hidden_cuts, output._cut_frontmatter = s.cuts, cut
@@ -2578,7 +2590,7 @@ def _unfurled_out(row: DocumentRow, cuts: Sequence[tuple[int, int]]) -> Unfurled
     return Unfurled(sections=shown, skipped=dict(sec.skipped))
 
 
-def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:
+def passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:
     return [
         HiddenPassageOut(
             passage_sha256=p.passage_sha256,
@@ -2609,11 +2621,11 @@ def _card_answer(
     if input.links is not None:
         card.ignored_args = ["links"]
     card._projection = keep
-    _fit_page(card, input)
+    fit_page(card, input)
     return card
 
 
-def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
+def fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     """Serve in `output` the page of the span the read asks for (`chars`, `lines`, else
     the whole text) from `reply_offset`, cut to what the reply budget leaves once every
     other field is filled: its text, its passages, the `range` it covers, whether the
@@ -2634,7 +2646,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     budget = current_budget()
     page = _planned(text, req, budget, output, input)
     output.content = page.content
-    output.hidden_passages = _passages_out(_in_span(served.passages, page))
+    output.hidden_passages = passages_out(_in_span(served.passages, page))
     output.bidi_controls = len(invisible_chars.BIDI.findall(page.content))
     output.range = _served_range(text, page)
     output.complete = req.start == 0 and page.end == total and not output.set_changed
@@ -2743,7 +2755,7 @@ def _without_text(
     skeleton = output.model_copy(
         update={
             "content": _TEXT_STAND_IN,
-            "hidden_passages": _passages_out(
+            "hidden_passages": passages_out(
                 [p for p in passages if p.end > req.start and p.start < req.end]
             ),
             "range": TextRange(char_start=total, char_end=total, line_start=lines, line_end=lines),

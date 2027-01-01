@@ -107,6 +107,13 @@ class _Page:
 
 
 async def handle_knowledge_grep(input: KnowledgeGrepInput) -> KnowledgeGrepOutput:
+    if pg.enabled():  # documents live on content shards
+        from server.knowledge.app import content_ops
+
+        if input.include_hidden:  # before any read
+            document_rules.require_person("include_hidden")
+        async with _grep_slot(input.org):
+            return await content_ops.grep_documents(input)
     req = await resolve_grep(input)  # 422 and 403 before any slot is taken
     async with _grep_slot(req.org):
         return await run_grep(req)
@@ -203,7 +210,7 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
                 ("stopped_by", stopped_by),
             ):
                 span.set_attribute(name, value)
-    served = [_grep_line(f) for f in lines]
+    served = [grep_line(f) for f in lines]
     await field_masking.mask_grep_lines(req.org, served)
     return KnowledgeGrepOutput(
         lines=served,
@@ -213,7 +220,7 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
     )
 
 
-def _grep_line(f: Found) -> GrepLine:
+def grep_line(f: Found) -> GrepLine:
     return GrepLine(
         namespace=f.namespace,
         source_uri=f.source_uri,

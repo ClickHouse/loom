@@ -158,7 +158,7 @@ def test_an_outline_names_the_class_its_document_is_read_by(stored: str, named: 
     )
     chunks = [Chunk(idx=0, text=SAID, section_path=("Rollback",), section_depth=1)]
     doc = _document(stored)
-    out = document_reads._outline_output(query, doc.title, doc.source_class, chunks, {})
+    out = document_reads.outline_output(query, doc.title, doc.source_class, chunks, {})
     sent = out.model_dump(mode="json")
     assert sent["source_class"] == named
     _fences(sent, named, "section_content", SAID)

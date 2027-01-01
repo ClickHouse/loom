@@ -324,7 +324,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # keyring now and keeps both fresh.
     for task in await boot.start_token_state():
         track(task)
-    listeners = (boot.start_probe_listener(), await boot.start_content_writers(ch))
+    listeners = (boot.start_probe_listener(), await boot.start_content_writers())
+    # The cutover's backup wait and drops run while the deployment serves.
+    track(boot.start_content_cutover_finish())
     track(boot.start_runtime_overrides())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)

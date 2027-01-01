@@ -19,7 +19,7 @@ from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeOutlineInput
 from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads, marks_read
 from server.knowledge.app.anchor_views import DocumentAnchors
-from server.knowledge.app.document_reads import _outline_output
+from server.knowledge.app.document_reads import outline_output
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import anchor_grammar, check_rules, hidden_text
 from server.knowledge.domain.anchor_grammar import (
@@ -147,7 +147,7 @@ async def _outline(
     doc = doc or _doc()
     chunks = chunk_document(doc.content, spec=window_spec(500, 1.0))
     query = KnowledgeOutlineInput(org="acme", namespace="docs", source_uri=doc.source_uri)
-    output = _outline_output(query, doc.title, doc.source_class, chunks, {})
+    output = outline_output(query, doc.title, doc.source_class, chunks, {})
     return await anchor_views.outline(output, doc, chunks, found, marks)
 
 

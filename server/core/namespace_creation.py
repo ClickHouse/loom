@@ -4,9 +4,8 @@ or a mirror row (`pg_knowledge_mirrors.write`), each of which may hand back a st
 once that transaction commits.
 
 The content directory's placement (`server.core.content_placement.place_on_creation`) is the
-hook a deployment with content shards registers. With none registered the seam runs no
-statement, so ClickHouse-only and a Postgres deployment without content shards send nothing
-new here.
+hook server/wiring.py registers in Postgres mode. With none registered the seam runs no
+statement, so ClickHouse-only sends nothing here.
 """
 
 from __future__ import annotations
@@ -23,7 +22,9 @@ _hooks: list[Hook] = []
 
 
 def register(hook: Hook) -> None:
-    _hooks.append(hook)
+    """Register `hook` once; a second registration of the same hook is a no-op."""
+    if hook not in _hooks:
+        _hooks.append(hook)
 
 
 def clear() -> None:

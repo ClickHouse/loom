@@ -385,6 +385,23 @@ async def test_list_passes_a_window_of_heads_in_key_order_under_the_withholding_
 
 
 @needs_ch
+async def test_a_listed_head_carries_its_versions_chunk_count(shard: SearchShard) -> None:
+    """From its version's first segment: another version's segments count for nothing, and
+    a version with no text counts none."""
+    _members(shard)
+    shard.insert("heads", [_version(1, 11), _version(2, 20)])
+    shard.insert(
+        "segments", [_seg(1, 10, 0, count=9), _seg(1, 11, 0, count=3), _seg(1, 11, 1, count=3)]
+    )
+    sql, params = store.list_sql(
+        ORG, [NS], _scope(ANA), HeadCheck(), ListFilter(), after=None, limit=10, window=10
+    )
+    client: Any = shard
+    answer = await store.run(client, sql, params, store.keyed("q3", in_order=True))
+    assert {_number(r): r["chunk_count"] for r in answer.rows} == {1: 3, 2: 0}
+
+
+@needs_ch
 async def test_a_list_keeps_the_documents_a_shard_owns_of_a_spread_namespace(
     shard: SearchShard,
 ) -> None:

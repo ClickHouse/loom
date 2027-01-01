@@ -690,6 +690,17 @@ async def _pick(
     return content_load.by_free_capacity([(s, s.target_bytes, load) for s, load in candidates])
 
 
+async def has_pooled_shard() -> bool:
+    """Whether an active pooled shard is registered: the boot's check that a new namespace
+    of an org with no dedicated shard has a shard to go to."""
+    return bool(
+        await pg.fetchval(
+            "SELECT true FROM loom.content_shards WHERE kind = 'pooled' AND state = 'active' "
+            "LIMIT 1"
+        )
+    )
+
+
 async def read_shard(shard_id: int) -> Shard:
     """Shard `shard_id`'s row read from Postgres and not the cache: a move's read of whether
     a restore replaced its target."""

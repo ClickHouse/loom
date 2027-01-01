@@ -2342,9 +2342,9 @@ PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.
 # The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
 ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
 CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
-# No op routes a search to the content shards yet; the change that routes them names its
-# module here.
-CUTOVER = Need("the content tier serving searches", None)
+# The ops' Postgres-mode implementations over the content shards: a build that has them
+# serves every document read and write from shards.
+CUTOVER = Need("the content tier serving searches", "server.knowledge.app.content_ops")
 MOVES = Need("dedicated shards and namespace moves", "server.knowledge.app.content_move")
 
 

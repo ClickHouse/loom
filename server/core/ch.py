@@ -125,7 +125,8 @@ def add_insert_observer(fn: Callable[[str, list[dict[str, Any]]], None]) -> None
 # Called before each statement is sent, with its text ('' for `CHClient.insert`), the table
 # an insert writes (None otherwise) and the statement's own settings; returns the settings
 # to send it with, or raises to refuse it. Registered by server/wiring.py in Postgres mode
-# only: the security mirrors' barrier and write guard (`server.core.pg_mirrors.guard`).
+# only: the security mirrors' barrier and write guard (`server.core.pg_mirrors.guard`), and
+# the refusal of a cell table content shards replace (`server.core.shard_replaced_tables`).
 StatementGuard = Callable[
     [str, str | None, dict[str, Any] | None], Awaitable[dict[str, Any] | None]
 ]

@@ -1,7 +1,7 @@
 """The cell tables whose rows content shards hold under the Postgres authority, and the
 statement guard that refuses a reader still naming one
-(docs/architecture/content-shards.md#stale-readers). No mode registers the guard yet: the
-change that moves every document reader and writer onto the shards registers it.
+(docs/architecture/content-shards.md#stale-readers). server/wiring.py registers the guard in
+Postgres mode alone.
 """
 
 from __future__ import annotations

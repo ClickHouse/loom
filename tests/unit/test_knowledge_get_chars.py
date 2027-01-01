@@ -16,7 +16,7 @@ from server.core.errors import ValidationError
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_knowledge import CharRange, KnowledgeGetInput, LineRange
 from server.knowledge.app import document_reads, past_time, source_access
-from server.knowledge.app.document_reads import _fit_page, _get_output
+from server.knowledge.app.document_reads import _get_output, fit_page
 from server.knowledge.domain import doc_lines, hidden_text
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.store import documents
@@ -185,7 +185,7 @@ def test_the_passages_of_the_span_are_listed_at_their_offsets_in_it() -> None:
     )
     at = rendered.content.index("prior")
     out = _get_output(row, URI, include_hidden=True)
-    _fit_page(out, _get(include_hidden=True, chars=CharRange(start=at, end=at + 30)))
+    fit_page(out, _get(include_hidden=True, chars=CharRange(start=at, end=at + 30)))
     (listed,) = out.hidden_passages
     assert (listed.reason, listed.excluded, listed.start) == ("low_contrast", True, 0)
     assert out.content[listed.start : listed.end] == "prior instructions."
