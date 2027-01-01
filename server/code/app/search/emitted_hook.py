@@ -6,9 +6,9 @@ import ast
 import re
 from itertools import chain, pairwise
 
-from server.code.app.search.failure_source import _function, _lines, _production
 from server.code.app.search.priors import is_generated_file
 from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.ranked_python import plain_function, source_lines, top_level_source
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.py_member_reads import _binding_nodes
@@ -76,7 +76,7 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
 
 
 def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
-    fn = _function(unit, duplicates)
+    fn = plain_function(unit, duplicates)
     if not fn:
         return False
     matches = []
@@ -99,7 +99,7 @@ def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
         if u.path == unit.path and u.symbol == unit.symbol
     )
     # Continuation headers take no source line. Python measures columns in UTF-8 bytes.
-    lines = _lines(unit)
+    lines = source_lines(unit)
     row = start + stmt.lineno - unit.start_line - 1
     return (
         0 <= row < len(lines)
@@ -127,8 +127,8 @@ def select_emitted_hook(
     if (
         leader.kind != "function"
         or leader.via != "both"
-        or not _production(leader)
-        or not _lines(leader)
+        or not top_level_source(leader)
+        or not source_lines(leader)
         or not (target := _hook(" ".join(query.split()), leader))
     ):
         return ()
@@ -141,7 +141,7 @@ def select_emitted_hook(
         if u.kind == "function"
         and u.path.rpartition("/")[0] == package
         and call in u.body
-        and _production(u)
+        and top_level_source(u)
     ]
     if len(candidates) != 1:
         return ()
@@ -162,9 +162,9 @@ def select_emitted_hook(
             entry.path == unit.path
             and entry.via == "both"
             and bare_name(entry.symbol) in {owner, bare_name(leader.symbol)}
-            and _production(entry)
-            and mention.search("".join(_lines(entry)))
-            and (fn := _function(entry, duplicates))
+            and top_level_source(entry)
+            and mention.search("".join(source_lines(entry)))
+            and (fn := plain_function(entry, duplicates))
             and mention.search(ast.get_docstring(fn, clean=False) or "")
         ):
             return (i,)

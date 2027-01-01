@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from server.code.app.search.emitted_hook import select_emitted_hook
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.units import CodeUnit
@@ -26,6 +28,7 @@ _SOURCE = _HEAD + _CALL + _RETURN
 
 def _unit(name: str, body: str, start: int, path: str = _PATH) -> CodeUnit:
     return CodeUnit(
+        unit_id=f"{path}:{start}",
         kind="function",
         path=path,
         symbol=f"{module_scope(path)}::{name}",
@@ -169,3 +172,18 @@ def test_a_generated_api_can_identify_a_handwritten_builder() -> None:
     assert select_emitted_hook([entry, public, builder], _QUERY, []) == (2,)
     generated = [_unit("record", _PUBLIC, 1, entry.path), _unit("render", _SOURCE, 20, entry.path)]
     assert select_emitted_hook(generated, _QUERY, []) == ()
+
+
+def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> None:
+    lead = _unit("record", _PUBLIC, 1)
+    other = _unit("other", "def other():\n    pass\n", 14)
+    head = _unit("render", _HEAD, 20)
+    call = _part(_CALL, 22)
+    tail = _part(_RETURN, 24)
+    state = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    query = _QUERY.replace("orbit.record()", "@orbit.define() and orbit.record()")
+    result = place_related(state, [lead, other, call], query, [head, tail])
+    assert result == [lead, call, other]
+    assert state.body_group == (call.unit_id,)

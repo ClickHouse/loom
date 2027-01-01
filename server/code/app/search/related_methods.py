@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.emitted_hook import select_emitted_hook
 from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
@@ -115,6 +116,8 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
         return select_go(ranked, query, duplicates)
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
+    if hook := select_emitted_hook(ranked, query, duplicates):
+        return hook
     return select_receiver(ranked, query, duplicates)
 
 
