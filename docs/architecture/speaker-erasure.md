@@ -957,10 +957,12 @@ A decision a labelled write stored in the namespace's derived shadow keeps its e
 records under the namespace's name and leaves a move's tombstone there
 (`labels.left_by_a_move`), which no read serves. The step's judge of a document
 (`speaker_saga._judged_decisions`, which the hold release and the judge of a mining after
-the erasure share) reads such a decision's row under the shadow's name
-(`speaker_decisions.find_decisions` with `apart`), so it finds, records and purges it, the
-purge taking its rows under both names. The preview reads the namespace's rows alone and
-lists no such decision, as a read of the namespace serves none.
+the erasure share) reads such a decision's row under the shadow's name where the
+namespace's row is a move's tombstone or gone (`speaker_decisions.find_decisions` with
+`apart`, through `decision_cascade._where_stored`, the read the cascade judges by), so it
+finds, records and purges it, the purge taking its rows under both names. The preview
+reads the namespace's rows alone and lists no such decision, as a read of the namespace
+serves none.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,

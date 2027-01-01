@@ -36,6 +36,7 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision import read_class
+from server.memory.app.decision_cascade import _where_stored
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decision_trust import _value_withheld
@@ -55,14 +56,12 @@ from server.memory.domain.decision_verdicts import (
     version_texts,
 )
 from server.memory.domain.decision_versions import VersionRead
-from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
     LineageEdge,
     MemoryKey,
 )
-from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
@@ -143,24 +142,17 @@ async def _rows(
     org: str, keys: Collection[MemoryKey], *, apart: bool = False
 ) -> dict[MemoryKey, MemoryRow]:
     """The served row of each decision of `keys`, under the namespace's name. With `apart`,
-    a key whose row there is a move's tombstone (`labels.left_by_a_move`), or that holds no
-    row there (the retention window takes each name's rows by its own window), takes its
-    row under the key's other name, where a labelled write stored the decision with its
-    identity and id while its edges and records stay here, when that one is served: an
-    erasure's read, which purges the decision under both names. A listing leaves such a
-    decision out, as a read of the namespace's rows does."""
+    each key's row where its decision is stored (`decision_cascade._where_stored`): a key
+    whose row there is a move's tombstone, or that holds no row there, takes its row under
+    the key's other name, where a labelled write stored the decision with its identity and
+    id while its edges and records stay here, when that one is served: an erasure's read,
+    which purges the decision under both names. A listing leaves such a decision out, as a
+    read of the namespace's rows does."""
     idents = [(org, *k) for k in keys]
     found = await memory_rows_by_identity_keys(idents, include_tombstoned=apart)
-    out = {k6[1:]: row for k6, row in found.items() if served(row)}
-    moved = {
-        other_name(k6): k6[1:]
-        for k6 in idents
-        if apart and (k6 not in found or left_by_a_move(found[k6]))
-    }
-    if moved:
-        elsewhere = await memory_rows_by_identity_keys(list(moved))
-        out |= {moved[k6]: row for k6, row in elsewhere.items() if served(row)}
-    return out
+    if apart:
+        found = await _where_stored(idents, found)
+    return {k6[1:]: row for k6, row in found.items() if served(row)}
 
 
 async def _by_namespace(

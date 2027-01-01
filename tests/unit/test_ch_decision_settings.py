@@ -938,7 +938,8 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
     """The judgement `speaker.purge_versions` runs before it purges every row of an
     address: the selection and the labels the preview showed, which judge a turn below a
     head, the served decision edge citing a version of it, the map of that version, where
-    the person speaks, and the decision's row. What it answers is purged for good."""
+    the person speaks, and the decision's row, under the key's other name too where the
+    namespace's name holds none. What it answers is purged for good."""
     uri = "zoom://acme/meetings/planning"
     said = sw.meeting(uri, [("Ana Ruiz", sw.SHIP)], revision=1)
     edge = sw.mined_edge(sw.decision("k1", uri), sw.NS, uri, 1, 1)
@@ -953,10 +954,12 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         await speaker_saga._purge_quoting_below(_speaker_run(), sw.NS, {uri: None})
     # The preview record the selection and the labels shown come from, the edge, the map
-    # it cites, then the row of the decision quoting her there.
+    # it cites, then the row of the decision quoting her there and, with none there, its
+    # row under the key's other name, where a labelled write stores a decision.
     assert "loom.speaker_erasure_items" in read[0], read
-    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False], read
+    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False, False], read
     assert "loom.discussion_turns" in read[2], read
+    assert all("FROM loom.memory" in r for r in read[3:]), read
 
 
 async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:

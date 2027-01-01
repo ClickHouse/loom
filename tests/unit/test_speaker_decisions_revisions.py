@@ -21,7 +21,7 @@ import pytest
 from server.core.naming import shadow_of
 from server.erasure.app import speaker_saga
 from server.erasure.domain.speaker_match import DocMatch
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_cascade, speaker_decisions
 from server.memory.domain.decision_verdicts import PersonWords
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
@@ -204,6 +204,7 @@ async def test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shado
         return {}
 
     monkeypatch.setattr(speaker_decisions, "memory_rows_by_identity_keys", by_identity)
+    monkeypatch.setattr(decision_cascade, "memory_rows_by_identity_keys", by_identity)
     monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
     monkeypatch.setattr(decision_sources, "content_authors", content_authors)
     monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
@@ -216,7 +217,7 @@ async def test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shado
         sw.ORG, sw.NS, person, at_heads=[(d, m)], below={}, theirs=lambda *_a: False
     )
     assert [(f.key, f.memory_id, f.quoting) for f in found] == [(key, "m-k1", True)]
-    assert asked[-1] == ([(sw.ORG, shadow, *key[1:])], False)
+    assert asked[-1] == ([(sw.ORG, shadow, *key[1:])], True)
     # A preview's read of the same page lists it not.
     listed = await speaker_decisions.find_decisions(
         sw.ORG,
