@@ -38339,7 +38339,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_reminder_waiting.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1432. **Under the Postgres authority a `memory.search` under a narrowed read scope
+1433. **Under the Postgres authority a `memory.search` under a narrowed read scope
       overlays and waits for its caller's user's or session's writes alone** (no
       migration, no setting, no wire field; no stored row changes shape). On N, below
       1,000 pending deliveries of each kind and markers in a namespace, a search by a
