@@ -2869,9 +2869,9 @@ The other labelled tables follow the same placement:
   it hears, counts or sends. A same-key supersession can end the shared version's line
   beside a live kept one: a write reads the live rows of its key under the name it lands in
   alone (`key_supersession.live_rows`), so it supersedes the shared version and leaves the
-  kept one live, which `memory.get` still serves its person. The worklist's change read,
-  which picks the keys the ladder then judges, judges each version by its own label columns
-  and writer and compares the versions the caller may read with each other alone. The
+  kept one live, which `memory.get` still serves its person.
+- The worklist's change read, which picks the keys the ladder then judges, judges each
+  version by its own label columns and writer and compares the versions the caller may read with each other alone. The
   ladder depends on a version the caller may not read only through the newest such version
   of a list, so a version is a change where it is readable and the version directly below
   it in its name's list of the identity is not, or the other way round, at the time it was
@@ -2913,7 +2913,8 @@ The other labelled tables follow the same placement:
   fact of a name's whole history (whether any version is `high`, the newest version an
   expiry anonymized), reads the names alone; the key's fact is taken across the names
   whose head the caller may read, and the text of a version is read again under the whole
-  condition. The bounds a read at a past time judges a key by under each name
+  condition.
+- The bounds a read at a past time judges a key by under each name
   (`past_time.bounds_and_heads`) take its newest version, its newest delete, the next
   version above the bound, the newest version's content and status, and its first write
   from the versions the condition admits. A hidden version then neither makes the history
@@ -2944,7 +2945,8 @@ The other labelled tables follow the same placement:
   reads no label column the statement tests nothing by label, since the names admit every
   row it reads. A key left out takes no place among the keys a page names and checks, so
   the page sends the statements, with their parameters, and answers with the coverage of a
-  namespace without it. The statement that reads the heads the history holds no row of
+  namespace without it.
+- The statement that reads the heads the history holds no row of
   (`past_time.heads_behind`) counts only the history rows the condition admits under the
   head's name, so a key whose versions there are all hidden, with a readable head today
   the history lacks, adds a `pending` gap as it does in a namespace without those
