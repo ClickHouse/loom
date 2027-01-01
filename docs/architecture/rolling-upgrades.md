@@ -35982,7 +35982,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_purged_label.py` and `tests/unit/test_decision_purge.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1297. **A removal that the deleted list or the decision cascade reads is the removal of
+1359. **A removal that the deleted list or the decision cascade reads is the removal of
       the row under its own name, from an audit row whose labels its reader is served**
       (no migration, no setting, no stored form, no wire field;
       `deletions.removal_events`, `document_state.removal_events`,
