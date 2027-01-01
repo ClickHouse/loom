@@ -2257,7 +2257,7 @@ the server's reason.
 | Already a copy from another namespace                           | Is itself a copy.                                                                  |
 | Changed while the rule ran. The next run looks again.           | Changed in the source between the evaluation and the write.                        |
 | Blocked by a guardrail of this namespace                        | Has a text the namespace's guardrails refuse.                                      |
-| The key here is locked                                          | Has a key that is locked here.                                                     |
+| The key here is locked or pinned                                | Has a key that is locked or pinned here.                                           |
 | Could not be written. Run again to retry.                       | Failed to write for another reason. A later run tries it again.                    |
 | Held back for a reason this dashboard does not know             | Has an outcome a later build of the server names. It is never counted as proposed. |
 
