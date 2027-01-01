@@ -191,9 +191,9 @@ async def _mask(shard_id: int) -> content_masking.Result:
     return result
 
 
-async def _daily_step(c: ch.ContentShardClient) -> int:
-    """The masking pass's daily step on the shard behind `c`, at the shard's clock."""
-    return await content_masking.mask_postings(c, await store.now(c))
+async def _daily_step(shard_id: int, c: ch.ContentShardClient) -> int:
+    """The masking pass's daily step on shard `shard_id` behind `c`, at the shard's clock."""
+    return await content_masking.mask_postings(c, shard_id, await store.now(c))
 
 
 async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts(
@@ -439,7 +439,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     # The run that stages the deleted head finds the marker, whose restore's head could
     # still land: every row of the version stays, through the daily step too.
     await _mask(shard_id)
-    assert await _daily_step(c) == 1
+    assert await _daily_step(shard_id, c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
 
@@ -448,7 +448,7 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
     result = await _mask(shard_id)
     assert result.staged >= 1
-    assert await _daily_step(c) == 1
+    assert await _daily_step(shard_id, c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
     assert {t: rows[t] for t in derived} == derived, rows
@@ -539,7 +539,7 @@ async def test_ended_versions_keep_their_postings_and_pairs_until_the_compaction
     masked = {m.table for m in await store.masked_tables(c) if m.masked}
     assert not masked & set(POSTING_TABLES), masked
     # The step dropped the run's partition: the next step deletes nothing.
-    assert await _daily_step(c) == 0
+    assert await _daily_step(shard_id, c) == 0
 
 
 async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run_the_ttl_took(
@@ -554,7 +554,7 @@ async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run
     entry = await _namespace("cp-restage")
     shard_id, c = await _shard(entry)
     # The shard's last step went through before the erasure.
-    assert await _daily_step(c) == 0
+    assert await _daily_step(shard_id, c) == 0
     assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
     assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
     version = (await _stored(c, entry, MINE)).content_version
@@ -595,7 +595,7 @@ async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run
     await store.drop_run(c, handed)
     restage = content_masking.restage_after() + timedelta(hours=1)
     clock(restage)
-    assert await _daily_step(c) == 1
+    assert await _daily_step(shard_id, c) == 1
     assert await _postings(c, entry, MINE, version) == (0, 0)
     assert (0, 0, store.RESTAGED) in await store.marks(c, [store.RESTAGED])
     # The step went through: the compaction's next run deletes the erased head.
@@ -877,7 +877,7 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
     assert await cw.submit(entry, [delete]) == [None]
     new = await _stored(c, entry, MINE)
     await _mask(shard_id)
-    await _daily_step(c)
+    await _daily_step(shard_id, c)
     none = {t: 0 for t in ("heads", "segments", "vectors", "vector_codes", "chunk_terms")}
     none |= {"embed_queue": 0, "postings": 0}
     ended = {**none, "heads": 2, "segments": 1}

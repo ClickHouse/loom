@@ -40,11 +40,12 @@ runs it first on each shard, so its rewrite takes what it deleted; with
 after the shard's run once a `content_compaction_interval_hours` passed since its last. A
 step that fails leaves its runs to the next one, and the shard's run is not failed for it.
 The 30-day TTL of `pass_sets` takes a handed run a step never reads, so a step whose keys
-have waited for that TTL less the interval and two days first stages every ended version on
-the shard again from its heads, in a run it hands over to itself, and again each time that
-long passes with no step gone through (`restage_after`). A shard whose keys have waited for
-the interval plus a day is late: its bound no longer holds, `loom doctor` fails it
-(`findings`), and a pass whose step fails on it names it in its `late` shards.
+have waited for that TTL less the interval and two days, and at least a day past the
+interval, first stages every ended version on the shard again from its heads, in a run it
+hands over to itself, and again each time that long passes with no step gone through
+(`restage_after`). A shard whose keys have waited for the interval plus a day is late: its
+bound no longer holds, `loom doctor` fails it (`findings`), and a pass whose step fails on
+it names it in its `late` shards.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -382,15 +383,16 @@ def late_after() -> timedelta:
 def restage_after() -> timedelta:
     """How long the handed keys wait for a daily step, since the last one or the last
     restage, before a step stages every ended version on the shard again: the TTL of
-    `pass_sets` less the compaction interval and two days. A shard whose step is tried only
-    once an interval so restages before the TTL takes a key handed since, and again before
-    it takes the last restage's run."""
+    `pass_sets` less the compaction interval and two days, and never less than `late_after`,
+    so a step that comes an interval after the last does not restage. A shard whose step is
+    tried only once an interval so restages before the TTL takes a key handed since, and
+    again before it takes the last restage's run."""
     interval = timedelta(hours=settings.content_compaction_interval_hours)
-    return store.SETS_KEPT - interval - timedelta(days=2)
+    return max(store.SETS_KEPT - interval - timedelta(days=2), late_after())
 
 
-async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
-    """The daily step on the shard behind `c`, whose clock read `now`: one delete per
+async def mask_postings(c: ch.ContentShardClient, shard_id: int, now: datetime) -> int:
+    """The daily step on shard `shard_id` behind `c`, whose clock read `now`: one delete per
     posting table of the handed runs' keys, with the restore markers counted from the
     settle time and the orphan lag before `now`, as a run counts them; once both returned,
     each run's partition dropped and the shard's `postings` mark written. Returns the runs
@@ -409,8 +411,9 @@ async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
             last = waited if restaged is None else max(waited, restaged.watermark)
             if now - last > restage_after():
                 log.warning(
-                    "content masking: a shard's handed keys have waited %s for the daily "
+                    "content masking: shard %d's handed keys have waited %s for the daily "
                     "step: every ended version on it is staged again",
+                    shard_id,
                     now - waited,
                 )
                 await _restage(c, now)
@@ -522,7 +525,7 @@ async def _daily_step(shard_id: int, result: Result) -> None:
         now = await store.now(c)
         interval = timedelta(hours=settings.content_compaction_interval_hours)
         if now - await last_daily_step(c) >= interval:
-            result.daily_runs += await mask_postings(c, now)
+            result.daily_runs += await mask_postings(c, shard_id, now)
     except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
         if isinstance(e, LateStep):
             result.late.append(shard_id)

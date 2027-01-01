@@ -789,7 +789,7 @@ async def test_the_daily_step_deletes_the_handed_runs_keys_then_drops_their_part
     markers from another cutoff than a run's, or drops a partition or writes its mark before
     both deletes returned."""
     shard.handed = [17, 42]
-    assert await cm.mask_postings("shard-5", NOW) == 2
+    assert await cm.mask_postings("shard-5", 5, NOW) == 2
     names = [c[0] for c in shard.calls]
     assert names == [
         "handed_runs",
@@ -816,17 +816,17 @@ async def test_a_failed_daily_delete_drops_nothing_and_the_next_step_names_the_s
     shard.handed = [17, 42]
     shard.fail_on = "mask_handed"
     with pytest.raises(RuntimeError):
-        await cm.mask_postings("shard-5", NOW)
+        await cm.mask_postings("shard-5", 5, NOW)
     names = [c[0] for c in shard.calls]
     assert "drop_run" not in names and "write_marks" not in names
     shard.fail_on = None
     shard.calls.clear()
-    assert await cm.mask_postings("shard-5", NOW) == 2
+    assert await cm.mask_postings("shard-5", 5, NOW) == 2
     assert [c[1][1] for c in _named(shard.calls, "mask_handed")] == [[17, 42]] * 2
 
 
 async def test_a_daily_step_with_no_handed_run_sends_no_delete(shard: _Shard) -> None:
-    assert await cm.mask_postings("shard-5", NOW) == 0
+    assert await cm.mask_postings("shard-5", 5, NOW) == 0
     assert [c[0] for c in shard.calls] == ["handed_runs", "write_marks"]
 
 
@@ -922,19 +922,25 @@ def _recorded(shard: _Shard, name: str) -> Any:
 
 @pytest.mark.parametrize("draining", [False, True])
 async def test_a_step_whose_keys_waited_past_the_restage_margin_stages_them_again(
-    shard: _Shard, monkeypatch: pytest.MonkeyPatch, draining: bool
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, draining: bool
 ) -> None:
     """Fails when a step whose keys the TTL of `pass_sets` could take before the next try an
     interval away stages no ended version again, leaves out an active or a move's draining
     namespace, stages a dropping one, stages the namespaces in one statement rather than one
-    each, or deletes before the run it staged is handed over, so the step does not take
-    it."""
+    each, or deletes before the run it staged is handed over, so the step does not take it;
+    or when its warning does not name the shard."""
     _handing_over(shard, monkeypatch)
     if draining:
         shard.placed = [*shard.placed, Placed(7, 13, 1, "draining", 0, "acme", "moved")]
     shard.handed = [17]
-    _shard_marks(shard, postings=NOW - _restage_due() - timedelta(seconds=1))
-    assert await cm.mask_postings("shard-5", NOW) == 2
+    waited = _restage_due() + timedelta(seconds=1)
+    _shard_marks(shard, postings=NOW - waited)
+    with caplog.at_level("WARNING", logger=cm.log.name):
+        assert await cm.mask_postings("shard-5", 5, NOW) == 2
+    assert [r.getMessage() for r in caplog.records] == [
+        f"content masking: shard 5's handed keys have waited {waited} for the daily step: "
+        "every ended version on it is staged again"
+    ]
     names = [c[0] for c in shard.calls]
     staged = [c[1] for c in _named(shard.calls, "restage")]
     assert staged == [(42, 7, n) for n in ((11, 12, 13) if draining else (11, 12))]
@@ -958,11 +964,11 @@ async def test_a_restage_that_fails_drops_its_run_and_the_next_step_restages_aga
     _shard_marks(shard, postings=NOW - _restage_due() - timedelta(seconds=1))
     shard.fail_on = "restage"
     with pytest.raises(RuntimeError, match="restage failed"):
-        await cm.mask_postings("shard-5", NOW)
+        await cm.mask_postings("shard-5", 5, NOW)
     assert shard.calls == [("drop_run", (42,), {})] and shard.handed == [17]
     shard.fail_on = None
     shard.calls.clear()
-    assert await cm.mask_postings("shard-5", NOW) == 2
+    assert await cm.mask_postings("shard-5", 5, NOW) == 2
     assert len(_named(shard.calls, "restage")) == 2
 
 
@@ -1004,7 +1010,7 @@ async def test_a_step_stages_again_once_that_long_since_the_last_step_or_restage
     if restaged is not None:
         _shard_marks(shard, restaged=due - restaged)
     shard.oldest = None if oldest is None else due - oldest
-    await cm.mask_postings("shard-5", NOW)
+    await cm.mask_postings("shard-5", 5, NOW)
     assert bool(_named(shard.calls, "restage")) == stages
 
 
@@ -1015,9 +1021,11 @@ async def test_a_step_stages_again_once_that_long_since_the_last_step_or_restage
         (24, timedelta(days=3, seconds=1), False),
         (24, timedelta(days=27), False),
         (24, timedelta(days=27, seconds=1), True),
-        # The longest interval: a try an interval away still comes two days before the TTL.
-        (336, timedelta(days=14), False),
-        (336, timedelta(days=14, seconds=1), True),
+        # The longest interval: a step minutes past an interval does not restage, and one a
+        # day late does, so a try an interval away still comes two days before the TTL.
+        (336, timedelta(days=14, minutes=10), False),
+        (336, timedelta(days=15), False),
+        (336, timedelta(days=15, seconds=1), True),
     ],
 )
 async def test_a_step_restages_only_once_its_next_try_could_come_within_two_days_of_the_ttl(
@@ -1025,12 +1033,14 @@ async def test_a_step_restages_only_once_its_next_try_could_come_within_two_days
 ) -> None:
     """Fails when a step restages while the next try, an interval away, would still come
     more than two days before the TTL of `pass_sets` takes a key, as a lowered interval or a
-    worker down a few days would otherwise make every shard do, or waits past that."""
+    worker down a few days would otherwise make every shard do, or waits past that; or when
+    a step that comes less than a day late restages, as every step an interval apart would
+    at the longest interval."""
     monkeypatch.setattr(settings, "content_compaction_interval_hours", hours)
     _handing_over(shard, monkeypatch)
     shard.handed = [17]
     _shard_marks(shard, postings=NOW - waited)
-    await cm.mask_postings("shard-5", NOW)
+    await cm.mask_postings("shard-5", 5, NOW)
     assert bool(_named(shard.calls, "restage")) == stages
 
 
@@ -1244,7 +1254,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     monkeypatch.setattr(settings, "content_compaction_part_batch", 2)
 
-    async def mask_postings(_c: Any, _now: datetime) -> int:
+    async def mask_postings(_c: Any, _shard_id: int, _now: datetime) -> int:
         k.daily += 1
         return 0
 
@@ -1378,7 +1388,7 @@ async def test_erased_heads_leave_only_below_the_masking_marks_a_daily_step_went
     assert store.EVIDENCE not in written
 
     # A masking run hands its keys over while the step runs: its heads wait for the next.
-    async def mask_postings(_c: Any, _now: datetime) -> int:
+    async def mask_postings(_c: Any, _shard_id: int, _now: datetime) -> int:
         _marks(shard, TEAM, masking=NOW - timedelta(minutes=10))
         return 1
 
@@ -1550,7 +1560,7 @@ async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_
     fails = True
     notes: list[tuple[str, str]] = []
 
-    async def mask_postings(_c: Any, now: datetime) -> int:
+    async def mask_postings(_c: Any, _shard_id: int, now: datetime) -> int:
         compaction.calls.append(("mask_postings",))
         if fails:
             raise RuntimeError("memory limit exceeded")
@@ -1633,7 +1643,7 @@ async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(
             raise ConnectionError("shard unreachable")
         return await reachable(shard_id)
 
-    async def mask_postings(c: Any, now: datetime) -> int:
+    async def mask_postings(c: Any, _shard_id: int, now: datetime) -> int:
         compaction.calls.append(("mask_postings",))
         _shard_marks(shard, postings=now)
         return 1

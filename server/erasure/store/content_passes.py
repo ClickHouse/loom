@@ -449,15 +449,12 @@ _OLDEST_HANDED = (
 # the step takes, one row of that state. The step reads no head row below the newest.
 _RESTAGE = """/* content:restage */
 INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, namespace)
-SELECT org_id, ns_id, {run:UInt64}, newest, doc_key, content_version, org, namespace
-FROM (
-    SELECT org_id, ns_id, doc_key, content_version, any(org) AS org,
-           any(namespace) AS namespace, toString(argMax(state, head_version)) AS newest
-    FROM heads
-    WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-    GROUP BY org_id, ns_id, doc_key, content_version
-    HAVING newest IN {states:Array(String)}
-)
+SELECT org_id, ns_id, {run:UInt64}, toString(argMax(state, head_version)) AS newest, doc_key,
+       content_version, any(org), any(namespace)
+FROM heads
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+GROUP BY org_id, ns_id, doc_key, content_version
+HAVING newest IN {states:Array(String)}
 """
 
 

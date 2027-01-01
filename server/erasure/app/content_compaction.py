@@ -262,7 +262,7 @@ async def _daily_step(
         # behind it can run the step twice in a pass, the second with little to delete.
         if since is not None and _last(marks, POSTINGS) >= since:
             return {}, None
-        result.daily_runs += await mask_postings(c, await store.now(c))
+        result.daily_runs += await mask_postings(c, shard_id, await store.now(c))
     except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
         if isinstance(e, LateStep):
             result.late.append(shard_id)
