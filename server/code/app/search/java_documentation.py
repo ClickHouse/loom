@@ -18,7 +18,7 @@ from server.code.app.search.java_context import (
     _receiver,
 )
 from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
-from server.code.app.search.java_wrapper import _ACTION, _assignment_types
+from server.code.app.search.java_wrapper import _ACTION, _assignment_types, _complete_outline
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -431,6 +431,37 @@ def _example_start(body: str) -> int | None:
     return block.start()
 
 
+def _base_clear(pool: list[CodeUnit], method: str) -> bool:
+    """An inherited fixed-arity method can win over the visible varargs method."""
+    root = pool[0]
+    if len(root.body) > MAX_BODY_CHARS:
+        return False
+    header = _INERT.sub(" ", root.body).partition("{")[0]
+    owner = re.escape(root.symbol.rpartition("::")[2])
+    found = re.search(rf"\bclass\s+{owner}(?:\s+implements\s+([A-Z]\w*))?\s*$", header)
+    if not found:
+        return False
+    if not (name := found[1]):
+        return True
+    outlines = [
+        u for u in pool if u.kind == "class_skeleton" and unnumbered(u.symbol).endswith("::" + name)
+    ]
+    if len(outlines) != 1:
+        return False
+    base = outlines[0]
+    if (
+        base.path.rpartition("/")[:2] != root.path.rpartition("/")[:2]
+        or base.elided
+        or len(base.body) > MAX_BODY_CHARS
+        or not _complete_outline(base.body)
+    ):
+        return False
+    code = _INERT.sub(" ", base.body)
+    return bool(
+        re.search(rf"\binterface\s+{name}\s*{{", code) and not re.search(rf"\b{method}\s*\(", code)
+    )
+
+
 def _only_varargs(pool: list[CodeUnit], method: str, kind: str) -> bool:
     # A fixed-arity overload can win even when a varargs call would be legal.
     root = pool[0]
@@ -454,7 +485,17 @@ def _only_varargs(pool: list[CodeUnit], method: str, kind: str) -> bool:
                 return False
             if u is root and not re.search(declaration + r"\{", outline):
                 return False
-    return True
+    return _base_clear(pool, method)
+
+
+def _literal_type(value: str) -> str:
+    if value == '""':
+        return "String"
+    if value in {"true", "false"}:
+        return "boolean"
+    if re.fullmatch(r"[+-]?(?:0|[1-9][0-9]{0,8})", value):
+        return "int"
+    return ""
 
 
 def _same_action(
@@ -472,15 +513,9 @@ def _same_action(
                 return False
             kinds = []
             for argument in args.split(",") if args.strip() else []:
-                value = argument.strip()
-                if value == '""':
-                    kinds.append("String")
-                elif value in {"true", "false"}:
-                    kinds.append("boolean")
-                elif re.fullmatch(r"[+-]?\d+", value):
-                    kinds.append("int")
-                else:
+                if not (kind := _literal_type(argument.strip())):
                     return False
+                kinds.append(kind)
             signatures.add(tuple(kinds))
     if len(signatures) == 1:
         return True
@@ -543,7 +578,7 @@ def _configured_example(
                 and method != setup[1:].partition("(")[0].strip()
                 and (signature := _link_signature(tail, "", method))
                 and len(signature) == 1
-                and _argument(signature[0], arg)
+                and signature[0] == _literal_type(arg)
                 for method, arg in settings
             ):
                 return (index,)

@@ -229,6 +229,61 @@ def test_an_overload_outside_the_page_can_rule_out_the_example(hidden: bool, var
     assert bool(st.body_group) is varargs
 
 
+@pytest.mark.parametrize(
+    ("argument", "kind", "other"),
+    [("true", "boolean", "Boolean"), ("1", "int", "long"), ('"x"', "String", "Object")],
+)
+async def test_a_link_to_a_wider_setting_cannot_displace_the_exact_rule(
+    argument: str, kind: str, other: str
+) -> None:
+    rows = _rows()
+    rows[0].body = rows[0].body.replace(
+        "    int field0;\n",
+        f"    public void strict({kind} exact) {{\n"
+        + _ELIDE_DEFAULT
+        + f"    public void strict({other} wide) {{\n",
+    )
+    rows[2].body = rows[2].body.replace("strict(boolean)", f"strict({other})")
+    query = _QUERY.replace("strict(true)", f"strict({argument})")
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 850)
+    assert not st.body_group
+    assert st.result.units == budget_units(ordered, 850)[0]
+
+
+@pytest.mark.parametrize(
+    ("inherits", "base", "matches"),
+    [
+        ("extends Encoder", "class Encoder { public String encode(String one) {} }", False),
+        ("implements Encoder", "interface Encoder { default String encode(String one) {} }", False),
+        ("implements Encoder", "interface Encoder extends More {}", False),
+        ("implements Encoder", "interface Encoder { void reset(); }", True),
+        ("implements Encoder", "", False),
+    ],
+)
+async def test_a_varargs_example_checks_inherited_overloads(
+    inherits: str, base: str, matches: bool
+) -> None:
+    rows = _rows()
+    for row in (rows[0], rows[2]):
+        row.body = row.body.replace("class FrameWriter {", f"class FrameWriter {inherits} {{")
+    rows[0].body = rows[0].body.replace("int field0;", "public String encode(String... text) {")
+    if base:
+        parent = _unit(6, "Encoder")
+        parent.body = base + "\n"
+        parent.end_line = parent.start_line
+        rows.append(parent)
+    query = _QUERY.replace('"  a  "', '"key", "value"')
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 850)
+    assert bool(st.body_group) is matches
+    if not matches:
+        assert inherits in st.result.units[0].body
+        assert st.result.units == budget_units(ordered[:5], 850)[0]
+
+
 @pytest.mark.parametrize("top_k", [3, 5])
 async def test_a_split_comment_keeps_file_decay_on_short_and_full_pages(
     monkeypatch: pytest.MonkeyPatch, top_k: int
