@@ -1735,12 +1735,15 @@ shadow, whose anchors can stay at the address, give no finding, count, place or
 (`Place.namespace`), a labelled document's in the shadow, and a place's key holds that
 name, so a kept pair's two records at one address keep their places apart on every page.
 A source a served document was built from is judged as a link target is
-(`_served_targets`), both halves from ClickHouse's rows (`documents.served_live_at`,
-`served_deleted_at`): one the caller is served live gives no place, one it is served
-deleted reads as deleted, and any other, a source hidden from the caller whatever its
-state or a scrubbed edge, reads as no longer available. Each read decides the request's
-store figures by the caller's scope before its statement, and what it sends depends on
-that scope alone ([labels](labels.md#reading-labelled-rows)).
+(`_served_targets`), both halves answered from ClickHouse's rows
+(`documents.served_live_at`, `served_deleted_at`, whose moved-address term reads the
+shadow's owed heads under the Postgres authority): one the caller is served live gives
+no place, one it is served deleted reads as deleted, and any other, a source hidden from
+the caller whatever its state or a scrubbed edge, reads as no longer available. A source
+ClickHouse does not hold yet is judged by what ClickHouse holds until its delivery, so a
+source re-created at a deleted address reads as deleted until then. Each read decides
+the request's store figures by the caller's scope before its statement, and what it
+sends depends on that scope alone ([labels](labels.md#reading-labelled-rows)).
 
 **Links.** Parse version 8 refreshes the stored links of unchanged documents on the
 regular reconciliation pass once the decision links gate is open. During a rolling

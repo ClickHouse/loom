@@ -38318,10 +38318,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       judges a target's withhold under the caller's scope of the target
       (`link_targets.not_withheld` with `scoped`), `document_links.derived_sources`
       lists a served document's built-from edges whatever their state,
-      `documents.served_deleted_at` judges a deleted source from ClickHouse's rows, and
-      `document_parses.repos_of_namespaces` counts a record only at a live document the
-      scope admits, under a scope that keeps every row too). On N, `anchor_broken`, the
-      `anchors` totals and `document_link_broken` leave out a document carrying a
+      `documents.served_deleted_at` answers a deleted source from ClickHouse's rows, its
+      moved-address term reading the shadow's owed heads under the Postgres authority,
+      and `document_parses.repos_of_namespaces` counts a record only at a live document
+      the scope admits, under a scope that keeps every row too). On N, `anchor_broken`,
+      the `anchors` totals and `document_link_broken` leave out a document carrying a
       removal the caller does not hold, one in a shadow set it does not read, and the
       anchors left at an address whose document a labelled write moved into the shadow,
       and count a served document's in the shadow; a link to a target the caller's
@@ -38332,36 +38333,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       judges each source of `derived_from_gone` as a link target: a source the caller is
       served live gives no place, one it is served deleted reads `was deleted`, and any
       other, one hidden from the caller or in a namespace it cannot read whatever its
-      state, and under the Postgres authority one committed and not yet published, reads
-      `is no longer available`, where N-1 took the edge's stored state, so such a source
-      gave no place while live and read `was deleted` once deleted; the rule's text on N
-      says a source the caller cannot read counts as no longer available. Its read stops
-      at 10,000 edges on N, those whose source the caller is served live among them,
-      where N-1's stopped at 10,000 gone edges, so a namespace with more than 10,000
-      built-from edges and fewer gone can answer a floor and a cursor on N where N-1
-      answers the full count; N's `skipped` line names the edges. The places of a kept
-      pair's two records at one address each take a key of their own on N, where N-1
-      merged a pair's anchors at one key into one place and could drop the second
-      record's place at a page edge, so a cursor of `anchor_broken`, `anchor_invalid`,
-      `document_link_broken`, `document_over_budget` or `section_over_budget` one build
-      served is refused by the other as a cursor of another finding (422 `bad_cursor`),
-      and a client paging across builds starts again from the first page. The record a
-      document left where it was deleted or moved into the shadow, live until that
-      tombstone's effects tombstone it, names no repository on N, so the code namespaces
-      the anchor reads bind, `repos_cut`, `repositories` and a stale list's `checked`
-      can name fewer repositories on N than on N-1. So while both builds serve, one
-      report can count, list or name other places on N-1 than on N. N sends one
-      statement per form field's worth of link targets, bound at the names the caller's
-      scope reads, where N-1 sent a head read and a parse read of them; N lists every
-      built-from edge of the served documents and then reads the sources' reach, live
-      and deleted documents and withholds, one deleted-documents statement per source
-      namespace and form field's worth of sources, where N-1 listed only the edges
-      whose stored state was not live; N's
-      repository statement reads the documents at the records' addresses under a scope
-      that keeps every row too, where N-1's read the records alone there; the store
-      figures of each read are decided by the caller's scope on N. Both builds write the
-      same rows. A rollback needs no step. `tests/unit/test_inspect_served_findings.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      state, reads `is no longer available`; under the Postgres authority a source
+      ClickHouse does not hold yet is judged by what ClickHouse holds until its
+      delivery, so a new one reads `is no longer available` and one re-created at a
+      deleted address `was deleted` until then. N-1 took the edge's stored state, so a
+      hidden source gave no place while live and read `was deleted` once deleted; the
+      rule's text on N says a source the caller cannot read counts as no longer
+      available. Its read stops at 10,000 edges on N, those whose source the caller is
+      served live among them, where N-1's stopped at 10,000 gone edges, so a namespace
+      with more than 10,000 built-from edges and fewer gone can answer a floor and a
+      cursor on N where N-1 answers the full count; N's `skipped` line names the edges.
+      The places of a kept pair's two records at one address each take a key of their
+      own on N, where N-1 merged a pair's anchors at one key into one place and could
+      drop the second record's place at a page edge, so a cursor of `anchor_broken`,
+      `anchor_invalid`, `document_link_broken`, `document_over_budget` or
+      `section_over_budget` one build served is refused by the other as a cursor of
+      another finding (422 `bad_cursor`), and a client paging across builds starts again
+      from the first page. The record a document left where it was deleted or moved into
+      the shadow, live until that tombstone's effects tombstone it, names no repository
+      on N, so the code namespaces the anchor reads bind, `repos_cut`, `repositories`
+      and a stale list's `checked` can name fewer repositories on N than on N-1. So
+      while both builds serve, one report can count, list or name other places on N-1
+      than on N. N sends one statement per form field's worth of link targets, bound at
+      the names the caller's scope reads, where N-1 sent a head read and a parse read of
+      them; N lists every built-from edge of the served documents and then reads the
+      sources' reach, live and deleted documents and withholds, one deleted-documents
+      statement per source namespace and form field's worth of sources, where N-1 listed
+      only the edges whose stored state was not live; N's repository statement reads the
+      documents at the records' addresses under a scope that keeps every row too, where
+      N-1's read the records alone there; the store figures of each read are decided by
+      the caller's scope on N. Both builds write the same rows. A rollback needs no
+      step. `tests/unit/test_inspect_served_findings.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

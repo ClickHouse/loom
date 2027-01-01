@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -472,38 +473,84 @@ async def test_a_source_hidden_from_the_caller_reads_alike_whatever_its_state(
     ]
 
 
-async def test_a_source_the_postgres_authority_holds_and_clickhouse_does_not_reads_as_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Under the Postgres authority, a source committed and not yet published to ClickHouse
-    is no longer available, as a link to it is missing: both halves of the judgement read
-    ClickHouse's rows alone, and no committed head is asked. Fails when the deleted half
-    reads the committed heads, which hold the source, and reads it as deleted."""
-    asked: list[tuple[str, Sequence[str]]] = []
+def _postgres(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[str, dict[str, pg_documents.Head]]
+) -> list[tuple[str, list[str]]]:
+    """The Postgres authority, whose committed heads are `heads` by namespace, each head
+    row holding the columns a read asks for (`label_scope.DEPENDENT_COLUMNS` and those of
+    a version read), and whose heads no confirming read changes: the names and addresses
+    each head read asks for."""
+    asked: list[tuple[str, list[str]]] = []
 
-    async def heads(
-        org: str, namespace: str, uris: Sequence[str], **_: Any
+    async def read(
+        org: str, namespace: str, uris: Sequence[str], *, columns: Sequence[str] = (), **_: Any
     ) -> dict[str, pg_documents.Head]:
-        asked.append((namespace, uris))
-        row = {"source_uri": SOURCE, "version": 1, "superseded_at": None, "label_set_id": 0}
-        return {SOURCE: pg_documents.Head(row, owed=True)} if namespace == TEAM else {}
-
-    async def nothing_owed(*_: Any, **__: Any) -> list[str]:
-        return []
+        asked.append((namespace, list(uris)))
+        held = heads.get(namespace, {})
+        return {u: held[u] for u in uris if u in held}
 
     async def confirmed(*_: Any, **__: Any) -> None:
         return None
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_documents, "heads", heads)
-    monkeypatch.setattr(documents, "_moved_owed", nothing_owed)
+    monkeypatch.setattr(pg_documents, "heads", read)
     monkeypatch.setattr(documents, "_confirm", confirmed)
+    return asked
+
+
+def _head(version: int, *, label: int = 0, deleted: bool = False, owed: bool) -> pg_documents.Head:
+    """SOURCE's committed head at `version`, carrying `label`, deleted when `deleted`,
+    with its delivery to ClickHouse owed when `owed`."""
+    gone = datetime(2026, 3, 2, 12, tzinfo=UTC) if deleted else None
+    row = {
+        "source_uri": SOURCE,
+        "version": version,
+        "superseded_at": gone,
+        "label_set_id": label,
+        "reach_removed": (),
+        "input_namespaces": [],
+    }
+    return pg_documents.Head(row, owed=owed)
+
+
+async def test_a_source_the_postgres_authority_holds_and_clickhouse_does_not_reads_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a source committed and not yet published to ClickHouse
+    is no longer available, as a link to it is missing: both halves of the judgement
+    answer from ClickHouse's rows, and the only head read is the moved-address term's, of
+    the shadow's owed heads at the source's address (`moved_and`). Fails when the deleted
+    half reads the target's committed heads, which hold the source, and reads it as
+    deleted."""
+    asked = _postgres(monkeypatch, {TEAM: {SOURCE: _head(1, owed=True)}})
     linked = [_doc(NS, "a.md"), _derived("live")]
     (report, _) = await _answer(monkeypatch, linked, GONE)
     assert _places(report)["derived_from_gone"] == [
         ("a.md", "", "a source it was built from is no longer available")
     ]
-    assert not asked
+    assert asked == [(TEAM_SHADOW, [SOURCE])]
+
+
+async def test_a_moved_source_whose_shadow_row_is_owed_is_not_read_as_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a source a labelled write moved into a shadow set the
+    caller does not read, whose tombstone under the target is published and whose row in
+    the shadow still waits on its publication, is no longer available, as an absent
+    source is: the moved-address term reads the shadow's owed heads and leaves the
+    tombstone out. Fails when the tombstone, which nothing in ClickHouse outranks yet,
+    reads as a deleted source."""
+    heads = {
+        TEAM: {SOURCE: _head(2, deleted=True, owed=False)},
+        TEAM_SHADOW: {SOURCE: _head(3, label=HIDDEN, owed=True)},
+    }
+    asked = _postgres(monkeypatch, heads)
+    linked = [_doc(NS, "a.md"), _derived("live"), _moved(TEAM, SOURCE)]
+    (report, _) = await _answer(monkeypatch, linked, GONE)
+    assert _places(report)["derived_from_gone"] == [
+        ("a.md", "", "a source it was built from is no longer available")
+    ]
+    assert (TEAM_SHADOW, [SOURCE]) in asked
 
 
 @pytest.mark.parametrize(

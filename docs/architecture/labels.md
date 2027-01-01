@@ -1830,9 +1830,10 @@ document moved into a set the caller reads holds the link. The withheld-copy che
 the same targets, those in a namespace the caller reads, under the caller's scope of
 each, and a withheld copy among them, one in a shadow set included, is left out of that
 answer. A source a document was built from (`document_links.derived_sources`) is judged
-the same way, its deleted half from ClickHouse's rows too
-(`documents.served_deleted_at`), so a hidden source reads as no longer available
-whatever its stored state, and one the caller is served deleted as deleted. A place is
+the same way, its deleted half answered from ClickHouse's rows too
+(`documents.served_deleted_at`, whose moved-address term reads the shadow's owed heads
+under the Postgres authority), so a hidden source reads as no longer available whatever
+its stored state, and one the caller is served deleted as deleted. A place is
 named from the record of the name that stores it, and its key holds that name. Each read
 decides the request's store figures by the scope first (`request_work.decided_scope`),
 and binds only the names the scope reads, so what it sends follows the scope and never

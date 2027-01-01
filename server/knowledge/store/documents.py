@@ -3669,14 +3669,16 @@ async def served_deleted_at(
 ) -> set[tuple[str, str]]:
     """The `(namespace, source_uri)` targets among `targets`, each under a namespace's own
     name, that hold a deleted document the request's label scope serves, judged as
-    `served_live_at` judges a live one and from ClickHouse's rows alone: a deleted row at
-    the address, under the namespace's name or under its derived shadow where the scope
-    reads a set there, that the condition admits. The tombstone a labelled write left under
-    the namespace when it moved the document into the shadow serves nothing where the scope
-    does not read the row that outranks it there (`moved_and`, whose term under the
-    Postgres authority also leaves out a tombstone whose moved row waits on publication),
-    so a document hidden from the caller and one committed and not yet published read as
-    none, never as deleted. A live document at the address is the caller's to judge first
+    `served_live_at` judges a live one, its answer taken from ClickHouse's rows: a deleted
+    row at the address, under the namespace's name or under its derived shadow where the
+    scope reads a set there, that the condition admits. The tombstone a labelled write left
+    under the namespace when it moved the document into the shadow serves nothing where the
+    scope does not read the row that outranks it there (`moved_and`), so a document hidden
+    from the caller reads as none, never as deleted. Under the Postgres authority that
+    term also reads the shadow's owed heads at the addresses and leaves out a tombstone
+    whose moved row waits on its publication; no other head is read, so a document
+    ClickHouse does not hold yet is judged by the row ClickHouse holds, none or an older
+    one, until its delivery. A live document at the address is the caller's to judge first
     (`served_live_at`). One statement per namespace and per form field's worth of
     addresses, bound only at the names the scope reads, its store figures decided by that
     scope first (`request_work.decided_scope`), whatever the addresses hold. No target, no

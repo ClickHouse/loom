@@ -416,7 +416,7 @@ class _Run:
         )
         read = [(ns, uri, decode_warnings(text)) for ns, uri, text in rows[: rules.ROWS_MAX]]
         places = [
-            Place(uri, (uri, ns, i), warning_text(w), address=w.section, namespace=ns)
+            Place(uri, (uri, ns, i), warning_text(w), address=w.section)
             for ns, uri, warnings in read
             for i, w in enumerate(warnings)
             if w.code in rules.INVALID_WARNINGS
@@ -614,7 +614,6 @@ class _Run:
                 (r["source_uri"], r["namespace"], 0),
                 f"{r['content_bytes']} bytes; the budget is {limit}",
                 address="",
-                namespace=r["namespace"],
             )
             for r in kept
             if r["content_bytes"] > limit and _measured(r)
@@ -792,9 +791,12 @@ async def _served_targets(
     that hold a deleted one it is served: one in a namespace the caller cannot read, a
     withheld document, and one its label scope there hides read as holding nothing. The
     documents are judged at every target in a namespace the caller reads
-    (`link_targets.in_reach`), both halves from ClickHouse's rows as a read of live
-    documents judges them (`documents.served_live_at`, `documents.served_deleted_at`), so
-    a document committed and not yet published reads as none on both. The withheld
+    (`link_targets.in_reach`), both halves answered from ClickHouse's rows as a read of
+    live documents judges them (`documents.served_live_at`, `documents.served_deleted_at`,
+    whose moved-address term reads the shadow's owed heads under the Postgres authority).
+    So a source ClickHouse does not hold yet is judged by what ClickHouse holds until its
+    delivery: a new one reads as none, and one re-created at a deleted address as deleted.
+    The withheld
     documents among the same targets, each namespace's judged under the request's scope of
     it (`link_targets.not_withheld`, a document the caller is served in the derived shadow
     by its own tags), are left out of both answers. So what the reads send follows the
@@ -802,16 +804,12 @@ async def _served_targets(
     if not targets:
         return _Served(set())
     reached = await link_targets.in_reach(org, targets)
-    gone = served_deleted_at(org, reached) if deleted else _no_targets()
+    gone = served_deleted_at(org, reached) if deleted else asyncio.sleep(0, set())
     live, kept, dead = await gather_or_cancel(
         served_live_at(org, reached), link_targets.not_withheld(org, reached, scoped=True), gone
     )
     held = live & kept
     return _Served(held, (dead & kept) - held)
-
-
-async def _no_targets() -> set[Address]:
-    return set()
 
 
 async def _fold(

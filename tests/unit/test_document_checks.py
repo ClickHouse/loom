@@ -149,7 +149,7 @@ class World:
         self.near = NearDuplicates()
         self.repo_ids: list[str] = []
         self.anchors: list[dict[str, Any]] = []
-        self.warned: list[tuple[str, ...]] = []  # (source_uri, warnings), or with the name first
+        self.warned: list[tuple[str, str, str]] = []  # (namespace, source_uri, warnings)
         self.own: list[MdLinkRow] = []
         self.cross: list[MdLinkRow] = []
         self.present: set[str] = set()
@@ -188,11 +188,9 @@ class World:
             "warned",
             self._read(
                 "warned",
-                lambda *_, after_uri, limit, **__: [
-                    w if len(w) == 3 else (NS, *w)
-                    for w in self.warned
-                    if (w[1] if len(w) == 3 else w[0]) >= after_uri
-                ][:limit],
+                lambda *_, after_uri, limit, **__: [w for w in self.warned if w[1] >= after_uri][
+                    :limit
+                ],
             ),
         )
         p(
@@ -436,7 +434,7 @@ async def test_anchor_invalid_reports_four_warning_codes_only(world: World) -> N
             "repository_unknown",
         )
     ]
-    world.warned = [("a.md", json.dumps(warnings))]
+    world.warned = [(NS, "a.md", json.dumps(warnings))]
     (f,) = (await _run(["anchor_invalid"])).findings
     assert len(f.sections) == 4 and {s.section for s in f.sections} == {"Setup"}
     assert f.count == 1
@@ -786,7 +784,7 @@ async def test_a_cut_warning_read_says_it_counted_documents(
     reports, so the floor counts documents, not problems."""
     monkeypatch.setattr(check_rules, "ROWS_MAX", 2)
     warning = {"code": "bad_syntax", "declared": "x", "channel": "", "section": "", "detail": ""}
-    world.warned = [(uri, json.dumps([warning])) for uri in ("a.md", "b.md", "c.md")]
+    world.warned = [(NS, uri, json.dumps([warning])) for uri in ("a.md", "b.md", "c.md")]
     out = await _run(["anchor_invalid"])
     assert out.skipped == [
         "anchor_invalid: more than 2 documents with anchor warnings; the count is a floor"
@@ -961,7 +959,7 @@ async def test_places_two_rules_key_alike_keep_their_own_sections(
     and the document's budget place, a link's ordinal 1 and the first section over budget
     (index 0, key 1). Fails when one rule's place is named with the other's section."""
     warning = {"code": "bad_syntax", "declared": "x", "channel": "", "section": "Intro"}
-    world.warned = [("a.md", json.dumps([{**warning, "detail": ""}]))]
+    world.warned = [(NS, "a.md", json.dumps([{**warning, "detail": ""}]))]
     world.over = [_over("a.md", 40_000, [("k-setup", ["Guide", "Setup"], 9_000, 0)])]
     world.own = [_link("a.md", 104, "intro.md", ordinal=1)]
     world.sections = {"a.md": [SETUP, INTRO]}
