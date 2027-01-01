@@ -9139,8 +9139,9 @@ tombstoned one included.
   it is stored under, judged by the target's rules. An older document under the other name
   that the caller reads, which reads would serve next, is judged with the served one, so a
   protected one refuses the call first, and goes once the call's passes went, under a
-  governance removal of its own and with its chunks uncounted; one that stays fails the
-  call. Beside a person's kept version nothing else goes. An address where the caller is
+  governance removal of its own and with its chunks uncounted, the target's holds read
+  once for all of them; one that stays fails the call as it fails `knowledge.delete`.
+  Beside a person's kept version nothing else goes. An address where the caller is
   served no live document answers as a missing one, judging and counting nothing of a
   hidden document, and is read, checked for a head ClickHouse does not hold and counted as
   a missing one is, its figures dropped. Once the passes decided the answer, still under

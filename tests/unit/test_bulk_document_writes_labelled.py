@@ -888,6 +888,8 @@ class Shelf:
     held: set[str] = field(default_factory=set)
     holds_unread: bool = False
     erasing_in: str = ""
+    # The addresses whose every commit the store refuses as a head moved since its read.
+    moved: set[str] = field(default_factory=set)
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
@@ -926,6 +928,8 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
             raise HeadMoved(rows[0]["source_uri"])
         if namespace == s.erasing_in:
             raise ErasureUnfinished("A document delete waits", whole_namespace=True)
+        if moved := s.moved & {r["source_uri"] for r in rows}:
+            raise HeadMoved(min(moved))
         # As the store: a removal's record goes once the refusals passed, in the heads'
         # commit under the Postgres authority (the namespace stands for its connection),
         # right before the first write under the ClickHouse one.
@@ -1091,6 +1095,35 @@ def test_a_bulk_delete_refuses_a_served_shadow_document_whose_head_clickhouse_do
     assert (shelf.inserted, shelf.effects, shelf.forgotten) == ([], [], [])
 
 
+def _sent_over(shelf: Shelf, served_in: str = NS) -> Callable[[], dict[str, Any]]:
+    """A run of `_answered(URI, OTHER)` over a document its caller is served under
+    `served_in` at URI and under the target at OTHER, beside what the shelf holds: the
+    answer and every statement the call sends on the request that the shelf notes, the
+    chunk counts, the head, hold and label reads, the commits, the retirements, the
+    dataset sweeps and the effects."""
+    sent: dict[str, list[Any]] = {
+        "counted": shelf.counted,
+        "heads_read": shelf.heads_read,
+        "checked": shelf.checked,
+        "inserted": shelf.inserted,
+        "retired": shelf.retired,
+        "labels_read": shelf.labels_read,
+        "forgotten": shelf.forgotten,
+        "effects": shelf.effects,
+    }
+
+    def call() -> dict[str, Any]:
+        shelf.put(_doc(served_in, URI), chunks=2)
+        shelf.put(_doc(NS, OTHER), chunks=3)
+        seen: dict[str, Any] = {"answer": _answered(URI, OTHER).model_dump()}
+        for name, log in sent.items():
+            seen[name] = list(log)
+            log.clear()
+        return seen
+
+    return call
+
+
 @pytest.mark.parametrize(
     ("served_in", "shadow_read"),
     [(NS, True), (NS, False), (SHADOW, True)],
@@ -1106,29 +1139,14 @@ def test_a_bulk_delete_removes_a_hidden_copy_under_the_other_name_apart_from_its
     `knowledge.delete` removes it, or when the call judges it (an agent's call refused
     423), counts it, or sends the request another statement than the same call with no
     hidden document there: it goes once the call's passes went, as private work, and the
-    answer, the chunk counts, the head and hold checks and the commits are those of the
-    call without it, whatever shadow sets the caller reads."""
+    answer and every statement the shelf notes are those of the call without it, whatever
+    shadow sets the caller reads."""
     if served_in == NS:
         hidden = _doc(SHADOW, URI, label_set=UNREAD, protected_by=PERSON)
     else:
         hidden = _doc(NS, URI, removed=REMOVAL, protected_by=PERSON)
     _lacks_the_removal(monkeypatch, shadow_served=shadow_read)
-    sent: dict[str, list[Any]] = {
-        "counted": shelf.counted,
-        "heads_read": shelf.heads_read,
-        "checked": shelf.checked,
-        "inserted": shelf.inserted,
-    }
-
-    def call() -> dict[str, Any]:
-        shelf.put(_doc(served_in, URI), chunks=2)
-        shelf.put(_doc(NS, OTHER), chunks=3)
-        seen: dict[str, Any] = {"answer": _answered(URI, OTHER).model_dump()}
-        for name, log in sent.items():
-            seen[name] = list(log)
-            log.clear()
-        return seen
-
+    call = _sent_over(shelf, served_in)
     empty = call()
     assert empty["answer"]["deleted"] == [
         {"source_uri": URI, "chunks_tombstoned": 2},
@@ -1138,29 +1156,6 @@ def test_a_bulk_delete_removes_a_hidden_copy_under_the_other_name_apart_from_its
     assert call() == empty
     assert not shelf.live(NS, URI) and not shelf.live(SHADOW, URI)
     assert shelf.apart == [hidden.namespace] and shelf.chunks[(hidden.namespace, URI)] == 0
-
-
-def _sent_over(shelf: Shelf) -> Callable[[], dict[str, Any]]:
-    """A run of `_answered(URI, OTHER)` over a document its caller is served under the
-    target at each address, beside what the shelf holds: the answer and what the call sent,
-    the chunk counts, the head and hold checks and the commits on the request."""
-    sent: dict[str, list[Any]] = {
-        "counted": shelf.counted,
-        "heads_read": shelf.heads_read,
-        "checked": shelf.checked,
-        "inserted": shelf.inserted,
-    }
-
-    def call() -> dict[str, Any]:
-        shelf.put(_doc(NS, URI), chunks=2)
-        shelf.put(_doc(NS, OTHER), chunks=3)
-        seen: dict[str, Any] = {"answer": _answered(URI, OTHER).model_dump()}
-        for name, log in sent.items():
-            seen[name] = list(log)
-            log.clear()
-        return seen
-
-    return call
 
 
 @pytest.mark.parametrize("why", ["held by its source", "holds unread", "erasure unfinished"])
@@ -1234,6 +1229,78 @@ def test_a_bulk_delete_whose_pass_is_refused_removes_nothing_after_it(
     assert shelf.live(NS, URI) and shelf.live(SHADOW, URI)
     assert shelf.chunks == {(NS, URI): 2, (SHADOW, URI): 3}
     assert (shelf.inserted, shelf.apart, shelf.effects) == ([], [], [])
+
+
+@pytest.mark.parametrize("why", ["head moved", "held since"])
+def test_a_bulk_delete_fails_over_an_older_copy_under_the_other_name_that_stays(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The caller reads both documents at the address and is served the newer, under the
+    target; the older one, in the shadow, goes once the passes went. Fails when the call
+    answers while that copy stays, which reads serve at the address next: its head moved
+    since its read (409), or a hold of the target placed after the check before the claims
+    covers its source tag (423). The served document went, and the call raises."""
+    if why == "head moved":
+        shelf.refuse_in = SHADOW
+    else:
+        shelf.held.add("wiki")  # the fake checks before and under the claims pass anything
+    shelf.put(_doc(NS, URI).model_copy(update={"version": 6}), chunks=2)
+    shelf.put(_doc(SHADOW, URI), chunks=3)
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+
+    async def moved(org: str, namespace: str, uri: str) -> HeadMoved:
+        return HeadMoved(uri)
+
+    monkeypatch.setattr(kh, "head_refusal", moved)
+    with pytest.raises(HeadMoved if why == "head moved" else LegalHoldError):
+        _answered(URI)
+    assert not shelf.live(NS, URI) and shelf.live(SHADOW, URI)
+    assert shelf.chunks == {(NS, URI): 0, (SHADOW, URI): 3}
+    assert (shelf.inserted, shelf.apart) == ([NS], [])
+
+
+@pytest.mark.parametrize("fault", ["none", "one refused", "an erasure after one name"])
+def test_a_bulk_delete_removes_hidden_documents_one_commit_a_name(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fault: str
+) -> None:
+    """Hidden documents at three addresses under both names: in the shadow beside the
+    target document the caller is served at URI, and under the target, under a removal the
+    caller does not hold, at OTHER and THIRD, addresses served none. Fails when they do not
+    go in one private commit a name, the target's first; when a refusal that names one of a
+    name's documents (a head moved since its read) keeps the others of that name, rather
+    than each being removed alone; when the logged count of those that stay, after an
+    unfinished erasure refuses the shadow's commit once the target's went, counts one that
+    went; or when any of it changes the answer or the statements of the call with none of
+    them."""
+    caplog.set_level(logging.WARNING)
+    shelf.moved = {OTHER} if fault == "one refused" else set()
+    shelf.erasing_in = SHADOW if fault == "an erasure after one name" else ""
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+
+    def call() -> tuple[Any, list[str], list[tuple[str, tuple[str, ...]]]]:
+        shelf.put(_doc(NS, URI), chunks=2)
+        out = _answered(URI, OTHER, THIRD)
+        sent = (list(shelf.inserted), list(shelf.counted))
+        shelf.inserted.clear()
+        shelf.counted.clear()
+        return out.model_dump(), *sent
+
+    empty = call()
+    shelf.put(_doc(SHADOW, URI, label_set=UNREAD), chunks=4)
+    shelf.put(_doc(NS, OTHER, removed=REMOVAL), chunks=3)
+    shelf.put(_doc(NS, THIRD, removed=REMOVAL), chunks=5)
+    assert call() == empty
+    stays = {
+        "none": set(),
+        "one refused": {(NS, OTHER)},
+        "an erasure after one name": {(SHADOW, URI)},
+    }[fault]
+    hidden = [(SHADOW, URI), (NS, OTHER), (NS, THIRD)]
+    assert {key for key in hidden if shelf.live(*key)} == stays
+    assert shelf.apart == ([NS] if fault == "an erasure after one name" else [NS, SHADOW])
+    logged = [r.getMessage() for r in caplog.records if "not served stay" in r.getMessage()]
+    line = "knowledge.bulk_delete: 1 document(s) the request is not served stay: "
+    assert logged == ([line + "ErasureUnfinished status 503"] if fault.startswith("an") else [])
 
 
 @pytest.mark.parametrize("served_in", [SHADOW, NS], ids=["served the shadow's", "the target's"])

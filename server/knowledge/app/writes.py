@@ -4540,10 +4540,7 @@ async def _remove_document(
     them under the claim, is not read again."""
     target = naming.target_of(doc.namespace)
     if held is None:
-        try:
-            held = await legal_holds.held_set(org, target)
-        except HoldsUnreadable as e:
-            raise HoldsUnreadableError(unreadable_message("delete")) from e
+        held = await _holds_for_delete(org, target)
     if _covers(held, doc):
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
@@ -4560,6 +4557,16 @@ async def _remove_document(
             await _delete_found(address, doc.namespace, doc, active, now, scope=None)
     except PublicationPending:
         pass  # committed: the lanes publish it
+
+
+async def _holds_for_delete(org: str, target: str) -> HeldSet:
+    """What `target`'s active holds cover, read under a delete's claims for the documents
+    it removes beside the one it deletes: 503 HOLDS_UNREADABLE, worded as a delete's own
+    hold check, when they cannot be read."""
+    try:
+        return await legal_holds.held_set(org, target)
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("delete")) from e
 
 
 # What the document store raises when it refuses a tombstone before it writes anything: a
@@ -7796,17 +7803,20 @@ async def _bulk_delete_served(
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
+    shadow = naming.shadow_of(target)  # where every served document `apart` is stored
     latest = await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
     # Whatever the scope reads there, as `knowledge.delete` reads it: uncounted in the
     # request (`documents._newest`).
-    shadowed = await documents_repo.get_many_by_uris(org, naming.shadow_of(target), uris)
+    shadowed = await documents_repo.get_many_by_uris(org, shadow, uris)
     groups: dict[str, list[DocumentRow]] = {}
     for d in (*latest, *shadowed):
         if d.superseded_at is None:
             groups.setdefault(d.source_uri, []).append(d)
     pairs = await write_labels.document_pairs(org, groups, scope)
     served = {uri: head for uri, p in pairs.items() if (head := p.served) is not None}
-    # What goes at each address beside its served document, as `knowledge.delete` removes it.
+    # What `knowledge.delete` removes at each address beside the document it deletes: the
+    # other name's copy the caller reads, and the documents it is not served, at an address
+    # served none too.
     rests = {u: _rest_of(pairs[u]) for u in uris if u in pairs}
     # The namespace's deleted heads at addresses served none, as the caller is served them.
     deleted = {
@@ -7854,11 +7864,10 @@ async def _bulk_delete_served(
     if kept := min(above.keys() - unseen, default=None):
         raise await head_refusal(org, ns, kept)
     unserved = sorted(hidden.keys() | unseen)
-    stored_apart = apart[0].namespace if apart else ""
     if apart and (
-        kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})
+        kept := await unpublished_head(org, shadow, {d.source_uri: d.version for d in apart})
     ):
-        raise await head_refusal(org, stored_apart, kept)
+        raise await head_refusal(org, shadow, kept)
     await document_rules.judge_all(
         "knowledge.bulk_delete",
         org=org,
@@ -7866,9 +7875,11 @@ async def _bulk_delete_served(
         targets=[(u, d) for u in uris if u in served for d in (served[u], *rests[u].admitted)],
         actor=document_rules.review_actor(),
     )
-    counts, pending = await _bulk_passes(org, ns, uris, apart, rows, here=here, unserved=unserved)
+    counts, pending = await _bulk_passes(
+        org, ns, uris, rows, apart=(shadow, apart), here=here, unserved=unserved
+    )
     # The passes decided the answer, as `knowledge.delete`'s own steps decide its.
-    await _remove_rests(org, [rests[u] for u in uris if u in rests])
+    await _remove_rests(org, target, [rests[u] for u in uris if u in rests])
     if pending is not None:
         raise pending
     return _bulk_delete_answer(input, counts)
@@ -7878,30 +7889,32 @@ async def _bulk_passes(
     org: str,
     ns: str,
     uris: list[str],
-    apart: list[DocumentRow],
     rows: list[DocumentRow],
     *,
+    apart: tuple[str, list[DocumentRow]],
     here: list[str],
     unserved: list[str],
 ) -> tuple[dict[str, int], PublicationPending | None]:
     """The deletes of `_bulk_delete_served` inside the call's one removal, whose record
-    names every address of `uris`: the served documents `apart`, all under the namespace's
-    derived shadow, in a commit of their own, then the namespace's addresses `here`, whose
-    latest rows are `rows`, with `unserved`'s chunks counted and their figures dropped
-    (`_delete_stored`). Answers the chunks each address's delete retired, and the
-    PublicationPending of a pass committed with its publication owed, which lets what
-    follows it run; any other refusal raises, a shadow commit before it staying."""
+    names every address of `uris`: the served documents of `apart`, all under the
+    namespace's derived shadow it names, in a commit of their own, then the namespace's
+    addresses `here`, whose latest rows are `rows`, with `unserved`'s chunks counted and
+    their figures dropped (`_delete_stored`). Answers the chunks each address's delete
+    retired, and the PublicationPending of a pass committed with its publication owed,
+    which lets what follows it run; any other refusal raises, a shadow commit before it
+    staying."""
     counts: dict[str, int] = {}
     pending: PublicationPending | None = None
+    shadow, docs_apart = apart
     # Recorded once the call is allowed, every named address found or not.
     async with _removal("knowledge.bulk_delete", org, ns, uris):
         # The shadow's first: a namespace pass with no live document writes the record
         # before anything else, which a refused shadow commit after it would leave for a
         # call that removed nothing.
-        if apart:
-            uris_apart = [d.source_uri for d in apart]
+        if docs_apart:
+            uris_apart = [d.source_uri for d in docs_apart]
             try:
-                counts |= await _delete_stored(org, apart[0].namespace, uris_apart, apart)
+                counts |= await _delete_stored(org, shadow, uris_apart, docs_apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
         if here or unserved:
@@ -7912,15 +7925,19 @@ async def _bulk_passes(
     return counts, pending
 
 
-async def _remove_rests(org: str, rests: Sequence[_Rest]) -> None:
-    """`_remove_rest` of each of `rests`, a bulk delete's addresses once its passes decided
-    its answer, under their claims: the documents its caller is not served at all of them
-    together (`_remove_hidden_many`), a failure staying out of the answer, then each one
-    under the other name that its labels admit, a failure over one failing the call, since
-    reads would serve it next (`_remove_unserved`)."""
+async def _remove_rests(org: str, target: str, rests: Sequence[_Rest]) -> None:
+    """`_remove_rest` of each of `rests`, a bulk delete's addresses under `target` and its
+    derived shadow once its passes decided its answer, under their claims: the documents
+    its caller is not served at all of them together (`_remove_hidden_many`), a failure
+    staying out of the answer, then each one under the other name that its labels admit,
+    from one read of the target's holds, a failure over one failing the call, since reads
+    would serve it next (`_remove_unserved`)."""
     await _remove_hidden_many(org, [d for r in rests for d in r.hidden])
-    for doc in (d for r in rests for d in r.admitted):
-        await _remove_unserved(org, doc)
+    if not (admitted := [d for r in rests for d in r.admitted]):
+        return
+    held = await _holds_for_delete(org, target)
+    for doc in admitted:
+        await _remove_unserved(org, doc, held=held)
 
 
 async def _remove_hidden_many(org: str, docs: Sequence[DocumentRow]) -> None:
