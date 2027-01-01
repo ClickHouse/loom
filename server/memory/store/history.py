@@ -770,8 +770,8 @@ async def rollback_change_rows(
     a read as of `version_at` answers for the key. A key with no version ≤
     version_at has none, whatever an expiry wrote since, and neither has a key
     that was a delete then under a version that carries the marker, a version
-    of a life begun since (`_HAD_A_VERSION`). A side with no row
-    reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
+    of a life begun since (`_HAD_A_VERSION`). A side with no row reads as
+    version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. A key whose head already
     holds what its version then held is left out: both are deletes, or the head
     holds every column of that version as a reinstatement writes it

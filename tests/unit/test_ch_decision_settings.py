@@ -3975,6 +3975,22 @@ async def _rollback_label_notes(client: _SettingsRecorder) -> None:
     )
 
 
+async def _rollback_seen_notes(client: _SettingsRecorder) -> None:
+    """A rollback's read of the versions that come into its caller's reads within the
+    bound, whose labels the request's audit rows are kept under."""
+    seen = RollbackAction("a", "-", "-", "deploy_day", "reinstate", 0, 1)
+    await namespace_rollback.note_seen(
+        "acme",
+        "team~derived",
+        RollbackPlan(seen=[seen], seen_reinstate=1),
+        memory_keys=["deploy_day"],
+        version_at=5,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -4341,6 +4357,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "rollback plan": _rollback_plan,
     # Which labels a rollback's audit rows are kept under, for the versions past its bound.
     "rollback label notes": _rollback_label_notes,
+    # The same for the versions within its bound, read by identity.
+    "rollback seen notes": _rollback_seen_notes,
     # What a copy rule's copy replaces, and whose links it retires.
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c

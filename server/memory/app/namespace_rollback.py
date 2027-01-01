@@ -618,14 +618,14 @@ async def apply_rollback(
     unless the deletion refuses the text. `checked` is what `refuse_before_writes` answered
     for a check of this plan beside the others of one rollback, so a refusal comes before
     any of them writes. A rollback otherwise lands on its key's head, a deleted one
-    included. A version put back in the derived shadow over a
-    deleted head, a head of another id, or a live head under a label that leaves out an
-    entry, a removal or an item of the head's (`labels.landings_wider`, as private work), has
-    its id's links to the turns stored there retired before its batch is written, where a
-    retirement that fails stops the rollback with the batch unwritten, and again once the
-    batch's write was sent (`labels.links_retired`): a capture stored those turns beside a
-    later version, under the label that version carried. A batch whose write lands nothing
-    gives back the links of each head it would have written over (`_links_kept`).
+    included. A version put back in the derived shadow over a deleted head, a head of another
+    id, or a live head under a label that leaves out an entry, a removal or an item of the
+    head's (`labels.landings_wider`, as private work), has its id's links to the turns stored
+    there retired before its batch is written, where a retirement that fails stops the
+    rollback with the batch unwritten, and again once the batch's write was sent
+    (`labels.links_retired`): a capture stored those turns beside a later version, under the
+    label that version carried. A batch whose write lands nothing gives back the links of
+    each head it would have written over (`_links_kept`).
 
     In the pass (`apart`, the keys the caller is not told of, `roll_back_apart`), and in
     the call of a name whose rows the caller may not read whole (`leaves_out`), each move is

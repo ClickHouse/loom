@@ -1405,11 +1405,12 @@ class NamespaceRollbackInput(BaseModel):
     `as_of`.
 
     Head-state rollback: for each key, the highest version stamped at or
-    before `as_of` (from loom.memory_versions), or the version an
-    `anonymize` expiry wrote of the key since, is re-inserted as the new
-    head; keys that did not exist yet are tombstoned. Embeddings are
-    regenerated from the reinstated heads by the embedding worker. Defaults
-    to a dry run that reports the plan; set `dry_run=false` to apply.
+    before `as_of` (from loom.memory_versions), or the newest version above
+    it that carries an `anonymize` expiry's `redaction_reason`, is
+    re-inserted as the new head; keys that did not exist yet are tombstoned.
+    Embeddings are regenerated from the reinstated heads by the embedding
+    worker. Defaults to a dry run that reports the plan; set `dry_run=false`
+    to apply.
     Refuses an `as_of` older than the namespace's history or in the future.
     """
 
