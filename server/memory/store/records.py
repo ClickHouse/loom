@@ -1679,10 +1679,11 @@ async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[
 async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order; under Postgres those holding its head. The statement reads the records
-    of namespaces the caller cannot reach too, so its caller runs it apart from the
-    request (`decision_targets.namespace_hints`)."""
+    """The namespaces of `org` with an active decision record at `key` that the request's
+    org-wide label scope admits, at most `limit`, in name order; under Postgres those
+    holding its head that the scope admits (`pg_records.namespaces_holding`). The statement
+    reads the records of namespaces the caller cannot reach too, so its caller runs it
+    apart from the request (`decision_targets.namespace_hints`)."""
     if pg.enabled():
         return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}
