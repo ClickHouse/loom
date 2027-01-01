@@ -199,12 +199,14 @@ async def trace_hits_read(
       label sets that hold the user's person entry and leaves the rows that carry them,
       which no request reads, so such a row leaves every such hit unserved too. Under the
       Postgres authority a statement before it asks whether the shadow holds a revision of
-      any other set, or whose journal row is not found, that ClickHouse may not show yet:
-      owed, parked or unconfirmed (`pg_memory.other_sets_unpublished`). The wait leaves out
-      the revisions the request does not read, and an erasure deletes sets without waiting
-      for their rows, so such a revision leaves every such hit unserved as well. Whether
-      either runs follows the hits listed, the scope and the shadow's live sets, never the
-      rows.
+      any other set, or whose journal row is not found, that ClickHouse may not show yet
+      (owed, parked or unconfirmed), or an unconfirmed direct write, which names no set
+      (`pg_memory.other_sets_unpublished`). The wait leaves out the revisions the request
+      does not read and confirms no direct write, and an erasure deletes sets without
+      waiting for their rows, so either leaves every such hit unserved as well: on a
+      replicated ClickHouse such hits are refused after a direct write to the shadow until
+      its markers are confirmed. Whether either statement runs follows the hits listed, the
+      scope and the shadow's live sets, never the rows.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -313,12 +315,13 @@ async def _other_sets_in_shadow(
 ) -> bool:
     """Whether `shadow` holds a row of a label set other than `live_sets`, in ClickHouse
     in `tables` (`reads.shadow_holds_other_sets`) or, under the Postgres authority, one
-    ClickHouse may not show yet (`pg_memory.other_sets_unpublished`): the wait before the
-    judgment leaves out the revisions the caller does not read, and a user's erasure deletes
-    sets without waiting for the rows that carry them. Postgres is asked first, so a row it
-    no longer holds as owed, parked or unconfirmed is one ClickHouse shows by the time it is
-    asked. Both are asked whatever the first answers, so which statements run follows the
-    hits, the scope and the live sets alone."""
+    ClickHouse may not show yet, an unconfirmed direct write's counted as one
+    (`pg_memory.other_sets_unpublished`): the wait before the judgment leaves out the
+    revisions the caller does not read and confirms no direct write, and a user's erasure
+    deletes sets without waiting for the rows that carry them. Postgres is asked first, so
+    a row it no longer holds as owed, parked or unconfirmed is one ClickHouse shows by the
+    time it is asked. Both are asked whatever the first answers, so which statements run
+    follows the hits, the scope and the live sets alone."""
     unpublished = pg.enabled() and await pg_memory.other_sets_unpublished(org, shadow, live_sets)
     stored = await memory_repo.shadow_holds_other_sets(org, shadow, live_sets, tables)
     return unpublished or stored

@@ -36033,9 +36033,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       admits, N-1 for every revision of the namespace. A judgment of a search trace's hits
       that name no row (`key_holders.trace_hits_read`) also asks Postgres on N whether the
       derived shadow holds a revision of a label set no longer stored, or whose journal
-      row is not found, that ClickHouse may not show yet
-      (`pg_memory.other_sets_unpublished`), and serves none of those hits while it does;
-      N-1 waits for that revision at the barrier, then leaves the hits out for its row.
+      row is not found, that ClickHouse may not show yet, or an unconfirmed marker of a
+      direct write (`pg_memory.other_sets_unpublished`), and serves none of those hits
+      while it does; N-1 waits for that revision at the barrier, which also confirms those
+      markers (on SharedMergeTree it reads sequentially instead), then judges the hits. So
+      on a replicated ClickHouse N refuses those hits after a direct write to the shadow
+      until a confirm sees its rows.
       While both builds serve, the same read can wait, answer 503 or note a parked write
       by the replica that served it. The statements read the tables N-1 reads and write
       nothing. No operator step is needed and a rollback needs none.

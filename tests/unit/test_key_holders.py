@@ -4,7 +4,7 @@ which hits a search's trace row lists the request is served."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -517,13 +517,14 @@ def test_a_hit_that_names_no_row_is_not_served_while_the_shadow_holds_a_row_no_o
 
 
 def _postgres_owes_another_set(
-    monkeypatch: pytest.MonkeyPatch, owed: bool
+    monkeypatch: pytest.MonkeyPatch, owed: bool | Callable[[str], bool]
 ) -> list[tuple[str, tuple[Any, ...]]]:
     """Under the Postgres authority, a reader of every live set of the shadow judging a
     hit that names no row at `k`, whose rows it reads, after a wait that passed
     (`published_reads`): ClickHouse holds no row of another set, and Postgres answers
-    whether the shadow still owes one (`owed`) to the statement asking
-    (`pg_memory.other_sets_unpublished`). Returns the Postgres statements sent."""
+    whether the shadow still owes one (`owed`, or what it answers for the statement) to
+    the statement asking (`pg_memory.other_sets_unpublished`). Returns the Postgres
+    statements sent."""
     from server.auth import namespace_labels
     from server.core import pg
 
@@ -545,7 +546,7 @@ def _postgres_owes_another_set(
 
     async def fetchval(sql: str, *args: Any) -> bool:
         sent.append((sql, args))
-        return owed
+        return owed(sql) if callable(owed) else owed
 
     _judged_by_name(monkeypatch, {(NS, "k"): True})
     monkeypatch.setattr(label_scope, "_loader", load)
@@ -571,6 +572,27 @@ def test_a_hit_that_names_no_row_is_not_served_while_postgres_owes_a_row_no_one_
     named = TraceHit("k", NS, "id-1")
     served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
     assert served == ({named} if owed else {TraceHit("k"), named})
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True], ids=["confirmed", "unconfirmed"])
+def test_a_hit_that_names_no_row_is_not_served_while_a_direct_write_to_the_shadow_is_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, unconfirmed: bool
+) -> None:
+    """Fails when a hit that names no row is served while a direct write to the shadow
+    (a chunk, an entity summary) has left a marker no confirm has seen on every replica:
+    the marker names no revision and so no label set, the wait before the judgment
+    confirms no direct write, and the replica ClickHouse's check reads may not show that
+    row, which may carry a set no longer stored. Postgres here holds that one marker, and
+    finds it for a statement that reads the shadow's markers without leaving out those
+    that name no revision. Once the marker is confirmed, and so gone, the hit is served."""
+
+    def postgres(sql: str) -> bool:
+        return unconfirmed and "loom.memory_unconfirmed" in sql and "u.seq IS NOT NULL" not in sql
+
+    _postgres_owes_another_set(monkeypatch, postgres)
+    named = TraceHit("k", NS, "id-1")
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
+    assert served == ({named} if unconfirmed else {TraceHit("k"), named})
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch, owed: bool) -> tuple[list[str], list[Any]]:

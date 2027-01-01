@@ -434,14 +434,16 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
     revision 1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared,
     which never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
     unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one of
-    set 11. Fails when Postgres refuses the statement, when it answers for a revision of a
-    live set, another org's or one parked with its payload cleared, misses an owed, parked
-    or unconfirmed one of another set or one with no journal row, answers a shadow past the
-    bound as holding none, or reads the owed deliveries past their index; rolled back, so
-    the other tests see the seeded rows."""
+    set 11. "d" holds one unconfirmed marker of a direct write, which names no revision.
+    Fails when Postgres refuses the statement, when it answers for a revision of a live
+    set, another org's or one parked with its payload cleared, misses an owed, parked or
+    unconfirmed one of another set, one with no journal row or a direct write's marker, or
+    answers for the direct write once its marker is confirmed and gone, answers a shadow
+    past the bound as holding none, or reads the owed deliveries past their index; rolled
+    back, so the other tests see the seeded rows."""
     conn, _ = seeded
     row = pg_memory.MEMORY_ROW
-    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v")}
+    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v", "d")}
     # (org, shadow, seq, label set, lease, last error, settled)
     revisions = [
         (ORG, shadows["x"], 1, 7, "now() + interval '30 seconds'", "", False),
@@ -500,6 +502,22 @@ async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
         assert not await found(ORG, shadows["w"], {9})
         assert await found(ORG, shadows["v"], {7, 9})
         assert await found(OTHER, shadows["x"], {7})
+        # A direct write's marker names no revision: it counts until it is confirmed.
+        assert not await found(ORG, shadows["d"], {7})
+        direct = await conn.fetchval(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
+            "VALUES ($1, $2, 'memory_chunks', '[]', 1) RETURNING id",
+            ORG,
+            shadows["d"],
+        )
+        assert await found(ORG, shadows["d"], {7})
+        await conn.execute(
+            "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = $2 AND id = $3",
+            ORG,
+            shadows["d"],
+            direct,
+        )
+        assert not await found(ORG, shadows["d"], {7})
         await _read_through_the_index(conn, sent)
         # Past the bound of one: "x"'s two owed revisions, both of live sets, are not judged.
         monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 1)
