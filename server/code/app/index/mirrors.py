@@ -520,7 +520,9 @@ async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     only when the disk holds a second copy of what the gc rewrites plus the margin (the
     new pack is written beside the old one); without that room it waits another
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
-    with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
+    with its mirror) is never rewritten. The `.keep` a stopped fetch left is removed first,
+    by the judge of the mirror's fetch or of the checkout's pass (`git_locks.remove_stale`),
+    so its pack is merged like any other. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
     under the same room check. The git job inherits the descriptors in `hold`: the lock
     of the checkout it runs in (`git_locks`), or the mirror's gc lock. First, with the gc

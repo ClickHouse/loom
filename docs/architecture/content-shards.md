@@ -170,11 +170,14 @@ its partition's parts. `document_blobs` takes the same partition. `vector_codes_
 partitioned by `list % 64` instead, so an org list lives in one partition and a probe of it
 opens that partition's parts alone, whichever namespaces hold its rows. `pass_sets` is
 partitioned by run, so a finished run's keys leave by `DROP PARTITION`, which is not a
-mutation; its 30-day TTL removes an abandoned run's. Its partition 0 holds the restores'
-markers, which neither a `DROP PARTITION` nor the TTL removes: they leave with their
-namespace's drop ([the masking pass](#the-masking-pass)). `term_changes` is partitioned by
-hour, so an hour the term statistics refresh has copied leaves by `DROP PARTITION` too.
-Every other table is unpartitioned. No table has a projection.
+mutation; its 30-day TTL removes an abandoned run's. A masking run that handed its keys to
+the daily step keeps its partition, with its `handed` row, until that step drops it, or the
+TTL does on a shard whose step failed for longer than it allows ([the daily
+step](#the-daily-step)). Its partition 0 holds the restores' markers, which neither a
+`DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the masking
+pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the term
+statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
+unpartitioned. No table has a projection.
 
 `heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
 any part they merge), so a key's check, a candidate's rescoring or its completion reads one
@@ -692,8 +695,8 @@ terms per chunk version and group index, and keeps the best C:
 change a chunk can sit under two group indexes until the old group's postings are deleted: a
 caller who reads both gets it twice with one score, and the search keeps one. The page's
 head check refuses a posting whose version ended or whose group is not its head's, and the
-masking pass deletes an ended version's postings within the hour
-([the masking pass](#the-masking-pass)).
+masking pass's daily step deletes an ended version's postings within a compaction interval
+([the daily step](#the-daily-step)).
 
 The server's time to plan the statement grows faster than its ranges, so a statement holds
 at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by
@@ -2133,12 +2136,13 @@ reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key'
 columns (on `vector_codes_org`, by the set index on `content_version`), and every row of a
 dropped namespace's `(org_id, ns_id)`:
 
-| Table                                                                     | The versions whose rows go                                                 |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `heads`                                                                   | the head rows below the newest of an erased, scrubbed or withdrawn version |
-| `segments`, `held_keys`, the per-document tables of the cell              | erased and withdrawn                                                       |
-| `vectors`, `vector_codes_org`                                             | superseded, erased and withdrawn                                           |
-| `vector_codes`, `chunk_terms`, `postings`, `pair_postings`, `embed_queue` | superseded, deleted, erased and withdrawn                                  |
+| Table                                                        | The versions whose rows go                                                 |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
+| `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
+| `vectors`, `vector_codes_org`                                | superseded, erased and withdrawn                                           |
+| `vector_codes`, `chunk_terms`, `embed_queue`                 | superseded, deleted, erased and withdrawn                                  |
+| `postings`, `pair_postings`                                  | none: [the daily step](#the-daily-step) deletes them                       |
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors, org list rows and per-document rows, which `knowledge.restore` brings back with
@@ -2160,8 +2164,7 @@ Every other table loses rows only with a dropped namespace: term counts, centres
 groups and bitmaps hold no document, an original's rows are shared by every upload of its
 bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
 `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
-patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
-staged keys' first 8 bytes, its `doc_key8`.
+patch part ([partitions and parts](#partitions-and-parts)).
 
 Before the deletes, the members they name are taken out of the org lists' sums, while their
 vectors can still be read ([org lists](#org-lists)). Once every delete has returned, each
@@ -2171,25 +2174,83 @@ on the shard (on the cell's service, [the batch log](content-writers.md#the-batc
 `placement` row turns `dropped` one generation up with its names cleared, and the rows below
 it are deleted, so a count without `FINAL` finds the `dropped` row alone. The org lists'
 sums then lose the members of models namespaces no longer serve and gain those of namespaces
-re-listed on the shard, in a run with nothing to stage too. Then the run's partition is
-dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks advance, to the
-window's end. A run cut short advances nothing: the next one stages the same versions again,
-and an abandoned run's rows leave with the table's 30-day TTL. A `dropped` row whose older
-rows a cut run left is found at the next run's start.
+re-listed on the shard, in a run with nothing to stage too. Then a run that staged a
+superseded, deleted, erased or withdrawn version hands its keys to the daily step, and any
+other run's partition is dropped (`DROP PARTITION`, not a mutation); only then do the
+watermarks advance, to the window's end. A run cut short advances nothing: the next one
+stages the same versions again, and an abandoned run's rows leave with the table's 30-day
+TTL. A `dropped` row whose older rows a cut run left is found at the next run's start.
 
-The window ends the settle time before the shard's clock, so an ended version's postings
-stay at least that long, which the recount's check needs ([the daily
-recount](#the-daily-recount)). While a slice's `training` mark is live
-(`vector_training.live_training`) the namespace's watermark stays. A training records the
-masking watermark when its mark is written; the first run after the mark clears starts from
-it when it is the earlier, and keeps the training's nonce on its own row, so no later run
-goes back again. A version that ended during the re-list so loses the code row the re-list
-wrote for it.
+The window ends the settle time before the shard's clock, and the daily step deletes only
+postings a run staged, so an ended version's postings stay at least that long, which the
+recount's check needs ([the daily recount](#the-daily-recount)). While a slice's `training`
+mark is live (`vector_training.live_training`) the namespace's watermark stays. A training
+records the masking watermark when its mark is written; the first run after the mark clears
+starts from it when it is the earlier, and keeps the training's nonce on its own row, so no
+later run goes back again. A version that ended during the re-list so loses the code row the
+re-list wrote for it.
 
 The deletes run under the housekeeping paths `content.masking` and, for the batch logs, term
 statistics and org lists' records, `content.namespace_drop` of the governance journal: the
 head check already refuses every row they remove, and the erasure, head or drop that ended
 them was recorded.
+
+### The daily step
+
+A run sends `postings` and `pair_postings` no delete for an ended version. An hour's ended
+versions on a full shard touch every part of both tables, so an hourly delete would rewrite
+them whole each hour, and it serves no reader: the page's head check refuses every posting
+of an ended version ([the lexical leg](#the-lexical-leg)), `term_df` moves by the writers'
+signed deltas and the recount joins live heads ([the daily recount](#the-daily-recount)),
+and the bytes stay until the compaction's rewrite either way. Once its other deletes have
+returned, a run that staged a superseded, deleted, erased or withdrawn version keeps its
+partition of `pass_sets` and inserts one `handed` row there, of org and namespace 0. A run
+cut before then leaves its partition to the TTL, and the next run stages the same versions
+again. The keys are handed over rather than staged again from heads, since a run finds a
+batch that never reached its head insert only by its segments, which its own delete on
+`segments` takes.
+
+The daily step (`content_masking.mask_postings`) reads the handed runs and sends each
+posting table one lightweight delete of those runs' keys of the ended states
+(`census.CONTENT_DAILY_MASKS`), matched on their first 8 bytes, `doc_key8`. It leaves a
+deleted version a restore made live again or can still make live, as a run's deletes do,
+counting the restore markers inserted after the settle time and the orphan lag before the
+shard's clock. Once both deletes have returned it drops each run's partition, its `handed`
+row with it, and writes the shard's `postings` mark in `pass_marks` (org and namespace 0). A
+failed delete drops nothing: the next step names the same runs. A handed run's keys stay for
+the table's 30-day TTL, and the runs handed just after a step wait for the next, due one
+`content_compaction_interval_hours` later. A step that fails runs again at the compaction
+worker's next look, or the masking pass's next run with reclaim off, until one goes through,
+but a failed shard the worker's cursor has no room to name waits for the next pass. So the
+setting takes at most 336 hours: two intervals and two days fit in the TTL, and a shard
+whose step one pass missed loses no key. On a shard whose step goes through at no look and
+no pass for 30 days, the TTL takes the keys of the runs handed just after its last step, and
+the postings and pairs of their versions stay, refused by the head check, until their
+namespace is dropped.
+
+The compaction pass runs the step first on each shard, so the same run's rewrite takes what
+it deleted once the shard's bound is due ([the compaction pass](#the-compaction-pass)). It
+waits for no writer replica: its bound is an erasure's, as the hourly deletes' is. A step
+that fails leaves the shard's run to go on, since no other step's bound waits on a posting
+delete, and fails the shard after its last step, so the worker's next look runs the shard
+again. A look that runs a failed shard again runs the step only if none went through on the
+shard since the pass started, and step 6 only if no rewrite went through since then, so a
+step that keeps failing does not rewrite the shard at each look. With
+`erasure_reclaim_enabled` off no compaction pass runs, and the masking pass runs the step on
+a shard after the shard's run, whether or not that run went through, once its `postings`
+mark is `content_compaction_interval_hours` old, and never while reclaim is on. A version's
+postings and pairs so go within one compaction interval of the run that staged it, unless
+the step fails, and leave storage at that compaction run's rewrite, within the shard's
+bound; those a step deleted at a look after the pass's rewrite leave at the shard's next
+rewrite. A dropped namespace's postings and pairs go in the hourly run with its other rows:
+an org deletion on a pooled shard and a move's source drop wait for the `dropped` row the
+run writes.
+
+A restore of a deleted version writes its postings and pairs again, as it writes its chunk
+terms. One that lands before the daily step has deleted the version's own leaves them beside
+the new ones, since the step leaves a version whose newest head is live: the lexical leg
+scores the version's postings twice and the recount counts its chunks twice, until the
+version ends again and a later step deletes both copies.
 
 ## The compaction pass
 
@@ -2197,11 +2258,12 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed, which each look runs again
-whole, and those whose rewrite waits for a writer replica, whose rewrite each look runs
-again alone, until it goes through ([with a writer replica
-down](#with-a-writer-replica-down)). A pass runs within `content_compaction_pass_seconds`,
-and a run of a shard works on the namespaces the masking pass does:
+pass's start in its cursor, with the shards whose run failed, which each look runs again,
+its daily step and its rewrite only if none went through since the pass started, and those
+whose rewrite waits for a writer replica, whose rewrite each look runs again alone, until it
+goes through ([with a writer replica down](#with-a-writer-replica-down)). A pass runs within
+`content_compaction_pass_seconds`. A run of a shard first runs the masking pass's [daily
+step](#the-daily-step), then works on the namespaces the masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
    head time a masking run can still stage from (its `masking` watermark, or a training's
@@ -2241,12 +2303,13 @@ and a run of a shard works on the namespaces the masking pass does:
    before a patch part of their partition, those whose data version is below the patch's
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
-   merge pool's pace. It rewrites every mask alike: an erasure's, a supersession's and the
-   [retired-version purge](#the-retired-version-purge)'s. Where the content directory
-   records more than one replica for the warehouse's writer service, before each statement
-   the step reads how many of them answer, through `clusterAllReplicas` over `system.one`
-   on `ch_cluster` with `skip_unavailable_shards = 1`: fewer, or a read that fails, is a
-   replica down ([with a writer replica down](#with-a-writer-replica-down)).
+   merge pool's pace. It rewrites every mask alike: an erasure's, a supersession's, the
+   daily step's and the [retired-version purge](#the-retired-version-purge)'s. Where the
+   content directory records more than one replica for the warehouse's writer service,
+   before each statement the step reads how many of them answer, through
+   `clusterAllReplicas` over `system.one` on `ch_cluster` with
+   `skip_unavailable_shards = 1`: fewer, or a read that fails, is a replica down ([with a
+   writer replica down](#with-a-writer-replica-down)).
 7. Once `content_space_pass_days` have passed since the last, [the space
    pass](#the-space-pass), which waits for a writer replica down as step 6 does.
 8. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
@@ -2279,23 +2342,25 @@ metering read fails. Each run writes the shard's `rewrite` mark in `pass_marks` 
 namespace 0) when step 6 returns, and step 6 runs once the bound less one interval has
 passed since, so no masked row waits past the bound while the writer service's replicas
 answer. The bound never delays an erasure's effect: the head check refuses an erased
-version's rows from the erasure's acknowledgement, and the masking pass deletes them within
-the hour.
+version's rows from the erasure's acknowledgement, the masking pass deletes its postings and
+pairs within a compaction interval ([the daily step](#the-daily-step)) and its other rows
+within the hour, and the rewrite takes every plaintext row of it out of storage within the
+bound.
 
 ### With a writer replica down
 
-The content directory records how many replicas each warehouse's writer service runs
+The content directory records the least replicas each warehouse's writer service keeps
 (`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
 content warehouse set` changes it), so each warehouse, a single-service one too, is judged
-by its own count. While one of a warehouse's writer replicas is down, the one left carries
-the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
-down, the run starts no further statement on the shard, and a statement already sent
-finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
-on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
-other step and no bound read, and the rewrite starts within one look of every replica
-answering. Steps 1 to 5 and 8 ran at the pass; the space pass (step 7) waits for the replica
-too, with no deadline: a replica down keeps the shard's `space` mark, and the next pass runs
-it.
+by its own count. While fewer of a warehouse's writer replicas answer than it records (with
+two, one down), the ones left carry the hourly masking pass and the inserts, and step 6
+waits: once a replica read finds fewer answering, the run starts no further statement on the
+shard, and a statement already sent finishes. The shard keeps its `rewrite` mark and counts
+as waiting, and the worker keeps it on its cursor with its bound's end, so each 10-minute
+look runs step 6 alone on it, with no other step and no bound read, and the rewrite starts
+within one look of the recorded count answering. The daily step and steps 1 to 5 and 8 ran
+at the pass; the space pass (step 7) waits for the replicas too, with no deadline: too few
+answering keeps the shard's `space` mark, and the next pass runs it.
 
 The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
 plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
@@ -2310,11 +2375,15 @@ characters, and a longer cursor would be cut to text no look reads. A shard it h
 for runs at the next pass over every shard, whole, and may wait up to one interval more. The
 `content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
 past its bound, with the hours past it and the command that records its warehouse's writer
-replicas, and of the shards the cursor had no room for. It skips a shard the registry no
-longer serves, which has nothing left to rewrite. A waiting shard whose rewrite then fails
-moves to the failed shards, which the line does not check. The pass's worker status lists
-the waiting shards too (`deferred`), but the status row cuts that field at 200 characters,
-so it names only the first few.
+replicas, and of the shards the cursor had no room for. It reads the registry only for a
+shard past its bound, and skips one the registry no longer serves, which has nothing left to
+rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves the cursor,
+so the line reads nothing and warns that no shard runs the pass: masked rows stay in their
+parts until merges, and erased heads, finished hold waits, unreferenced access groups and
+the centres of slices with an erased version are kept. A waiting shard whose rewrite then
+fails moves to the failed shards, which the line does not check. The pass's worker status
+lists the waiting shards too (`deferred`), but the status row cuts that field at 200
+characters, so it names only the first few.
 
 ### The space pass
 
@@ -2406,22 +2475,29 @@ and Loom Lite have no content shard:
    at most the shorter of the time left in the org's share and three seconds less than the
    client's own cut for a DDL statement (`ch_timeout_ddl_s`, or with none the driver's read
    timeout), so the error names the replicas that did not finish. It then reads the cache
-   back from each replica (`clusterAllReplicas`). A service that does not answer the
-   connect, a replica that does not answer or finish the drop in that time, or a cluster
-   name the service does not know, fails the read, and the step waits rather than read one
-   replica alone; any other failure to reach a service fails the step. A ClickHouse Cloud
-   warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its
-   replicas. Then each dedicated shard's namespaces get `dropped` rows, ids only and naming
-   the cell, on the cell's first pooled shard, read back, so a Postgres restore's reconcile
-   still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where
-   Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once no
-   backup of it runs. The caches are dropped again and must read back empty. The deletion
-   records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
-   backup that held the org's rows has expired: the longest of two
-   `content_backup_window_days` where Loom backs shards up and each of those Cloud services'
-   backup period and retention together. Then `content_directory.forget_org` deletes the
-   org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
-   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
+   back from each replica (`clusterAllReplicas`). A replica that does not finish the drop in
+   that time fails the read, and the step waits rather than read one replica alone. A
+   ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint
+   balances over its replicas. Then each dedicated shard's namespaces get `dropped` rows,
+   ids only and naming the cell, on the cell's first pooled shard, read back, so a Postgres
+   restore's reconcile still finds the ids; then its database is dropped
+   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
+   service, its backups deleted once no backup of it runs and no backup look holds the
+   shard's lease. The caches are dropped again and must read back empty. At any call of this
+   step, a shard, a service or the lease store that cannot answer now is a wait: it does not
+   answer, or answers with a state of its own that clears by itself (`ch_errors.store_wide`:
+   Keeper lost, too many queries, a busy pool). The next pass repeats the step: ids kept
+   already are not written again, and the drop is `IF EXISTS`. Any other failure, at the
+   connect or after it, fails the step and counts a round: a login or a grant a service
+   refuses, a cluster name it does not define, a database drop past the client's cut for a
+   DDL statement, or any failure of the bucket the backups are in, which the step never
+   waits for, a timeout or a connection it cannot open among them. The deletion records the
+   dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that
+   held the org's rows has expired: the longest of two `content_backup_window_days` where
+   Loom backs shards up and each of those Cloud services' backup period and retention
+   together. Then `content_directory.forget_org` deletes the org's lease rows,
+   `content_moves` rows, `content_namespaces` rows, dedicated `content_shards` rows, the
+   warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
@@ -2429,9 +2505,9 @@ resumes. The key step goes on after the namespace its record keeps; `loom org er
 runs a deletion again, clears that and starts the step from the first namespace. The shard
 step repeats from the start. A failure, step 1's leading abort cut at the pass's time left
 among them, runs the deletion's next round; a wait (a step out of time in the pass, the
-masking pass, a pooled shard that does not answer, a backup, a cache, a Cloud configuration
-not read) counts none, leaves the org for the next pass, is logged, and counts in the
-`loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
+masking pass, a shard or service that cannot answer now, a backup, a cache, a Cloud
+configuration not read) counts none, leaves the org for the next pass, is logged, and counts
+in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
 whose services still answer, probing the warehouses side by side: they hold no database, and
 are the operator's to delete. A pooled shard's backups keep the org's plaintext rows until
@@ -3148,11 +3224,14 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound. A freed slot goes to the statement that has waited longest, so a
-namespace's next step can wait behind every range another has queued; the run never has
-more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
-is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
-serves once its own steps end, while the others go on.
+way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
+Postgres connection at a time, and past the pool a step could wait out
+`pg_statement_timeout_ms` for one and fail, leaving its namespace `restoring`. A freed
+statement slot goes to the statement that has waited longest, so a namespace's next step can
+wait behind every range another has queued; the run never has more statements under way than
+the bound. The bound is at most `ch_pool_maxsize` when that is above 0: past the ClickHouse
+pool a statement would wait for a pool slot and be refused. Each namespace serves once its
+own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3184,17 +3263,20 @@ shard restores into a service whose writer replicas are scaled so, and scaled ba
 run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
 before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
 best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
-on the same cores only queue. The writer replicas the recount runs on also take writes, and
-those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
-write, a split's target serves its other namespaces, and in a whole shard's restore the
-namespaces already back write while the others come back. At 1 the statements run one after
-another. The commands read the setting from their own environment or settings file, not from
-the deployment's runtime overrides.
+on the same cores only queue. The writer replicas the recount runs on take the shard's other
+writes meanwhile, and those writes slow, whichever run recounts: an org's restore runs in
+place while the shard's other orgs write, a split's target serves its other namespaces, a
+whole shard's restore serves the namespaces already back while the others come back, and a
+cutover, which runs while its own cell serves nothing, slows the namespaces another cell
+serves from the shard. At 1 the statements run one after another. The commands read the
+setting from their own environment or settings file, not from the deployment's runtime
+overrides.
 
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
 `knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
-the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+the default 8, by a process whose `pg_pool_max_size` is at least 8 so that 8 namespaces are
+under way. They fail a run set up otherwise (`bench/content_scale_gates.py`).
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then

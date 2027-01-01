@@ -5,14 +5,16 @@ of a retention change and of an exclusion rule, and the governance counts a sour
 answers. Each counts every document it reaches, those its caller is not served included,
 since that is what it deletes. So the counts go to a caller whose label scope keeps every
 row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
-state alone before any count is read. A pending change is listed to every reader, so only
-in an org where no reader is hidden a row may what a change finds decide whether it waits
-its hour (`held_back`, `plan_decides`). The audit row records the counts whole, whoever
-sent the op (`answered`, `whole`). Each op counts the source's copies in their home alone,
-never in a derived shadow, so a counted copy carries no label set and is hidden from a
-reader only by a removal entry whose rule lapsed: the row records the keyed hash of each
-lapsed removal entry of the namespace the counts were decided under (`labels`), and each
-reader is served them where its labels hide no row they count (`audit_counts_shown`,
+state alone before any count is read; a consolidation's, over several namespaces, to one
+whose label scope leaves out no copy of each (`copies_served`), and a figure beside them per
+namespace (`copies_served_apart`). A pending change is listed to every reader, so only in an
+org where no reader is hidden a row may what a change finds decide whether it waits its hour
+(`held_back`, `plan_decides`). The audit row records the counts whole, whoever sent the op
+(`answered`, `whole`). Each op counts the source's copies in their home alone, never in a
+derived shadow, so a counted copy carries no label set and is hidden from a reader only by a
+removal entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry
+of the namespace the counts were decided under (`labels`), and each reader is served them
+where its labels hide no row they count (`audit_counts_shown`,
 `served_counts.audit_subject`)."""
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import context as auth_context
+from server.auth import namespace_labels
 from server.auth.fail_closed import note_answered_unverified
 from server.core import label_scope, request_work
 from server.core.errors import LoomServerError
@@ -85,6 +88,101 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     if not whole:
         request_work.withhold_store_parts()
     return whole
+
+
+async def copies_served(
+    org: str, namespaces: Iterable[str], *, op: str, refuse_unread: bool = False
+) -> frozenset[str]:
+    """Those of `namespaces` whose every stored copy of a source the request's caller is
+    served, for an op that counts the copies of several namespaces and whose audit row
+    records no count (`knowledge.source.consolidate`). A source keeps its copies in their
+    home namespace, never in a derived shadow, so a copy carries no label set and is hidden
+    from a reader only by a removal entry whose rule lapsed: a namespace is kept where the
+    caller's label scope leaves out no row of the namespace itself (`LabelScope.leaves_out`:
+    no lapsed entry of it the caller does not hold). The shadow's label sets decide nothing
+    here. Decided from the label state alone, before any count is read, the scope taken
+    inside `request_work.uncollected()`. Where the removals cannot be judged, none is
+    kept, as `namespace_labels.short_scope` refuses: a scope that cannot be read, or whose
+    removals went unread or whose gate check that holds a lapsed entry could not verify
+    (`removals_unverified`), noted in `degraded` (`label_scope_unread`); removals read but
+    more than `label_removals_max` (`summary_unread`), which hide those rows from every
+    caller, noted as `label_removals_past_bound`. With `refuse_unread`, for a write that
+    runs only for a caller served every copy, either raises instead, 503 and `retryable`
+    as raised before the write ran: `LabelStateUnavailable`, and past the bound
+    `LabelSetsPastBound`, whose text names the setting that lifts it. Where it leaves one
+    out, the request's store figures are held back (`request_work.withhold_store_parts`).
+    A request with no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        scope = await _copies_scope(org, names)
+    except Exception as e:  # an unread scope withholds the counts, or refuses a write
+        if refuse_unread:
+            raise namespace_labels.LabelStateUnavailable(retryable=True) from e
+        degradations.partial(op, "label_scope_unread", e)
+        return _withholding(frozenset(), names)
+    return _withholding(_copies_kept(scope, names, op, refuse_unread), names)
+
+
+async def copies_served_apart(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
+    """Those of `namespaces` whose every stored copy of a source the request's caller is
+    served, each judged apart (`LabelScope.leaves_out`), for a figure an op shows beside
+    the counts `copies_served` decides and decides nothing by: the item counts of the
+    sources a consolidation's offered grant opens. A namespace whose own lapsed entry the
+    caller does not hold, or whose gate check could not verify, is left out alone, and
+    removals unread or past `label_removals_max` leave out every one. None of that is
+    noted: the op's counts note the removals (`copies_served`), and a null figure says
+    the rest. A scope that cannot be read keeps none, noted in `degraded` under an effect
+    of the figure's own (`opens_label_scope_unread`). The scope is taken as
+    `copies_served` takes it, and where it leaves one out the request's store figures are
+    held back. A request with no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        scope = await _copies_scope(org, names)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the figure, not the op
+        degradations.partial(op, "opens_label_scope_unread", e)
+        return _withholding(frozenset(), names)
+    return _withholding(frozenset(n for n in names if not scope.leaves_out(n)), names)
+
+
+async def _copies_scope(org: str, names: list[str]) -> LabelScope:
+    """The request's label scope over `names`, taken inside `request_work.uncollected()`:
+    the decision serves no row, so the run's record takes none of the sets it lets in."""
+    with request_work.uncollected():
+        return await label_scope.scope(org, names)
+
+
+def _withholding(kept: frozenset[str], names: list[str]) -> frozenset[str]:
+    """`kept`, with the request's store figures held back where it leaves one of `names`
+    out (`request_work.withhold_store_parts`): the rows the op reads are the same for every
+    caller, but their size moves with what they count."""
+    if len(kept) < len(names):
+        request_work.withhold_store_parts()
+    return kept
+
+
+def _copies_kept(
+    scope: LabelScope, names: list[str], op: str, refuse_unread: bool
+) -> frozenset[str]:
+    """Those of `names` `scope` leaves out no row of, none where its removals cannot be
+    judged, in the order `namespace_labels.short_scope` reads the flags (`copies_served`)."""
+    if scope.removals_unverified:
+        if refuse_unread:
+            raise namespace_labels.LabelStateUnavailable(retryable=True)
+        degradations.partial(op, "label_scope_unread", "removals_unverified")
+        return frozenset()
+    # With the removals read, an unread summary is past `label_removals_max`.
+    if scope.summary_unread:
+        if refuse_unread:
+            raise namespace_labels.LabelSetsPastBound(
+                namespace_labels.past_removals("nothing was changed."), retryable=True
+            )
+        degradations.partial(op, "label_removals_past_bound", "LOOM_LABEL_REMOVALS_MAX")
+        return frozenset()
+    return frozenset(n for n in names if not scope.leaves_out(n))
 
 
 def _decided(
@@ -183,16 +281,18 @@ def labels() -> list[str] | None:
     return sorted({label_hmac(org, namespace, entry) for entry in lapsed})
 
 
-async def held_back(org: str) -> None:
+async def held_back(org: str) -> bool:
     """Before an op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read),
     hold the request's store figures back (`request_work.withhold_store_parts`), since its
     reads take every row of the namespace whatever the caller reads, and let nothing a
-    change finds decide whether it waits its hour (`plan_decides`)."""
+    change finds decide whether it waits its hour (`plan_decides`). Answers whether it
+    may."""
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
     _unlabelled.set(not labelled)
+    return labelled
 
 
 def plan_decides() -> bool:

@@ -10,7 +10,9 @@ by the record's deadline and leaves an unconfirmed key; a tombstoned head that h
 procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
 purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
 write stored in the derived shadow is judged by its row there, whole, and a row there
-beside the namespace's is judged apart from it; the public counts (the kill switch:
+beside the namespace's is judged apart from it; a provider's terms purge the rows derived
+from a decision under the namespace's name and its derived shadow's, each name's in a
+call of its own; the public counts (the kill switch:
 tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import audit_label, governance_journal
-from server.core.naming import shadow_of
+from server.core.naming import key_names, shadow_of
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -876,7 +878,8 @@ class _Terms:
     purge deletes a row's head and confirms a row with no history left; it sends the
     history's mutation after its residue check, so that history is gone only by the next
     pass's read, and not while `held_back` (the mutation still runs). `left` holds rows
-    the purge leaves whole. `shared_id` is the id the promoted row is found with."""
+    the purge leaves whole. `shared_id` is the id the promoted row is found with. `moved`
+    holds the identities whose head under their name is the tombstone a move left."""
 
     def __init__(self, fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
         self.fake = fake
@@ -886,9 +889,13 @@ class _Terms:
         self.history: set[Any] = set(DERIVED) - {PROMOTED_ROW}
         self.sent: set[Any] = set()
         self.written: dict[Any, datetime] = {}
+        self.moved: set[Any] = set()
         self.left: set[Any] = set()
         self.held_back = False
         self.shared_id = ""
+        # (name, rows, kept) of each purge call, and of each call of the key step.
+        self.purged_under: list[tuple[str, list[Any], Any]] = []
+        self.key_steps: list[tuple[str, list[Any], Any]] = []
         self.heads = {
             ident: SimpleNamespace(memory_id=f"m-{ident[5]}", version=4, tombstoned_at=None)
             for ident in (AGENT_ROW, PERSON_ROW, DECISION_ROW, SOURCE_ROW)
@@ -910,12 +917,15 @@ class _Terms:
             if not self.held_back:  # the mutations sent before have finished
                 self.history -= self.sent
                 self.sent.clear()
+            # Under both names of the namespace, as the statement binds them.
             return {
                 i: Held(
-                    self.written.get(i, T0), self.shared_id if i[2] == SHARED_AGENT else f"m-{i[5]}"
+                    self.written.get(i, T0),
+                    self.shared_id if i[2] == SHARED_AGENT else f"m-{i[5]}",
+                    i in self.moved,
                 )
                 for i in sorted(self.rows | self.history)
-                if i[5] in keys
+                if i[5] in keys and i[1] in key_names(ns)
             }
 
         async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
@@ -932,8 +942,13 @@ class _Terms:
         async def demote(input: Any) -> None:
             calls.append(("demote", (input.memory_key, input.rationale, pipeline_actor_var.get())))
 
+        async def purge_key_derived(org: str, ns: str, idents: Any, **kw: Any) -> None:
+            calls.append(("purge_key_derived", list(idents)))
+            self.key_steps.append((ns, sorted(idents), kw["kept"]))
+
         async def purge_derived(org: str, ns: str, idents: Any, **kw: Any) -> DerivedPurge:
             calls.append(("purge_derived", (list(idents), kw)))
+            self.purged_under.append((ns, sorted(idents), kw["kept"]))
             purged = {i for i in idents if i not in self.left}
             self.rows -= purged
             for ident in purged:
@@ -947,6 +962,7 @@ class _Terms:
         monkeypatch.setattr(acts.decision_purge.store, "identities_at", identities_at)
         monkeypatch.setattr(acts.decision_purge.pg, "enabled", lambda: False)
         monkeypatch.setattr(acts.decision_purge, "purge_derived", purge_derived)
+        monkeypatch.setattr(acts.decision_purge, "purge_key_derived", purge_key_derived)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_by_identity)
         monkeypatch.setattr(acts.shared_repo, "promotion_heads", promotion_heads)
         monkeypatch.setattr(acts.promote, "handle_memory_demote", demote)
@@ -1014,6 +1030,244 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
     assert terms.fake.named("set_edge_state") == []
     assert [s["reason"] for s in batch.subjects] == [f"source_removed:{TERMS}"]
     assert batch.counts == Counter(deleted=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "served-here-too"])
+async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name(
+    terms: _Terms, moved: bool
+) -> None:
+    """A writer derived a row from the decision by a labelled write, which stored it in the
+    namespace's derived shadow while its `derived_from` edge stays under the namespace's
+    name, and the same writer's older row at that key under the namespace's name predates
+    the decision. The shadow's row leaves reads by its tombstone and is purged by a call
+    of its own under the shadow's name, gets its own audit subject and counts as its own
+    group. Where the older row's head is the tombstone the move left, that row is the same
+    memory's history: it keeps nothing and goes with the shadow's row, in the namespace's
+    call, with no tombstone of its own (it has one), no audit subject and a group of its
+    own, and the key's candidates and runs and the writer's suggestions and corrections
+    go; the shadow's row, out of reads, waits until that history reads clean, and the
+    next pass purges and audits it. Where the older row is served there too (a supersede
+    that failed), it stays and each call hears it, as does the one step before them over
+    the rows of both names, since some of what a row records beside itself goes under the
+    namespace's name whichever name holds the row. The decision waits for the shadow's
+    row as for any derived row. Fails when the derived purge reads or purges the
+    namespace's name alone: the shadow's row keeps text a provider's terms removed once
+    the decision is purged; or, for the moved case, when a move's tombstone counts as a
+    row kept, stays with the purged memory's history under its id, or is audited."""
+    shadow = shadow_of(NS)
+    older = ("acme", NS, "agent-y", "u2", "-", "note:y")
+    apart = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    terms.rows |= {older, apart}
+    terms.history |= {older, apart}
+    terms.written = {older: CREATED - timedelta(days=1)}
+    terms.moved = {older} if moved else set()
+    kept = set() if moved else {older}
+    here = sorted([*DERIVED, older]) if moved else sorted(DERIVED)
+    terms.edges.append(_into("note:y"))
+    terms.heads[apart] = SimpleNamespace(memory_id="m-note:y", version=2, tombstoned_at=None)
+    if moved:
+        terms.heads[older] = SimpleNamespace(memory_id="m-note:y", version=1, tombstoned_at=T0)
+    batch = await _terms_pass(terms, [KEY])
+    first = [(NS, here, kept)] if moved else [(NS, here, kept), (shadow, [apart], kept)]
+    assert terms.purged_under == first
+    assert terms.key_steps == [(NS, sorted({*here, apart}), kept)]
+    assert terms.order().index("purge_key_derived") < terms.order().index("purge_derived")
+    assert (apart in terms.rows) is moved and (older in terms.rows) is not moved
+    assert terms.order().count("tombstone") == 3
+    assert _audited(batch, "m-note:y") == (0 if moved else 1)
+    groups = 6 if moved else 5
+    assert batch.counts == Counter(derived_deleted=4 if moved else 5, derived_groups=groups)
+    if moved:
+        # The tombstone's history is gone: the next pass purges the shadow's row alone.
+        batch = await _terms_pass(terms, [KEY])
+        assert terms.purged_under == [(shadow, [apart], set())] and apart not in terms.rows
+        assert _audited(batch, "m-note:y") == 1
+        assert batch.counts == Counter(derived_deleted=1, derived_groups=1)
+    # The next pass finds no derived row under either name and purges the decision.
+    batch = await _terms_pass(terms, [])
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
+
+
+async def _terms_pass(terms: _Terms, waiting: list[str]) -> acts.Batch:
+    """One pass of the terms delete of `KEY` over `terms`, fresh calls recorded: answers
+    its batch, once the keys it kept waiting are `waiting`."""
+    terms.fake.calls.clear()
+    terms.purged_under.clear()
+    terms.key_steps.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == waiting
+    return batch
+
+
+def _audited(batch: acts.Batch, memory_id: str) -> int:
+    """How many derived-row audit subjects of the pass name `memory_id`."""
+    subjects = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]
+    return [s.get("memory_id") for s in subjects].count(memory_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["moved-since", "served-since", "moved-back", "moved-back-clean"])
+async def test_a_memory_purged_under_both_names_is_audited_once(terms: _Terms, case: str) -> None:
+    """One memory holds a row at a derived key under both names, with one id: the
+    namespace's row with the tombstone a labelled write left when it moved the row into
+    the shadow, both written since the decision (`moved-since`); both served, both
+    written since (`served-since`, a supersede that failed); or the shadow's row with the
+    tombstone a move back into the namespace's name left, the namespace's row written
+    since (`moved-back`), that tombstone's history gone already where it reads clean
+    after its call (`moved-back-clean`, one with no version left). Both rows go, and the
+    memory gets one audit subject and counts once, by its served row: two served rows in
+    one pass, the second call's not audited again; a move's tombstone with no subject,
+    and its row, which waits until that history reads clean, on the same pass in a
+    second round where it reads clean after its call, and on the next one otherwise.
+    Fails when each row is audited and counted on its own, a move's tombstone included,
+    or when a move's tombstone written before the decision stays with the memory's
+    history under its id."""
+    shadow = shadow_of(NS)
+    here = ("acme", NS, "agent-y", "u2", "-", "note:y")
+    there = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    moved = here if case == "moved-since" else there if case.startswith("moved-back") else None
+    served = there if moved == here else here
+    one_pass = case in ("served-since", "moved-back-clean")
+    terms.rows |= {here, there}
+    terms.history |= {here} if case == "moved-back-clean" else {here, there}
+    terms.moved = {moved} if moved else set()
+    if moved == there:
+        terms.written = {there: CREATED - timedelta(days=1)}
+    terms.edges.append(_into("note:y"))
+    for ident in (here, there):
+        tombstoned = T0 if ident == moved else None
+        terms.heads[ident] = SimpleNamespace(
+            memory_id="m-note:y", version=2, tombstoned_at=tombstoned
+        )
+    batch = await _terms_pass(terms, [KEY])
+    calls = {
+        "served-since": [(NS, sorted([*DERIVED, here]), set()), (shadow, [there], set())],
+        "moved-since": [(NS, sorted([*DERIVED, here]), set())],
+        "moved-back": [(NS, sorted(DERIVED), set()), (shadow, [there], set())],
+        "moved-back-clean": [
+            (NS, sorted(DERIVED), set()),
+            (shadow, [there], set()),
+            (NS, [here], set()),
+        ],
+    }[case]
+    assert terms.purged_under == calls
+    assert terms.order().count("tombstone") == (4 if moved is None else 3)
+    assert _audited(batch, "m-note:y") == (1 if one_pass else 0)
+    assert batch.counts == Counter(derived_deleted=5 if one_pass else 4, derived_groups=6)
+    if not one_pass:
+        assert served in terms.rows
+        batch = await _terms_pass(terms, [KEY])
+        assert terms.purged_under == [(served[1], [served], set())]
+        assert _audited(batch, "m-note:y") == 1
+        assert batch.counts == Counter(derived_deleted=1, derived_groups=1)
+    assert here not in terms.rows and there not in terms.rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["held-back", "failed"])
+async def test_a_row_waits_until_its_moves_tombstone_reads_clean(terms: _Terms, case: str) -> None:
+    """A labelled write moved a row, written before the decision, into the shadow, where
+    it was revised since: the history under the namespace's name, headed by the move's
+    tombstone, is found only beside that derived row. The tombstone's purge fails on the
+    first pass (`failed`), or its history's mutation is still held back on the second
+    (`held-back`): while that history is found, the shadow's row stays out of reads and
+    is not purged, and the history goes again; once it reads clean, the row goes, and
+    the decision after it. Fails when the row goes while the history is still found, so
+    that no later pass finds that history by a derived row and it stays under the purged
+    memory's id."""
+    shadow = shadow_of(NS)
+    older = ("acme", NS, "agent-y", "u2", "-", "note:y")
+    apart = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    terms.rows |= {older, apart}
+    terms.history |= {older, apart}
+    terms.written = {older: CREATED - timedelta(days=1)}
+    terms.moved = {older}
+    terms.edges.append(_into("note:y"))
+    terms.heads[apart] = SimpleNamespace(memory_id="m-note:y", version=2, tombstoned_at=None)
+    terms.heads[older] = SimpleNamespace(memory_id="m-note:y", version=1, tombstoned_at=T0)
+    if case == "failed":
+        terms.left = {older}
+    seen: list[tuple[bool, bool]] = []
+    for held_back in (False, True, False):
+        terms.held_back = held_back and case == "held-back"
+        await _terms_pass(terms, [KEY])
+        called = {i for _, rows, _ in terms.purged_under for i in rows}
+        seen.append((older in called, apart in called))
+        terms.left = set()
+    assert seen == [(True, False), (True, False), (False, True)]
+    assert older not in terms.rows | terms.history and apart not in terms.rows
+    batch = await _terms_pass(terms, [])
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["moved-back", "moved-into-shadow", "both-served"])
+async def test_the_budget_takes_or_leaves_a_memorys_rows_under_both_names_together(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """One memory holds a row at a derived key under each name, and the budget's five
+    groups end between the namespace's groups, counted first, and the shadow's: a row
+    moved back into the namespace's name since the decision, whose move left a tombstone
+    in the shadow (`moved-back`); a row a labelled write moved into the shadow since, whose
+    move left a tombstone under the namespace's name (`moved-into-shadow`); or two served
+    rows, both written since (`both-served`, a supersede that failed). The pass leaves
+    both out: they stay served and kept, and the four other groups go. The next pass takes
+    both: a tombstone first, its row after it once that history reads clean, or two served
+    rows on one pass; the memory gets one audit subject, by its served row. Fails when
+    the budget takes one of the two without the other: a tombstone's history would go
+    while its row is served, a row would wait out of reads for a tombstone the budget
+    left, or two served rows would be audited on two passes."""
+    monkeypatch.setattr(acts, "DERIVED_GROUPS_PER_PASS", 5)
+    shadow = shadow_of(NS)
+    here = ("acme", NS, "agent-y", "u2", "-", "note:y")
+    there = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    moved = {"moved-back": there, "moved-into-shadow": here}.get(case)
+    terms.rows |= {here, there}
+    terms.history |= {here, there}
+    terms.moved = {moved} if moved else set()
+    if moved:
+        terms.written = {moved: CREATED - timedelta(days=1)}
+    terms.edges.append(_into("note:y"))
+    for ident in (here, there):
+        tombstoned = T0 if ident == moved else None
+        terms.heads[ident] = SimpleNamespace(
+            memory_id="m-note:y", version=2, tombstoned_at=tombstoned
+        )
+    batch = await _terms_pass(terms, [KEY])
+    served = {here, there} - {moved}
+    assert terms.purged_under == [(NS, sorted(DERIVED), served)]
+    assert terms.order().count("tombstone") == 2 and {here, there} <= terms.rows
+    assert batch.counts == Counter(derived_deleted=4, derived_groups=4)
+    after = {
+        "moved-back": [[(shadow, [there], set())], [(NS, [here], set())]],
+        "moved-into-shadow": [[(NS, [here], set())], [(shadow, [there], set())]],
+        "both-served": [[(NS, [here], set()), (shadow, [there], set())]],
+    }[case]
+    subjects = 0
+    for calls in after:
+        batch = await _terms_pass(terms, [KEY])
+        assert terms.purged_under == calls
+        subjects += _audited(batch, "m-note:y")
+    assert subjects == 1 and not {here, there} & terms.rows
+    batch = await _terms_pass(terms, [])
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
+
+
+@pytest.mark.asyncio
+async def test_a_promoted_row_and_its_source_derived_together_each_get_a_subject(
+    terms: _Terms,
+) -> None:
+    """The row a promoted row was promoted from is derived too and goes in the same call:
+    the promoted row's subject names the source's id, as the source's own does, and each
+    gets its subject and counts. Fails when a memory id one call already audited keeps
+    another row of that call from its subject."""
+    terms.rows.add(SOURCE_ROW)
+    terms.history.add(SOURCE_ROW)
+    batch = await _terms_pass(terms, [KEY])
+    assert terms.purged_under == [(NS, sorted([*DERIVED, SOURCE_ROW]), set())]
+    assert _audited(batch, "m-note:s") == 2
+    assert batch.counts == Counter(derived_deleted=5, derived_groups=5)
 
 
 # The removal entry of the document a decision was mined from, which its row carries.
@@ -1512,8 +1766,10 @@ async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms
     assert kw["kept"] == {other}
 
 
-# The derived purge as its module defines it, before a fixture fakes it.
+# The derived purge and its key step as their module defines them, before a fixture fakes
+# them.
 PURGE_DERIVED = decision_purge.purge_derived
+PURGE_KEY_DERIVED = decision_purge.purge_key_derived
 
 
 @pytest.mark.asyncio
@@ -1546,6 +1802,7 @@ async def test_a_key_whose_row_a_person_keeps_in_the_shadow_is_not_taken_whole(
         return None
 
     monkeypatch.setattr(decision_purge, "purge_derived", PURGE_DERIVED)
+    monkeypatch.setattr(decision_purge, "purge_key_derived", PURGE_KEY_DERIVED)
     monkeypatch.setattr(decision_purge.store, "delete_key_derived", delete_key_derived)
     monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
     monkeypatch.setattr(decision_purge, "_send_mutations", send_mutations)

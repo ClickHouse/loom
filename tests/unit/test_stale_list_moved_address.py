@@ -13,6 +13,7 @@ labelled row."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,13 @@ from server.knowledge.app import list_living
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    FieldBoundCH,
+    KeptCH,
+    ddl,
+    ddl_less_vector_codec,
+)
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -83,9 +90,9 @@ MOVED_ROWS = [
 ]
 
 
-async def _world(path: Path, *rows: str) -> KeptCH:
-    """A database of its own under `path` holding `rows`."""
-    ch = KeptCH(
+async def _world(path: Path, *rows: str, client: type[KeptCH] = KeptCH) -> KeptCH:
+    """A database of its own under `path` holding `rows`, read through `client`."""
+    ch = client(
         path,
         *(ddl(t) for t in ("documents", "chunk_supersessions")),
         ddl_less_vector_codec("chunks"),
@@ -189,6 +196,156 @@ async def test_a_moved_address_pages_as_one_that_never_held_a_document(
         assert await _stale_since(moved, monkeypatch, limit=limit, **kw) == await _stale_since(
             empty, monkeypatch, limit=limit, **kw
         )
+
+
+def _moved_row_waits(monkeypatch: pytest.MonkeyPatch, owed: Sequence[str] = ("m.md",)) -> list[str]:
+    """Under the Postgres authority, the shadow's heads at `owed` wait on their publication
+    to ClickHouse: the owed heads list them, and the committed heads there are the
+    tombstone under the namespace and the moved row, of set 7 and live, under the shadow.
+    Answers the addresses whose committed heads were read."""
+    from datetime import datetime
+
+    from server.core import pg
+
+    judged: list[str] = []
+    tombstone = {
+        "version": 2,
+        "superseded_at": datetime(2026, 5, 17, 12),
+        "label_set_id": 0,
+        "reach_removed": [],
+        "input_namespaces": [],
+    }
+    moved = {**tombstone, "version": 3, "superseded_at": None, "label_set_id": MOVED}
+
+    async def heads_owed_among(
+        org: str, namespaces: Sequence[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        return [(SHADOW, u, 3, False) for u in sorted(owed) if SHADOW in namespaces][:limit]
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        at = [u for u in uris if u in owed]
+        judged.extend(at)
+        row = tombstone if namespace == NS else moved
+        return {u: {**row, "source_uri": u} for u in at}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(documents_repo, "heads_owed_among", heads_owed_among)
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
+    return judged
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "filters",
+    [(False, False), (True, False), (True, True)],
+    ids=["no filter", "document filter", "document and address filter"],
+)
+@pytest.mark.parametrize("deleted", [False, True], ids=["live only", "include_superseded"])
+@pytest.mark.parametrize("scope", [NO_SET, OTHER_SET], ids=["no set", "another set"])
+async def test_a_moved_address_pages_alike_while_the_moved_row_waits_on_its_publication(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: LabelScope,
+    deleted: bool,
+    filters: tuple[bool, bool],
+) -> None:
+    """Under the Postgres authority the row a labelled write moved into the shadow can
+    wait on its publication to ClickHouse after the tombstone it left under the namespace
+    landed there, its open mark still open. For a caller who does not read set 7, fails
+    when the page, a page of one or its rows differ from the world where m.md never held
+    a document: judged by ClickHouse's rows alone the tombstone is its address's only
+    row, so it would be listed or take a place on the page until the moved row lands.
+    The committed heads are read where the page judges a deleted document."""
+    _scope_is(monkeypatch, scope)
+    waiting = [r for r in MOVED_ROWS if f"'{SHADOW}'" not in r]
+    moved = await _world(tmp_path_factory.mktemp("waiting"), *STAYS, *waiting)
+    empty = await _world(tmp_path_factory.mktemp("empty"), *STAYS)
+    judged = _moved_row_waits(monkeypatch)
+    filtered, addressed = filters
+    kw: dict[str, Any] = {
+        "include_superseded": deleted,
+        "filtered": filtered,
+        "addressed": addressed,
+    }
+    for limit in (1, 10):
+        assert await _stale_since(moved, monkeypatch, limit=limit, **kw) == await _stale_since(
+            empty, monkeypatch, limit=limit, **kw
+        )
+    # A document filter without `include_superseded` keeps no deleted document, so it
+    # judges none.
+    assert bool(judged) == (deleted or not filtered)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("deleted", [False, True], ids=["live only", "include_superseded"])
+@pytest.mark.parametrize("scope", [NO_SET, OTHER_SET], ids=["no set", "another set"])
+async def test_a_backlog_at_the_cap_pages_alike_within_one_form_field_each(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: LabelScope,
+    deleted: bool,
+) -> None:
+    """The shadow owes ClickHouse as many heads as the moved addresses are judged over
+    (`MAX_SHADOW_OWED`), m.md among them, each about 100 bytes. Fails when the page binds
+    them in one parameter longer than a form field carries, which ClickHouse refuses, in
+    the plain filter's term (`outranked_and`) or a scope's (`judged_and`), or pages m.md's
+    tombstone: the page is the one of the world where m.md never held a document."""
+    _scope_is(monkeypatch, scope)
+    waiting = [r for r in MOVED_ROWS if f"'{SHADOW}'" not in r]
+    moved = await _world(tmp_path_factory.mktemp("waiting"), *STAYS, *waiting, client=FieldBoundCH)
+    empty = await _world(tmp_path_factory.mktemp("empty"), *STAYS)
+    owed = [
+        "m.md",
+        *(f"o/{n:05d}-{'x' * 80}.md" for n in range(documents_repo.MAX_SHADOW_OWED - 1)),
+    ]
+    _moved_row_waits(monkeypatch, owed)
+    kw: dict[str, Any] = {"include_superseded": deleted, "filtered": False}
+    for limit in (1, 10):
+        assert await _stale_since(moved, monkeypatch, limit=limit, **kw) == await _stale_since(
+            empty, monkeypatch, limit=limit, **kw
+        )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "cause", ["unavailable", "busy", "past the cap"], ids=["unavailable", "busy", "past the cap"]
+)
+@pytest.mark.parametrize("scope", [NO_SET, OTHER_SET], ids=["no set", "another set"])
+async def test_the_page_fails_when_the_moved_addresses_cannot_be_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, cause: str
+) -> None:
+    """Under the Postgres authority, fails when the page answers from ClickHouse's rows
+    alone while the shadow's owed heads could not be read (503 with the Postgres error's
+    class) or number more than `MAX_SHADOW_OWED` (503 `BACKEND_UNAVAILABLE`, reason
+    `shadow_owed_too_many`): it would page the tombstone of a move whose row waits."""
+    from server.core import pg
+    from server.core.errors import BackendUnavailableError, LoomServerError
+
+    _scope_is(monkeypatch, scope)
+    world = await _world(tmp_path, *STAYS, *[r for r in MOVED_ROWS if f"'{SHADOW}'" not in r])
+    errors: dict[str, type[Exception]] = {
+        "unavailable": pg.PostgresUnavailableError,
+        "busy": pg.PgPoolBusyError,
+    }
+    if cause in errors:
+        _moved_row_waits(monkeypatch)
+
+        async def heads_owed_among(org: str, namespaces: Any, *, limit: int) -> Any:
+            raise errors[cause]("Postgres did not answer")
+
+        monkeypatch.setattr(documents_repo, "heads_owed_among", heads_owed_among)
+        expected: type[Exception] = errors[cause]
+    else:
+        owed = [f"o/{n:05d}.md" for n in range(documents_repo.MAX_SHADOW_OWED + 1)]
+        _moved_row_waits(monkeypatch, owed)
+        expected = BackendUnavailableError
+    with pytest.raises(expected) as refused:
+        await _stale_since(world, monkeypatch, limit=10, include_superseded=True, filtered=False)
+    assert isinstance(refused.value, LoomServerError) and refused.value.status_code == 503
+    if expected is BackendUnavailableError:
+        assert refused.value.extra["reason"] == "shadow_owed_too_many"
 
 
 @needs_clickhouse
