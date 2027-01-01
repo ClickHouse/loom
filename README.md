@@ -2,14 +2,13 @@
 
 <p align="center">
   Persistent, symbol-linked memory and code intelligence for Claude Code, Codex, Cursor, and any MCP client.<br>
-  Lessons follow refactors and are flagged automatically when code changes — alongside a code index, docs, decisions, and run history.
+  Lessons follow refactors and are flagged automatically when code changes, alongside a code index, docs, decisions, and run history.
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/clickhouse-loom/"><img alt="Python SDK on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="TypeScript SDK on npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://glama.ai/mcp/servers/ClickHouse/loom"><img alt="MCP server score" src="https://glama.ai/mcp/servers/ClickHouse/loom/badges/score.svg"></a>
   <a href="https://github.com/ClickHouse/loom/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img alt="CI on main" src="https://github.com/ClickHouse/loom/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/ClickHouse/loom"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/ClickHouse/loom/badge"></a>
 </p>
@@ -82,6 +81,9 @@ into one place.
 
 ## What happens when code moves
 
+For the full lifecycle, including review, expiry and deletion, see
+[Memory lifecycle](./docs/features/memory/lifecycle.md).
+
 A memory is linked to a definition only when a name matches one. On a later
 indexed commit the link follows that definition when one successor is clearly
 it: the same name after a file move, or a rename whose text is the same or
@@ -112,10 +114,11 @@ An uncommitted or unpushed edit is not on that commit, so it changes no link.
 
 A fact that names no indexed definition is not rechecked when the repository
 does not change. A price that was true on Monday is still served on Friday. A
-default read drops a row past `valid_to`, and past `expires_at` when a writer
-or the namespace set an expiry; with neither, the row stays served. Extraction
-sets `valid_to` only when the text states an end. A read can ask `as_of` for
-what held on a date. On main, not yet in a release, the same reads also take
+search drops a row past `valid_to`, and past `expires_at` when a writer or
+the namespace set an expiry. `memory.get` still returns a row past `valid_to`,
+and answers `found: false` past `expires_at`. With neither end set, the row
+stays served. Extraction sets `valid_to` only when the text states an end. A
+read can ask `as_of` for what held on a date. On main, not yet in a release, the same reads also take
 `known_as_of` for what was recorded by then, and `memory.amend` records a
 correction for a closed past period without changing the current text.
 [Validity](./docs/features/memory/writing.md#validity-time-valid_at-and-valid_to) ·
@@ -147,10 +150,10 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
 
 **ClickHouse Loom Lite, no Docker:**
 
-Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
-([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
-release Lite pins is on PyPI, and a release candidate does not. Use the installer above.
+Needs at least 4 GiB of memory. No Docker and no separate database server.
+One person runs `loom lite`. The package command is `clickhouse-loom-lite`.
+The engine is chDB and starts its own Keeper
+([Loom Lite](./docs/use-cases/loom-lite.md)).
 Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`.
 Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
 [adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
@@ -160,6 +163,14 @@ unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
 [npm launcher guide](./lite/npm/README.md) ·
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
 [Loom Lite architecture](./docs/architecture/loom-lite.md)
+
+Homebrew installs Python and the `loom` CLI with Lite on Apple silicon (macOS 14 or later) and Linux (x86_64 or arm64, glibc 2.28 or later).
+
+```bash
+brew tap clickhouse/loom https://github.com/ClickHouse/loom.git
+brew install clickhouse/loom/clickhouse-loom-lite
+loom lite
+```
 
 **Try in the browser (nothing installed):**
 
@@ -278,8 +289,7 @@ Results are specific to the tested workloads.
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
   embedded Keeper, bound to `127.0.0.1` with data in
-  `~/.loom/lite`. The packages are not published yet, so start with the Docker installer in
-  [Try it](#try-it). Move it whole onto a ClickHouse server later with
+  `~/.loom/lite`. Start it with `loom lite`. Move it whole onto a ClickHouse server later with
   `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI)
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
 - **Personal use with Docker (default full server):** no login, localhost-only access and a

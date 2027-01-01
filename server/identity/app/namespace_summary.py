@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from typing import Any
+from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.identity.api.models_namespace_catalog import (
     NamespaceSummaryInput,
@@ -21,8 +21,14 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.memory.app import graph_entities, served_reads
 from server.memory.domain.graph_quality import is_lexical_junk_entity
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.observability.store.event_reads import MASKED_EVENTS
+
+# The budget shape of a call whose served figure is matched to the rows the caller may read
+# (`served_reads.matches_rows`), which reads `loom.memory` and the window's ledger twice
+# beside the other reads (`OP_SHAPE_BUDGETS_P99_MS`).
+MATCHED_SERVED_SHAPE: Final = "matched_served"
 
 
 @functools.cache
@@ -51,14 +57,21 @@ def _memory_changes() -> tuple[str, ...]:
 
 
 async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSummaryOutput:
+    """The namespace's type counts, top entities and recent activity. The counts scan the
+    namespace's rows by its names, so the request's store figures are held back by its
+    scope (`request_work.withhold_store_parts_under`) before any read."""
     ch = get_client()
     params = {"org": input.org, "ns": input.namespace}
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, label)
+    # Noted in the request's own context, where the transport reads it, before the reads
+    # run side by side; the label scope it loads is the one the reads take.
+    if await served_reads.matches_rows(input.org, input.namespace):
+        note_costlier_budget_shape("namespace.summary", MATCHED_SERVED_SHAPE)
 
     async def _types() -> list[dict[str, Any]]:
         counted: dict[str, Any] = {"org": input.org}
-        names = await label_scope.where(
-            counted, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
-        )
+        names = label_scope.namespaces_sql(label, counted, table="loom.memory")
         return await ch.query_all(
             f"""
             SELECT memory_type, count() AS n

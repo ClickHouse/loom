@@ -9,10 +9,10 @@ reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
 every caller (`ch.decision_reads`). A statement that carries the held-documents term in
 its own text is a decision statement at sequential consistency where a purge or a hold
 release picks its rows by it (`held_originals` here, and in the modules that send them
-`retired_purge.purgeable_documents`, `document_purge.purge_page`,
-`document_removals.free_deferred` and `hold_waits.free_waiting_rows`) or a hold update or
-release counts what it lets run by it (`would_run_counts` and `would_run_erasures` here),
-and keeps the scope of the path that sends it where it fills an answer."""
+`document_purge.purge_page`, `document_removals.free_deferred` and
+`hold_waits.free_waiting_rows`) or a hold update or release counts what it lets run by it
+(`would_run_counts` and `would_run_erasures` here), and keeps the scope of the path that
+sends it where it fills an answer."""
 
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import boot_copies, ch_params, governance_journal, pg, pg_registry
+from server.core import boot_copies, ch_params, governance_journal, label_scope, pg, pg_registry
 from server.core.ch import decision_reads, sequential_reads
 from server.core.hashing import sha256_text
+from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
@@ -560,22 +561,35 @@ async def page_source_combos(
 
 
 async def page_document_presence(
-    org: str, holds: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+    org: str,
+    holds: Sequence[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> dict[tuple[str, str], tuple[frozenset[str], str]]:
     """`source_tags_of` of the document targets of stored holds, read inside: no
-    slicing for 500 addresses."""
+    slicing for 500 addresses. With `admits`, as `source_tags_of` takes it, an address
+    whose head it rejects is left out, as one with no row."""
     if not holds:
         return {}
     targets = held_targets_sql(_PAGE_HOLDS)
+    labels = (
+        ""
+        if admits is None
+        else ", argMax(label_set_id, version) AS label_set_id, "
+        "argMax(reach_removed, version) AS reach_removed"
+    )
     with sequential_reads():
         rows = await _ch(ch).query_all(
             f"SELECT namespace, source_uri, {_HEAD_STAGS} "
-            "AS stags, argMax(title, version) AS title FROM loom.documents "
+            f"AS stags, argMax(title, version) AS title{labels} FROM loom.documents "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
             f"AND (namespace, source_uri) IN (SELECT namespace, value FROM ({targets}) "
             "WHERE kind = 'document') GROUP BY namespace, source_uri",
             params=_page_params(org, holds),
         )
+    if admits is not None:
+        rows = [r for r in rows if admits(r)]
     return {
         (str(r["namespace"]), str(r["source_uri"])): (
             source_names_of(r["stags"]),
@@ -653,48 +667,88 @@ async def documents_page(
     limit: int,
     waiting_only: bool = False,
     gone: Sequence[str] | None = None,
+    scope: LabelScope | None = None,
+    deleted_heads: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """One page of the documents a hold (any state) covers, by address after `after`.
     With `gone` (the `target_key`s of some of its targets), those the targets cover and
     no other target of the hold covers, what removing them lets go; with `waiting_only`,
-    only those whose deletion waits on a hold."""
+    only those whose deletion waits on a hold. With `scope`, the request's label scope of
+    the namespace, only the heads it keeps (`label_scope.removals_and`: the namespace's
+    own rows are left out by their removal entries alone), so the page and its cursor
+    are those of the documents the caller is served; with `deleted_heads` too, a
+    tombstone a shadow row the scope does not read outranks is left out
+    (`_served_heads_and`)."""
     covered = held_documents_sql(ONE_HOLD) if gone is None else released_sql()
+    params: dict[str, Any] = {
+        **held_params(org, [namespace], owners={}),
+        "ns": namespace,
+        "h": hold_no,
+        "gone": list(gone or ()),
+        "after": after,
+        "lim": limit,
+    }
+    served = await _served_heads_and(org, namespace, scope, params, deleted_heads)
     with sequential_reads():
         return await _ch(ch).query_all(
             "SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull("
             "JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') AS item_time "
             "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND source_uri > {after:String} "
+            f"AND source_uri > {{after:String}}{served} "
             f"AND (namespace, source_uri) IN ({covered})"
             f"{WAITING_ON_HOLD if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
-            params={
-                **held_params(org, [namespace], owners={}),
-                "ns": namespace,
-                "h": hold_no,
-                "gone": list(gone or ()),
-                "after": after,
-                "lim": limit,
-            },
+            params=params,
         )
+
+
+async def _served_heads_and(
+    org: str,
+    namespace: str,
+    scope: LabelScope | None,
+    params: dict[str, Any],
+    deleted_heads: bool,
+) -> str:
+    """The terms that keep the namespace's heads `scope`, the request's label scope of it,
+    serves: its rows' removal entries (`label_scope.removals_and`), and with
+    `deleted_heads`, for a caller who may not read every row of the derived shadow, the
+    judgement of a deleted head by the shadow's rows (`documents.deleted_heads_and`). ''
+    with no scope."""
+    # in-body: documents imports this module
+    from server.knowledge.store import documents
+
+    if scope is None:
+        return ""
+    served = label_scope.removals_and(scope, namespace, params)
+    if deleted_heads:
+        served += await documents.deleted_heads_and(org, namespace, scope, params)
+    return served
 
 
 async def on_hold_by_source(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], int]:
-    """Per (namespace, source tag), the held documents that carry the tag: a document
-    with two tags counts under both."""
-    if not namespaces:
-        return {}
+    org: str,
+    namespace: str,
+    *,
+    scope: LabelScope | None = None,
+    deleted_heads: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """Per source tag, the namespace's held documents that carry the tag: a document with
+    two tags counts under both. With `scope`, the request's label scope of the namespace,
+    only the heads it keeps (`label_scope.removals_and`), and with `deleted_heads` no
+    tombstone a shadow row the scope does not read outranks (`_served_heads_and`), so the
+    count is of the documents the caller is served."""
+    params = held_params(org, [namespace], owners={})
+    served = await _served_heads_and(org, namespace, scope, params, deleted_heads)
     with sequential_reads():
         rows = await _ch(ch).query_all(
-            f"SELECT namespace, stag AS tag, count() AS n FROM loom.documents FINAL "
+            f"SELECT stag AS tag, count() AS n FROM loom.documents FINAL "
             f"ARRAY JOIN {_STAGS} AS stag WHERE org = {{org:String}} "
-            "AND namespace IN {held_ns:Array(String)} "
-            f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY namespace, tag",
-            params=held_params(org, namespaces, owners={}),
+            f"AND namespace IN {{held_ns:Array(String)}}{served} "
+            f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY tag",
+            params=params,
         )
-    return {(str(r["namespace"]), str(r["tag"])): int(r["n"]) for r in rows}
+    return {str(r["tag"]): int(r["n"]) for r in rows}
 
 
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
@@ -823,22 +877,56 @@ _NAMESPACE_WAITS = (
 )
 
 
+def _served_waits(
+    scope: LabelScope | None, namespaces: Sequence[str], params: dict[str, Any]
+) -> str:
+    """With `scope`, the request's label scope of `namespaces`, an `AND …` clause that
+    keeps a waiting row of one of their derived shadows only where the scope admits the
+    shadow's head at its address (`label_scope.namespaces_sql` over the readable shadows):
+    a row whose document carries a set the request does not read, one this process has not
+    loaded, or one no longer stored, is left out, whatever the scope's label state says.
+    The heads are read at the waiting addresses alone. '' for None, a request with no
+    caller, which has no reader to hide a row from: every row."""
+    if scope is None:
+        return ""
+    params["w_shadows"] = sorted({shadow_of(n) for n in namespaces})
+    served = label_scope.namespaces_sql(scope, params, shadows_only=True, prefix="ws")
+    return (
+        " AND (namespace NOT IN {w_shadows:Array(String)} OR (namespace, source_uri) IN "
+        "(SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND source_uri IN (SELECT source_uri "
+        "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} "
+        f"AND namespace IN {{w_shadows:Array(String)}} AND state = 'waiting') AND {served}))"
+    )
+
+
 async def would_run_erasures(
-    org: str, namespace: str, hold_no: int, gone: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    hold_no: int,
+    gone: Sequence[str],
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int, int]]:
     """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
     waiting documents, the namespace's and its derived shadow's, the removal of the targets
     `gone` lets finish: exact, whatever their number. A shadow document's hash takes its
     namespace too, so it never cancels the namespace's document at the same address. A
-    decision statement, read at sequential consistency as the holds are: its erasures say
-    whether the change needs its confirm."""
+    shadow document counts only where `scope`, the caller's label scope, admits its head
+    (`_served_waits`); every one with None, for a request with no caller. A decision
+    statement, read at sequential consistency as the holds are: its erasures say whether
+    the change needs its confirm."""
+    params = _let_go_params(org, namespace, hold_no, gone, shadow=True)
+    served = _served_waits(scope, [namespace], params)
     with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT toString(erasure_id) AS eid, any(reference) AS reference, "
             "uniqExact(namespace, source_uri) AS documents, groupBitXor(if(namespace = "
             "{ns:String}, cityHash64(source_uri), cityHash64(namespace, source_uri))) AS x "
-            f"{_NAMESPACE_WAITS} AND {_LET_GO_RECORDS} GROUP BY erasure_id ORDER BY erasure_id",
-            params=_let_go_params(org, namespace, hold_no, gone, shadow=True),
+            f"{_NAMESPACE_WAITS} AND {_LET_GO_RECORDS}{served} "
+            "GROUP BY erasure_id ORDER BY erasure_id",
+            params=params,
         )
     return [(str(r["eid"]), str(r["reference"]), int(r["documents"]), int(r["x"])) for r in rows]
 
@@ -864,17 +952,24 @@ async def still_held_wait_addresses(
 
 
 async def waiting_erasure_counts(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str, str, int, int]]:
     """(namespace, erasure_id, reference, source_name, document_uri, repo_id, documents,
     turns) of the waiting rows of `namespaces` and of their derived shadows, a shadow's
     under its namespace, whose holds keep its documents: grouped by the source a row
     names, by address only for a row on a `document` target, and by repository only for
     a row in the document set of a `repository` target, so the answer is bounded by the
-    holds."""
+    holds. A shadow's row counts only where `scope`, the caller's label scope, admits
+    its head (`_served_waits`); every row with None, for a request with no caller."""
     if not namespaces:
         return []
     names = sorted({*namespaces, *map(shadow_of, namespaces)})
+    params = held_params(org, names, owners={})
+    served = _served_waits(scope, namespaces, params)
     with sequential_reads():
         rows = await _ch(ch).query_all(
             # The address and the repository are picked in a subquery: grouping by an
@@ -889,9 +984,9 @@ async def waiting_erasure_counts(
             f"{REPO_ID_SQL}, '') AS repo_id "
             "FROM loom.erasure_hold_waits FINAL "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-            "AND state = 'waiting') "
+            f"AND state = 'waiting'{served}) "
             "GROUP BY namespace, erasure_id, source_name, document_uri, repo_id",
-            params=held_params(org, names, owners={}),
+            params=params,
         )
     return [
         (

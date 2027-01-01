@@ -13,7 +13,7 @@ the copy age scan runs the split again once the entry is gone, until it leaves n
 left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
 left only decisions held for a person, which each pass counts from that run's note
 meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
-(`narrowed_for_a_person`, `narrowed_unasked`).
+(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -46,17 +46,18 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines
+from server.auth import machines, namespace_labels
 from server.code.app.index.pass_budget import PassBudget
-from server.core import ch_params, governance_journal, leases, pg
+from server.core import ch_params, governance_journal, label_scope, leases, pg
 from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
@@ -114,7 +115,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
+from server.memory.app.decision_narrowing import FINAL_REASONS, UNRECORDED, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -143,6 +144,8 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
+# The counts the pass's log line carries: none that rows of the mirror decide.
+_LOGGED = ("expired_silent", "expired_waiting", "silent_over_day", "narrowed_unasked")
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -176,14 +179,19 @@ class Expired:
     # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
     # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
     # stay readable to every reader of the collection, and other sources' documents left
-    # unasked to be mined again.
+    # unasked to be mined again; and the decisions the runs left waiting on a row of the
+    # mirror no record states, or on a record or an edge that tells whose a copy there is
+    # (`decision_narrowing.UNRECORDED`), which a later run judges once it lands, and which
+    # wait at every run while none does.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
+    narrowed_unrecorded: int = 0
 
     def add_split(self, out: Narrowed) -> None:
         """Count what one run of a narrowed source's split left."""
         self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
         self.narrowed_unasked += out.unasked
+        self.narrowed_unrecorded += sum(why == UNRECORDED for why in out.left.values())
 
 
 _Place = tuple[str, str, str]
@@ -252,6 +260,7 @@ async def run_once() -> None:
             "silent_over_day": found.silent_over_day,
             "narrowed_for_a_person": found.narrowed_for_a_person,
             "narrowed_unasked": found.narrowed_unasked,
+            "narrowed_unrecorded": found.narrowed_unrecorded,
         }
         pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)
@@ -259,8 +268,9 @@ async def run_once() -> None:
         metrics.record_collection_wide_ack_due(
             due_soon=found.ack_due_soon, withheld=found.ack_withheld
         )
-        if any(counts.values()):
-            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
+        logged = {k: counts[k] for k in _LOGGED}
+        if any(logged.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in logged.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:
@@ -571,6 +581,13 @@ def _narrowed_by(item: queue.Retirement, current: KnowledgeSource | None) -> Kno
     return current if current.access == MIRRORED_ACCESS else None
 
 
+def _peers_unattended() -> AbstractContextManager[None]:
+    """The binding a narrowing's split takes in this worker, which runs in no request: each
+    decision it writes judges its peers as no principal (`label_scope.peers_judged_as`),
+    and reads the decision's own row, held to its hash, as it would outside."""
+    return label_scope.peers_judged_as(namespace_labels.unattended_loader())
+
+
 async def _decisions_split(
     src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass, found: Expired
 ) -> bool:
@@ -591,7 +608,8 @@ async def _decisions_split(
     entry, or at once by a build whose retirement runs no split."""
     rerun = True  # a run that raised waits as one that left a decision a rerun may split
     try:
-        out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
+        with _peers_unattended():
+            out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
     except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
         _failure()
     else:
@@ -640,6 +658,7 @@ async def _split_owed(
             with (
                 customer.for_org(row.org, namespace=row.namespace),
                 pipeline_actor(SYNC_WORKER_ACTOR),
+                _peers_unattended(),
             ):
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
@@ -1317,7 +1336,11 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
 
 
 async def copies_whole(
-    src: KnowledgeSource, item: queue.Retirement, uris: Sequence[str]
+    src: KnowledgeSource,
+    item: queue.Retirement,
+    uris: Sequence[str],
+    *,
+    scope: LabelScope | None = None,
 ) -> list[str]:
     """`copies_at` of `uris`, addresses of the assigned source `src` where `item` retires
     its copies, with the live copies of the later parts of each email thread whose first
@@ -1326,19 +1349,38 @@ async def copies_whole(
     first part alone. The parts are those its first part's head counts
     (`email_thread.parts_of`), read in as few statements as one form field's bound allows
     (`ch_params.chunks`): a page of long threads names more addresses than one field
-    holds."""
-    held = set(await copies_at(item, list(uris)))
+    holds. With `scope`, a request's label scope of `item.home`, an address whose newest
+    row it leaves out, or whose tombstone a row it leaves out in the derived shadow
+    outranks (`documents.label_hidden` with `deleted_heads`), answers as one with no copy
+    and no head: it is not answered, and no parts are read from it. Each read is sent for
+    the addresses named or counted, whatever they hold, so what is read follows only what
+    the scope keeps."""
+    hidden = await _label_hidden(item.org, item.home, uris, scope)
+    held = set(await copies_at(item, list(uris))) - hidden
     parts: list[str] = []
-    for head in (await document_state.head_facts(src.org, item.home, uris)).values():
+    for uri, head in (await document_state.head_facts(src.org, item.home, uris)).items():
         document_id = head.metadata.get(DOCUMENT_ID_KEY)
-        if isinstance(document_id, str):
+        if uri not in hidden and isinstance(document_id, str):
             parts.extend(
                 copy_uri(src, email_thread.part_id(document_id, n))
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
     for chunk in ch_params.chunks(parts):
-        held.update(await copies_at(item, chunk))
+        parts_hidden = await _label_hidden(item.org, item.home, chunk, scope)
+        held.update(set(await copies_at(item, chunk)) - parts_hidden)
     return sorted(held)
+
+
+async def _label_hidden(
+    org: str, home: str, uris: Sequence[str], scope: LabelScope | None
+) -> set[str]:
+    """Those of `uris` at `home` whose newest row `scope` leaves out, or whose tombstone a
+    row `scope` leaves out in the derived shadow outranks (`documents.label_hidden` with
+    `deleted_heads`); none without a scope."""
+    if scope is None:
+        return set()
+    with sequential_reads():  # a replica behind an upload would judge an older row
+        return await documents.label_hidden(org, home, list(uris), scope=scope, deleted_heads=True)
 
 
 def _aged(item: queue.Retirement) -> bool:

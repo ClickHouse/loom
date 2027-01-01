@@ -175,6 +175,23 @@ def has_fence(text: str) -> bool:
     return DATA_FENCE_MARK.search(text) is not None
 
 
+# An opening or a closing marker of a `data` block wherever it sits: group 1 is `data`
+# or `/data`, group 2 the blank, the code and the `>>`. A label holds no `<`, so a scan
+# is linear.
+_DATA_MARKER: Final = re.compile(
+    rf"<<(/?data)(?: [{_LABEL_CHARS}]+)?( [0-9a-f]{{{NONCE_CHARS}}}>>)"
+)
+
+
+def data_marker_words(text: str) -> list[tuple[int, int]]:
+    """The ranges of `text` that hold the words of each `data` marker but its label, in
+    order: the `<<data` or `<</data`, then the blank, the code and the `>>`. A reader
+    that replaces words of a line Loom composed leaves these ranges as composed, so
+    each block keeps the opening marker `has_fence` finds and the closing marker under
+    its own code."""
+    return [r for m in _DATA_MARKER.finditer(text) for r in ((m.start(), m.end(1)), m.span(2))]
+
+
 def fence(label: str, text: str, nonce: str) -> str:
     """`fence_block("memory", ...)`: the label keeps the `[memory_key]` citation the
     synthesizer is told to use."""

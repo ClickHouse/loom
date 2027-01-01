@@ -97,13 +97,13 @@ class Waiting:
 
 @dataclass(frozen=True)
 class WaitingNamespace:
-    """A namespace with `waits` waiting rows on a shard, and the key (hold, erasure, doc_key)
+    """A namespace with `count` waiting rows on a shard, and the key (hold, erasure, doc_key)
     of one of them, `drawn` at random."""
 
     org_id: int
     ns_id: int
     org: str
-    waits: int
+    count: int
     drawn: tuple[int, UUID, bytes]
 
 
@@ -216,8 +216,9 @@ async def waiting(
     org_id: int,
     ns_id: int,
     limit: int,
-    after: tuple[int, UUID, bytes] = WAIT_START,
-    upto: tuple[int, UUID, bytes] = WAIT_END,
+    *,
+    after: tuple[int, UUID, bytes],
+    upto: tuple[int, UUID, bytes],
 ) -> list[Waiting]:
     """Up to `limit` waiting rows of the namespace on the shard behind `c`, in key order
     past `after` and up to `upto` (hold, erasure, doc_key)."""
@@ -286,9 +287,11 @@ async def held_document_keys(
     """The document key of each of `versions` (doc_key, content_version) of `entry` on the
     shard behind `c` that an active hold keeps in a `held_keys` row, unwrapped under the
     hold's key: how a read, a writer or the embedding drain opens a version a document hold
-    keeps once its source key is gone."""
+    keeps once its source key is gone. It sends one `held_keys` statement a part of
+    `versions` (`ch_params.chunks`); when any rows come back, it reads a mirror's hold owner
+    (`hold_owners`) and then the hold keys in one Postgres statement."""
     rows: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted(versions)):
+    for part in ch_params.chunks(sorted(set(versions))):
         params = {**_ids(entry.org_id, entry.ns_id), "versions": part}
         rows.extend(await c.query_all(domain.HELD_KEYS_ANY, params))
     if not rows:

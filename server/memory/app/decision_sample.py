@@ -44,7 +44,7 @@ from server.memory.domain.sensitive_retention import lapsed
 from server.memory.store import decision_reviews, records
 from server.memory.store.decision_sample import edges_on_items
 from server.memory.store.decision_sample import mined_candidates as mined_candidates
-from server.memory.store.reads import heads_by_ids
+from server.memory.store.reads import own_heads_by_ids
 from server.memory.store.rows import MemoryRow
 
 if TYPE_CHECKING:
@@ -304,14 +304,14 @@ async def served_decisions(
     org: str, namespace: str, refs: Iterable[tuple[str, str]]
 ) -> set[tuple[str, str]]:
     """The `(memory_key, memory_id)` pairs of `refs`, each a decision the extractor mined
-    (`mined_candidates`), whose row the request reads in `namespace` as `memory.get_by_id`
-    serves it: the extractor's live row at the key holds that id, the request's label
-    scope admits that row (`heads_by_ids`), and it is not a `high` row past its retention
-    (`lapsed`). A sampled decision's id, key and lineage are named only while the
-    decision is served to the reader, so one purged or deleted is not read, whichever
-    writer's record holds its key, nor one whose key the extractor holds under a new id,
-    nor one whose row carries a removal the reader does not hold. The read decides
-    whether an item is listed or its claim released, so its statements are decision
+    (`mined_candidates`), whose row the request reads in `namespace` itself: the extractor's
+    live row at the key holds that id, the request's label scope admits that row
+    (`own_heads_by_ids`: a report reads none of the derived shadow's heads), and it is not a
+    `high` row past its retention (`lapsed`). A sampled decision's id, key and lineage are
+    named only while the decision is served to the reader, so one purged or deleted is not
+    read, whichever writer's record holds its key, nor one whose key the extractor holds
+    under a new id, nor one whose row carries a removal the reader does not hold. The read
+    decides whether an item is listed or its claim released, so its statements are decision
     statements. No ref, no read."""
     return set(await _served_heads(org, namespace, refs))
 
@@ -320,13 +320,13 @@ async def _served_heads(
     org: str, namespace: str, refs: Iterable[tuple[str, str]]
 ) -> dict[tuple[str, str], MemoryRow]:
     """{(memory_key, memory_id): its head} for each of `refs` `served_decisions` serves. The
-    heads read are noted as `heads_by_ids` notes them, except inside
+    heads read are noted as `own_heads_by_ids` notes them, except inside
     `audit_label.unnoted`."""
     asked = set(refs)
     if not asked:
         return {}
     with decision_reads():
-        heads = await heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
+        heads = await own_heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
     now = naive_utc_now()
     return {
         ref: head
@@ -340,26 +340,30 @@ async def _served_heads(
 async def served_item_decisions(
     org: str, collection: str, refs: Iterable[tuple[str, str, str]]
 ) -> set[tuple[str, str]]:
-    """The `(memory_key, memory_id)` pairs of `refs`, each `(mirror, memory_key,
-    memory_id)` a decision of `collection` first said in a per-item item of a mirror, that
-    the request reads in that mirror now: the collection's live mirror, whose admission
-    may admit the request (`decision_mirror.item_admission`, `Admission.opens`), served
-    there as `served_decisions` serves a row of the namespace, and admitted to the caller
-    by the current list of the item it governs from (`Admission.admit`). One whose mirror
-    is no longer the live one is not read there, nor one the mirror no longer stores, as
-    one moved into the collection. None, with no read of the mirror's rows, while the
-    request is admitted to no per-item decision; a check that fails admits none, and one
-    that raises fails the read. The mirror's rows and the check are read as private work,
-    counted in no part of `Server-Timing`, and the rows are noted for the request's audit
-    rows only once admitted (`audit_label.note`), so a request whose lists refuse every
-    decision asked reads and notes as one asking of decisions the mirror never held."""
+    """The `(memory_key, memory_id)` pairs of `refs`, each `(item_namespace, memory_key,
+    memory_id)` a decision of `collection` first said in a document of `item_namespace`,
+    that the request reads in the collection's live mirror now: one first said in a per-item
+    item of that mirror, or in a document of the collection itself, as a decision a
+    narrowing moved or copied into the mirror with its edges is. The live mirror is the one
+    whose admission may admit the request (`decision_mirror.item_admission`,
+    `Admission.opens`); a decision is served there as `served_decisions` serves a row of the
+    namespace, and admitted to the caller by the current list of the item it governs from
+    (`Admission.admit`). One first said in a mirror that is no longer the live one is not
+    read, nor one the mirror no longer stores, as one moved into the collection. None, with
+    no read of the mirror's rows, while the request is admitted to no per-item decision; a
+    check that fails admits none, and one that raises fails the read. The mirror's rows and
+    the check are read as private work, counted in no part of `Server-Timing`, and the rows
+    are noted for the request's audit rows only once admitted (`audit_label.note`), so a
+    request whose lists refuse every decision asked reads and notes as one asking of
+    decisions the mirror never held."""
     asked = set(refs)
     if not asked:
         return set()
     admission = await decision_mirror.item_admission(org, collection)
     if admission is None or not await admission.opens():
         return set()
-    held = {(key, memory_id) for mirror, key, memory_id in asked if mirror == admission.mirror}
+    stores = {collection, admission.mirror}
+    held = {(key, memory_id) for first, key, memory_id in asked if first in stores}
     with private_work(), audit_label.unnoted():
         heads = await _served_heads(org, admission.mirror, held)
         admitted = await admission.admit(sorted({key for key, _ in heads}))
@@ -372,21 +376,21 @@ async def served_item_decisions(
 async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
     """For each `(namespace, memory_id)` of `refs`, the decision's standing review by a
     person, whoever made it, folded from its review records and its attestation as every
-    read folds them (`review_state.adopted`): `wrong` while a mark stands, `correct` while
-    a person's confirm or correction stands at its current content, with the people fields
-    the corrections changed, else `pending`. A decision deleted or no longer the head of
-    its key in the namespace (`heads_by_ids`), or one past the record limit, is
-    `pending`. Each review of a head the request reads says whether that head carries a
-    label (`audit_label.label_of`), the row its label condition admitted. The records are
-    read a form field's worth of decisions at a time (`decision_reviews.records_of`),
-    beside the heads' reads of each namespace."""
+    read folds them (`review_state.adopted`): `wrong` while a mark stands, `correct` while a
+    person's confirm or correction stands at its current content, with the people fields the
+    corrections changed, else `pending`. A decision deleted or no longer the head of its key
+    in the namespace (`own_heads_by_ids`: a report reads none of the derived shadow's
+    heads), or one past the record limit, is `pending`. Each review of a head the request
+    reads says whether that head carries a label (`audit_label.label_of`), the row its label
+    condition admitted. The records are read a form field's worth of decisions at a time
+    (`decision_reviews.records_of`), beside the heads' reads of each namespace."""
     pairs = list(refs)
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for namespace, memory_id in pairs:
         by_namespace[namespace].append(memory_id)
     read, heads = await asyncio.gather(
         decision_reviews.records_of(org, pairs),
-        asyncio.gather(*(heads_by_ids(org, ns, ids) for ns, ids in by_namespace.items())),
+        asyncio.gather(*(own_heads_by_ids(org, ns, ids) for ns, ids in by_namespace.items())),
     )
     out: dict[_Ref, Review] = {}
     for (namespace, ids), found in zip(by_namespace.items(), heads, strict=True):

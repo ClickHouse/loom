@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import LoomServerError, SecretRefusedError
+from server.core.label_scope import LabelScope
 from server.knowledge.app import ingest_lane, screening
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
@@ -129,24 +130,31 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         content, sections = append(text, fetched, item_sha256=kw["item_sha256"], skipped=skipped)
         return unfurl_app.Unfurled(content, sections, {"fetched": len(fetched)})
 
-    async def screen_until_refused(
-        _org: str, _ns: str, texts: list[tuple[str, str, str, str]], pol: Any
-    ) -> tuple[list[screening.Screened], SecretRefusedError | None]:
+    async def screen_each(
+        _org: str,
+        _ns: str,
+        texts: list[tuple[str, str, str, str]],
+        pol: screening.ScreenPolicy,
+        scope: LabelScope | None = None,
+        *,
+        stop: bool = True,
+    ) -> list[screening.Screened | SecretRefusedError]:
         if state["screen_error"] is not None:
             raise state["screen_error"]
         state["screened"].append([content for _, content, _, _ in texts])
         state["policies"].append(pol.policy)
         for k, (_, content, _, _) in enumerate(texts):
             if SECRET in content and pol.policy == "refuse":
-                return [_screened(c) for _, c, _, _ in texts[:k]], SecretRefusedError(
-                    kinds=["api_key"]
-                )
-        masked = []
+                return [
+                    *(_screened(c) for _, c, _, _ in texts[:k]),
+                    SecretRefusedError(kinds=["api_key"]),
+                ]
+        masked: list[screening.Screened | SecretRefusedError] = []
         for _, c, _, _ in texts:
             for value in (SECRET, *state["masks"]):
                 c = c.replace(value, "[masked]")
             masked.append(_screened(c))
-        return masked, None
+        return masked
 
     class Erased:
         async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
@@ -157,7 +165,7 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(turns, "turn_controls", controls)
     monkeypatch.setattr(turns, "screen_policy", policy)
     monkeypatch.setattr(unfurl_app, "apply", apply)
-    monkeypatch.setattr(screening, "screen_until_refused", screen_until_refused)
+    monkeypatch.setattr(screening, "screen_each", screen_each)
     return state
 
 

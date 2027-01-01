@@ -17,10 +17,11 @@ The same read says which namespaces `namespace.delete` soft-deleted. A call that
 addresses one still reaches it (its admin reviews it before bringing it back), but no
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
 namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted,
-but for two readers that ask `deleted` with `fail_closed`: an op addressed by a memory id,
-which a deleted namespace holds none of, answers as for a missing id, and the restricted
-gate's sign-in check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is
-below admin.
+but for the readers that ask `deleted` with `fail_closed`: an op addressed by a memory
+id, which a deleted namespace holds none of, answers as for a missing id; the worklist's
+`publication_declined` kind, which lists what such an op finds, is not listed; a reach
+over the org's namespaces (`org_ontology`) refuses; and the restricted gate's sign-in
+check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is below admin.
 
 Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
 patched by name from its notices and lives, under a verified listener, up to
@@ -106,9 +107,9 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
 
 async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
-    directory is unreadable, or, with `fail_closed` (a lookup that must not choose a
-    namespace on a guess, or a check that must not pass on one: `IdentityDirectory.is_deleted`,
-    the restricted gate's sign-in check), BackendUnavailableError."""
+    directory is unreadable, or, with `fail_closed` (a reader whose answer must not rest
+    on a guess of which namespaces are deleted: the readers the module docstring names),
+    BackendUnavailableError."""
     return (await _read(org, fail_closed=fail_closed)).deleted
 
 
@@ -160,7 +161,7 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     hit = _cache.get(org)
     if hit is not None and hit[0] > now:
         return hit[1]
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -170,8 +171,9 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
         return Directory(configured_kinds(org))
     try:
         # Sequential: a read after `forget` sees the write on every replica. A decision
-        # read: a short answer keeps a soft-deleted holder of a memory id.
-        with own_write_reads(), decision_reads():
+        # read: a short answer keeps a soft-deleted holder of a memory id. Every namespace
+        # of the org: the request's private work.
+        with uncounted_in_request(), own_write_reads(), decision_reads():
             rows = await client.query_all(
                 """
                 SELECT namespace, kind, active

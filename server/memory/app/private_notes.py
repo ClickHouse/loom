@@ -27,19 +27,26 @@ from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.delegation import ceiling_role, is_primary
+from server.auth.fail_closed import unkept_in_private_work
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
+    AbsorbUnlanded,
     PersonalNamespaceBusy,
     ensure_personal_namespace,
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import label_scope, request_work
+from server.core import label_scope, org_admins, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    KeyInUseError,
+    OverloadedError,
+    PrivateUnavailableError,
+)
 from server.core.instances import fleet_at_cached
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
 from server.core.principals import is_platform
@@ -111,6 +118,10 @@ _REFUSED: Final = {
     ),
     "rollout": "This server is being updated and cannot keep a private note yet.",
     "busy": "Your own namespace is being created: try again in a second.",
+    "absorb": (
+        "An absorb from another deployment brings this organisation here and has not landed "
+        "it, so your own namespace cannot be created yet: try again once it lands."
+    ),
 }
 # The `why` a caller is told, for a reason that only has another step.
 _TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach", "operator": "no_person"}
@@ -223,24 +234,37 @@ def _reaches_new_home(auth: AuthInfo, role: Role, org: str, person: str) -> bool
     return all(r is not None and r >= role for r in held)
 
 
-async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
-    """The person whose private notes about `team` the current caller may be shown, and
-    their home, None while they have none. None for a token that is not a person's, an
-    operator in another org (`is_platform`), a token that reads less than the person does,
-    a reply more people read, and a home the token does not reach. A failed read raises,
-    and so does one the pool has no room for under `if_room`."""
+def asking_person(org: str) -> str:
+    """The person whose private notes the current caller may be shown in `org`, '' for a
+    token that is not a person's, an operator in another org (`is_platform`) and a reply
+    more people read. Reads nothing, so a search knows before it embeds whether it may read
+    any."""
     if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
-        return None
+        return ""
+    person = person_behind(current_auth(), org)
+    return "" if is_platform(person) else person
+
+
+async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
+    """The person whose private notes about `team` the current caller may be shown
+    (`asking_person`), and their home, None while they have none. None for a token that
+    reads less than the person does and a home the token does not reach. A failed read
+    raises, and so does one the pool has no room for under `if_room`."""
     auth = current_auth()
-    person = person_behind(auth, org)
-    if auth is None or not person or is_platform(person) or not await ready():
+    person = asking_person(org)
+    if auth is None or not person or not await ready():
         return None
     home = await home_of(org, person, if_room=if_room)
     if home is None:
         # A token that does not reach the home reads the same before and after there is one.
         reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
-        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+        # Not kept through private work, nor by a block that keeps its checks' marks there:
+        # whether the person has a home is not the token's to learn, and an unverified
+        # check reads as a home the token does not reach.
+        reached = home != team and await unkept_in_private_work(
+            allowed(auth, Role.VIEWER, org, home)
+        )
     return (person, home) if reached else None
 
 
@@ -410,8 +434,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
     person who has none gets one with their first note: `provision` makes it, and without it
-    the token is judged on the home they would be given. An operator in another org has no
-    home there and is given none."""
+    the token is judged on the home they would be given, which an absorb that brings the org
+    keeps from being made (`absorb`). An operator in another org has no home there and is
+    given none."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
     person = person_behind(auth, org)
@@ -423,6 +448,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     if home is None:
         if provision:
             return "no_home", ""
+        # The first note's home waits for an absorb that brings the org (`_home_or_new`).
+        if await org_admins.absorb_brings(org):
+            return "absorb", ""
         return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
 
@@ -489,6 +517,10 @@ async def _home_or_new(org: str, person: str) -> str | None:
         return home
     try:
         await ensure_personal_namespace(get_client(), org, person)
+    except AbsorbUnlanded:
+        raise BackendUnavailableError(
+            refusal("absorb"), operation="org_directory", retry_after_s=60, retryable=True
+        ) from None
     except PersonalNamespaceBusy:
         raise OverloadedError(refusal("busy"), retry_after_s=1) from None
     return await home_of(org, person, fresh=True)

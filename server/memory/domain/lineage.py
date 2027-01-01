@@ -15,6 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.datetimes import UNIX_EPOCH
+from server.core.naming import key_names
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -22,6 +23,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.delete_marks import is_cascade, is_cascade_privacy
+from server.memory.domain.labels import column, left_by_a_move
 from server.memory.domain.provenance import cli_actor
 
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
@@ -107,6 +109,11 @@ KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"
+# The cause of the `deleted` edges a decision move's own clean-up writes (`decision_moves`):
+# at the key a decision left, at a stray copy's key, and at the leftovers of a decision
+# whose rows were gone. The decision lives on in another namespace, or held no row
+# there already, so it was not deleted for good and no cascade count takes such an edge.
+MOVED_CAUSE: Final = "moved"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
 # privacy cause behind it if any.
@@ -118,6 +125,11 @@ QUOTE_CHARS: Final = 600  # not a setting: a quote is cut here before it is stor
 FLAGS_MAX: Final = 10  # not a setting: the most check flags one decision carries
 # Statuses the cascade judges ("served" here): temporal_sql.SERVED_STATUSES plus `proposed`.
 DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
+# What an edge records of its decision's label for a purge (`purged_label`): the name that
+# held the head and the removal entries it carried. UNKNOWN_LABEL, the column's default,
+# names no namespace: that of an edge no purge recorded a label on.
+PurgedLabel = tuple[str, tuple[str, ...]]
+UNKNOWN_LABEL: Final[PurgedLabel] = ("", ())
 
 _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
@@ -132,6 +144,37 @@ def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
     """Whether a decision row is served: not tombstoned, and in a status the cascade
     judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""
     return tombstoned_at is None and status in DECIDABLE_STATUSES
+
+
+def purged_label(head: Any) -> PurgedLabel:
+    """What a purged decision's edges record of its label (`PurgedLabel`) from `head`, its
+    newest row as the purge reads it, under the namespace's name or, where that holds
+    none, under the key's other name (never a move's tombstone there): the name that holds
+    it and its removal entries, which decide the namespace's own rows for a reader. The
+    tombstone a move leaves under the namespace's name (`labels.left_by_a_move`) carries no
+    label whatever label the moved row carries, so it records the key's other name, where
+    the move stored the row, with no entry. No reader's condition on the namespace's own
+    rows admits the other name."""
+    namespace = str(column(head, "namespace"))
+    if left_by_a_move(head):
+        return (next(n for n in key_names(namespace) if n != namespace), ())
+    return (namespace, tuple(str(e) for e in column(head, "reach_removed") or ()))
+
+
+def joined_label(labels: Iterable[PurgedLabel], namespace: str) -> PurgedLabel:
+    """One label for `labels`, labels of one decision of `namespace` (those its edges
+    record, or one edge's and its head's), that admits a reader only where each of them
+    does: a label not known says nothing and is left out, one that names another namespace
+    (no reader's condition on `namespace`'s own rows admits it) stands for them all, and
+    otherwise `namespace` carries every removal entry of them. UNKNOWN_LABEL when none is
+    known."""
+    known = sorted({label for label in labels if label != UNKNOWN_LABEL})
+    elsewhere = [label for label in known if label[0] != namespace]
+    if elsewhere:
+        return elsewhere[0]
+    if not known:
+        return UNKNOWN_LABEL
+    return (namespace, tuple(sorted({e for _, removed in known for e in removed})))
 
 
 @dataclass(frozen=True, slots=True)

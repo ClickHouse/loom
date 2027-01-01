@@ -13,9 +13,9 @@ rest still return — the report closes a task, it must never fail one. A `keys`
 long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
 every check but `event_stale` binds the list whole. Under Postgres the checks start once
 ClickHouse holds what the namespace and the derived shadows the caller reads committed
-(`pg_validation.published_reads`; as for a search, the wait may publish another writer's
-lapsed deliveries); a wait that runs out, or a Postgres that does not answer, is reported
-as `projection` in `skipped` and `coverage`.
+that the caller's label scope admits (`pg_validation.published_reads`; as for a search,
+the wait may publish another writer's lapsed deliveries); a wait that runs out, or a
+Postgres that does not answer, is reported as `projection` in `skipped` and `coverage`.
 
 Severity is fixed per check, not per row:
 
@@ -40,7 +40,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from typing import Any
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -842,10 +842,13 @@ async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceV
     # The checks over the memory tables read what the request's label scope admits, in the
     # target and its readable shadows: the reads wait for publication in each name the
     # checks read, as `_filled` renders them, on loom.memory, which names its writer.
-    label = await label_scope.scope(input.org, [input.namespace])
-    names = label_scope.read_names(label_scope.without_requested(label), table="loom.memory")
+    # The checks prune by the names and apply the condition to the rows they read: the
+    # scope and the org decide the store figures before the first read.
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
+    reads = label_scope.without_requested(label)
+    names = label_scope.read_names(reads, table="loom.memory")
     published = pg_validation.published_reads(
-        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason)
+        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason), scope=reads
     )
     async with published:
         return await _validate(input, rules, label)

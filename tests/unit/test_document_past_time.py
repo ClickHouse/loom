@@ -16,6 +16,7 @@ skip without the `clickhouse` binary.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -49,7 +50,7 @@ from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl, run
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.withheld_copies import withhold
 
@@ -410,13 +411,13 @@ def _restored(
     deleted_at: datetime | None,
     labels: Any = None,
     *,
-    namespace: str = NS,
     restored_version: int = 2000,
 ) -> str:
-    """The record `knowledge.restore` writes of a delete made at `deleted_at` of the
-    document stored under `namespace`, filed under that name, undone by the version
-    `restored_version`, with `labels` when the document is stored with one; with no
-    `deleted_at`, the record that names no delete time."""
+    """The record `knowledge.restore` writes of a delete made at `deleted_at`, filed under
+    the namespace and undone by the version `restored_version`, with `labels` when the
+    document is stored with one, which name the shadow for a document stored there; with
+    no `deleted_at`, the record that names no delete time."""
+    namespace = NS
     subject = {
         "org": ORG,
         "namespace": namespace,
@@ -437,7 +438,7 @@ def _restored(
 @pytest.mark.parametrize(
     ("scope", "in_second"),
     [
-        (_READS_SET, {"a.md", "b.md", "c.md", "f.md"}),
+        (_READS_SET, {"a.md", "b.md", "c.md"}),
         (_NO_SHADOW, {"a.md", "c.md"}),
         (_HIDES_REMOVAL, {"a.md"}),
         (_UNREAD, {"a.md"}),
@@ -452,11 +453,12 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
     stored with a label counts in `in_second`, the restores a search's `below_precision`
     counts across the namespace, for a reader whose label scope does not admit the
     label, when it does not count for one whose scope does, or when a record whose labels
-    cannot be read counts for anyone. Every record of the namespace still says its
-    document was deleted at the time asked (`absent`), whoever reads it: a hit of it is
-    left out. The record of a document stored in the derived shadow is filed under the
-    shadow's name, as `f.md`'s is: fails when it is read for a reader who may not read
-    the shadow, or when it is not read, under that name, for one who may."""
+    cannot be read counts for anyone. Every record of a document stored in the namespace
+    still says its document was deleted at the time asked (`absent`), whoever reads it: a
+    hit of it is left out. The record of a document stored in the derived shadow is filed
+    under the namespace and names the shadow in its label, as `b.md`'s does: fails when it
+    is read for a reader who may not read the shadow, or when it is not read, as the
+    shadow's, for one who may."""
     _scoped(monkeypatch, scope)
     k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
     ch = LocalCH(
@@ -466,16 +468,40 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
         _restored("c.md", k_s, [_REMOVED]),
         _restored("d.md", k_s, _SHADOW),
         _restored("e.md", k_s, [{"label_set_id": _READ_SET}]),
-        _restored("f.md", k_s, [_LABEL], namespace=_SHADOW),
     )
     restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
     assert restores.in_second == in_second
-    shadowed = {(_SHADOW, "f.md")} if scope is _READS_SET else set()
-    assert (
-        restores.absent
-        == {(NS, uri) for uri in ("a.md", "b.md", "c.md", "d.md", "e.md")} | shadowed
-    )
+    shadowed = {(_SHADOW, "b.md")} if scope is _READS_SET else set()
+    assert restores.absent == {(NS, uri) for uri in ("a.md", "c.md", "d.md", "e.md")} | shadowed
     assert not restores.cut and not restores.unrecorded
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "cut"), [(_READS_SET, True), (_NO_SHADOW, False)], ids=["shadow", "target alone"]
+)
+async def test_a_restore_read_bounds_only_the_records_of_the_names_it_reads(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, cut: bool
+) -> None:
+    """The statement on the real `loom.audit_log`, bounded at one record: the records of
+    two documents stored in the shadow, filed under the namespace first, then one of the
+    namespace's own. Fails when the shadow's records count towards the bound, or take the
+    namespace's record's place under it, for a reader of the namespace alone, whose read
+    is not cut and still leaves out the namespace's document; or when a reader of the
+    shadow, who reads three, is not told its read was cut."""
+    _scoped(monkeypatch, scope)
+    monkeypatch.setattr(past_store, "RESTORES_BOUND", 1)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _restored("b.md", k_s, [_LABEL]),
+        _restored("f.md", k_s, [_LABEL]),
+        _restored("a.md", k_s),
+    )
+    restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
+    assert restores.cut is cut
+    if not cut:
+        assert restores.absent == {(NS, "a.md")}
 
 
 @needs_clickhouse
@@ -1338,7 +1364,7 @@ _RESTORES_AFTER = past_store.restores_after
 
 @needs_clickhouse
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_filed_under(
+async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_its_label_names(
     now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """The statements on the real tables, at three addresses that each hold an ingestion
@@ -1346,9 +1372,10 @@ async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_f
     asked by their chunks, under today's head stored under the namespace. At `URI` the
     namespace's document was deleted an hour before that time and restored since, at
     `_SHADOWED` the shadow's, and at `_IN_SECOND` the namespace's in the second asked: a
-    restore removes the delete's retirement rows, so only its record, filed under the name
-    the document is stored under, says that document was deleted then. At `URI` and
-    `_SHADOWED` a restore that recorded no delete time is filed under the namespace too.
+    restore removes the delete's retirement rows, so only its record, filed under the
+    namespace with the name the document is stored under in its label, says that document
+    was deleted then. At `URI` and `_SHADOWED` a restore that recorded no delete time, and
+    so names no label, is a record of the namespace's document too.
     Fails when, for a reader of the shadow, `knowledge.get` or the search's judging of its
     hits serves the ingestion of the document deleted then or leaves out the one under the
     other name, live then; when an answer that serves the shadow's passages carries the
@@ -1369,7 +1396,7 @@ async def test_a_restore_leaves_out_the_ingestions_stored_under_the_name_it_is_f
         _restored(URI, None, restored_version=k + 100),
         _chunk(_SHADOWED, k - 10, TODAYS, content="kept"),
         _in_shadow(_SHADOWED, k - 5, content="deleted then"),
-        _restored(_SHADOWED, deleted, [_LABEL], namespace=_SHADOW, restored_version=k + 100),
+        _restored(_SHADOWED, deleted, [_LABEL], restored_version=k + 100),
         _restored(_SHADOWED, None, restored_version=k + 100),
         _chunk(_IN_SECOND, k - 10, TODAYS, content="deleted in the second"),
         _in_shadow(_IN_SECOND, k - 5, content="shadowed too"),
@@ -1510,8 +1537,10 @@ async def test_a_document_stored_in_the_shadow_alone_is_read_at_a_past_time_by_i
     assert (found, text, [ns for ns, _uri in names]) == (False, None, [NS, _SHADOW])
     assert await read(empty) == (False, None, both)
     _reads_shadow(False)
-    assert await read(_SHADOWED) == (False, None, [(NS, _SHADOWED)])
-    assert await read(still) == (False, None, [(NS, still)])
+    # Today's head is read as a read that keeps deleted documents reads it: under both
+    # names in an org that may hold a labelled row, whatever the scope reads.
+    assert await read(_SHADOWED) == (False, None, [(NS, _SHADOWED), (_SHADOW, _SHADOWED)])
+    assert await read(still) == (False, None, [(NS, still), (_SHADOW, still)])
 
 
 @pytest.mark.parametrize("shadow", [True, False], ids=["holder", "not a holder"])
@@ -1743,10 +1772,13 @@ async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head
     """At `_SHADOWED` the namespace holds a delete's tombstone, as a labelled write leaves
     one when it stores the document in the shadow, and the shadow holds the live document
     under a set its reader does not hold. A read at a past time judges the document by
-    the head the request is served, the tombstone, and so must the read of a run's served
-    passages. Fails when that read answers the document as never stored, or names a live
-    revision, while `knowledge.get` at a past time reads the tombstone as its head; or
-    when either reads a head as an own write, outside its own consistency."""
+    the row the address is judged by, the live one in the shadow, which outranks the
+    tombstone (`source_claims.judged_head`): this reader is served no head, so the
+    document answers as never stored, at every time, and so must the read of a run's
+    served passages. A reader of the set is served the live head in both. Fails when the
+    two judge the address by different heads, serve this reader the tombstone's passages,
+    or name a live revision it cannot read; or when either reads a head as an own write,
+    outside its own consistency."""
     deleted = now.replace(tzinfo=None)
     base = {"org": ORG, "source_uri": _SHADOWED, "doc_id": "d", "content": "", "revision": 2}
     base |= {"ingested_at": deleted, "reach_removed": []}
@@ -1789,10 +1821,14 @@ async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head
     monkeypatch.setattr(past_store, "passages_named", passages_named)
     monkeypatch.setattr(past_store, "retirements", AsyncMock(return_value={}))
     _reads_shadow(True)
-    head = await past_time._head(ORG, NS, _SHADOWED)
-    assert head is not None and (head.namespace, head.version) == (NS, 20)
+    assert await past_time._head(ORG, NS, _SHADOWED) is None
     read = await past_time.passages_as_served(ORG, NS, {_SHADOWED: [(5, 0)]})
-    assert (read.text, read.live) == ({(_SHADOWED, 5, 0): "then"}, {})
+    assert (read.text, read.live) == ({}, {})
+    heads[_SHADOW]["label_set_id"] = _READ_SET
+    head = await past_time._head(ORG, NS, _SHADOWED)
+    assert head is not None and (head.namespace, head.version) == (_SHADOW, 10)
+    read = await past_time.passages_as_served(ORG, NS, {_SHADOWED: [(5, 0)]})
+    assert (read.text, read.live) == ({(_SHADOWED, 5, 0): "then"}, {_SHADOWED: (2, 10)})
     assert own_writes and not any(own_writes)
 
 
@@ -2476,6 +2512,42 @@ async def test_the_kept_sets_a_reader_does_not_read_are_bound_in_parameters_that
     assert (await reads(_KEPT_HOLDER))[1] == (await reads(replace(_KEPT_HOLDER, kept={})))[1]
     unread = (await reads(replace(reader, shadows={})))[1]
     assert not any("uk_shadow" in params for _sql, params in unread)
+
+
+# A line of `EXPLAIN actions = 1` that filters a statement's rows, a `PREWHERE` one too, by
+# the kept-set term over an empty list.
+_KEPT_TERM_FILTER = re.compile(
+    r"\b(?:Prewhere filter|Filter) column: .*\bhas\(\[\], label_set_id\)"
+)
+# The settings under which `EXPLAIN` shows the plan of a subquery an `IN` reads.
+_SUBQUERY_PLANS = {"use_index_for_in_with_subqueries": 0, "optimize_move_to_prewhere": 0}
+
+
+@needs_clickhouse
+async def test_with_no_kept_set_to_leave_out_each_read_still_filters_by_the_kept_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plans on the real tables (`EXPLAIN actions = 1`). For a reader of a set of the
+    shadow and no kept set it does not read, the document read at a time, by revision and
+    the ingestions then (`passages_at`, `passages_of_revision`, `ingestions_at`) each
+    still filter their rows by `has` over the empty list, so each reads `label_set_id` as
+    it does with a kept set to leave out, and the bytes it reads do not tell the reader
+    whether the shadow keeps one. The term of `passages_of_revision` sits in its inner
+    pick, a subquery whose plan `EXPLAIN` shows where the set it builds reads no index
+    (`use_index_for_in_with_subqueries`) and no filter moves to `PREWHERE`; neither setting
+    changes which terms a plan folds. Fails when the list is bound inline: ClickHouse
+    folds `IN` over an empty list parameter out of the plan, so that inner pick reads no
+    `label_set_id`."""
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    tables = _kept_world(asked, kept=False)
+    _scoped(monkeypatch, replace(_KEPT_READER, kept={}))
+    await _read_then(tables, asked)
+    termed = [(sql, params) for sql, params in tables.sent if "uk_shadow" in params]
+    assert len(termed) == 3 and all(params["uk_sets"] == [] for _sql, params in termed)
+    for sql, params in termed:
+        rows = run(tables.setup, f"EXPLAIN actions = 1 {sql}", params, settings=_SUBQUERY_PLANS)
+        plan = [r["explain"] for r in rows]
+        assert any(_KEPT_TERM_FILTER.search(line) for line in plan), (sql, plan)
 
 
 # ------------------------------------------- a search and what ranked its lexical leg

@@ -7,9 +7,11 @@ oldest report first. It opens at most `CORRECTIONS_A_PASS` corrections; a fact i
 over opens none and uses none of them. For each fact, in order, and the first stop gives
 the fact its code:
 
-1. the row is read: gone or not served (`report_closed`), one user's or one session's
-   (`private_scope`), a definition or a procedure (`type_not_supported`), longer than
-   `CORRECTION_FACT_MAX_CHARS` (`too_long`);
+1. the target is checked first: it has no served row (`report_closed`), or it is one
+   user's or one session's and no row is read (`private_scope`); then the row is read by
+   its id: gone, not served or another row than the target, which an id a restore kept
+   can name (`report_closed`), a definition or a procedure (`type_not_supported`),
+   longer than `CORRECTION_FACT_MAX_CHARS` (`too_long`);
 2. the row is marked `high`, or its text or the report's reads as `high` (`sensitive`):
    nothing of either is sent anywhere;
 3. the newest correction the curator opened on the report and the row decides
@@ -44,6 +46,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LLMDisabledError, LoomServerError
 from server.core.hashing import served_content_sha256
@@ -234,7 +238,8 @@ async def _fact(
 ) -> _Fact | str:
     """Steps 1 and 2: the fact the report is about as the step may take it up, else the
     code it is passed over with. `memory_id` is the id of the served row at the
-    target's identity, '' for none. A row of one user or one session is never read."""
+    target's identity, '' for none. For a target of one user or one session no row is
+    read."""
     if not memory_id:
         return codes.CORRECTION_REPORT_CLOSED
     if (target.user_id, target.session_id) != ("-", "-"):
@@ -242,7 +247,8 @@ async def _fact(
     row = await live_row_by_id(at.org, at.namespace, memory_id)
     if row is None or pending_review(row):
         return codes.CORRECTION_REPORT_CLOSED
-    # A restored id can now name a private copy. Only the reported fact may reach evidence.
+    # A restored id can name another row, one user's or one session's too. Only the
+    # reported fact may reach evidence.
     if (row.agent, row.user_id, row.session_id, row.memory_key) != (
         target.agent,
         target.user_id,
@@ -436,7 +442,10 @@ async def _planned(
     answer `prepared`; a plan the close refuses cancels the correction with the
     refusal's reason. The close runs the plan's checks, the dry run of the write among
     them, whose embedding is a call made for the org and recorded as the namespace's
-    spend."""
+    spend. The pass runs in no request, and the plan rewrites the reported fact held to
+    its hash, so the checks judge the fact's peers alone in the label scope of no
+    principal (`label_scope.peers_judged_as`): no row whose removal lapsed states the
+    plan's text or refuses it, and the fact is read as any read with no caller reads it."""
     report_id = fact.report.report_id
     item = CorrectionPlanItem(
         item=ITEM,
@@ -453,7 +462,10 @@ async def _planned(
     cost_accumulator.begin_op()
     try:
         plan = correction_plan.asked(at.org, at.namespace, [item])
-        with customer.for_org(at.org, namespace=at.namespace):
+        with (
+            customer.for_org(at.org, namespace=at.namespace),
+            label_scope.peers_judged_as(namespace_labels.unattended_loader()),
+        ):
             await corrections.close_correction(
                 at.org,
                 at.namespace,

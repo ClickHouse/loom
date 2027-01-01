@@ -24,21 +24,26 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
+    LabelTooWideError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import is_shadow, shadow_of, target_of
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
+from server.memory.app import decisions as svc
 from server.memory.app import labels, person_identity
 from server.memory.app.decision import WrittenDecision
-from server.memory.domain.decision_people import people_tags, read_people
+from server.memory.domain.decision_people import FIELD_KEYS, people_tags, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 from server.memory.domain.person_identity import PersonIdentity
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
+from tests.unit.decision_inputs import person_ref
 from tests.unit.test_decision_review import MID, SHA, T0, _decision
 from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
 from tests.unit.test_decision_review_op import (
@@ -46,6 +51,7 @@ from tests.unit.test_decision_review_op import (
     BEN,
     CARL,
     GOVERNING,
+    OTHER,
     _facts,
     _Op,
     _PerItem,
@@ -86,6 +92,8 @@ class _People:
 
         async def active_decision_records(org: str, ns: str, keys: list[str], **kw: Any):
             head = m.op.head
+            # A decision's records are kept under the namespace it is stored for alone.
+            assert ns == target_of(head.namespace), ns
             read = DecisionRecord(
                 head.memory_key,
                 json.dumps(people.record),
@@ -101,6 +109,9 @@ class _People:
 
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
             head = m.op.head
+            assert ns == head.namespace, ns  # where the reviewer's version is written
+            if is_shadow(ns):
+                return None  # no record is kept beside a row of the derived shadow
             return WriterRecord(
                 head.agent,
                 head.user_id,
@@ -113,6 +124,7 @@ class _People:
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
+            assert ns == target_of(m.op.head.namespace), ns  # where the record is kept
             ((rid, change),) = changes.items()
             if change.read_version != people.version:
                 return 0  # the record moved since the read: left as it stands
@@ -125,7 +137,7 @@ class _People:
             head = m.op.head
             if served_content_sha256(head.value) != if_match_sha256:
                 raise dr.HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
-            people.rewrites.append({"payload": payload, **kw})
+            people.rewrites.append({"payload": payload, "tags": tags, **kw})
             people.record, people.record_id = dict(payload), "rec-2"
             m.op.world.heads[MID] = head.model_copy(
                 update={
@@ -138,8 +150,11 @@ class _People:
             return WrittenDecision("rec-2", m.op.world.heads[MID].model_dump(), payload)
 
         async def by_id(org: str, key: Any, proposal_id: str, **kw: Any) -> Proposal | None:
+            # The store reads under the key it is given, as its statement filters on it.
             p = people.proposal
-            return p if p is not None and p.proposal_id == proposal_id else None
+            if p is None or p.proposal_id != proposal_id or p.key != tuple(key):
+                return None
+            return p
 
         async def set_state(org: str, p: Proposal, state: str, *, decided: bool, **kw: Any):
             assert decided
@@ -335,6 +350,40 @@ async def test_a_record_version_alone_checks_under_the_record_lease(
     assert all(lock.released for lock in taken)
 
 
+async def test_a_record_version_of_a_decision_stored_in_the_shadow_is_its_namespace_s(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision stored in its namespace's derived shadow, whose record is kept in the
+    namespace: the trust read stamps its `review_record_version` from that record
+    (`decision_trust._records_round` under `_stored_key`), and decision.review checks the
+    stamp against the same record under the record lease of the namespace's key, which a
+    record write takes (`record_lock_name` names a shadow's target). Fails when the review
+    reads the record under the shadow's name, where the stamp memory.get_by_id served
+    answers 409, or when the lease it takes is the shadow's own, which keeps no record
+    write out."""
+    from server.memory.app import decision_trust
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    op = people.m.op
+    shadow = shadow_of("ns")
+    op.held[MID] = shadow
+    op.world.heads[MID] = op.head.model_copy(update={"namespace": shadow})
+    monkeypatch.setattr(decision_trust, "active_decision_records", dr.active_decision_records)
+    read = await decision_trust._records_round(
+        "o",
+        [op.head],
+        served=decision_trust._shared_read("o", [op.head], None),
+        with_addresses=False,
+        timeout_s=None,
+    )
+    stamp = decision_trust.review_record_stamp(read.held[MID])
+    taken = held_leases(monkeypatch)
+    assert (await _review(BEN, if_record_version=stamp)).changed
+    key = record_lock_name("o", "ns", "decision", op.head.memory_key)
+    assert any(lock.name == key for lock in taken)
+
+
 async def test_a_new_owner_after_the_review_read_stops_the_correction(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,6 +436,247 @@ async def test_a_new_owner_after_the_review_read_stops_the_correction(
         )
     assert people.record["owner"] == "Bob" and not op.world.records
     assert write.served_sha256(op.head) == sha
+
+
+# A value a record stores that its field refuses, in another form than a review builds
+# when it keeps it: a blank either side, or after a line.
+_OTHER_FORM = [
+    pytest.param("due_text", " next\ud800 week ", id="due-text"),
+    pytest.param("owner", " Pri\ud800ya ", id="owner"),
+    pytest.param("alternatives", "hot\ud800fix \nwait", id="alternatives"),
+]
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(("name", "stored"), _OTHER_FORM)
+async def test_a_reviewed_version_leaves_out_a_refused_value_it_keeps_in_another_form(
+    people: _People, action: str, name: str, stored: str
+) -> None:
+    """Fails when a correction or an accept keeps a stored value its field refuses in the
+    form it builds (a name or a due text stripped, the alternatives cleaned) and the
+    version takes it for one its caller set: the write then refuses for a field the
+    reviewer did not send. The value is the record's, so the version leaves it out and
+    every value it writes is one its field takes."""
+    if action == "correct":
+        people.record |= {name: stored}
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | {name: stored}))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    assert write["payload"][name] is None
+    svc.check_values(write["payload"])
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize("field", ["owner", "decision_maker"])
+async def test_a_reviewed_version_that_leaves_out_a_persons_name_names_no_person(
+    people: _People, action: str, field: str
+) -> None:
+    """Fails when a correction or an accept that leaves out a person's name its field
+    refuses keeps the person's ref or basis: the ref holds the name too and a read takes
+    the person from it first, so the version stores the name `absent`, still serves the
+    person and tags the row with their key. The name takes its ref and basis with it:
+    the version names no such person and gives the row no people tag."""
+    name, ref, basis = FIELD_KEYS[field]
+    held = {name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    if action == "correct":
+        people.record |= held
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | held))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    payload = write["payload"]
+    assert [payload[k] for k in FIELD_KEYS[field]] == [None, None, None]
+    served = read_people(payload, writer_agent=people.m.op.head.agent)
+    assert getattr(served, field) is None and getattr(served, basis) is None
+    assert people_tags(served) == []
+    svc.check_values(payload)
+
+
+async def test_a_correction_that_sends_the_stored_value_its_field_refuses_is_judged(
+    people: _People,
+) -> None:
+    """Fails when a correction that changes one field and sends another as the record
+    stores it leaves that value out as one the version keeps: a value its field refuses
+    is then dropped with no refusal. A field the reviewer gave is the reviewer's, which
+    the decision write judges and refuses."""
+    people.record |= {"alternatives": "hot\ud800fix\nwait"}
+    await _review(
+        BEN,
+        "correct",
+        if_match_sha256=SHA,
+        fields=CorrectFields(outcome="Keep it a week", alternatives=["hot\ud800fix", "wait"]),
+    )
+    (write,) = people.rewrites
+    assert write["payload"]["alternatives"] == ["hot\ud800fix", "wait"]
+    with pytest.raises(dr.HTTPException) as refused:
+        svc.check_values(write["payload"])
+    detail = refused.value.detail
+    assert (refused.value.status_code, detail["code"]) == (400, "BAD_FIELD_VALUE")
+    assert detail["field"] == "alternatives"
+
+
+# The tags of a decision row with an outcome: the server's decision tags, a caller's own
+# and a label the write works out again.
+_ROW_TAGS = [
+    "decision",
+    "decision:category:cache",
+    "decision:outcome-known",
+    "decision:success",
+    "team:core",
+]
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [
+        pytest.param("success", "maybe", id="success"),
+        pytest.param("category", "ca\ud800che", id="category"),
+    ],
+)
+async def test_a_reviewed_version_over_a_refused_success_or_category_keeps_the_rows_tags(
+    people: _People, action: str, name: str, stored: str
+) -> None:
+    """A correction and an accept write the version with the tags of the row they read,
+    without the labels the write works out again: over a record whose `success` or
+    `category` its field refuses, the version stores the field `absent` and the row
+    keeps its success and category tags. Fails when either drops or adds a tag."""
+    op = people.m.op
+    label = f"{dr._SERVER_LABELS[0]}low"
+    op.world.heads[MID] = op.head.model_copy(update={"tags": [*_ROW_TAGS, label]})
+    if action == "correct":
+        people.record |= {name: stored}
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | {name: stored}))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    assert write["payload"][name] is None
+    assert write["tags"] == _ROW_TAGS
+
+
+def _through_the_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]
+) -> tuple[list[Any], Any, str]:
+    """A decision whose record also stores `stored`, reviewed through the decision write
+    itself (`rewrite_decision`, its row write stood in for) down to the record write,
+    over a recording client: the row writes made, that client, and the hash of the row a
+    review of version 100 names."""
+    from server.memory.app import decision, write
+    from server.memory.app import records as records_app
+    from server.memory.domain.decision_schema import SCHEMA_FIELDS
+    from tests.unit.ch_fake import RecordingCH
+
+    op = people.m.op
+    people.record |= stored
+    op.world.heads[MID] = _decision(
+        agent="alice",
+        source_resource_id="",
+        version=100,
+        value=decision.memory_value(people.record),
+    )
+    people.m.edges.clear()
+    sha = write.served_sha256(op.head)
+    declared = [
+        {
+            "field_name": f["name"],
+            "field_type": f["type"],
+            "required": bool(f.get("required")),
+            "enum_values": list(f.get("enum_values") or []),
+        }
+        for f in SCHEMA_FIELDS
+    ]
+    ch = RecordingCH(strict=False)
+    rows: list[Any] = []
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", declared, {str(f["field_name"]): f for f in declared}, ""
+
+    async def save(row: Any) -> Any:
+        rows.append(row)
+        op.world.heads[MID] = op.head.model_copy(update={"value": row.value, "version": 101})
+        return SimpleNamespace(_row=op.world.heads[MID].model_dump())
+
+    async def checked(*args: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def no(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dr, "rewrite_decision", decision.rewrite_decision)
+    monkeypatch.setattr(decision, "live_writer_record", dr.live_writer_record)
+    monkeypatch.setattr(decision, "set_kind_row", save)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "ensure_kind_schema", no)
+    monkeypatch.setattr(decision, "tombstone_kind_records", no)
+    monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
+    monkeypatch.setattr(records_app, "_active_schema", active_schema)
+    monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    return rows, ch, sha
+
+
+async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_record_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's record stores values its fields refuse, which the reviewer does not
+    correct. The correction runs through the decision write itself down to the record
+    write (`_through_the_write`): one row write, then a record with the corrected owner,
+    those fields `absent` and every other value as stored. Fails when the correction is
+    refused for a stored value its caller did not send, or stores one."""
+    rows, ch, sha = _through_the_write(
+        people, monkeypatch, {"confidence": "inf", "scope": "drive/a\ud800b"}
+    )
+    await _review(
+        BEN,
+        "correct",
+        if_match_sha256=sha,
+        if_version="100",
+        fields=CorrectFields(owner="Carol"),
+    )
+    assert len(rows) == 1
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"])
+    assert (stored["confidence"], stored["scope"], stored["owner"]) == (None, None, "Carol")
+    kept = ("category", "scenario", "outcome", "reasoning")
+    assert [stored[k] for k in kept] == [RECORD[k] for k in kept]
+    states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
+    assert (states["confidence"], states["scope"]) == ("absent", "absent")
+    assert (states["owner"], states["outcome"]) == ("value", "value")
+
+
+async def test_a_correction_that_gives_a_value_its_field_refuses_answers_400_and_stores_nothing(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction changes one field and gives another the value the record stores for
+    it, which the field refuses. Through the decision write itself (`_through_the_write`)
+    the review answers 400 for that field, the reviewer's own value, before the row
+    write: no row, no record and no review record. Fails when the op stores the version
+    with the field `absent`, or refuses once the row is written."""
+    rows, ch, sha = _through_the_write(people, monkeypatch, {"alternatives": "hot\ud800fix\nwait"})
+    with pytest.raises(dr.HTTPException) as refused:
+        await _review(
+            BEN,
+            "correct",
+            if_match_sha256=sha,
+            if_version="100",
+            fields=CorrectFields(outcome="Keep it a week", alternatives=["hot\ud800fix", "wait"]),
+        )
+    detail = refused.value.detail
+    assert (refused.value.status_code, detail["code"]) == (400, "BAD_FIELD_VALUE")
+    assert detail["field"] == "alternatives"
+    assert rows == []
+    assert ch.inserted("loom.memory_records") == []
+    assert ch.inserted("loom.memory_record_fields") == []
+    assert not people.m.op.world.records
 
 
 async def test_a_correction_links_a_person_named_verifiably(
@@ -660,6 +950,219 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     again = await _decide(BEN, "accept", sha=served_content_sha256(people.m.op.head.value))
     assert not again.changed and again.review_id == record.review_id
     assert len(people.rewrites) == 1
+
+
+@pytest.mark.parametrize("state", ["pending", "accepted", "declined"])
+async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_never_accepted(
+    people: _People, state: str
+) -> None:
+    """A decision's row stored in the namespace's derived shadow while its proposed revision
+    waits under the namespace (`decision_proposals.stored_key`), the key the review queue
+    serves it by, beside the decision's active record, which is kept there alone. Fails when
+    an accept, of a revision in any state, one already accepted included, answers anything
+    but 422 `label_too_wide` with `cause: record`, naming no namespace, as
+    memory.update_by_id and memory.restore refuse a revision of such a row: answered as a
+    repeat, it could name a standing review of the caller's on a version they do not read.
+    Fails too when the accept writes anything or takes the review lease, since a version
+    written from the shadow's row would be stored apart from the record its namespace keeps;
+    or when decision.review looks a pending revision up under the name the row is stored in,
+    so a decline answers that the decision holds no such revision."""
+    head = people.m.op.head
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state=state)
+    with pytest.raises(LabelTooWideError) as e:
+        await _decide(BEN, "accept")
+    _assert_stored_apart(e.value)
+    assert (people.rewrites, people.states, people.m.op.world.records) == ([], [], [])
+    assert people.m.op.world.leases == []
+    if state == "pending":
+        out = await _decide(BEN, "decline")
+        assert people.states == ["declined"] and out.changed
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_shows_nothing(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A decision's row stored in the namespace's derived shadow, of which the review queue
+    and memory.get offer no correction or accept. Fails when either sent anyway writes
+    anything, a correction's dry run included, or answers a caller who reads the row
+    anything but 422 `label_too_wide` with `cause: record`, naming no namespace, refused
+    before the review lease and before the version and hash preconditions, so a stale
+    `if_version` or `if_match_sha256` gets the 422 too, not a 409; or when the answer
+    tells a caller the label leaves the row out more than it tells of an id nobody holds."""
+    head = people.m.op.head
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    fixed = CorrectFields(owner="Dana")
+
+    async def send(sha: str = SHA, **kw: Any) -> Any:
+        if action == "accept":
+            return await _decide(BEN, "accept", sha=sha, **kw)
+        return await _review(BEN, "correct", if_match_sha256=sha, fields=fixed, **kw)
+
+    def nothing_written() -> bool:
+        return (people.rewrites, people.states, people.restamps) == ([], [], []) and (
+            people.m.op.world.records == [] and people.m.op.world.leases == []
+        )
+
+    stale_version = str(int(head.version) + 1)
+    # A stale hash, then a stale version, then neither.
+    tries: list[dict[str, Any]] = [{"sha": OTHER}, {"if_version": stale_version}, {}]
+    tries += [{"dry_run": True}] if action == "correct" else []
+    for kw in tries:
+        with pytest.raises(LabelTooWideError) as e:
+            await send(**kw)
+        _assert_stored_apart(e.value)
+        assert nothing_written()
+
+    async def unread(org: str, ns: str, mid: str, **_: Any) -> None:
+        return None  # the caller's label scope holds none of the row's label sets
+
+    monkeypatch.setattr(dr, "live_head_by_id", unread)
+    with pytest.raises(NotFoundError) as hidden:
+        await send()
+    people.m.op.held.clear()
+    with pytest.raises(NotFoundError) as missing:
+        await send()
+    assert hidden.value.to_detail() == missing.value.to_detail() and nothing_written()
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_reader_served_a_shadow_decision_is_refused_its_rewrite_422_not_403(
+    people: _People, action: str
+) -> None:
+    """A caller below writer who is served the decision's row stored in the namespace's
+    derived shadow. Fails when a correction or an accept is answered 403 `writer_required`
+    rather than 422 `label_too_wide` with `cause: record`: the row is refused before the
+    review's rights are judged. Fails too when anything is written or the review lease is
+    taken."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    people.m.op.writers.clear()
+    with pytest.raises(LabelTooWideError) as e:
+        if action == "accept":
+            await _decide(BEN, "accept")
+        else:
+            await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Dana"))
+    _assert_stored_apart(e.value)
+    assert (people.rewrites, people.states, people.restamps) == ([], [], [])
+    assert people.m.op.world.records == [] and people.m.op.world.leases == []
+
+
+@pytest.mark.parametrize("holder", ["none", "namespace"])
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_shadow_decision_is_refused_to_a_caller_it_serves_and_missing_to_others(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str, holder: str
+) -> None:
+    """Two worlds, one caller sending a correction or an accept. In the first the
+    decision's row is stored in the namespace's derived shadow; in the second no decision
+    holds the id, the row deleted since. A caller the first world serves the row to is
+    answered 422 `label_too_wide`, `cause: record`, on the row read before the review
+    lease, with no lease taken and no read past it. A caller whose label scope leaves the
+    row out finds it in no namespace (`none`), or in the namespace, as a revision that
+    moved the id leaves it under both names, with no head the caller reads there
+    (`namespace`). Fails when that caller's answer differs from the second world's under
+    the same holder: in its detail, in its `Server-Timing` store parts, which a missing
+    row's answer leaves out, or in the reads made before the refusal; or when anything
+    is written or audited in either world."""
+    from server.core import request_work
+
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    calls: list[str] = []
+    for name in ("namespace_for_id", "live_head_by_id", "live_writer_record"):
+        held = getattr(dr, name)
+
+        async def noted(*a: Any, _held: Any = held, _name: str = name, **kw: Any) -> Any:
+            calls.append(_name)
+            return await _held(*a, **kw)
+
+        monkeypatch.setattr(dr, name, noted)
+
+    async def unread(org: str, ns: str, mid: str, **_: Any) -> None:
+        calls.append("live_head_by_id")
+        return None  # the caller's label scope holds none of the row's label sets
+
+    async def send(refused: type[LoomServerError]) -> tuple[dict[str, Any], bool, list[str]]:
+        calls.clear()
+        with request_work.bind(request_work.RequestWork()):
+            with pytest.raises(refused) as e:
+                if action == "accept":
+                    await _decide(BEN, "accept")
+                else:
+                    fixed = CorrectFields(owner="Dana")
+                    await _review(BEN, "correct", if_match_sha256=SHA, fields=fixed)
+            withheld = request_work.store_parts_withheld()
+        return e.value.to_detail(), withheld, list(calls)
+
+    served, _, served_reads = await send(LabelTooWideError)
+    assert (served["reason"], served["cause"], served["namespaces"]) == (
+        "label_too_wide",
+        "record",
+        [],
+    )
+    assert served_reads == ["namespace_for_id", "live_head_by_id"]
+    assert people.m.op.world.leases == []
+    read_by_id = dr.live_head_by_id
+    if holder == "none":
+        people.m.op.held.clear()
+    else:
+        people.m.op.held[MID] = "ns"
+        monkeypatch.setattr(dr, "live_head_by_id", unread)
+    hidden = await send(NotFoundError)
+    monkeypatch.setattr(dr, "live_head_by_id", read_by_id)
+    del people.m.op.world.heads[MID]  # the second world: nothing to serve at the id
+    missing = await send(NotFoundError)
+    assert hidden == missing and hidden[1]
+    assert hidden[2] == (
+        ["namespace_for_id"] if holder == "none" else ["namespace_for_id", "live_head_by_id"]
+    )
+    assert (people.rewrites, people.states, people.restamps) == ([], [], [])
+    assert people.m.op.world.records == [] and people.m.op.world.audits == []
+
+
+def _assert_stored_apart(refused: LabelTooWideError) -> None:
+    """The refusal of a revision of a decision's row stored in a derived shadow, as
+    memory.update_by_id and memory.restore answer one (`labels.refuse_kind_row_in_shadow`):
+    422 `label_too_wide`, `cause: record`, `limit` 0, naming no namespace."""
+    detail = refused.to_detail()
+    assert refused.status_code == 422
+    assert (detail["reason"], detail["cause"], detail["limit"]) == ("label_too_wide", "record", 0)
+    assert detail["namespaces"] == []
+    assert str(refused) == labels.KIND_ROW_SHADOW_TEXT.replace("{op}", "decision.review")
+
+
+async def test_a_persons_confirm_of_a_decision_stored_in_the_shadow_turns_its_leads_reviewed(
+    people: _People,
+) -> None:
+    """Fails when a person's confirm of a decision a labelled write stored in the derived
+    shadow reads its active record, or rewrites it, under the name the row is stored in:
+    the record is kept under the namespace alone, so the confirm would leave its people
+    fields unconfirmed."""
+    head = people.m.op.head
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    out = await _review(BEN)
+    (stamp,) = people.restamps
+    assert (stamp["record_id"], stamp["record"]["owner_basis"]) == ("rec-1", "reviewed")
+    (record,) = people.m.op.world.records
+    assert (record.action, record.fields) == ("confirm", ("owner",))
+    assert out.stored_people is not None and out.stored_people.owner_basis == "reviewed"
 
 
 async def test_an_accept_with_a_note_drawn_from_items_is_refused(

@@ -151,10 +151,13 @@ def codex_tool_tables(name: str, tools: Iterable[str] = LARGE_REPLY_TOOLS) -> st
     )
 
 
-def codex_config_toml(*, name: str, url: str) -> str:
+def codex_config_toml(*, name: str, url: str, bearer: bool = True) -> str:
     """Codex's entry for `url` as config.toml text, for a hand edit; the bearer comes
-    from CODEX_TOKEN_ENV, so the token never sits in the file."""
-    server = f'[mcp_servers.{name}]\nurl = "{url}"\nbearer_token_env_var = "{CODEX_TOKEN_ENV}"\n'
+    from CODEX_TOKEN_ENV, so the token never sits in the file. Without `bearer`, for a
+    server without sign-in, the entry names no variable."""
+    server = f'[mcp_servers.{name}]\nurl = "{url}"\n'
+    if bearer:
+        server += f'bearer_token_env_var = "{CODEX_TOKEN_ENV}"\n'
     return server + codex_tool_tables(name)
 
 
@@ -173,21 +176,21 @@ def coding_client_url(mcp_url: str) -> str:
 def mcp_entry(client: str, url: str, minted: str) -> dict[str, object]:
     """The `loom` entry a client's MCP config holds for `url`: the `mcp-remote` bridge
     for a stdio client, the bearer's env var for Codex, `httpUrl` for Gemini CLI (its
-    streamable-HTTP key; `url` means SSE there), else the URL and its header."""
+    streamable-HTTP key; `url` means SSE there), else the URL and its header. With
+    `minted` empty, for a server without sign-in, the entry carries no bearer."""
+    auth = {"headers": {"Authorization": f"Bearer {minted}"}} if minted else {}
     if client == "gemini":
-        return {"httpUrl": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        return {"httpUrl": url, **auth}
     if client == "opencode":
         # What `opencode mcp add --url … --header …` writes: a remote server and its header.
-        return {"type": "remote", "url": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        return {"type": "remote", "url": url, **auth}
     if client == "codex":
-        return {"url": url, "bearer_token_env_var": CODEX_TOKEN_ENV, "tools": codex_tool_limits()}
+        bearer = {"bearer_token_env_var": CODEX_TOKEN_ENV} if minted else {}
+        return {"url": url, **bearer, "tools": codex_tool_limits()}
     if client in _STDIO_VIA_NPX:
-        header = f"Authorization: Bearer {minted}"
-        return {
-            "command": "npx",
-            "args": ["-y", "mcp-remote", url, "--allow-http", "--header", header],
-        }
-    entry: dict[str, object] = {"url": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        header = ["--header", f"Authorization: Bearer {minted}"] if minted else []
+        return {"command": "npx", "args": ["-y", "mcp-remote", url, "--allow-http", *header]}
+    entry: dict[str, object] = {"url": url, **auth}
     if client in {"claude-code", "vscode"}:
         entry["type"] = "http"
     return entry

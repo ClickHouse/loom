@@ -106,7 +106,7 @@ class _FakeCH:
                 for t in sorted({c["thread_id"] for c in in_reach})
             ]
         if "memory_belief_sources" in sql:
-            assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
+            assert "NOT tombstoned" in sql and params
             return self.links
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None
@@ -122,6 +122,8 @@ class _Row:
     value = "User's dog Max is awesome at catching frisbees mid-air."
     sensitivity = ""
     source_class = "extracted"
+    # The row's identity, where its links are judged: the fake client reads no key.
+    namespace, agent, user_id, session_id, memory_key = "ns", "a", "-", "-", "k"
 
 
 @pytest.mark.asyncio
@@ -191,7 +193,7 @@ async def test_missing_key_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None
     assert out.found is False and out.items == []
 
 
-class _DerivedRow:
+class _DerivedRow(_Row):
     memory_id = "mem-d"
     value = "User keeps two dogs, Max and Bowie."
     sensitivity = ""
@@ -295,7 +297,7 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     `memory_id` and the links' ids alone either way."""
 
     class _Apart(_Row):
-        namespace = "ns~derived"
+        namespace, user_id = "ns~derived", "u"
 
     head = {
         "memory_id": "mem-1",
@@ -303,6 +305,9 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
         "namespace": "ns~derived",
         "value": _Row.value,
         "source_class": "",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
     }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
     turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
@@ -313,13 +318,16 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
 
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    user = "x" if found_by == "key" else "*"
+    # A key read under any agent, or an open user: the served row names the axis left open.
+    agent, user = ("*", "u") if found_by == "key" else ("a", "*")
     out = await handle_memory_evidence(
-        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+        MemoryEvidenceInput(org="o", namespace="ns", agent=agent, user_id=user, memory_key="k")
     )
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
-    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    # The row served, as it is stored, judges its links (`named_memories.rows_term`).
+    assert (links["rows"], links["ns"]) == ([("a", "u", "-", "k")], "ns~derived")
     (turns,) = [c for c in ch.calls if "ids" in c]
     assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
     assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
@@ -419,16 +427,19 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
 
 class _Authority:
     """The Postgres authority's heads of a key, each served only to a caller whose label
-    scope reads its label set (`readable`), as the statement's label condition serves it."""
+    scope reads its label set (`readable`), as the statement's label condition serves it.
+    `requested` records whether each read let in a requested version."""
 
     def __init__(self, heads: list[dict[str, Any]], readable: set[int]) -> None:
         self.heads, self.readable = heads, readable
         self.calls: list[tuple[tuple[str, ...], list[str], ReadFilters]] = []
+        self.requested: list[bool] = []
 
     async def heads_for_identity(
         self, identity: tuple[str, ...], keys: list[str], *, scope: ReadFilters, **kw: Any
     ) -> dict[str, dict[str, Any]]:
         self.calls.append((identity, list(keys), scope))
+        self.requested.append(kw.get("requested", True))
         return {
             h["memory_key"]: h
             for h in self.heads
@@ -437,8 +448,8 @@ class _Authority:
 
 
 # `k` as ClickHouse still holds it, version 1 in the shadow under label set 3, and as the
-# authority holds it, version 2 under label set 9: a capture's revision, with the turn the
-# capture stored apart beside it there and its link from the row's id.
+# authority holds it, version 2 under label set 9, a revision under a label that admits
+# fewer readers; and a link from the row's id to a turn stored apart in the shadow.
 _STALE_HEAD = {
     "memory_id": "mem-k",
     "content_sha256": "h",
@@ -478,7 +489,7 @@ _APART_TURN = {
     "eid": "e9",
     "role": "user",
     "observed_at": datetime(2026, 3, 2),
-    "content": "Payroll moves the key monthly.",
+    "content": "Ops rotates the deploy key.",
 }
 
 
@@ -486,8 +497,8 @@ def _open_axis_under_the_authority(
     monkeypatch: pytest.MonkeyPatch, authority: _Authority
 ) -> _FakeCH:
     """A read under the Postgres authority whose exact read misses, as one under a `*`
-    user or session does, with ClickHouse holding `_STALE_HEAD` and the link and turn of
-    the revision it does not hold yet. The decision trust read adds nothing."""
+    user or session does, with ClickHouse holding `_STALE_HEAD`, the link and the turn.
+    The decision trust read adds nothing."""
     ch = _FakeCH(links=[_APART_LINK], evidence=[_APART_TURN], heads=[_STALE_HEAD])
 
     async def missed(identity: Any, key: str, **kw: Any) -> Any:
@@ -520,9 +531,9 @@ async def test_an_open_axis_read_under_the_postgres_authority_serves_no_link_of_
 ) -> None:
     """The authority's head of `k` is a revision under a label set the caller does not
     read, and ClickHouse still holds the version before it, under one the caller reads.
-    The key answers as one with no head, with no link read. Fails when the open-axis read
-    takes ClickHouse's head: the answer then serves the turn the revision's capture stored
-    apart, by the older version's label."""
+    The key answers as one with no head, as the exact read answers it, with no link read.
+    Fails when the open-axis read takes ClickHouse's head: the answer then serves the older
+    version and the turn its id links to a caller the revision's label leaves out."""
     authority = _Authority([_AUTHORITY_HEAD], readable={3})
     ch = _open_axis_under_the_authority(monkeypatch, authority)
     work = request_work.RequestWork()
@@ -570,17 +581,16 @@ async def test_an_open_axis_read_under_the_postgres_authority_serves_the_authori
             org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
         )
     )
-    assert (out.found, out.memory_id, out.value) == (
-        True,
-        "mem-k",
-        "The deploy key rotates monthly.",
-    )
+    assert (out.found, out.value) == (True, "The deploy key rotates monthly.")
+    assert out.memory_id == "mem-k"
     assert [(it.evidence_id, it.content) for it in out.items] == [
-        ("e9", "Payroll moves the key monthly.")
+        ("e9", "Ops rotates the deploy key.")
     ]
     assert _key_heads_read(ch) == []
     (links,) = [c for c in ch.calls if "mid" in c]
-    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-k")
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-k")
+    # The authority's head, as it is stored, judges its links (`named_memories.rows_term`).
+    assert (links["rows"], links["ns"]) == ([("a", "u", "s2", "k")], "ns~derived")
     assert trusted == [("ns~derived", "s2", "k", 9)]
 
 
@@ -589,8 +599,10 @@ async def test_an_open_axis_read_under_the_postgres_authority_keeps_to_the_reque
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A token bounded to one user and session reads the authority's head inside that
-    bound. Fails when the read passes the authority another scope, such as the whole
-    namespace, which would find another user's head of the key."""
+    bound, with no requested version. Fails when the read passes the authority another
+    scope, such as the whole namespace, which would find another user's head of the key,
+    or lets in a version an open publication request names, which ClickHouse's open-axis
+    read leaves out."""
     authority = _Authority([_AUTHORITY_HEAD], readable={3, 9})
     _open_axis_under_the_authority(monkeypatch, authority)
     bound = ReadFilters(scope="own_session", user_id="u", session_id="s2")
@@ -600,8 +612,10 @@ async def test_an_open_axis_read_under_the_postgres_authority_keeps_to_the_reque
             org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
         )
     )
-    assert (out.found, out.memory_id) == (True, "mem-k")
     assert authority.calls == [(("o", "ns", "a", "u", "*"), ["k"], bound)]
+    # With no requested version, as ClickHouse's open-axis read takes none.
+    assert authority.requested == [False]
+    assert (out.found, out.memory_id) == (True, "mem-k")
 
 
 @pytest.mark.asyncio
