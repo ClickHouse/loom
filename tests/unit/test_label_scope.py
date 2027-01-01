@@ -559,7 +559,8 @@ _REQUESTED = label_scope.RequestedRow("m", 5, "0" * 64, "a")
         ({"own_only": {"a~derived": frozenset({5})}}, {"b"}),
         ({"requested": {"a~derived": (_REQUESTED,)}}, {"b"}),
         ({"summary_unread": True}, set()),
-        ({"shadows_only": True}, set()),
+        ({"shadows_only": frozenset({"a", "b"})}, set()),
+        ({"shadows_only": frozenset({"a"})}, {"b"}),
     ],
 )
 def test_a_target_reads_plain_where_no_term_of_its_own_narrows_it(

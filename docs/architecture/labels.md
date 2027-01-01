@@ -5713,35 +5713,46 @@ cut keeps the count either way: no `include_per_item` serves its rows.
 
 The document head readers that judge a shadow's heads by address
 (`documents.label_hidden`, `revision_heads`, `known_uris`, `admitted_heads`) take the
-scope of the shadow's target. The loader reads no label set of a reserved name and keys no
-removal by it, so a scope over the shadow's own name would keep every row the shadow
-holds, whatever set it carries; a caller's request refuses one (below). Under the target's
-scope a row of the shadow is kept only where the scope reads its set and the target's
-removals leave it in (`label_scope.admits`), and a shadow that is not one of the scope's
-targets always has rows left out (`LabelScope.leaves_out`). So these readers read each
-head's label columns and entries, which a capped shadow's head is judged by, and answer a
-head the scope does not keep as missing. Outside a request the target's scope is its plain
-filter, which reads no set of the shadow, so there they answer every shadow head as
-missing.
+scope of the shadow's target. Under the target's scope a row of the shadow is kept only
+where the scope reads its set and the target's removals leave it in
+(`label_scope.admits`), and a shadow that is not one of the scope's targets always has rows
+left out (`LabelScope.leaves_out`). So these readers read each head's label columns and
+entries, which a capped shadow's head is judged by, and answer a head the scope does not
+keep as missing. Outside a request the target's scope is its plain filter, which reads no
+set of the shadow, so there they answer every shadow head as missing.
 
-A scope's targets are namespaces. In a request with a caller, `request_scope` refuses a
-derived shadow's own name among them with `namespace_labels.ShadowTarget`, an internal
-error: the request fails before any label state is read, and no scope is served. A
+The loader reads no label set of a reserved name and keys no removal by it, so a scope
+built for a shadow's own name would keep every row the shadow holds, whatever set it
+carries. In a request with a caller, `request_scope` reads a derived shadow's own name
+among the names asked as the scope of its target, the one the request's memo holds,
+narrowed to the shadow's rows (`label_scope.shadows_alone`, `LabelScope.shadows_only`)
+unless the target is asked too. Such a read keeps a row of the shadow only where the
+caller reads its set, as a set of no items, one whose items admit the caller or one read
+on the caller's own rows, and the target's removals leave it in, and it keeps no row of
+the target itself. A shadow's own shadow, under which no row is stored, reads no row. A
 request with no caller (a worker, auth off) reads the plain filter of the names it asks, a
-shadow's included. So a read of rows under the name they are stored in takes the scope of
-that name's target: a history read under a shadow's name (`history.list_history`) reads
-the shadow's rows alone of it (`label_scope.shadows_alone`), as the undo of
-`memory.apply_everywhere` (`_undo_tags`) reads the versions it decides on, and a read at
-stored addresses scopes them by their targets (`label_scope.where_stored`). A read that
-must find a row whatever its caller reads takes the plain filter of the stored name
-(`label_scope.every_row`) and no scope: a write's read of a key's head
+shadow's included, which keeps every row stored there.
+
+So a read of rows under the name they are stored in, a shadow's own name included, keeps
+the rows its caller reads: a read by id without `at_key` (`get_by_id`), as the re-read of
+a decision under the lease of `memory.verify` and `stewardship.review`; a key read that
+serves the row (`get_by_key`, `pg_memory.head_by_key`); a history read
+(`history.list_history`), whose versions under a shadow's name are the shadow's alone; the
+undo of `memory.apply_everywhere` (`_undo_tags`), which reads that history; and a read at
+stored addresses, which takes the scope of their targets (`label_scope.where_stored`), so
+each target is read with its readable shadow whichever name the addresses hold.
+
+A read that must find a row whatever its caller reads takes the plain filter of the stored
+name (`label_scope.every_row`) and no scope: a write's read of a key's head
 (`get_by_key_for_write`, `pg_memory.head_by_key` with `for_write`). The recheck of a
-delete (`handlers._strong_head`), in a request or in the delete-version worker, reads so
-the key's head under the name the deleted version is stored in, and judges it by the
-request's scope of the target (the version delete below); a speaker erasure's end of a
-derived row (`derived_erasure._head`) reads its head so too. A key read that serves the
-row (`get_by_key`, `pg_memory.head_by_key`) takes the scope of the identity's namespace,
-so a caller's read under a shadow's name refuses.
+delete (`handlers._strong_head`), in a request or in the delete-version worker, reads the
+key's head under `every_row` of the name the deleted version is stored in, and judges it
+by the request's scope of the target (the version delete below). A speaker erasure's end
+of a derived row (`derived_erasure._head`) reads its head under `every_row` of the name it
+is stored in too. A write that reads its own new row by id (`conflicts.apply_refines`, and
+`standing.behind` for a successor it is not handed) passes its writer as `own_actor`, so
+a labelled write finds its row in the shadow it is stored in whatever sets its caller
+reads, and the peers of its own set retire behind it.
 
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
 audience. A set of no items whose every entry the caller holds under no audience (each

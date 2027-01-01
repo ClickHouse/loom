@@ -400,8 +400,6 @@ async def corrected_in_review(
         "extractors": sorted(EXTRACTOR_ACTORS),
         "n": len(quads),
     }
-    # A candidate served from a derived shadow names the shadow: its scope is its target's,
-    # whose names hold the shadow where the request reads a set of it.
     targets = {naming.target_of(c.namespace) for c in read}
     sql = await label_scope.filled(
         _CORRECTED_SQL, params, org=org, targets=targets, table="loom.memory_versions"
