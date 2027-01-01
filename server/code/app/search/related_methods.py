@@ -14,6 +14,7 @@ from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_context import select_java_context
+from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
@@ -252,6 +253,40 @@ def _place_path(
     return order
 
 
+def _outline_declaration(root: CodeUnit, duplicates: list[CodeUnit]) -> tuple[str, ...]:
+    """A continuation can stand for a pinned declaration only across an unbroken range."""
+    prefixes = continuation_prefixes()
+    if (
+        root.kind != "class_skeleton"
+        or not root.body.startswith(prefixes)
+        or len(duplicates) > 3 * _POOL
+    ):
+        return ()
+    pieces = [
+        u
+        for u in duplicates
+        if u.path == root.path
+        and u.symbol == root.symbol
+        and u.kind == "class_skeleton"
+        and u.start_line < root.start_line
+    ]
+    if len({u.start_line for u in pieces}) != len(pieces):
+        return ()
+    start = root.start_line
+    for u in sorted(pieces, key=lambda u: u.start_line, reverse=True):
+        if (
+            not u.unit_id
+            or u.namespace
+            or not 0 < u.start_line <= u.end_line
+            or u.end_line + 1 != start
+        ):
+            return ()
+        if not u.body.startswith(prefixes):
+            return (u.unit_id,)
+        start = u.start_line
+    return ()
+
+
 def place_java_context(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
@@ -259,26 +294,21 @@ def place_java_context(
     if not ranked or not ranked[0].path.endswith(".java"):
         return ranked
     query = " ".join(query.split())
-    root = ranked[0]
-    # Diversity can retain a continuation of the resolved class in the
-    # first slot. Its declaration still belongs to that same pinned slot.
-    parts = tuple(
-        u.unit_id
-        for u in duplicates
-        if u.path == root.path
-        and u.symbol == root.symbol
-        and u.kind == "class_skeleton"
-        and root.body.startswith(continuation_prefixes())
-        and u.end_line + 1 == root.start_line
-        and not u.body.startswith(continuation_prefixes())
-        and u.unit_id
-    )
+    parts = _outline_declaration(ranked[0], duplicates)
     if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
-        return ranked
-    if not (selected := select_java_context(ranked, query, duplicates)):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
     reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    if not (selected := select_java_context(ranked, query, duplicates)):
+        documented, request = select_documentation(ranked, query, duplicates, reserved)
+        if not documented:
+            return ranked
+        # Evidence already on the page needs a body, not a new position.
+        keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
+        order = _place(st, ranked, query, [], documented, reserved=keep)
+        if order is not ranked:
+            st.group_question = request
+        return order
     # This selector checked every competing chunk, including overloads
     # that cannot accept the literal supplied by the caller.
     return _place(st, ranked, query, [], selected, reserved=reserved)
