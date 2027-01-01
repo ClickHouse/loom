@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from loom import cli_curator
 
+from server.core import label_scope, naming
 from server.core.ch import sequential_reads_active
 from server.core.errors import LLMDisabledError, ModelCallRefused
 from server.identity.api.models import NamespaceRegisterInput
@@ -69,6 +70,7 @@ def _proposal(n: int, text: str | None = None) -> dict[str, Any]:
         "memory_key": f"deploy/fact-{n}",
         "version": 1,
         "content_sha256": _sha(n),
+        "namespace": NS,
         "text": f"PROPOSAL-MARK-{n} the fact" if text is None else text,
     }
 
@@ -715,7 +717,7 @@ def _row(n: int, **kw: Any) -> str:
         "agent": "'writer'",
         "user_id": f"'{kw.get('user_id', '-')}'",
         "session_id": f"'{kw.get('session_id', '-')}'",
-        "memory_key": f"'fact-{n}'",
+        "memory_key": f"'{kw.get('key', f'fact-{n}')}'",
         "memory_type": "'semantic'",
         "value": f"'{stored}'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
@@ -723,8 +725,11 @@ def _row(n: int, **kw: Any) -> str:
         "created_at": kw.get("created_at", f"now() - toIntervalMinute({n})"),
         "status": f"'{kw.get('status', 'proposed')}'",
         "memory_id": f"'{_id(n)}'",
-        "content_sha256": f"'{_sha(n)}'",
+        "content_sha256": f"'{kw.get('sha', _sha(n))}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "reach_removed": str(kw.get("reach_removed", [])),
+        "input_namespaces": str(kw.get("input_namespaces", [])),
+        "label_set_id": str(kw.get("label_set_id", 0)),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
@@ -752,13 +757,14 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         _row(10, value=json.dumps("")),
     )
     rows = await store.opinion_rows(ORG, NS, limit=10, ch=ch)
-    # The newest first, each with its stored hash and no value.
+    # The newest first, each with its stored hash, the name it is stored under and no value.
     assert [r["id"] for r in rows] == [_id(1), _id(8), _id(9), _id(10)]
     assert rows[0] == {
         "id": _id(1),
         "memory_key": "fact-1",
         "version": 1,
         "content_sha256": _sha(1),
+        "namespace": NS,
     }
     assert len(await store.opinion_rows(ORG, NS, limit=2, ch=ch)) == 2
     named = [{"id": _id(n), "version": 1} for n in range(1, 11)]
@@ -833,6 +839,152 @@ async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
     monkeypatch.setattr(run, "request_rows", no_request)
     served = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in served.items] == order
+
+
+def _opinions_stored(monkeypatch: pytest.MonkeyPatch, ch: LocalCH, *on: tuple[int, str]) -> None:
+    """Read proposals from `ch` in a namespace in `assist` mode at guide revision 1, whose
+    one pass row stores a `fits` opinion on each `(proposal, content hash)` of `on` at
+    that revision."""
+    stored = [
+        {
+            "memory_id": _id(n),
+            "hash_prefix": opinions.hash_prefix(sha),
+            "verdict": "fits",
+            "reason": "in_scope",
+            "guide_revision": 1,
+        }
+        for n, sha in on
+    ]
+
+    async def assist_mode(org: str, namespace: str, **_: Any) -> str:
+        return codes.MODE_ASSIST
+
+    async def current_guide(org: str, namespace: str) -> Any:
+        return SimpleNamespace(found=True, revision=1)
+
+    async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        metadata = json.dumps({"prompt_version": 1, "opinions": stored})
+        return [{"run_id": pass_run_id(1), "metadata": metadata}]
+
+    async def no_request(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(store, "pass_mode", assist_mode)
+    monkeypatch.setattr(curator_gates, "current_guide", current_guide)
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(run, "request_rows", no_request)
+
+
+# A proposal's id at two keys, as a namespace restored into itself under another agent
+# holds it: the copy is written at a higher version, here with other content.
+SECOND = "toDateTime('2024-01-01 00:00:00')"
+
+
+def _copies(n: int, minutes: int = 0, **newest: Any) -> tuple[str, str]:
+    """Proposal `n` at its key and, at a higher version with the text `text <n> copy`
+    and the content hash `_sha(n, 1)`, at `fact-<n>-copy`, both created `minutes` before
+    `SECOND`."""
+    created = f"{SECOND} - toIntervalMinute({minutes})"
+    copy = {"key": f"fact-{n}-copy", "value": json.dumps(f"text {n} copy"), "sha": _sha(n, 1)}
+    return (
+        _row(n, created_at=created),
+        _row(n, created_at=created, version=2, **copy, **newest),
+    )
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_status_judges_an_opinion_against_the_newest_copy_of_an_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `curator.status` judges the stored opinions of an id held at two keys
+    against another copy than its newest, or lists the id once for each copy: an opinion
+    on the newest copy's content would be withheld as changed, and one on an older
+    copy's content served for content it was never asked about."""
+    ch = LocalCH(
+        ddl("memory"), "SYSTEM STOP MERGES loom.memory", *_copies(1), *_copies(2, minutes=1)
+    )
+    # The model read the newest copy of proposal 1 and an older copy of proposal 2.
+    _opinions_stored(monkeypatch, ch, (1, _sha(1, 1)), (2, _sha(2)))
+    served = await opinions.current_opinions(ORG, NS)
+    assert [(o.memory_id, o.memory_key) for o in served.items] == [(_id(1), "fact-1-copy")]
+    assert [(w.memory_id, w.memory_key, w.reason) for w in served.withheld] == [
+        (_id(2), "fact-2-copy", prompts.PROPOSAL_CHANGED)
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_pass_takes_up_the_newest_copy_of_an_id_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass takes up another copy of an id held at two keys than its
+    newest: it would ask about the id twice, store an opinion on an older copy's hash
+    with the text of whichever copy the read by id answered last, and ask again about an
+    id whose newest copy has an opinion at this revision."""
+    ch = LocalCH(
+        ddl("memory"), "SYSTEM STOP MERGES loom.memory", *_copies(1), *_copies(2, minutes=1)
+    )
+    _opinions_stored(monkeypatch, ch, (2, _sha(2, 1)))
+    todo = await opinions._eligible(ORG, NS, 1)
+    assert [(r["id"], r["memory_key"], r["version"], r["hash_prefix"]) for r in todo] == [
+        (_id(1), "fact-1-copy", 2, opinions.hash_prefix(_sha(1, 1)))
+    ]
+    texts = await store.opinion_texts(ORG, NS, todo, chars=2000, ch=ch)
+    assert texts == {_id(1): "text 1 copy"}
+
+
+# A removal entry the caller does not hold: its rows are left out of the caller's reads.
+UNHELD_REMOVAL = "hr#0:default_label"
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_status_judges_the_newest_copy_its_caller_reads_under_the_namespaces_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `curator.status` judges an id by a row its caller's label scope leaves
+    out, or by a row of the derived shadow. The first would make the answer turn on a row
+    the caller is not served. The second is a row the model step never reads, as the
+    step reads the namespace under the plain filter: a person's kept version, newer than
+    the proposal the model was asked about, would withhold that opinion from the person,
+    or list the id twice. The newest row the caller reads under the namespace's own name
+    is judged, as if the others were not there."""
+    shadow = naming.shadow_of(NS)
+    ch = LocalCH(
+        ddl("memory"),
+        "SYSTEM STOP MERGES loom.memory",
+        # The newer copy of proposal 1 carries a removal the caller does not hold.
+        *_copies(1, reach_removed=[UNHELD_REMOVAL]),
+        # Proposal 2 at its key, and a newer version of it in the shadow, of a label set
+        # the caller reads.
+        _row(2, created_at=SECOND),
+        _row(
+            2,
+            ns=shadow,
+            created_at=SECOND,
+            version=2,
+            sha=_sha(2, 1),
+            input_namespaces=["fin#0"],
+            label_set_id=7,
+        ),
+    )
+    _opinions_stored(monkeypatch, ch, (1, _sha(1)), (2, _sha(2)))
+    reads = label_scope.LabelScope(
+        targets=(NS,), shadows={shadow: (7,)}, unheld={NS: (UNHELD_REMOVAL,)}
+    )
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return reads
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    served = await opinions.current_opinions(ORG, NS)
+    assert [(o.memory_id, o.memory_key) for o in served.items] == [
+        (_id(1), "fact-1"),
+        (_id(2), "fact-2"),
+    ]
+    assert served.withheld == []
 
 
 # ---------------------------------------------------------------- what is stored

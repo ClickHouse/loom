@@ -35078,6 +35078,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_hidden_rows.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1332. **The curator's model step and `curator.status` take an id held at several keys as
+      one proposal, its newest row, and the status judges the proposals under the
+      namespace's own name alone** (no migration, no setting, no stored form, no wire
+      field; `curator_opinions._eligible`, `curator_opinions.current_opinions`,
+      `curator.opinion_rows`, which also answers the name a row is stored under). One id
+      can name copies at several keys, as a namespace restored into itself under another
+      agent holds it. Of the newest-first rows the read returns, N takes the first of
+      each id: its newest row the pass, or the caller's label scope, reads. N's pass
+      asks about that copy alone, and N's `opinions` section lists the id once, under
+      that copy's key, with its opinions judged against that copy's content hash. N-1's
+      pass takes up each copy of such an id that has no opinion on its content, so it
+      can ask about the id once for each copy, send each call the text of whichever copy
+      its read of texts by id answered last, and store each opinion under the hash
+      prefix of the copy it took up. N-1's section lists the id once for each copy the
+      caller reads, each entry judged against the oldest copy's content hash it read.
+      N's section judges no row of the derived shadow, which the pass never reads; N-1's
+      also lists each shadow row the caller reads whose id has a stored opinion, such as
+      a person's kept version beside a proposal, with an entry of its own. While both
+      serve, the same `curator.status` call can serve a verdict on one build and a
+      withheld entry on the other, with a different number of entries, and a pass on N-1
+      can make calls a pass on N would not. An opinion N-1 stored under the newest
+      copy's prefix from an older copy's text is served by N until that copy's content
+      or the guide's revision changes. Stored rows are not rewritten. A rollback needs
+      no step. `tests/unit/test_curator_opinions.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

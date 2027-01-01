@@ -43,7 +43,7 @@ from typing import Any
 from server.core import audit_label
 from server.core.ch import own_write_reads
 from server.core.errors import LLMDisabledError
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, is_shadow
 from server.llm import client as llm_client
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -274,12 +274,24 @@ async def _under_cap(org: str, namespace: str) -> bool:
         return False
 
 
+def _newest_of_each(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The first row of each id of `rows`, which `store.opinion_rows` answers newest
+    first: its newest row the read admits. One id can name copies at several keys, as a
+    namespace restored into itself under another agent holds it, and the newest is the
+    proposal a pass asks about and an opinion is judged against."""
+    newest: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        newest.setdefault(r["id"], r)
+    return list(newest.values())
+
+
 async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[str, Any]]:
     """The proposals to take up, at most `OPINIONS_A_PASS`: the pending ones a model may
     be sent that have no stored opinion on their content at this revision of the guide.
     The newest first, and those an earlier pass took up without an opinion after the
-    others, so a proposal that never gets one keeps no other from its turn. Each with
-    its `hash_prefix`; no value is read."""
+    others, so a proposal that never gets one keeps no other from its turn. An id held
+    at several keys is taken up once, by its newest row (`_newest_of_each`), and never
+    by an older copy in its place. Each with its `hash_prefix`; no value is read."""
     rows = await store.opinion_rows(org, namespace, limit=int(settings.memory_proposals_scan_cap))
     if not rows:
         return []
@@ -287,7 +299,9 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
     asked = _opinion_keys(passes)
     unanswered = {key for m in passes for key in _unanswered_of(m)}
     todo = [
-        {**r, "hash_prefix": hash_prefix(r["content_sha256"])} for r in rows if r["content_sha256"]
+        {**r, "hash_prefix": hash_prefix(r["content_sha256"])}
+        for r in _newest_of_each(rows)
+        if r["content_sha256"]
     ]
     todo = [r for r in todo if (r["id"], r["hash_prefix"], guide_revision) not in asked]
     # A stable sort: each of the two groups stays newest first.
@@ -489,6 +503,13 @@ async def current_opinions(
     answers `too_large`: a cut list would read as complete. The stored opinions come
     from `lookback`, the call's one read of them, when the caller shares it.
 
+    The proposals are the rows under the namespace's own name, the name the step reads,
+    so a row of the derived shadow the caller reads, such as a person's kept version,
+    takes no entry. An id held at several keys is one proposal: its newest such row the caller's
+    label scope admits (`_newest_of_each`), whose key is served and whose content the
+    opinions are judged against. The cut counts every row read, so each copy and each row
+    of the shadow takes a place under it.
+
     The guide is read last and sequentially: a revision saved while the opinions were
     read, or a moment ago on another replica, is the one the comparison uses."""
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
@@ -497,6 +518,7 @@ async def current_opinions(
     rows = await store.opinion_rows(org, namespace, limit=cap + 1)
     if len(rows) > cap:
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
+    rows = _newest_of_each([r for r in rows if not is_shadow(r["namespace"])])
     if not rows:
         return CuratorOpinions()
     read = lookback if lookback is not None else await read_lookback(org, namespace)

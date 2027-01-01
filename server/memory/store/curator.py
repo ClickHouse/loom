@@ -871,9 +871,11 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 # that is not marked high. The status is not in the sort key, so the statement names no
 # value column: under FINAL it would be read for every row scanned. `created_at` holds
 # whole seconds, so the version, the nanosecond of the row's last write, orders the
-# proposals of one second, and the id those of one version.
+# proposals of one second, and the id those of one version. The name each row is stored
+# under is read with it: a caller's label scope can read rows of the derived shadow,
+# which the pass, under the plain filter, never reads (`curator_opinions.current_opinions`).
 _OPINION_ROWS = """
-    SELECT toString(memory_id) AS id, memory_key, version, content_sha256
+    SELECT toString(memory_id) AS id, memory_key, version, content_sha256, namespace
     FROM loom.memory FINAL
     WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -1012,8 +1014,10 @@ async def opinion_rows(
     ids: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's pending proposals a model may be asked about,
-    the newest first and, of those created in one second, the last written first: each
+    """Up to `limit` of the pending proposals a model may be asked about, the newest first
+    and, of those created in one second, the last written first: those of the namespace
+    and of its derived shadow that the read's label scope admits, each with the
+    `namespace` it is stored under and
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
     With `ids`, only those among the ids named. No value is read."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
@@ -1030,6 +1034,7 @@ async def opinion_rows(
             "memory_key": str(r["memory_key"]),
             "version": int(r["version"]),
             "content_sha256": hash_text(r["content_sha256"]),
+            "namespace": str(r["namespace"]),
         }
         for r in rows
     ]
