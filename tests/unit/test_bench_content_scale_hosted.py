@@ -35,7 +35,7 @@ import json
 import math
 import time
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import asdict, replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -105,6 +105,15 @@ def _run(**args: Any) -> hosted.Run:
     return hosted.Run(
         namespace, entries, hosted.layouts(40), source, model, io_pool=4, exhaustive_rows=777
     )
+
+
+@pytest.fixture
+def answer_times() -> Iterator[None]:
+    """This process's answer times, which are process-wide, forgotten before the test and
+    after it, whatever its end."""
+    content_search.reset()
+    yield
+    content_search.reset()
 
 
 def _answer(ms: float, complete: bool = True, shards: int = 1, answered: int = 1) -> Any:
@@ -2568,10 +2577,10 @@ def test_each_component_is_priced_at_the_models_rates_and_one_not_read_is_left_o
     assert "replica starts and recovery" not in no_codes
 
 
+@pytest.mark.usefixtures("answer_times")
 async def test_a_searchs_hedges_are_known_by_their_query_ids_and_its_rounds_counted(
     monkeypatch,
 ) -> None:
-    content_search.reset()
     monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
     for _ in range(3):
         content_search.answer_times(1, content_search.CANDIDATES).add(
@@ -2625,7 +2634,6 @@ async def test_a_searchs_hedges_are_known_by_their_query_ids_and_its_rounds_coun
     for task in list(content_search._cancels):
         with contextlib.suppress(BaseException):
             await task
-    content_search.reset()
 
 
 def _spent_row(search: int, table: str, query_id: str, cpu_s: float, **more: Any) -> Any:
@@ -2706,20 +2714,21 @@ class _Service:
                 _spent_row(i, "vectors", "v", 0.01),
             ]
             if s.hedge:
-                out.append(_spent_row(i, "vector_codes", s.hedge, 0.005))
+                out.append(_spent_row(i, "vector_codes", s.hedge, 0.005, **gets))
         return out
 
 
+@pytest.mark.usefixtures("answer_times")
 async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_reads_them(
     monkeypatch,
 ) -> None:
-    content_search.reset()
     monkeypatch.setattr(settings, "content_hedge_min_samples", 12)
     run = _h2_run()
     run.model = gates.Model(cost_rates=RATES)
     run.chunks, run.copies, run.load_window = 900, 100, (1000.0, 2000.0)
     run.floor_vcpu = 24.0
     searches: list[Any] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
     state = {"cache": load.Cache.WARM}
     service = _Service(searches)
 
@@ -2740,16 +2749,24 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
         return []
 
     async def search_once(org, namespaces, text, caller, *, whole_org, tag):
-        # Two rescoring rounds, and a hedge of the candidate statement once its shard has
-        # timed enough answers, as the server would send them; then the answer timed.
+        # Two rescoring rounds, then the candidate statement: slow on a dropped cache and on
+        # a query's first search over its namespaces, and each warm one a little slower than
+        # the last, so past the p95 of warm times alone. It is hedged as the server hedges
+        # it, once its shard has timed enough answers and it runs past their p95; then the
+        # answer is timed.
         for _ in range(2):
             await vector_leg.rescore_round([], None)
+        read = (text, tuple(namespaces))
+        cold = read not in seen or state["cache"] is load.Cache.COLD_DATA
+        seen.add(read)
+        elapsed = 1.0 if cold else 0.01 + len(searches) * 1e-6
+        wait = content_search._percentile(1, content_search.CANDIDATES, 0.95)
         hedge = None
-        if content_search._percentile(1, content_search.CANDIDATES, 0.95) is not None:
+        if wait is not None and elapsed > wait:
             await content_search._fresh_client(1)
             hedge = content_search._query_id()
         window = settings.content_hedge_window
-        content_search.answer_times(1, content_search.CANDIDATES).add(0.01, window)
+        content_search.answer_times(1, content_search.CANDIDATES).add(elapsed, window)
         searches.append(
             SimpleNamespace(
                 tag=tag,
@@ -2772,11 +2789,12 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
 
     results = await hosted.cost(run, np.random.default_rng(3))
 
-    # Warm passes of every class until the shard has timed 12 answers: two of 9 searches.
-    # Then every class warm by the reference reader, then warm by the whole reader, then
-    # cold, each pass over the same namespaces as the warm ones.
+    # A pass of every class that fills the caches, its slow answers forgotten, then warm
+    # passes until the shard has timed 12 answers: two passes of 9 searches. Then every
+    # class warm by the reference reader, then warm by the whole reader, then cold, each
+    # pass over the same namespaces as the warm ones.
     n = len(run.query_texts)
-    warm, priced = searches[: 2 * 3 * n], searches[2 * 3 * n :]
+    warm, priced = searches[: 3 * 3 * n], searches[3 * 3 * n :]
     reference = load.reader(range(math.ceil(run.layouts[hosted.FIXED].groups * 0.3)))
     assert reference != run.caller
     assert all((s.caller, s.cache) == (reference, load.Cache.WARM) for s in warm)
@@ -2787,18 +2805,21 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
     for k, cls in enumerate(gates.CLASSES):
         drawn = [[s.namespaces for s in p] for p in passes[k::3]]
         drawn += [[s.namespaces for s in warm[i : i + n]] for i in range(k * n, len(warm), 3 * n)]
-        assert len(drawn) == 5 and all(d == drawn[0] for d in drawn)
+        assert len(drawn) == 6 and all(d == drawn[0] for d in drawn)
         assert all(s.whole_org == (cls == "org") for p in passes[k::3] for s in p)
-    # The warm passes hedge on warm answer times; the cold pass sends no hedge.
-    assert all(s.hedge for p in passes[:6] for s in p)
-    assert not any(s.hedge for p in passes[6:] for s in p)
+    # Every priced search runs past the p95 of the warm answers before it and hedges, the
+    # cold ones too, whose answers join no window; a query's slow first answer kept in the
+    # window would leave the warm ones unhedged.
+    assert all(s.hedge for p in passes for s in p)
+    times = content_search.answer_times(1, content_search.CANDIDATES)
+    assert times.percentile(1.0, window=settings.content_hedge_window, least=1) < 1.0
     assert results["figures"] == {
         "candidate_cpu_s": pytest.approx(0.03),
         "whole_candidate_cpu_s": pytest.approx(0.02),
         "hedged_cpu_s": pytest.approx(0.005),
         "extra_rounds_cpu_s": pytest.approx(0.005),
         "cpu_s": pytest.approx(0.045),
-        "cold_gets": pytest.approx(5.0),
+        "cold_gets": pytest.approx(10.0),
         "bytes_a_get": pytest.approx(1e5),
         "result_bytes": pytest.approx(300.0),
         "scanned_bytes_a_chunk": 1000.0,
@@ -2810,16 +2831,16 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
     line = gates.cost({"cost": results}, gates.Model.from_json(passing_model()))
     assert line.verdict == "pass"
     assert not [c for c in line.checks if c.detail == "not measured"]
-    content_search.reset()
 
 
+@pytest.mark.usefixtures("answer_times")
 async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch) -> None:
-    content_search.reset()
     monkeypatch.setattr(settings, "content_hedge_min_samples", 4)
     run = _h2_run()
     for i, ns in enumerate(load.NAMESPACES):
         run.entries[ns].shard_ids = lambda i=i: (i,)
     searched: list[list[str]] = []
+    read: set[tuple[str, int]] = set()
     dead: set[int] = set()
 
     async def search_once(org, namespaces, text, caller, *, whole_org, tag):
@@ -2827,31 +2848,33 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
         searched.append(list(namespaces))
         for ns in namespaces:
             for shard in set(run.entries[ns].shard_ids()) - dead:
+                # A query's first answer from a shard reads what no cache holds.
+                elapsed = 0.01 if (text, shard) in read else 1.0
+                read.add((text, shard))
                 window = settings.content_hedge_window
-                content_search.answer_times(shard, content_search.CANDIDATES).add(0.01, window)
+                content_search.answer_times(shard, content_search.CANDIDATES).add(elapsed, window)
         return _answer(1.0)
 
     monkeypatch.setattr(hosted, "search_once", search_once)
     org_scope = list(load.NAMESPACES)
     scopes = {"one": [[hosted.FIXED]] * 3, "org": [org_scope] * 3}
 
-    # A pass gives the first namespace's shard 6 answers and every other 3: two passes.
+    # A pass that fills the caches, its slow answers forgotten; then each pass gives the
+    # first namespace's shard 6 answers and every other 3: two more passes.
     await hosted.warmed(run, scopes, run.caller)
 
-    assert searched == ([[hosted.FIXED]] * 3 + [org_scope] * 3) * 2
+    assert searched == ([[hosted.FIXED]] * 3 + [org_scope] * 3) * 3
+    window = settings.content_hedge_window
     for shard in range(len(load.NAMESPACES)):
-        assert content_search._percentile(shard, content_search.CANDIDATES, 0.95) is not None
-    # Warm already: no search.
-    searched.clear()
-    await hosted.warmed(run, scopes, run.caller)
-    assert searched == []
+        times = content_search.answer_times(shard, content_search.CANDIDATES)
+        assert times.percentile(1.0, window=window, least=4) == 0.01
     # A shard that never answers is still short after as many passes as the setting.
     content_search.reset()
+    searched.clear()
     dead.add(7)
     with pytest.raises(RuntimeError, match=r"shards \[7\] timed too few answers"):
         await hosted.warmed(run, scopes, run.caller)
-    assert len(searched) == 4 * 6
-    content_search.reset()
+    assert len(searched) == (1 + 4) * 6
 
 
 async def test_the_writers_cpu_a_chunk_is_read_over_the_load_while_its_metric_log_holds_it(

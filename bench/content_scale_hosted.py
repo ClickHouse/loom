@@ -88,12 +88,14 @@ The legs (`--leg`, every one of the rung's by default):
   the gate holds to the largest size its rule picks.
 - cost, at H2, once the other legs are done: each class searched one search at a time as the
   server runs it, deadlines included, its namespaces drawn as the latency leg draws them, by
-  a reader of `gates.COST_SHARE` of each namespace read whole. Warm searches first fill each
-  shard's answer times, so the warm passes hedge as a warm server does (`warmed`); then
-  every class is searched warm by that reader and by the latency legs' reader, and last with
-  the shards' caches dropped, unhedged, so a cold search's GETs are its own. Each search's
-  statements give its CPU by what it did, its GETs and the bytes they returned, from every
-  replica's query log (`spent`); beside them the search service's vCPU read before the load
+  a reader of `gates.COST_SHARE` of each namespace read whole. Warm searches first fill the
+  caches, then each shard's answer times with warm answers alone, so the warm passes hedge
+  as a warm server does (`warmed`); then every class is searched warm by that reader and by
+  the latency legs' reader, and last with the shards' caches dropped, each search hedging on
+  the warm answer times as a cold search among a warm server's many warm ones does, so a
+  cold search's GETs include its hedge's (`warm_answer_times`). Each search's statements
+  give its CPU by what it did, its GETs and the bytes they returned, from every replica's
+  query log (`spent`); beside them the search service's vCPU read before the load
   (`Run.floor_vcpu`), the writer service's CPU over the load from every replica's metric
   log, and the codes' bytes a chunk of the first namespace. Each of `gates.COST_COMPONENTS`
   is priced a PB-month at the reference mix from those, at the model's `cost_rates`
@@ -118,6 +120,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import ctypes
 import functools
 import heapq
@@ -1112,6 +1115,18 @@ def unhedged() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def warm_answer_times() -> Iterator[None]:
+    """This process's answer times kept as they stand: each search of the block hedges on
+    them and adds none of its answers, as a cold search among a warm server's many warm ones
+    hedges."""
+    kept = content_search.answer_times
+    with mock.patch.object(
+        content_search, "answer_times", lambda shard, kind: copy.deepcopy(kept(shard, kind))
+    ):
+        yield
+
+
+@contextlib.contextmanager
 def uncut() -> Iterator[None]:
     """Every search class's budget, and its statements' bound, at `UNCUT_S`: a timed pass's
     statements run to their end, where the class's deadline would cut them, at or below
@@ -1371,7 +1386,7 @@ class Watched:
 
 @contextlib.contextmanager
 def watching(found: Watched) -> Iterator[None]:
-    """This block's search, one at a time, counted into `found`."""
+    """The search this block runs, counted into `found`."""
     rescore_round = vector_leg.rescore_round
     fresh_client, query_id = content_search._fresh_client, content_search._query_id
     # `hedged` takes the hedge's query id right after its new connection, with no await
@@ -1958,11 +1973,10 @@ async def cost_pass(
 async def warmed(
     run: Run, scopes: Mapping[str, Sequence[Sequence[str]]], caller: frozenset[bytes]
 ) -> None:
-    """Each class searched warm over its namespaces in `scopes`, by `caller`, pass after
-    pass, until every shard they reach has timed `content_hedge_min_samples` candidate
-    answers, as a server that has run many warm searches has: the passes after it hedge on
-    warm answer times. A whole-org search reaches every shard, so each pass adds every shard
-    an answer a search; RuntimeError when that many passes leave a shard short."""
+    """One pass of each class's searches over its namespaces in `scopes`, by `caller`, to
+    fill the caches, its answer times then forgotten; then warm passes until every shard
+    they reach has timed `content_hedge_min_samples` candidate answers. RuntimeError when
+    that many passes leave one short."""
     shards = {
         shard
         for found in scopes.values()
@@ -1978,17 +1992,23 @@ async def warmed(
         )
 
     pass_id = uuid.uuid4().hex
-    for _ in range(settings.content_hedge_min_samples):
-        if not short():
-            return
+
+    async def one_pass() -> None:
         for cls, found in scopes.items():
             for i, (namespaces, text) in enumerate(zip(found, run.query_texts, strict=True)):
                 tag = tag_of(pass_id, i)
                 await search_once(
                     load.ORG, namespaces, text, caller, whole_org=cls == "org", tag=tag
                 )
-    if left := short():
-        raise RuntimeError(f"shards {left} timed too few answers to hedge after the warm passes")
+
+    # The first search of each query may read what no cache holds: no warm answer time.
+    await one_pass()
+    content_search.reset()
+    for _ in range(settings.content_hedge_min_samples):
+        await one_pass()
+        if not short():
+            return
+    raise RuntimeError(f"shards {short()} timed too few answers to hedge after the warm passes")
 
 
 async def service_vcpu(client: ch.ContentShardClient) -> float | None:
@@ -2017,11 +2037,11 @@ async def ingest_cpu_s_a_chunk(run: Run, client: ch.ContentShardClient) -> float
 class CostFigures:
     """What the cost leg measured, a search at the reference mix by the reference reader
     unless named otherwise: its candidate statements' CPU-seconds, and a whole reader's; its
-    hedges'; its rescoring past the first round; every statement's; a cold search's GETs and
-    a cold GET's bytes (None: no GET); the bytes its statements returned; the codes' bytes a
-    chunk (None: no code row); the search service's vCPU before the load (None: none
-    published); and the writer service's CPU-seconds a chunk over the load (None: not
-    read)."""
+    hedges'; its rescoring past the first round; every statement's; a cold search's GETs,
+    its hedge's included, and a cold GET's bytes (None: no GET); the bytes its statements
+    returned; the codes' bytes a chunk (None: no code row); the search service's vCPU before
+    the load (None: none published); and the writer service's CPU-seconds a chunk over the
+    load (None: not read)."""
 
     candidate_cpu_s: float
     whole_candidate_cpu_s: float
@@ -2099,15 +2119,14 @@ async def cost(run: Run, rng: np.random.Generator) -> dict[str, Any]:
     reference = load.reader(range(math.ceil(run.layouts[FIXED].groups * gates.COST_SHARE)))
     scopes = {cls: [drawn(cls, rng) for _ in run.query_texts] for cls in gates.CLASSES}
     passes: dict[str, dict[str, list[Spent]]] = {"reference": {}, "whole": {}, "cold": {}}
-    # The hedges follow the leg's own answer times, all warm until the warm passes are done.
-    content_search.reset()
     with load.generator_embeds(run.source.queries):
         await warmed(run, scopes, reference)
         for name, caller in (("reference", reference), ("whole", run.caller)):
             for cls in gates.CLASSES:
                 passes[name][cls] = await cost_pass(run, cls, scopes[cls], caller, load.Cache.WARM)
-        # A cold statement would hedge on the warm answer times and repeat its GETs.
-        with unhedged():
+        # A hedge of a cold statement repeats its GETs on another replica. Past a cold share
+        # of 1 - HEDGE_AT the p95 would sit among cold answers and fewer of them would hedge.
+        with warm_answer_times():
             for cls in gates.CLASSES:
                 passes["cold"][cls] = await cost_pass(
                     run, cls, scopes[cls], reference, load.Cache.COLD_DATA
