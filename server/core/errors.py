@@ -826,10 +826,7 @@ class ScopeTooLargeError(ValidationError):
     `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow. A `knowledge.source.held` list whose
-    page, read for a caller whose labels hide documents of the namespace, would read more
-    than `knowledge_source_held_max_rows_to_read` rows (`reason` `held_list_too_large`): an
-    operator raises the setting."""
+    which its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

@@ -32,11 +32,11 @@ writing."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import request_work
+from server.core import naming, pg, request_work
 from server.core.ch import get_client
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.past_time import record_bound_ns
@@ -44,6 +44,7 @@ from server.identity.api.models import (
     NamespaceRollbackInput,
     NamespaceRollbackOutput,
 )
+from server.identity.app import retention_stamp
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.app import past_time, suite_holds
@@ -56,25 +57,43 @@ log = logging.getLogger(__name__)
 _SAMPLE = 20
 
 
+async def _windows(org: str, namespace: str, own: int | None) -> dict[str, int | None]:
+    """The days of the retention window in force on each name a rollback plans, None for
+    none: the namespace's own (`own`, `past_time.window_days`), and its derived shadow's.
+    A row keeps the retention of the name it is stored under, so a shadow row takes its
+    org's default, else the table's, whatever the namespace sets
+    (`retention_stamp.index_ttl_days`, 0 for none): the shadow's history is read by its own
+    window, or the plan would leave a labelled key the history still holds, or read one
+    past it. The shadow's days are read on ClickHouse even when the namespace has none: a
+    namespace with no directory row takes the operator's window alone, while the rows of
+    its shadow are stamped with its org's default. The Postgres authority applies no memory
+    window: neither name has one there, and nothing is read."""
+    shadow = naming.shadow_of(namespace)
+    if pg.enabled():
+        return {namespace: None, shadow: None}
+    days = await retention_stamp.index_ttl_days("loom.memory_versions", [(org, shadow)])
+    return {namespace: own, shadow: days.get((org, shadow)) or None}
+
+
 async def _plans(
     input: NamespaceRollbackInput,
     version_at: int,
     *,
-    retention_days: int | None,
+    windows: Mapping[str, int | None],
     now: datetime,
     ch: Any,
 ) -> tuple[list[tuple[str, svc.RollbackPlan]], list[Held], bool]:
     """The plan of the namespace, then of its derived shadow, within one bound of `max_keys`
-    keys, by name; the keys a required suite holds in them, read with the plans before the
-    first write, since a rollback with a held key writes nothing; and whether a key that
-    takes a place in the bound was left past it. Of a name whose rows the caller may not
-    read whole, only the keys it sees change (`namespace_rollback.change_rows`): another key
-    takes no place in the bound. A key that comes into the caller's reads takes none either,
-    and is counted wherever it falls (`RollbackPlan.seen_reinstate`); it is written apart,
-    and no suite judges it here, since the head it is written over is one the caller does
-    not read. One that goes out of them takes its place and is removed as a key created
-    since is. The counts each read carries are of the whole read, those past the bound
-    too."""
+    keys, by name, each read by its own retention window (`windows`); the keys a required
+    suite holds in them, read with the plans before the first write, since a rollback with a
+    held key writes nothing; and whether a key that takes a place in the bound was left past
+    it. Of a name whose rows the caller may not read whole, only the keys it sees change
+    (`namespace_rollback.change_rows`): another key takes no place in the bound. A key that
+    comes into the caller's reads takes none either, and is counted wherever it falls
+    (`RollbackPlan.seen_reinstate`); it is written apart, and no suite judges it here, since
+    the head it is written over is one the caller does not read. One that goes out of them
+    takes its place and is removed as a key created since is. The counts each read carries
+    are of the whole read, those past the bound too."""
     plans: list[tuple[str, svc.RollbackPlan]] = []
     held: list[Held] = []
     truncated, left = False, input.max_keys
@@ -85,7 +104,7 @@ async def _plans(
             version_at,
             memory_keys=input.memory_keys,
             limit=left,
-            retention_days=retention_days,
+            retention_days=windows[name],
             now=now,
             ch=ch,
         )
@@ -168,13 +187,16 @@ async def _instant(
     # Every version of a key leaves one window after the key's first write, so no version
     # from before the window's start is retained: a plan for such an instant could
     # reinstate nothing, and could not tell a key written after it from one that was not.
-    # The reads below test the window at this `now`, so a head they find past the window
+    # The namespace's reads test this window at this `now`, so a head they find past it
     # has a `created_at` at or before every `as_of` let through here. The plan takes that
     # `created_at` for the key's first write and leaves the key. A row a restore or an
     # import wrote, and a head a rollback reinstated from an earlier life of its key,
     # carry an older `created_at` than their write: the plan leaves such a key too when
     # the history retains no version of it at or before `as_of`, and reinstates the
-    # retained version of one written after `as_of`.
+    # retained version of one written after `as_of`. The shadow's reads test the shadow's
+    # own window (`_windows`), which this refusal does not: where it is shorter, `as_of`
+    # can fall before its start, and a shadow head past it is left, written after `as_of`
+    # or not, since the history retains no version of it.
     retention_days = await past_time.window_days(input.org, input.namespace)
     if retention_days and as_of < (window_start := now - timedelta(days=retention_days)):
         raise ValidationError(
@@ -190,14 +212,14 @@ async def _refuse_before_history(
     input: NamespaceRollbackInput,
     version_at: int,
     *,
-    retention_days: int | None,
+    windows: Mapping[str, int | None],
     now: datetime,
     ch: Any,
 ) -> None:
     """A 422 for a namespace with no version history, or an instant before its oldest
     version, which would tombstone every key."""
     earliest = await memory_rollback.earliest_version(
-        input.org, input.namespace, retention_days=retention_days, now=now, ch=ch
+        input.org, input.namespace, windows=windows, now=now, ch=ch
     )
     if earliest == 0:
         raise ValidationError(
@@ -230,11 +252,10 @@ async def handle_namespace_rollback(
     # search documents: each stub keeps the resolver mark of the vector row it replaces.
     await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
     ch = get_client()
-    await _refuse_before_history(input, version_at, retention_days=retention_days, now=now, ch=ch)
+    windows = await _windows(input.org, input.namespace, retention_days)
+    await _refuse_before_history(input, version_at, windows=windows, now=now, ch=ch)
 
-    plans, held, truncated = await _plans(
-        input, version_at, retention_days=retention_days, now=now, ch=ch
-    )
+    plans, held, truncated = await _plans(input, version_at, windows=windows, now=now, ch=ch)
     moves = [(name, a) for name, plan in plans for a in plan.reinstate + plan.remove]
     # The keys that come into the caller's reads, which the pass writes.
     seen_reinstate = sum(plan.seen_reinstate for _, plan in plans)
@@ -294,7 +315,7 @@ async def handle_namespace_rollback(
             version_at,
             as_of=as_of,
             memory_keys=input.memory_keys,
-            retention_days=retention_days,
+            windows=windows,
             now=now,
             applied_at=applied_at,
             actor=resolve_subject(input.org),
@@ -343,7 +364,7 @@ async def handle_namespace_rollback(
                     plan,
                     memory_keys=input.memory_keys,
                     version_at=version_at,
-                    retention_days=retention_days,
+                    retention_days=windows[name],
                     now=now,
                     ch=ch,
                 )

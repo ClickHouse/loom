@@ -442,7 +442,8 @@ async def test_a_narrowed_read_of_the_passages_a_run_was_served_reads_the_labels
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The condition leaves rows of the namespace out, and today's head carries no entry:
-    the head the passages are kept by is not read for its labels a second time."""
+    the head the passages are kept by is read for its labels once under each name, the
+    namespace and the derived shadow whose row would outrank a tombstone, and not again."""
     from server.knowledge.app import past_time
 
     async def passages_named(*_a: Any, **_k: Any) -> list[Any]:
@@ -457,7 +458,7 @@ async def test_a_narrowed_read_of_the_passages_a_run_was_served_reads_the_labels
     monkeypatch.setattr(past_store, "retirements", retirements)
     read = await past_time.passages_as_served(ORG, NS, {URI: [(2, 0)]})
     assert read.live == {URI: (2, 3)}
-    assert len(ch.statements("reach_removed")) == 1
+    assert sorted(s.params["ns"] for s in ch.statements("reach_removed")) == [NS, f"{NS}~derived"]
 
 
 def _draft(**over: Any) -> DraftRow:

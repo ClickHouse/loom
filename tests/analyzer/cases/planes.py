@@ -5527,6 +5527,21 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await recent_page(replace(literal, docset=whole), ch=ch)
 
 
+async def _rollback_links_back(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restoration of a link a refused rollback batch retired: which of its tombstones
+    are still stored, then the link live again above the one found."""
+    from server.memory.store import apart_turns
+
+    tomb = {"org": ORG, "namespace": shadow_of(NS), "memory_key": "k", "memory_id": _UUID}
+    tomb |= {"evidence_id": _UUID, "support_type": "window", "char_start": 0, "char_end": 0}
+    tomb |= {"created_at": _DT, "tombstoned_at": _DT}
+    await apart_turns.restore_turn_links(ORG, shadow_of(NS), [tomb], ch=ch)  # type: ignore[arg-type]
+
+
+# The tombstone the restoration finds still stored, so its insert renders.
+_ROLLBACK_TOMB = {"memory_key": "k", "mid": _UUID, "eid": _UUID, "created_at": _DT}
+
+
 async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The memory stack's recent layer: the rows it picks from the columns it filters and
     orders by, read whole."""
@@ -6597,5 +6612,14 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(
+        Case(
+            "rollback_links_back",
+            "server.memory.store.apart_turns",
+            _rollback_links_back,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_ROLLBACK_TOMB]}),
+        )
+    )
     out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out
