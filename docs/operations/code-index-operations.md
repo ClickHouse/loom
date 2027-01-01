@@ -2659,15 +2659,15 @@ that is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, the timeout of every fetch, 
 warning naming it. Such a lock is one a stopped fetch or gc left, which would otherwise fail
 every later fetch of that ref with `cannot lock ref`, or every later gc. By the same rule it
 removes a pack's `.keep` in `objects/pack` that reads `fetch-pack <pid> on <host>`: every
-fetch into a mirror stores what it receives as a pack, and git writes that `.keep` on it
-while the fetch moves the refs and removes it afterwards, so one that old is what a stopped
-fetch left, and no gc or repack merges a kept pack. The pack stays, as a later fetch may
-already point a ref into it, and the next gc or repack merges it. A younger lock or `.keep`
-stays, and so does every one while a gc runs. A lock or `.keep` the server cannot remove (a
-read-only mount, another user's file) is logged and stays, and on Windows nothing is
-removed. A fetch job that outlives a killed worker keeps the fetch lock until it exits, at
-most a minute past its own timeout where coreutils' `timeout` is on `PATH`: until then this
-host's other fetches of that mirror wait for it, and the host loop skips the mirror.
+fetch into a mirror stores what it receives as a pack, and git writes one on that pack and
+removes it once the fetch has moved its refs, so one that old is what a stopped fetch left,
+and no gc or repack merges a kept pack. The pack stays, as a later fetch may already point a
+ref into it, and the next gc or repack merges it. A younger lock or `.keep` stays, and while
+a gc runs nothing is removed. A lock or `.keep` the server cannot remove (a read-only mount,
+another user's file) is logged and stays, and on Windows nothing is removed. A fetch job
+that outlives a killed worker keeps the fetch lock until it exits, at most a minute past its
+own timeout where coreutils' `timeout` is on `PATH`: until then this host's other fetches of
+that mirror wait for it, and the host loop skips the mirror.
 
 ## Measured coverage
 

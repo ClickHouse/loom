@@ -292,12 +292,15 @@ async def test_a_lock_younger_than_the_git_steps_timeout_stays_and_the_pass_fail
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stale", ["index.lock", "objects/pack/pack-a.keep"])
 async def test_a_pass_that_lost_its_lease_removes_nothing(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, stale: str
 ) -> None:
+    """A pass that lost its lease removes neither a stale lock nor a stopped fetch's
+    `.keep`. Each case holds only that one stale file, so the `.keep`'s own check refuses."""
     taken = _mode(monkeypatch, postgres=True)
-    index_lock = _lock(world.git_dir / "index.lock")
-    keep = _keep(world.git_dir / "objects" / "pack" / "pack-a.keep")
+    path = world.git_dir / stale
+    left = _keep(path) if path.suffix == ".keep" else _lock(path)
 
     async def lost_first(repo: Any, cfg: Any, result: _Result) -> None:
         taken.taken[-1].lost = True
@@ -305,7 +308,7 @@ async def test_a_pass_that_lost_its_lease_removes_nothing(
 
     store = _Store()
     result = await _pass(world.cfg, store, lost_first)
-    assert index_lock.exists() and keep.exists() and _head(world) == world.first
+    assert left.exists() and _head(world) == world.first
     assert len(result.errors) == 1 and "EntryLockLost" in result.errors[0]
     assert store.record() is None
 

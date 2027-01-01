@@ -8,9 +8,10 @@ that outlived its worker keeps it. Also the name of a clone's temp tree,
 With both the fetch and the gc lock held, no fetch or gc the server runs on this host writes
 the mirror; a `loom code backfill` or `reconcile` fetch takes no fetch lock, and its command
 ends it at the fetch timeout. So a git lock file there older than that timeout is one a
-stopped fetch or gc left, and a fetch removes it (`fetching`), as it removes a `.keep` that
-old a fetch wrote on the pack it received, which the next gc then merges. The fetch tries
-the gc lock without waiting, so only one of the two is ever waited for."""
+stopped fetch or gc left, and a fetch removes it (`fetching`). It removes the same way a
+`.keep` that git's fetch wrote beside the pack it received, once that old; the next gc then
+merges that pack. The fetch tries the gc lock without waiting, so only one of the two is
+ever waited for."""
 
 from __future__ import annotations
 

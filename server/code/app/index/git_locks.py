@@ -280,12 +280,14 @@ def _remove_if_stale(
     age = time.time() - st.st_mtime  # a future mtime is young
     if not stat.S_ISREG(st.st_mode) or age < bound_s:
         return
-    what = f"git lock {os.path.join(where, name)}"
+    path = os.path.join(where, name)
     if fetch_keep:
         fetch = _fetch_of(folder, name)
         if fetch is None:
             return  # Loom's shared-pack `.keep`, an operator's or a push's
-        what = f"pack keep {os.path.join(where, name)} of {fetch}"
+        what, after = f"pack keep {path} of {fetch}", "; the pack stays for the next gc"
+    else:
+        what, after = f"git lock {path}", ""
     check_held()
     try:
         os.unlink(name, dir_fd=folder)
@@ -301,7 +303,7 @@ def _remove_if_stale(
         what,
         age,
         bound_s,
-        "; the pack stays for the next gc" if fetch_keep else "",
+        after,
     )
 
 
