@@ -39238,6 +39238,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       an entry again.
       `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
       N's side; the mixed-version gate does not check this rule.
+1455. **The access rows a read or review by the id of a per-item decision leaves under its
+      collection name the decision's key and carry the entry of its item** (no
+      migration, no setting, no wire field; `decision_mirror.note_admitted_item`,
+      `request_work.note_row_item`, `gates._row_admitted`). N's
+      `namespace.restricted_access` row of such a call, and the `namespace.platform_access`
+      row of a platform grant that admitted its viewer check of the collection, hold
+      `memory_key` and, in `row_labels`, the item's entry by the keyed hash of its address
+      (`audit_label.item_entry`). The audit readers of either build judge that entry as
+      they judge the `memory.sensitive_read` row of a read of such a decision, so they list
+      N's rows only to a caller the decision's own check admits through that item. A call
+      that fails before the item's list admits its caller, and a repeat N answers from a
+      stored answer that served a mirrored item, leave their access rows under an entry no
+      label scope of either build admits (`audit_label.unread_entry`), which no reader is
+      served. A call N-1 serves writes these rows with neither field, as every earlier
+      build did, and writes the platform grant's row for a call the item's list refuses,
+      so both builds list them to every viewer of the collection, a viewer the item's list
+      leaves out included. A rollback needs no step: N-1 writes the rows without an entry
+      again. `tests/unit/test_per_item_access_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
