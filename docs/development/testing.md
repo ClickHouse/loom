@@ -38,6 +38,10 @@ or the embedder.
   `dev/clickhouse_release.sh` resolves, as CI does; another release can have different
   codecs or query behavior. Server, replica and transport behavior belongs in the
   integration suite.
+- **No network.** The hosted embedders count with the cl100k file, which a unit test
+  cannot fetch: `make test-unit` and CI put it in tiktoken's cache first, with
+  `python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`. A session without the
+  file stops before any test and names that command.
 - **Random order, in parallel.** CI runs the suite with `-n auto -p randomly` on one
   worker process per core and prints the seed first, so a test must pass after any other
   and beside any other. [`tests/README.md`](../../tests/README.md#rules-every-test-keeps)

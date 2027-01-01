@@ -70,6 +70,7 @@ os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
+from server.embedding import _provider  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
@@ -86,6 +87,26 @@ if TYPE_CHECKING:
 _REPO = Path(__file__).resolve().parents[2]
 _BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
 _WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
+# Puts the cl100k file in tiktoken's cache, as `make test-unit` and CI do before a session.
+_CL100K_FETCH = "python -c \"import tiktoken; tiktoken.get_encoding('cl100k_base')\""
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """A session without the cl100k file the hosted embedders count with stops before any
+    test, naming the fetch: unit tests reach no network, so each case that counts would fail
+    on its own, and none says what to do. The check hashes the file and loads nothing; under
+    xdist the controller runs it before it starts a worker."""
+    if _provider.cl100k_cached():
+        return
+    if (path := _provider.cl100k_path()) is None:
+        raise pytest.UsageError(
+            "TIKTOKEN_CACHE_DIR is set empty, so tiktoken keeps no cl100k file, and unit "
+            "tests reach no network to fetch it: unset it or name a directory"
+        )
+    raise pytest.UsageError(
+        f"the pinned cl100k file is not at {path}, and unit tests reach no network: run "
+        f"`make test-unit`, which fetches it first, or {_CL100K_FETCH}"
+    )
 
 
 @pytest.fixture
