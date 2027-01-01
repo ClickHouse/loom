@@ -52,16 +52,14 @@ def test_another_orgs_activity_leaves_every_file_the_same(
         org=other, roles=["writer", "admin", "org_admin"], subject="busy-owner@example.com"
     )
     namespaces = [f"col-busy-{i}-{uuid.uuid4().hex[:6]}" for i in range(5)]
-    for namespace in namespaces:
-        for op, sent in (
-            ("collection.create", {"namespace": namespace}),
-            (
-                "grants.create",
-                {"namespace": namespace, "subject": "busy@example.com", "role": "viewer"},
-            ),
-        ):
-            made = _post(control_plane_url, owner, f"/v1/{op}", {"org": other, **sent})
+    viewer = {"subject": "busy@example.com", "role": "viewer"}
+    for op, sent in (("collection.create", {}), ("grants.create", viewer)):
+        for namespace in namespaces:
+            body_of = {"org": other, "namespace": namespace, **sent}
+            made = _post(control_plane_url, owner, f"/v1/{op}", body_of)
             assert made.status_code == 200, (op, made.text)
+        # The owner's grant on a new collection reaches the other server processes.
+        acl_change_adopted()
     # A bot with a key: `credentials.list` lists its key, and `bots.list` the bot.
     operator = mint_test_token(
         org="*",

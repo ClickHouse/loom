@@ -22,7 +22,7 @@ from server.code.domain.index.repos import externally_indexed, repo_for_namespac
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
-_MAX_BYTES = 128 * 1024  # one allowance across the entire call chain
+_MAX_BYTES = 128 * 1024  # not a setting: one source allowance across a whole call chain
 
 
 def _imported(node: Any, caller: str, target: str) -> bool:
