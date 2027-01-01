@@ -357,7 +357,10 @@ earlier revision it redacts names `expired:anonymize` alone: the expiry reason m
 text copied from outside Loom, and only the anonymized revision names the class it was
 written under. A `memory.redact` of the anonymized revision leaves that reason as stored
 ([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
-deletion is listed with `withheld: "refused"` and no text.
+deletion is listed with `withheld: "refused"` and no text. A revision listed without its
+text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no
+`set-aside-note:` tag, each taken from that text or written about it; it keeps
+`verified_by`, `verified_at`, `lock_mode` and `lock_until`.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -848,6 +851,9 @@ with who verified each and when
 
 - An edit makes an attestation `stale` until someone re-verifies, except that a person's
   own edit of a text a person verified verifies the new text under the editor's name.
+  `memory.history` serves `verified_sha256` on a version whose served text it names: a
+  version that carries the attestation of an earlier text lists who attested and when,
+  and no hash ([versions](#versions-memoryhistory)).
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too.

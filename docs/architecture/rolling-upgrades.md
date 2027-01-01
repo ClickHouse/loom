@@ -38946,6 +38946,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_side_reads_read_bounds.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1448. **`memory.history` serves `verified_sha256` only on a version whose served text it
+      names, and no `lock_reason` or set-aside note of a version it lists without its
+      text** (no migration, no setting, no wire field; no stored row changes;
+      `curation.history_row`). A revision carries its attestation forward, so a version
+      can store the hash of an earlier text. N serves a version's `verified_sha256` where
+      it is the hash of the text the version serves, which is where `memory.get` reads the
+      version, as the head, as `human` or `process`, and `''` on every other version: one
+      it lists without its text (redacted, at or below a version an expiry anonymized, or
+      `withheld: "refused"`) and one that carries the attestation of another text. Of a
+      version it lists without its text N also serves `''` as `lock_reason` and no
+      `set-aside-note:` tag. Both builds serve `verified_by`, `verified_at`, `lock_mode`
+      and `lock_until` on every version, and `namespace.snapshot` exports the stored
+      columns on both. N-1 serves the three as stored on every version while it serves the
+      call, so while both builds serve, the same version can carry them in one answer and
+      not in the next. The dashboard of N shows `re-verified` for a hash only where it
+      differs from the nearest hash listed before it, and `lock updated` and a set-aside
+      note among the changed tags only between two versions listed with their text. A
+      dashboard page loaded from N-1 compares each version with the one before it, so over
+      an answer of N it shows `re-verified` on a version whose hash differs from the one
+      before it, an empty one included, and, beside a version listed without its text,
+      `lock updated` where the lock has a reason and the set-aside note as a tag added or
+      removed. A rollback needs no step.
+      `tests/unit/test_history_fields_served_with_the_text.py` and
+      `frontend/src/lib/historyChange.test.ts` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
