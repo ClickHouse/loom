@@ -234,8 +234,7 @@ async def place_python_behavior(
         return ranked
     # A longer cursor retry can reach a named class and give its constructor
     # priority. Keep the same prefix before that class enters the page.
-    parts = re.split(r"\bconstructor\b", query, maxsplit=2, flags=re.IGNORECASE)
-    if len(parts) == 2 and constructors._owner(ranked, parts[0], parts[1]) is not None:
+    if constructors.named_owner(ranked, query) is not None:
         return ranked
     target = _target(query, ranked)
     if not target:

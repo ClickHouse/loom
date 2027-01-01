@@ -356,16 +356,22 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         await asyncio.gather(*running, return_exceptions=True)
 
 
+async def past_start[T](send: Callable[[], Awaitable[T]]) -> T:
+    """`send`'s answer, sent again while its writer bucket is still starting, up to
+    `WRITER_STARTS` tries."""
+    for _ in range(WRITER_STARTS - 1):
+        try:
+            return await send()
+        except WriterStarting as e:
+            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
+    return await send()
+
+
 async def _write(
     entry: content_directory.Entry, bucket: int, entries: Sequence[Entry]
 ) -> list[Refusal | None]:
     """`entries` written by `bucket`'s writer on this process, waiting out its start."""
-    for _ in range(WRITER_STARTS - 1):
-        try:
-            return await cw.write(entry.org, entry.namespace, bucket, entries)
-        except WriterStarting as e:
-            await asyncio.sleep(float(e.extra.get("retry_after_s", 1)))
-    return await cw.write(entry.org, entry.namespace, bucket, entries)
+    return await past_start(lambda: cw.write(entry.org, entry.namespace, bucket, entries))
 
 
 def embedded(
@@ -519,21 +525,39 @@ async def end_versions(entry: content_directory.Entry, uris: Collection[str]) ->
     return ended
 
 
+async def _live_heads(
+    entry: content_directory.Entry, keys: Iterable[bytes]
+) -> AsyncIterator[tuple[ch.ContentShardClient, dict[bytes, int]]]:
+    """Each shard `keys` fall on in `entry`'s namespace, with the live content version of
+    each of its keys that has one (`shard_writes.heads_of`, which splits its keys)."""
+    by_shard: dict[int, list[bytes]] = {}
+    for k in keys:
+        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
+        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
+    for shard_id, part in by_shard.items():
+        shard = await content_directory.writer_client(shard_id)
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
+        yield shard, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+
+
+async def live_versions(entry: content_directory.Entry, indices: Iterable[int]) -> dict[int, int]:
+    """The live content version of each of `indices`' documents in `entry`'s namespace that
+    has one."""
+    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+    out: dict[int, int] = {}
+    async for _, live in _live_heads(entry, keys):
+        out |= {keys[k]: v for k, v in live.items()}
+    return out
+
+
 async def written_before(
     entry: content_directory.Entry, indices: Sequence[int]
 ) -> dict[int, tuple[int, set[int]]]:
     """The documents of `indices` an earlier run wrote: each one's live content version and
     the chunks whose vectors landed."""
     keys = {doc_address(corpus.uri_of(d)): d for d in indices}
-    by_shard: dict[int, list[bytes]] = {}
-    for k in keys:
-        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
-        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
     out: dict[int, tuple[int, set[int]]] = {}
-    for shard_id, part in by_shard.items():
-        shard = await content_directory.writer_client(shard_id)
-        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
-        live = {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+    async for shard, live in _live_heads(entry, keys):
         if not live:
             continue
         rows = await shard.query_all(
@@ -938,14 +962,17 @@ ROUNDS = (
     ("segments", "segments"),
     ("postings", "candidates"),
     ("vector_codes", "candidates"),
+    # The candidate statement reads `placement` beside its legs: one that reads neither leg,
+    # as a search whose words all draw nothing sends, is known by it.
+    ("placement", "candidates"),
 )
 
 
 @dataclass(frozen=True)
 class Statement:
     """One statement a search sent: the replica that ran it, its round, its wall time, its
-    object-store GETs, when it started, in microseconds, and its CPU-seconds; and whether it
-    ended in an exception, so its time is not its work's."""
+    object-store GETs, when it started, in microseconds, and its CPU-seconds; whether it
+    ended in an exception, so its time is not its work's; and the rows it read."""
 
     host: str
     round: str | None
@@ -954,6 +981,7 @@ class Statement:
     start_us: int
     cpu_s: float = 0.0
     failed: bool = False
+    rows: int = 0
 
     @property
     def end_us(self) -> int:
@@ -976,6 +1004,7 @@ def statement_of(row: Mapping[str, Any]) -> Statement:
         int(row["start_us"]),
         float(row["cpu_s"]),
         bool(row["failed"]),
+        int(row["rows"]),
     )
 
 
@@ -986,7 +1015,7 @@ SELECT hostName() AS host, tables, query_duration_ms AS ms,
        toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
        (ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
            / 1e6 AS cpu_s,
-       type = 'ExceptionWhileProcessing' AS failed
+       type = 'ExceptionWhileProcessing' AS failed, read_rows AS rows
 FROM system.query_log
 WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND is_initial_query AND position(log_comment, {tag:String}) > 0
@@ -1231,6 +1260,12 @@ WHERE event_date >= yesterday() AND event_type = 'MutatePart'
 _DELETED_FROM = re.compile(r"\bDELETE FROM (\w+)")
 
 
+def deleted_table(query: str) -> str | None:
+    """The table a lightweight delete's text deletes from, None for a text that names none."""
+    named = _DELETED_FROM.search(query)
+    return None if named is None else named.group(1)
+
+
 @dataclass(frozen=True)
 class Deleted:
     """A masking delete's table, and the rows it read: its own and its mutation's."""
@@ -1249,10 +1284,9 @@ async def masking_deletes(server: Any, since_us: int) -> list[Deleted]:
     out = []
     params = {"tag": MASKING_TAG, "since": since_us}
     for row in await _log_rows(server, _DELETES, params):
-        named = _DELETED_FROM.search(str(row["query"]))
-        if named is None:
+        table = deleted_table(str(row["query"]))
+        if table is None:
             raise ValueError(f"a masking delete that names no table: {row['query']}")
-        table = named.group(1)
         # The log holds a statement with parameters as the server formatted it, without its
         # comment: the pass's masking deletes are those of the tables it masks.
         if table not in content_passes.DROPPED:

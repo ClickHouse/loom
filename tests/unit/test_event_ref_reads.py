@@ -570,7 +570,7 @@ async def test_marked_head_keys() -> None:
     )
     (row,) = await link_store.heads_by_identity(
         "o",
-        [("personal", "a", "-", "-", "project/status/auth", mid)],
+        [link_store.StoredAt("personal", "a", "-", "-", "project/status/auth", mid)],
         scope=WHOLE_NAMESPACE,
         ch=ch,
     )

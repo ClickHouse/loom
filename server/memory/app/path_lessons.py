@@ -293,7 +293,7 @@ async def _confirmed_omissions(
         return set()
     try:
         async with asyncio.timeout(timeout_s):
-            links = await code_links.for_memories(org, sorted({at[-1] for _, at in omitted}))
+            links = await code_links.for_memories(org, sorted({at.memory_id for _, at in omitted}))
     except Exception as error:  # noqa: BLE001 — without confirmation, keep the lessons
         logger.debug("Scope check unavailable for code lessons: %s", type(error).__name__)
         return set()

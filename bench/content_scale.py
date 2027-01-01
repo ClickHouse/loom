@@ -949,6 +949,17 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
     h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")
     h.add_argument(
+        "--labelled",
+        help="H2's lexical leg: a BEIR set's directory, its passages written into the first "
+        "namespace among its real text",
+    )
+    h.add_argument(
+        "--labelled-questions",
+        type=int,
+        default=600,
+        help="H2's lexical leg: the set's questions drawn, each with a relevant passage",
+    )
+    h.add_argument(
         "--neighbour-documents",
         type=int,
         default=NEIGHBOUR_DOCUMENTS,

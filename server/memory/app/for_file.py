@@ -1314,9 +1314,9 @@ async def _rows_for(
         found = found + await query_all_sliced(
             ch, _namespace_sql(names, _LINKED), params | {"linked": shown}, "linked"
         )
-    # One row a stored memory of the namespace or its shadow: the rows of one id under both
-    # names are a person's kept version and the row beside it.
-    unique = {code_links.stored_at(r)[1:]: r for r in found}
+    # One row a stored memory of the namespace or its shadow: the rows of one writer and id
+    # under both names are a person's kept version and the row beside it.
+    unique = {code_links.stored_at(r)._replace(namespace=""): r for r in found}
     out = []
     for r in sorted(unique.values(), key=_order_key):
         links = links_of.get(code_links.stored_at(r), [])

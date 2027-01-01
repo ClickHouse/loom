@@ -1869,8 +1869,9 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
     )
     await ch.execute(
         "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
-        f"namespace, memory_id, memory_key, state) VALUES ('o', 'code-shop', 'svc/d.py', "
-        f"'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'fresh')"
+        "namespace, memory_id, memory_key, agent, user_id, session_id, state) VALUES ('o', "
+        f"'code-shop', 'svc/d.py', 'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'a', "
+        "'-', '-', 'fresh')"
     )
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
@@ -1892,6 +1893,47 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
         "under",
     ]
     assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_copy_linked_to_other_code_is_out_of_the_originals_scope(tmp_path: Path) -> None:
+    """A decision linked to a file of the scope, and two copies restored into its namespace
+    under other agents with its id and key, each rewritten and linked to code outside the
+    scope, one decided and one proposed: the scope lists the original alone and counts no
+    undecided row, since each row is in it by the links made from its own text."""
+    from server.memory.store import code_plane_reads as reads
+
+    mid = "00000000-0000-4000-8000-0000000000c1"
+    key = "decision:00000000000000c1"
+    rows = {  # agent -> (tags, linked path)
+        "a": ("['decision', 'decision:decided']", "svc/a.py"),
+        "b": ("['decision', 'decision:decided']", "web/b.py"),
+        "c": ("['decision', 'decision:proposed']", "web/c.py"),
+    }
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', '{agent}', '-', '-', '{key}', '{mid}', 'decision', "
+            f"'v-{agent}', 1, {tags}, [], 'low', 'active')"
+            for agent, (tags, _) in rows.items()
+        )
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        "namespace, memory_id, memory_key, agent, user_id, session_id, state) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', '{path}', 'f', 'code-shop', '{mid}', '{key}', '{agent}', "
+            "'-', '-', 'fresh')"
+            for agent, (_, path) in rows.items()
+        )
+    )
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
+    assert [r["agent"] for r in found] == ["a"]
+    assert await reads.scope_undecided_count("o", "code-shop", **where, ch=ch) == 0
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

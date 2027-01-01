@@ -71,6 +71,7 @@ from server.erasure.app.saga_steps import (
     census_spellings,
     erased_scope,
     mirrors_reached,
+    pass_cut,
     pin_person_hashes,
     pinning_in,
     record_held_waits,
@@ -110,12 +111,15 @@ _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
 # answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
-# be read, a write another unfinished erasure holds back): one warning line, no traceback.
+# be read, a write another unfinished erasure holds back, a ClickHouse replica that did not
+# answer, a wait for a mutation its pass's deadline cut): one warning line, no traceback.
 _TRANSIENT_FAILURES = (
     ErasureBackendError,
     *pg.STORE_NOT_NOW,
     HoldsUnreadableError,
     ErasureUnfinished,
+    erasure_mutations.ReplicaUnreachable,
+    erasure_mutations.WaitCut,
 )
 
 
@@ -129,26 +133,35 @@ def _gives_back_attempt(e: BaseException) -> bool:
     abandoned for a person to see.
     A step that found this process's Postgres connections or sessions all in use
     (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
-    all end, and overload never abandons a deletion. Nor does a worker-credential pass
-    that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
-    accounts, so the passes end. Nor does a drain that met a write fence left to expire
-    (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and
-    while the erasure's ledger row is open every intake send of its scope refuses at its
-    policy read, so no new one appears. Nor does a step that could not read the legal
-    holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
-    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
-    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a user
-    saga's hypothesis status step that waits for another unfinished erasure
-    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
-    does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
-    speaker rewrite in a namespace under erasure): no namespace, list or session step
-    writes through a held path, so that erasure ends. A step whose rows still wait for
-    mutations on their table once its wait ran out (`MutationsAhead`) counts: such a
-    mutation may keep failing, and other writers' may never leave the table idle. A
-    person erasure's step whose removal found a document written after the removal read
-    it (`SpeakerDocumentsWrittenSince`), or a head ClickHouse does not hold
-    (`SpeakerHeadsUnpublished`), counts: the next attempt reads the address again, a
-    writer may write it at every attempt, and only a reconcile ends the second.
+    all end, and overload never abandons a deletion. Nor does a worker-credential pass that
+    deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer accounts,
+    so the passes end. Nor does a drain that met a write fence left to expire
+    (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and while
+    the erasure's ledger row is open every intake send of its scope refuses at its policy
+    read, so no new one appears. Nor does a step that could not read the legal holds of its
+    scope (`HoldsUnreadableError`), or whose read of every ClickHouse replica one did not
+    answer, or whose partition drop an inactive replica left unfinished
+    (`ReplicaUnreachable`): an outage never abandons a deletion. A replica that refuses
+    that read, as one whose remote user lacks the grant, counts: the saga ends abandoned
+    until a person fixes the grant and resumes it. Nor does a step or census whose wait for
+    a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the pass ran out, not the
+    wait. A wait that ran out its own limit counts (`MutationStillRunning`), so it abandons
+    the saga only where that limit ends first, as outside a worker pass; in the recovery
+    worker, at the default limit, the saga stays `failed` under `LoomErasureBehind` and
+    runs again at each pass. Nor does a step refused while a namespace is being restored
+    (`NamespaceRestoring`): a restore ends, or waits for an operator, so it never abandons
+    a deletion. Nor does a user saga's hypothesis status step that waits for another
+    unfinished erasure (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so
+    that one ends. Nor does a step whose write another unfinished erasure holds back
+    (`ErasureUnfinished`, a speaker rewrite in a namespace under erasure): no namespace,
+    list or session step writes through a held path, so that erasure ends. A step whose
+    rows still wait for mutations on their table once its wait ran out (`MutationsAhead`)
+    counts, where the cut does not come first: such a mutation may keep failing, and other
+    writers' may never leave the table idle. A person erasure's step whose removal found a
+    document written after the removal read it (`SpeakerDocumentsWrittenSince`), or a head
+    ClickHouse does not hold (`SpeakerHeadsUnpublished`), counts: the next attempt reads
+    the address again, a writer may write it at every attempt, and only a reconcile ends
+    the second.
     A content page whose writers a move holds (`MoveHoldsWriters`) does not count: the
     move's leases go back at its flip or as it fails, or expire with its process, and a
     split holds them for its range's `term_df` recount, up to an hour, longer than the
@@ -159,6 +172,8 @@ def _gives_back_attempt(e: BaseException) -> bool:
     if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
+        return True
+    if isinstance(cause, (erasure_mutations.ReplicaUnreachable, erasure_mutations.WaitCut)):
         return True
     if isinstance(cause, (NamespaceRestoring, MoveHoldsWriters)):
         return True
@@ -830,9 +845,11 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         await _checkpoint_running(row, run.completed)
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one. A user
-    # saga's row pins the person hashes its entity step and census key.
+    # saga's row pins the person hashes its entity step and census key. Inside a worker
+    # pass each wait for a mutation ends before the pass does (`pass_cut`).
     with (
         erasure_mutations.saga_scope(erasure_id),
+        pass_cut(),
         erasure_mutations.recorded_scope(run.requested_at),
         governance_journal.journalled_by("erasure.request"),
         pinning_in(row) if input.scope_type == "user_id" else nullcontext(),

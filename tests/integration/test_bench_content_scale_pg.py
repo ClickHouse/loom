@@ -34,12 +34,23 @@ writes and no others; the org leg's whole-org searches reaching both shards comp
 with its candidate statements' CPU from every replica's query log; and the latency leg's
 searches at a rate, each answer complete, with the search service's replicas counted and its
 busiest replica's CPU a second read from every replica's metric log, then the victim's
-beside the neighbour's load in a process of its own. And a directory layout's documents,
-each in its directory's group, which a reader granted it reads with the namespace-wide
-documents alone. A resumed load after the last sections ended a search's page: the masking
-pass taking what is left of each ended version's code rows, postings and chunk terms, a pass
-cut short included, and the load writing their documents again, the search reading by key
-what it read before in as many rescoring rounds."""
+beside the neighbour's load in a process of its own. Rung H2's lexical leg
+(`bench/content_scale_lexical.py`) on a shard whose every posting it reads, so no pair is
+read: each query's lexical top 10, with the pair reads at their setting and at 0, of the
+namespace alone and beside the two namespaces placed on its shard that its documents are
+dealt over, the exact BM25 top 10 the harness reads of what the reader reads, each score
+alike; each arm's candidate statements read back from the query log, and the rows of a
+word's read cut at a level; with the reads cut in both placed namespaces, each holding a
+relevant passage, the cap on pair reads binding on a question that needs more than the
+statement holds, recorded question by question; and with the commonest words capped, the
+exact top read from the chunk versions holding a drawn word the same as that of every
+posting. And a directory layout's documents, each in its directory's group, which a reader
+granted it reads with the namespace-wide documents alone. A resumed load after the last
+sections ended a search's page: the masking pass taking what is left of each ended
+version's code rows, postings and chunk terms, a pass cut short included, and the load
+writing their documents again, the search reading by key what it read before in as many
+rescoring rounds. Rung H1's own legs on one pooled shard, each writing the section its gate
+line reads with every check measured but the cache's."""
 
 from __future__ import annotations
 
@@ -61,6 +72,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
+from bench import content_scale_lexical as lexical
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
@@ -803,3 +815,216 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
         assert (row["errors"], row["neighbour_errors"]) == (0, 0)
         assert row["incomplete"] == dict.fromkeys(gates.CLASSES, 0)
         assert all(ms is not None for ms in row["p99_ms"].values())
+
+
+async def _no_mark(n: int) -> None:
+    raise AssertionError("the load has no mark")
+
+
+async def test_h1s_own_legs_write_the_sections_their_gates_read(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rung H1's own legs on one pooled shard after a small load, the embedding queue it
+    left settled: the visibility leg's writes, their chunks queued, embedded by the drain in
+    a process of its own and landed through this process's listener, each write timed; a
+    write to the bucket of a holder killed in its process refused as `writer_starting`, then
+    taken once the lease expires. The statements leg's calls counted once over the one
+    server. The erasure leg, from the shard's masking watermarks moved to its start, ending
+    every directory document, half deleted and half superseded, then the masking and
+    compaction passes, a version ended before the leg left alone: the hourly run's and the
+    daily posting step's CPU and time apart, the patch parts written, applied and folded, no
+    row left to a read that applies none. Each gate line reads its section with no check
+    left unmeasured but the cache's, as the test's server caches no object store."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-h1"))
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
+    # The cluster every replica's logs are read through: the test ClickHouse's own.
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.5)
+    monkeypatch.setattr(settings, "content_embed_drain_interval_seconds", 0.2)
+    monkeypatch.setattr(cw, "take_wait_s", lambda _found: 0.0)
+    monkeypatch.setattr(hosted, "VISIBLE_DOCUMENTS", 12)
+    monkeypatch.setattr(hosted, "ENDED_EVERY", 1)
+    monkeypatch.setattr(hosted, "CACHE_MARGIN_S", 0.0)
+    monkeypatch.setattr(hosted, "STATEMENT_CALLS", 2)
+    monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
+
+    async def no_lifetime(client: Any) -> float:
+        return 0.0
+
+    monkeypatch.setattr(hosted, "parts_lifetime_s", no_lifetime)
+    entries = await hosted.placed(shards.pooled[:1])
+    spec = corpus.Spec(seed=7, dims=load.width(entries[hosted.FIXED]), topics=8, words=30)
+    total = 8 * len(load.DEAL)
+    args = SimpleNamespace(rung="H1", in_flight=2, neighbour_documents=0, batch=8)
+    source = hosted.generator_source(spec, total, 4, total // 2)
+    exhaustive = settings.content_exhaustive_rows
+    h1 = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=exhaustive)
+    _, writer = await hosted._clients(h1)
+
+    async with load.writing():
+        await hosted.load_corpus(h1, [], _no_mark)
+        await hosted.settle_queue(h1)
+        [queued] = await writer.query_all("SELECT count() AS n FROM embed_queue")
+        assert int(queued["n"]) == 0
+        # The killed holder's lease expires in the least TTL; the load's leases, taken at
+        # the fixture's, are given up as the leg starts its listener.
+        monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 6)
+        results = {"visibility": await hosted.visibility_leg(h1)}
+        results["statements"] = await hosted.statement_leg(h1)
+        # A version ended before the erasure leg, as in an earlier hour, whose head is past
+        # the settle time when the leg starts: the leg's timed run starts at the leg.
+        fixed, earlier = h1.entries[hosted.FIXED], h1.gets[0]
+        assert await load.end_versions(fixed, {corpus.uri_of(earlier)}) == 1
+        await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+        results["erasure_passes"] = await hosted.erasure_leg(h1)
+        search, _ = await hosted._clients(h1)
+        kept = await hosted.coded(search, fixed, [doc_address(corpus.uri_of(earlier))])
+        assert kept, "the leg's masking run staged a version ended before the leg"
+
+    seen = results["visibility"]
+    assert (seen["documents"], seen["unseen"], seen["refused"]) == (12, 0, 0)
+    assert seen["writes_timed"] >= 1 and seen["write_p99_ms"] > 0
+    assert seen["holder_killed"]["code"] == "writer_starting"
+    assert seen["holder_killed"]["refused_s"] < gates.WRITER_STARTING_S
+    assert seen["holder_killed"]["retried"] is True
+    assert set(results["statements"]) == set(run.STATEMENT_OPS)
+    assert all(n >= 1 for n in results["statements"].values())
+    erased = results["erasure_passes"]
+    assert erased["ended"] == {"deleted": 4, "superseded": 4}
+    assert {h["table"] for h in erased["hours"]} >= {"vectors", "chunk_terms", "vector_codes"}
+    assert all(h["table"] not in ("postings", "pair_postings") for h in erased["hours"])
+    assert erased["masking_cpu_s"] > 0 and erased["daily_mask_cpu_s"] > 0
+    assert 0 < erased["masking_s"] and erased["daily_mask_s"] > 0
+    patch = erased["patch_parts"]
+    assert patch["written"] >= 1 and patch["applied"] and patch["folded"], patch
+    assert patch["rewritten_parts"] == 0 and erased["compacted_left"] == 0
+    assert erased["stale_cache_keys"] == 0 and erased["cache_drop_accepted"] is None
+    assert set(erased["merge_rates"]) <= set(hosted.MERGE_TABLES)
+    model = gates.Model(statements=dict.fromkeys(run.STATEMENT_OPS, 10**6))
+    for line in (gates.visibility, gates.statements, gates.erasure_passes):
+        unmeasured = [c.name for c in line(results, model).checks if c.detail == "not measured"]
+        assert unmeasured == [], (line.__name__, unmeasured)
+
+
+async def test_h2s_lexical_leg_meets_the_exact_bm25_top_of_what_its_reader_reads(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-lexical")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    monkeypatch.setattr(hosted, "FIXED", entry.namespace)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", 2)
+    spec = corpus.Spec(seed=5, dims=load.width(entry), topics=8, words=40)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs, layout)
+    run: Any = SimpleNamespace(entries={entry.namespace: entry})
+    # one more than half the statement's two pair reads: two namespaces on the shard, the
+    # documents dealt over them
+    beside = await lexical.placed_beside(run)
+    assert [e.shard_ids() for e in beside] == [entry.shard_ids()] * 2
+    for i, placed in enumerate(beside):
+        await load.write_batch(placed, docs[i::2], layout)
+    shard = entry.shard_of_bucket(0)
+    await settle_term_changes([shard])
+    await load.term_statistics(shard, wait_s=0)
+    search = await content_directory.search_client(shard)
+    queries = corpus.queries(spec, 4)
+    run.query_texts = [q.text for q in queries]
+
+    # The leg reads every posting of each term here (`_settings`): no read is cut, so no
+    # pair is read at either setting, and it ranks as the exact statements do, each score
+    # alike; so does a search of the namespace with those placed beside it.
+    scopes = [([entry], list(range(GROUPS))), ([entry], [0, 2]), ([entry, *beside], [0, 2])]
+    for entries, groups in scopes:
+        caller = load.reader(groups)
+        namespaces = [e.namespace for e in entries]
+        with load.generator_embeds(queries):
+            for q in queries:
+                arms = await lexical.with_and_without_pairs(namespaces, caller, q.text)
+                assert [legs.plan.pair_reads for legs in arms] == [(), ()]
+                truth = await lexical.exact_lexical_top(search, entries, caller, arms[0], rig.TOP)
+                assert len(truth) == rig.TOP, (namespaces, groups, q.text)
+                want = {r.key: r.score for r in truth}
+                for legs in arms:
+                    assert lexical.top_keys(legs.lexical, rig.TOP) == lexical.top_keys(
+                        truth, rig.TOP
+                    )
+                    got = {r.key: r.score for r in legs.lexical if r.key in want}
+                    assert got == pytest.approx(want, rel=1e-6)
+    assert await lexical.lexical_recall(run, search, [0, 2]) == lexical.Recall(1.0, 1.0, 0)
+
+    # The cost pass reads each arm's candidate statements from the query log, and, with a
+    # budget that cuts the common words' reads at a level, the rows such a read reads.
+    run.layouts = {entry.namespace: layout}
+    with monkeypatch.context() as m:
+        m.setattr(settings, "knowledge_content_lexical_postings_per_term", 5)
+        cost = await lexical.lexical_cost(run, search)
+    parts = await lexical.posting_parts(search, entry.ns_id)
+    assert parts["postings"] > 0
+    arms = {c["arm"]: c for c in cost["cpu"]}
+    assert set(arms) == {"pairs", "without_pairs"}
+    assert all(c["searches"] == len(queries) and c["ranges"] > 0 for c in arms.values())
+    assert arms["pairs"]["ranges"] >= arms["without_pairs"]["ranges"]
+    [rows] = cost["rows_a_term"]
+    assert rows["parts"] == parts["postings"] and rows["words"] > 0 and rows["rows"] > 0
+
+    # With that budget a word's read is cut in both placed namespaces, each holding one of
+    # the relevant passages, so a question of two pairs or more needs more pair reads than
+    # the two a statement holds: the namespace served first reads them, the other one none,
+    # and the cap binds on the relevant passage that one holds. The labelled arm records
+    # each question's pair reads needed and read, and the questions the cap bound on.
+    questions = {f"q{i}": q.text for i, q in enumerate(queries)}
+    passages = {doc_address(d.uri)[:8]: f"d{i}" for i, d in enumerate(docs[:2])}
+    homes = {f"d{i}": frozenset({placed.ns_id}) for i, placed in enumerate(beside)}
+    qrels = {q: {"d0": 1, "d1": 1} for q in questions}
+    labelled = lexical.Labelled("generated", passages, questions, qrels, {}, homes)
+    run.results, run.save = {"lexical": {}}, lambda results: None
+    searched: list[tuple[Any, Any]] = []
+    both = lexical.with_and_without_pairs
+
+    async def spied(namespaces: Any, caller: Any, text: str) -> tuple[Any, Any]:
+        found = await both(namespaces, caller, text)
+        searched.append(found)
+        return found
+
+    with monkeypatch.context() as m, load.generator_embeds(queries):
+        m.setattr(settings, "knowledge_content_lexical_postings_per_term", 5)
+        m.setattr(lexical, "with_and_without_pairs", spied)
+        await lexical.labelled_arm(run, search, labelled, beside, "labelled_beside")
+    arm = run.results["lexical"]["labelled_beside"]
+    assert (arm["questions"], arm["failed"], arm["pair_reads"]) == (len(queries), 0, 2)
+    by = list(arm["by_question"].values())
+    # one shard: the statement reads every pair it needs up to the cap, and none without
+    assert all(q["pairs_read"] == min(q["pairs_needed"], 2) for q in by), by
+    assert any(q["pairs_read"] > 0 for q in by), by
+    assert all(without.plan.pair_reads == () for _, without in searched)
+    assert all(q["capped"] == (q["pairs_needed"] > 2) for q in by), by
+    assert arm["capped"] == sum(q["capped"] for q in by) > 0, by
+
+    # With the commonest words drawing no candidates, the exact top is the top of every
+    # posting, scores alike, and the drawn words' read and the keyed read decide it.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 0.5)
+    scores = lexical._scores
+    sent: list[bool] = []
+
+    async def spied(
+        client: Any, entries: Any, caller: Any, legs: Any, idfs: Any, depth: int, keys: Any = None
+    ) -> list[Any]:
+        sent.append(keys is not None)
+        return await scores(client, entries, caller, legs, idfs, depth, keys)
+
+    caller = load.reader(range(GROUPS))
+    paths = []
+    with load.generator_embeds(queries):
+        for q in queries:
+            legs = await lexical.lexical_legs([entry.namespace], caller, q.text)
+            every = await scores(search, [entry], caller, legs, legs.idfs, rig.TOP)
+            sent.clear()
+            with monkeypatch.context() as m:
+                m.setattr(lexical, "_scores", spied)
+                found = await lexical.exact_lexical_top(search, [entry], caller, legs, rig.TOP)
+            assert [r.key for r in found] == [r.key for r in every], q.text
+            assert [r.score for r in found] == pytest.approx([r.score for r in every], rel=1e-9)
+            if legs.drawn and legs.drawn < set(legs.idfs):
+                paths.append(list(sent))
+    assert [False, True] in paths, paths

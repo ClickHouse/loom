@@ -9441,6 +9441,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    "conflicts.list": {"row_cursor": "", "reply_offset": "", "audience": "audience"},
     "conversation.append": {"per_item_outcome": ""},
     "conversation.import": {"per_item_outcome": ""},
     "conversation.save_message": {"per_item_outcome": ""},
@@ -10107,7 +10108,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.why": {"reply_offset": "", "audience": "audience"},
     "collection.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.allowlist_list": {"reply_offset": "", "audience": "audience"},
-    "conflicts.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.propose_revision": {"reply_offset": "", "audience": "audience"},
     "connection.list": {"reply_offset": ""},
     "consolidations.list": {"reply_offset": ""},
@@ -18033,6 +18033,7 @@ class ConflictsListInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     before_version: NotRequired[Optional[int]]
+    row_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     fresh: NotRequired[bool]
     keys_only: NotRequired[bool]
@@ -18050,6 +18051,7 @@ class ConflictsListBody(TypedDict, total=False):
     namespace: NotRequired[str]
     limit: NotRequired[int]
     before_version: NotRequired[Optional[int]]
+    row_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     fresh: NotRequired[bool]
     keys_only: NotRequired[bool]
@@ -18062,6 +18064,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     next_version_cursor: NotRequired[Optional[str]]
+    next_row_cursor: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
@@ -21905,6 +21908,7 @@ class ErasureListRow(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     reference: NotRequired[str]
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
@@ -21976,6 +21980,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
@@ -22344,6 +22349,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    hold_counts_withheld: NotRequired[Optional[bool]]
     reference: NotRequired[str]
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
@@ -44987,6 +44993,7 @@ class NamespaceFindingsHistoryOutput(TypedDict, total=False):
     codes: Required[list["StoredFindingCode"]]
     days: Required[list["StoredFindingDay"]]
     not_shown: Required[list[str]]
+    counts_withheld: NotRequired[bool]
 
 
 class StoredFindingCode(TypedDict, total=False):

@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from server.core import audit_label, label_scope
-from server.core.errors import PreconditionFailedError
+from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -46,7 +46,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.observability import audit
-from tests.unit.test_hidden_head_draft_publish import _deciding, _published
+from tests.unit.test_hidden_head_draft_publish import _deciding, _published, _served_everything
 from tests.unit.test_hidden_head_draft_work import URI, _mine, _upsert, _world
 from tests.unit.test_hidden_head_draft_work import _theirs as _head
 from tests.unit.test_hidden_head_write_work import MINE, _emptied, _Seam
@@ -303,8 +303,11 @@ async def test_a_reject_of_an_outdated_draft_names_its_hash_under_the_label_it_w
     to the readers B's label leaves out. The row the draft was written over is not
     read again (a merge keeps a document's newest version alone), so the audit row of such
     a draft leaves the hash out and carries R7's label alone, its own removal when it
-    carries one. A draft that records its author's label, which joined B's removals when
-    it was written, keeps the hash under that label joined with R7's removals."""
+    carries one, and only a person whose label scope leaves out no row of the namespace
+    is served the draft (`drafts.label_served`): another is answered as for a missing
+    draft, with no audit row. A draft that records its author's label, which joined B's
+    removals when it was written, keeps the hash under that label joined with R7's
+    removals."""
     _, seam, names, _ = await _world(monkeypatch, _upsert)
     _authored(monkeypatch)
     _deciding(monkeypatch, seam)
@@ -313,6 +316,11 @@ async def test_a_reject_of_an_outdated_draft_names_its_hash_under_the_label_it_w
     mine = await _drafted_as(seam, recorded)
     assert mine["base_revision"] == 5
     names[NS][URI] = _head(removed=True, reach_removed=overtaking, revision=7, version=12)
+    if recorded != "computed":
+        with pytest.raises(NotFoundError, match="no such draft"):
+            await drafts_app.handle_knowledge_draft_decide(_decide(mine, "reject"))
+        assert subjects == []
+        monkeypatch.setattr(label_scope, "_loader", _served_everything)
     out = await drafts_app.handle_knowledge_draft_decide(_decide(mine, "reject"))
     assert out.outcome == "rejected"
     (subject,) = subjects

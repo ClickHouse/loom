@@ -39,6 +39,7 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    replicas,
     shard_replaced_tables,
 )
 from server.core.cell_ch import databases
@@ -46,7 +47,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import error_line, retry_may_pass, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store import key_tables, org_deletions, removal_markers
+from server.erasure.store import key_tables, mutations, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
@@ -635,32 +636,64 @@ async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
     return tables
 
 
+_COUNT_SQL = (
+    "SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} GROUP BY org"
+)
+# The same count on every replica of the cluster bound as `c`, in one statement: the rows
+# of an org the replica that holds the most counts. One that does not answer fails it.
+_COUNT_ON_REPLICAS_SQL = (
+    "SELECT org, max(held) AS n FROM clusterAllReplicas({{c:String}}, view("
+    "SELECT org, count() AS held FROM {table} WHERE org IN {{orgs:Array(String)}} "
+    "GROUP BY org)) GROUP BY org SETTINGS skip_unavailable_shards = 0"
+)
+
+
 async def count_orgs(
     table: str, orgs: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The rows each of `orgs` holds in `table`, live or not; orgs with none left out.
     Sequential: a row another replica acknowledged counts. A security mirror is read for
-    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once."""
+    these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once.
+    `NAMESPACES`, whose drop answers before any replica has run it (`_drop_partitions`),
+    is counted on every replica (`mutations.replica_cluster`)."""
     ch = ch or _default_client()
-    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs(orgs)):
-        rows = await ch.query_all(
-            f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
-            "GROUP BY org",
-            params={"orgs": list(orgs)},
-        )
+    orgs_param = {"orgs": list(orgs)}
+    cluster = await mutations.replica_cluster(ch) if table == NAMESPACES else ""
+    with pg_mirrors.reading(pg_mirrors.orgs(orgs)):
+        if cluster:
+            sql = _COUNT_ON_REPLICAS_SQL.format(table=table)
+            rows = await ch.query_all(sql, params={**orgs_param, "c": cluster})
+        else:
+            with sequential_reads():
+                rows = await ch.query_all(_COUNT_SQL.format(table=table), params=orgs_param)
     return {str(r["org"]): int(r["n"]) for r in rows if int(r["n"])}
 
 
+# The job's deletes of a table that some replica has not finished, listed unfinished or
+# not listed yet, and why one last failed ('' for none).
+_RUNNING_SQL = """
+SELECT count() AS n, max(reason) AS reason FROM (
+    SELECT anyIf(latest_fail_reason, latest_fail_reason != '') AS reason
+    FROM {mutations}
+    WHERE database = {{db:String}} AND table = {{name:String}}
+      AND position(command, 'loom.org_delete') > 0
+    GROUP BY mutation_id
+    HAVING countIf(is_done = 0) > 0 OR count() < {servers}
+)
+"""
+
+
 async def delete_running(table: str, *, ch: _CHClient | None = None) -> str | None:
-    """Why a delete the job issued on `table`, still running, last failed ('' while it has
-    not); None when none is running."""
+    """Why a delete the job issued on `table`, still running on some replica or not listed
+    by one yet, last failed ('' while it has not); None when none is running. Every replica
+    is asked: one that finished the delete counts none of the org's rows while another
+    still holds them."""
     ch = ch or _default_client()
     database, name = ch_names.split_table(table)
     row = await ch.query_one(
-        "SELECT count() AS n, max(latest_fail_reason) AS reason FROM system.mutations "
-        "WHERE database = {db:String} AND table = {name:String} AND NOT is_done "
-        "AND position(command, 'loom.org_delete') > 0",
-        params={"db": database, "name": name},
+        *replicas.read(
+            await mutations.replica_cluster(ch), _RUNNING_SQL, {"db": database, "name": name}
+        )
     )
     if not row or not int(row["n"]):
         return None
