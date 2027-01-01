@@ -57,21 +57,22 @@ async def admit(
     deadline: float | None = None,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
-    decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
-    one of the `owed` targets, or, on a replicated ClickHouse, one of them holds an
-    unconfirmed marker (`server.core.unconfirmed`): the statement captures the newest. What
-    is owed is waited for first, no longer than LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a
-    re-entrant pass's time left). A wait is recorded in `loom.pg.search_wait_ms` under the
-    op the request invoked. A marker on SharedMergeTree makes the read sequential, which
-    sees every acknowledged insert; on self-managed replicas the wait confirms the markers
-    up to it, and those its own publication of what is owed leaves (`wait_confirmed`).
-    With `parked` (a search's), the statement also looks for a parked delivery of these
-    namespaces owing one of `owed` (`pg_memory.Parked`): nothing waits for it, so the
-    search reads without its rows and its answer names `memory.search: writes_parked` in
-    `degraded`. A delivery waited for can park during the wait, which then ends without
-    it, so the namespaces waited for are probed again. A wait no request waits on, or one
-    of several waits that share one budget, passes its own `deadline` (monotonic) in place
-    of LOOM_PG_PROJECTION_WAIT_MS."""
+    decides: a revision of these namespaces (all the org's when None) still owes ClickHouse one
+    of the `owed` targets, or, on a replicated ClickHouse, one of them holds an unconfirmed
+    marker (`server.core.unconfirmed`): the statement captures the newest. What is owed is
+    waited for first, no longer than LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, the caller's time
+    left). A cap spent before the wait starts, 0 included, only checks what is owed: the wait
+    publishes no delivery past its deadline (`deliver_namespace`), so it fails at once on any
+    revision ClickHouse lacks. A wait is recorded in `loom.pg.search_wait_ms` under the op the
+    request invoked. A marker on SharedMergeTree makes the read sequential, which sees every
+    acknowledged insert; on self-managed replicas the wait confirms the markers up to it, and
+    those its own publication of what is owed leaves (`wait_confirmed`). With `parked` (a
+    search's), the statement also looks for a parked delivery of these namespaces owing one of
+    `owed` (`pg_memory.Parked`): nothing waits for it, so the search reads without its rows and
+    its answer names `memory.search: writes_parked` in `degraded`. A delivery waited for can
+    park during the wait, which then ends without it, so the namespaces waited for are probed
+    again. A wait no request waits on, or one of several waits that share one budget, passes
+    its own `deadline` (monotonic) in place of LOOM_PG_PROJECTION_WAIT_MS and `cap_s`."""
     if not pg.enabled():
         return False
     listing = await unconfirmed.listing()
@@ -249,6 +250,7 @@ async def published_reads(
     skip: Callable[[str], None] | None = None,
     *,
     down: bool = False,
+    cap_s: float | None = None,
 ) -> AsyncIterator[None]:
     """A report's reads of ClickHouse under Postgres: they start once ClickHouse holds
     every revision committed in `namespaces` so far (`admit`; a parked delivery is not
@@ -257,7 +259,9 @@ async def published_reads(
     pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
     and reports why through `skip`. A nested read waits only for additional
     namespaces. A caller that found Postgres down can suppress the wait with
-    `down`. On ClickHouse, the reads as they are."""
+    `down`; one whose own budget ends first caps the wait at `cap_s` (`admit`), which
+    then fails as one past LOOM_PG_PROJECTION_WAIT_MS does. On ClickHouse, the reads as
+    they are."""
     covered = _published.get()
     prior: frozenset[str] = frozenset()
     if covered is not None and covered[0] == org:
@@ -272,7 +276,7 @@ async def published_reads(
     sequential = True
     if not down:
         try:
-            sequential = await admit(org, namespaces)
+            sequential = await admit(org, namespaces, cap_s=cap_s)
         except UNPUBLISHED_ERRORS as e:
             if skip is None:
                 raise

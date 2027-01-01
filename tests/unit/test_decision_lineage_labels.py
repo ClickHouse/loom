@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -414,3 +414,47 @@ async def test_a_restore_reads_nothing_of_a_hidden_decision_in_a_namespace_its_c
     got = await _restored(held)
     assert got[0] == (1, 0, 0)
     assert ("memory.restore", LABELLED_NS, "decision:hidden") not in got[2]
+
+
+@pytest.mark.parametrize("reads_set", [False, True], ids=["set unread", "set read"])
+async def test_the_other_documents_read_leaves_out_a_document_a_labelled_write_moved_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, reads_set: bool
+) -> None:
+    """`document_state.admitted_head_facts` over the real label check
+    (`documents.label_hidden`) and faked keyed reads of the namespace and its derived
+    shadow: a labelled write moved `b.md` into the shadow under a set the caller does not
+    read, leaving a tombstone under the namespace that carries no label. Fails when that
+    tombstone is counted as a deleted head where an address that never held a document
+    reads as one with no row, or when the reads differ between the two. A caller who reads
+    the set is told of the deleted head."""
+    shadow = naming.shadow_of("docs")
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    sent: list[tuple[str, str]] = []
+
+    async def newest(org: str, ns: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
+        sent.append(("labels", ns))
+        return {u: {"source_uri": u, **r} for u in uris if (r := rows.get((ns, u)))}
+
+    async def head_facts(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        sent.append(("heads", ns))
+        return {u: dict(r) for u in uris if (r := rows.get((ns, u)))}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (3, 7) if reads_set else (3,)})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(documents, "head_facts", head_facts)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    plain = {"label_set_id": 0, "reach_removed": [], "input_namespaces": []}
+    never = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    sent.clear()
+    rows[("docs", "b.md")] = {**plain, "version": 1, "superseded_at": NOW}
+    rows[(shadow, "b.md")] = {**plain, "version": 2, "label_set_id": 7, "superseded_at": None}
+    moved = await document_state.admitted_head_facts("o", "docs", ["b.md"]), list(sent)
+    assert never[0] == {}
+    assert {uri: f.deleted for uri, f in moved[0].items()} == ({"b.md": True} if reads_set else {})
+    assert moved[1] == never[1] == [("heads", "docs"), ("labels", "docs"), ("labels", shadow)]

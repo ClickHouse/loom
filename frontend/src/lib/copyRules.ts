@@ -206,7 +206,7 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     derived_from_mirror: "Its copy's label would name an access mirror",
     kind_row_apart:
       "A decision's or another kind's row cannot be copied apart here. Narrow the rule's type, key prefix or tags, or have this namespace's default label cover the source.",
-    held: "The key here is locked",
+    held: "The key here is locked or pinned",
   },
 };
 

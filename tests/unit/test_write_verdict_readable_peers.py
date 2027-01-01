@@ -12,6 +12,7 @@ removals are unread, it is judged beside no row that carries one.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
@@ -166,12 +167,16 @@ def _kept(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _set(
-    monkeypatch: pytest.MonkeyPatch, verdict: str, removed: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: str,
+    removed: str | None,
+    write: Callable[[str], Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
     """What a `memory.set` of `verdict`'s case leaves, beside the peer carrying `removed`
     (None: no such row): its answer or refusal, the rows it stores, its receipts, the
     evidence it records and the rows it flags. The check is the real one, over the peers
-    the Postgres arm of the peer read finds (`peer_rows`)."""
+    the Postgres arm of the peer read finds (`peer_rows`). `write` makes another write of
+    the case's value in its place, answering what `memory.set` answers."""
     value, run_id, peer_value, dist, pinned = _CASES[verdict]
     ch, calls = _wire(
         monkeypatch, ConflictResult(verdict="clear", peers=[]), existing_by_id=_existing_row()
@@ -224,7 +229,10 @@ async def _set(
     monkeypatch.setattr(cf, "check_on_commit", check)
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", False)
     try:
-        out = await write_mod.handle_memory_set(_input(value=value, run_id=run_id))
+        if write is None:
+            out = await write_mod.handle_memory_set(_input(value=value, run_id=run_id))
+        else:
+            out = await write(value)
         answer: Any = (out.conflict_verdict, out.status, out.noop, out.memory_id == _PEER_ID)
         answer += ([p.memory_key for p in out.peers], out.duplicate_of, out.merged_into_key)
         answer += (out.next,)

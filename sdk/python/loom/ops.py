@@ -24729,6 +24729,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     written: Required[bool]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    note: NotRequired[str]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     draft_id: NotRequired[str]
     content_sha256: NotRequired[str]
@@ -31159,6 +31160,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
+    counts_withheld: NotRequired[Optional[bool]]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
@@ -32024,6 +32026,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
+    counts_withheld: NotRequired[Optional[bool]]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
@@ -37491,6 +37494,7 @@ class MemoryBacklinksInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    dependents_only: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37510,6 +37514,7 @@ class MemoryBacklinksBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     limit: NotRequired[int]
+    dependents_only: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

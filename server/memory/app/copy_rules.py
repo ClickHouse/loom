@@ -82,7 +82,7 @@ from server.memory.api.models_copy_rules import (
     MemoryCopyRuleSetOutput,
 )
 from server.memory.app.apply import _REFUSED_STATUS
-from server.memory.app.copy_ops import Proposed, copy_one
+from server.memory.app.copy_ops import Proposed, copy_one, judged_as_served
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
@@ -92,6 +92,7 @@ from server.memory.domain.copy_outcome import (
     deciding_copy,
     outcome_with,
     source_exclusion,
+    without_hidden_rows,
 )
 from server.memory.domain.copy_rules import (
     MAX_CANDIDATES,
@@ -723,7 +724,11 @@ async def evaluated(
     and for a run with nobody present in `owner_label` too, what the rule's owner reads of
     the source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
     each proposal's audit row is written under `audit_actor` with `trigger`. The request's
-    label scope decides what the caller is answered of the destination."""
+    label scope decides what the caller is answered of the destination: a person's preview
+    and the owner's run judge it less the rows the caller is not served, which are no rows
+    for them (`copy_ops.judged_as_served`), and a run with nobody present and a service
+    account's preview judge every row and answer what a copy the caller is not served
+    decided as a collision (`_as_served`)."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(
@@ -735,6 +740,7 @@ async def evaluated(
         dry_run=dry_run,
         scope=scope,
         owner_label=owner_label,
+        caller_view=judged_as_served(trigger),
         now=now,
         ch=ch,
     )
@@ -996,6 +1002,7 @@ async def _evaluate(
     dry_run: bool,
     scope: ReadFilters,
     owner_label: LabelScope | None,
+    caller_view: bool,
     now: datetime,
     ch: Any,
 ) -> _Evaluation:
@@ -1004,13 +1011,14 @@ async def _evaluate(
     present: a row either label scope leaves out is no candidate. Such a run whose label
     scope of the source is `removals_unverified` (removals unread or a gate check
     unverified) raises `LabelStateUnavailable`: it would read fewer rows and be recorded
-    as a run that ended, so it fails. A run that would cover
-    only a part of what the rule selects is refused before the destination is read. A
-    rule that holds `served_to` is refused before any statement while read receipts are
-    off, and otherwise keeps the candidates whose current content enough readers besides
-    the writer were served (`_served`). Conditions that name a people tag select no `high`
-    memory (`holds_people_tag`), and the answer of such an evaluation reports no store
-    figures."""
+    as a run that ended, so it fails. A run that would cover only a part of what the rule
+    selects is refused before the destination is read. A rule that holds `served_to` is
+    refused before any statement while read receipts are off, and otherwise keeps the
+    candidates whose current content enough readers besides the writer were served
+    (`_served`). Conditions that name a people tag select no `high` memory
+    (`holds_people_tag`), and the answer of such an evaluation reports no store figures.
+    With `caller_view` the destination is judged less the rows the caller is not served
+    (`_outcomes`)."""
     _refuse_without_receipts(conditions)
     if holds_people_tag(conditions):
         # A read that names a person reports no store figures.
@@ -1064,9 +1072,10 @@ async def _evaluate(
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         # A labelled copy is stored in the destination's shadow: a key held under
-        # either name is the destination's. Every row decides; each says whether the
-        # caller reads it, for the answer. rows_at_keys holds the figures back too, but
-        # not for an empty list; repo.copies below reads every row of both names.
+        # either name is the destination's. Each row says whether the caller reads it,
+        # which decides whether it is judged for the caller and what the answer names.
+        # rows_at_keys holds the figures back too, but not for an empty list; repo.copies
+        # below reads every row of both names.
         await request_work.withhold_store_parts_in(org)
         held = await memory_repo.rows_at_keys(
             org,
@@ -1091,7 +1100,7 @@ async def _evaluate(
     # read too, so an outcome shows it when the bound is full, as a write's draft limits
     # do; the answer counts only the ones the caller reads in `pending`.
     order = _plain_first(rows)
-    judged, deciding = _outcomes(rows, excluded, held, order)
+    judged, deciding = _outcomes(rows, excluded, held, order, caller_view=caller_view)
     outcomes = _bounded(judged, MAX_PENDING - mine["undecided"], order)
     return _Evaluation(
         rows,
@@ -1189,11 +1198,11 @@ async def _proposals(
 
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
     """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
-    outcome: the copy the write judged the key again beside, or the locked copy it would
-    replace. A source that changed, a refusal or a failure of the write is decided by no
-    copy. A refusal or a failure is the row's outcome and never fails the run: a 403, 409,
-    422 or 423 is `refused` with a code, and anything else is `failed` with the error's
-    code, for the next run to try again."""
+    outcome: the copy the write judged the key again beside, or the locked or pinned copy
+    it would replace or supersede. A source that changed, a refusal or a failure of the
+    write is decided by no copy. A refusal or a failure is the row's outcome and never
+    fails the run: a 403, 409, 422 or 423 is `refused` with a code, and anything else is
+    `failed` with the error's code, for the next run to try again."""
     try:
         done = await copy_one(row, **write)
         outcome = done.outcome
@@ -1236,11 +1245,15 @@ def _outcomes(
     excluded: Sequence[str | None],
     held: list[dict[str, Any]],
     order: Sequence[int],
+    *,
+    caller_view: bool,
 ) -> tuple[list[Outcome], list[Mapping[str, Any] | None]]:
     """Each candidate's outcome, in candidate order, and the row of `held` that answers for
-    it (`deciding_copy`), None for none. Of two candidates with one key the first in
-    `order` (`_plain_first`) a run would write keeps the key, and every later one collides
-    with it."""
+    it (`deciding_copy`), None for none. With `caller_view` a row the caller is not served
+    is no row (`copy_outcome.without_hidden_rows`): a copy of the candidate answers for
+    nothing, and no row holds the key against it, so the outcome is the one beside no such
+    row. Of two candidates with one key the first in `order` (`_plain_first`) a run would
+    write keeps the key, and every later one collides with it."""
     at_key: dict[str, list[dict[str, Any]]] = {}
     for h in held:
         at_key.setdefault(str(h["memory_key"]), []).append(h)
@@ -1252,6 +1265,8 @@ def _outcomes(
             judged[n] = Outcome("refused", why, ""), None
             continue
         rows_at_key = at_key.get(row.memory_key, [])
+        if caller_view:
+            rows_at_key = without_hidden_rows(row, rows_at_key, _admitted)
         copy = deciding_copy(row, rows_at_key)
         outcome = outcome_with(row, rows_at_key, copy)
         if row.memory_key in taken:
@@ -1260,6 +1275,12 @@ def _outcomes(
             taken.add(row.memory_key)
         judged[n] = outcome, copy
     return [judged[n][0] for n in range(len(rows))], [judged[n][1] for n in range(len(rows))]
+
+
+def _admitted(row: Mapping[str, Any]) -> bool:
+    """Whether the caller's label scope of the destination admits `row`, as the read of
+    the rows at the candidates' keys says (`memory_repo.rows_at_keys`)."""
+    return bool(row["served"])
 
 
 def _row(row: Any, outcome: Outcome) -> CopyRuleRow:

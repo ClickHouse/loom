@@ -746,6 +746,10 @@ export function useMemoryListRead({
         sameFilter(paintedFor.current, filter) &&
         entries !== null &&
         loadError === null;
+      // The rows on the page that were painted from this filter: the kept ones, then the ones
+      // this read paints, and none once its first read failed. A noted answer is held over
+      // them, and they keep the refs an answer could not read.
+      let onPage: MemoryListEntry[] = kept ? entries : [];
       if (shownScope.current !== scope) {
         shownScope.current = scope;
         setEntries(null);
@@ -762,6 +766,7 @@ export function useMemoryListRead({
       // and the filter they were read for.
       const paint = (rows: MemoryListEntry[]) => {
         shownRows.current = rows;
+        onPage = rows;
         paintedFor.current = filter;
         setEntries(rows);
       };
@@ -796,7 +801,9 @@ export function useMemoryListRead({
       // and as a first one, so the rows show what a write changed.
       let owed = false;
       // The rows on the page were painted from an answer that could not read their
-      // instruction-file refs: the next answer that read them is painted for every row.
+      // instruction-file refs: the next answer that read them is painted for every row. Until
+      // then a refresh names no version: a list the server answers by version would say
+      // "unchanged", with no row, until the namespace's next write.
       let refsOwed = false;
       const notesKey = [identity, memoriesVersion, showDeleted, filter];
       const notesOwed = () => notesKey.some((k, i) => k !== notesFor.current[i]);
@@ -820,11 +827,12 @@ export function useMemoryListRead({
       };
       const asked = { ...request, agent: filter.agent || undefined, signal };
       // The reads sent so far and the latest of them the page took: one that painted its rows
-      // or was answered "unchanged", but not an ended list's answer that lists no row with its
-      // note (below). A refresh that lands after a later read was taken lists the rows of
-      // before it: it is dropped, or a slow read would put a row that left back on the page
-      // until the next refresh. A first read is never dropped: a refresh that lands before it
-      // paints its rows and does not say which filter they were read for.
+      // or was answered "unchanged". Of an ended list's answers that list no row with the
+      // note, only the one that takes held rows off the page is taken (below). A refresh that
+      // lands after a later read was taken lists the rows of before it: it is dropped, or a
+      // slow read would put a row that left back on the page until the next refresh. A first
+      // read is never dropped: a refresh that lands before it paints its rows and does not say
+      // which filter they were read for.
       let sent = 0;
       let taken = 0;
       const fetchOnce = async (isFirst: boolean) => {
@@ -849,7 +857,7 @@ export function useMemoryListRead({
             ...asked,
             offset: off,
             peek: paged,
-            known_version: isFirst ? undefined : knownVersion || undefined,
+            known_version: isFirst || refsOwed ? undefined : knownVersion || undefined,
           });
           if (!wanted()) return;
           if (r.unchanged) {
@@ -859,21 +867,28 @@ export function useMemoryListRead({
           }
           // An ended list lists no row and carries the note in two states: the server could not
           // read which scopes ended, or it read them in a namespace of more scoped lines than
-          // it reads and none of those ended. The first passes and the second is the list, and
-          // the answer does not say which. Over rows read for this filter (at a refresh, and at
-          // the first read a write starts) the page holds one such answer and keeps what it
-          // shows, then paints the answer after it, the same one too. Held or painted, the
-          // answer is not taken: an earlier refresh still on its way says more of the list.
+          // it reads and none of those ended. The first passes and the second is the list. Both
+          // carry the same label, and the page does not read the reason beside it, which is
+          // free text, not a contract. Over rows painted from this filter the page holds one such
+          // answer and keeps what it shows, then paints the answer after it, the same one too.
+          // A held answer is not taken: an earlier refresh still on its way says more of the
+          // list. The one painted after it is taken, or that refresh would put back the rows it
+          // takes off. With no such row on the page the answer goes the way of any other and is
+          // not taken: an earlier refresh that lists rows says more than an empty list.
           const endsUnread =
             request.applies === "ended" &&
             r.entries.length === 0 &&
             (r.degraded ?? []).some((note) => note.includes("fact_scope_unverified"));
-          if (endsUnread && !failed && !owed && (!isFirst || kept)) {
+          const overRows = endsUnread && onPage.length > 0;
+          if (overRows && !owed) {
             owed = true;
             if (isFirst) {
               setRefreshing(false);
-              // A refresh may have painted the rows it keeps, which does not say so.
+              // A refresh may have painted the rows the hold keeps, and its paint says neither
+              // what they were read for nor that no read failed.
               setReadFor(filter);
+              setListedIn(`${identity.org}/${identity.namespace}`);
+              setLoadError(null);
             }
             return;
           }
@@ -891,7 +906,7 @@ export function useMemoryListRead({
             if (!wanted()) return;
             next = after.entries[0] ?? null;
           }
-          if (!endsUnread) taken = Math.max(taken, order);
+          if (!endsUnread || overRows) taken = Math.max(taken, order);
           // Known once nothing is left to read: were a read above to fail, the next refresh would
           // answer "unchanged" and the page keep its old rows.
           knownVersion = r.namespace_version ?? "";
@@ -923,13 +938,29 @@ export function useMemoryListRead({
             first: r.bounds?.first ?? null,
             next,
           };
+          const idOf = (e: MemoryListEntry) => rowIdOf(identity.namespace, e);
+          // The answer's rows over the ones the page shows from this filter. A row that says
+          // what it said keeps its object, so its card does not render again. Refs the answer
+          // could not read are not refs that left: a row on the page keeps the ones it shows,
+          // and is compared by the rest of what it says.
+          const overShown = () => {
+            const shown = new Map(onPage.map((e) => [idOf(e), e]));
+            const said = (e: MemoryListEntry) => JSON.stringify(refsUnread ? { ...e, instruction_refs: undefined } : e);
+            return r.entries.map((e) => {
+              const was = shown.get(idOf(e));
+              if (was === undefined) return e;
+              if (said(was) === said(e)) return was;
+              return refsUnread ? { ...e, instruction_refs: was.instruction_refs } : e;
+            });
+          };
           // A profile can displace the last card without adding a new visible row.
           if (isFirst || failed || owed || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
             failed = false;
             owed = false;
             refsOwed = refsUnread;
             hiddenProfiles = r.hiddenProfiles ?? 0;
-            paint(r.entries);
+            // As the answer lists them, but for the refs it could not read.
+            paint(refsUnread ? overShown() : r.entries);
             setListedIn(`${identity.org}/${identity.namespace}`);
             setEntriesAt(at);
             setReadFor(filter);
@@ -942,31 +973,19 @@ export function useMemoryListRead({
             // a delete, a restore), one is at another version, or they stand in another order.
             // The same rows at the same versions in the same order set nothing, so no card
             // renders again.
-            const idOf = (e: MemoryListEntry) => rowIdOf(identity.namespace, e);
             const before = shownRows.current;
             const beforeIds = before.map(idOf);
             const ids = r.entries.map(idOf);
-            const shown = new Map(before.map((e, i) => [beforeIds[i], e]));
-            const fresh = new Set(ids.filter((id) => !shown.has(id)));
+            const known = new Set(beforeIds);
+            const fresh = new Set(ids.filter((id) => !known.has(id)));
             const moved =
               (refsOwed && !refsUnread) ||
               ids.length !== beforeIds.length ||
               r.entries.some((e, i) => ids[i] !== beforeIds[i] || e.version_text !== before[i].version_text);
             if (moved) {
-              // The repaint is of every row, as the answer says it; a row that says what it
-              // said keeps its object, so its card does not render again. Refs the answer
-              // could not read are not refs that left: a row on the page keeps the ones it
-              // shows, and is compared by the rest of what it says.
-              const said = (e: MemoryListEntry) =>
-                JSON.stringify(refsUnread ? { ...e, instruction_refs: undefined } : e);
-              const rows = r.entries.map((e, i) => {
-                const was = shown.get(ids[i]);
-                if (was === undefined) return e;
-                if (said(was) === said(e)) return was;
-                return refsUnread ? { ...e, instruction_refs: was.instruction_refs } : e;
-              });
+              // The repaint is of every row, as the answer says it.
               refsOwed = refsUnread;
-              paint(rows);
+              paint(overShown());
               setEntriesAt(at);
             }
             if (fresh.size > 0) {
@@ -1008,6 +1027,7 @@ export function useMemoryListRead({
             setLoadError({ text: humanizeError(e, { read: true }), requestId: errorRequestId(e) });
             // The list before this one may have been cut: no row of it is on the page.
             setTruncated(false);
+            onPage = [];
             setEntries([]);
           }
         }

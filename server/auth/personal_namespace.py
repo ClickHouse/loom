@@ -22,7 +22,7 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
-from server.core import absorbs_here, org_admins, pg, pg_grants, pg_registry
+from server.core import org_admins, pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
@@ -111,10 +111,8 @@ async def ensure_personal_namespace(
     """
     from server.core import leases
 
-    # With no router under the ClickHouse authority, each pass of an absorb begun here
-    # deletes the org's rows as its own copies (`absorbs_here`). Read once, before the
-    # claims and the census: the pass takes neither claim.
-    if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
+    # Read once, before the claims and the census: an absorb's pass takes neither claim.
+    if await org_admins.absorb_brings(org, ch):
         raise AbsorbUnlanded(org)
     for cand in personal_candidates(sub):
         # One claimant per name across replicas; while another holds it (likely
