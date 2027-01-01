@@ -38037,6 +38037,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1424. **`knowledge.inspect` counts only the marks and mark events its caller's labels
+      serve, and serves its postings block only to a caller whose labels keep every row
+      of the namespace and of its derived shadow** (no migration, no setting, no stored
+      form, no wire field; `document_marks.repo_open_count`, `daily_events`,
+      `namespace_states` and `precision_counts` read under the caller's label scope,
+      `marks_read.repo_namespaces` and `event_namespaces` judge every candidate by
+      `served_mark_namespaces` and `served_event_namespaces`, and `_Inspect.postings`
+      asks `label_scope.keeps_every_row` before it reads). On N, a repository's open
+      code marks and trend, the flag precision's closed parts and old open marks, and
+      the namespace's open marks by state count only the marks and events the caller is
+      served, a labelled document's in the derived shadow included, and a namespace
+      holding only hidden ones takes no place of the cap of 200 or its
+      `repo_namespaces_capped` note. N-1 counts every open mark and event stored under
+      the candidates' own names, those of a hidden document included, counts none stored
+      in a shadow, and judges no candidate of inspect's, so a namespace whose only marks
+      or events there sit in its shadow is none of inspect's candidates on N-1. On N a
+      caller whose labels may hide a row of the namespace or its shadow (a removal it
+      does not hold, removals that could not be read, a shadow set it does not read) is
+      answered `postings: null`, `lexical_ranks_from_text` skipped and a `skipped` line
+      that names no count; N-1 serves it the block and the finding. A label state the
+      loader cannot read fails the report with a 503 on both builds. So while both
+      builds serve, one call can answer other counts, or a postings block, on N-1 than
+      on N. N sends more statements for a report: each count builds the caller's scope
+      over its namespaces, and each candidate list judges its candidates apart from the
+      request; the store figures of a report that reads them are held back on both
+      builds. Both builds write the same rows. A rollback needs no step.
+      `tests/unit/test_inspect_served_mark_counts.py`,
+      `tests/unit/test_marks_read_repo_namespaces.py` and
+      `tests/unit/test_knowledge_inspect_postings.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1425. **Under the Postgres authority a `memory.search` waits for its caller's own labelled
+      writes, and its validation judges a key across its target and derived shadow** (no
+      migration, no setting, no wire field; no stored row changes shape). On N a search
+      waits, in each derived shadow of its namespaces that the caller's scope reads a
+      label set of, for the caller's own unpublished revisions, found by their writer as
+      every other read made for a caller finds them, on the deadline of its other waits,
+      then reads sequentially and names a parked live head of the caller's there ([waiting
+      for publication](labels.md#waiting-for-publication)), and answers 503
+      `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` when they stay unpublished.
+      N-1 neither overlays nor waits for them, so its search misses the caller's labelled
+      write until it is published. N's validation, `memory.search_trace`, the recent-first
+      and anchor-first tiers, the settled-first window (`settled_first`), the
+      `namespace_scope: taken_up` hits (`taken_up`), a parked page and `memory.ask`'s pool
+      drop a hit whose head under its own name is the deletion a move made
+      (`labels.SUPERSEDED_TRACE`) while the key's head under the other name is one the
+      caller's scope leaves out, live or newer, as one of a key with no head, counted in
+      no `stale_dropped`; N-1 drops it as stale and counts it. A passage hit that names no
+      row answers so on N also when its writer holds such a move's deletion, on N-1 only
+      when it holds a head left out under the passage's own name. While both builds serve,
+      a search right after a labelled write can read it from an N replica and miss it on
+      an N-1 one, and `stale_dropped` for the same page can differ by those hits. The
+      statements read the tables N-1 reads and write nothing. No operator step is needed
+      and a rollback needs none. `tests/unit/test_search_overlay.py` and
+      `tests/unit/test_pg_memory_reads.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 1424. **`knowledge.bulk_delete` removes at each address what `knowledge.delete` removes
       there** (no migration, no setting, no wire field; no stored row changes shape;
       `writes._bulk_delete_served`, `writes._rest_of`, `writes._remove_rests`,

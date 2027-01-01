@@ -30,7 +30,14 @@ from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_glossary as leg_domain
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
-from server.knowledge.domain.content_postings import Hit, ScopeStats, Summed, TermRead, TermStats
+from server.knowledge.domain.content_postings import (
+    Hit,
+    PairRead,
+    ScopeStats,
+    Summed,
+    TermRead,
+    TermStats,
+)
 from server.knowledge.domain.content_search import Fused
 from server.knowledge.store import content_search as store
 from server.knowledge.store import source_keys
@@ -113,7 +120,8 @@ MIGRATION = (postings.term_id("payment"), postings.term_id("migration"))
 
 def _one_namespace(chunks: int, length: int, held: dict[int, TermStats]) -> ScopeStats:
     """A scope of namespace NS alone, of `chunks` chunks of `length` words, holding `held`."""
-    return ScopeStats(chunks, length, {t: {NS: s} for t, s in held.items()}, (NS,))
+    terms = {t: {NS: s} for t, s in held.items()}
+    return ScopeStats(chunks, length, terms, (NS,), {(NS, 1): chunks})
 
 
 @pytest.mark.parametrize(
@@ -267,6 +275,37 @@ async def test_the_statement_returns_at_most_the_quarter_of_the_names_alone_apar
     assert named == [1, 2, 3, 4, 5] and sorted(d for d, (_, n) in found.items() if not n) == list(
         range(13, 21)
     )
+
+
+@needs_ch
+async def test_a_passage_a_query_pair_found_is_not_found_by_the_names_alone(
+    shard: SearchShard,
+) -> None:
+    _wide(shard, [1], 5)
+    pair = postings.term_id("erasure ledger")
+    # Doc 1 holds the query's pair, its words' postings past their reads; doc 2 says only
+    # Quillfeather.
+    _insert(shard, "pair_postings", _chunk(1, {pair: 2}))
+    _insert(shard, "postings", _chunk(2, {QUILL: 2}))
+    leg = leg_domain.synonyms(
+        "erasure ledger", ["erasure ledger", "Quillfeather"], ["erasure ledger"], ["Quillfeather"]
+    )
+    assert leg is not None
+    idfs = leg_domain.summed(Summed(5, 10.0, {t: 0.0 for t in leg.terms()}), _stats(), leg).idfs
+    reads = [TermRead(NS, t) for t in leg.terms()]
+    sql, params, _ = store.candidate_sql(
+        ORG, [NS], [], {}, _scope(ANA), reads, idfs, 10.0, keep=10, lexical=10, coarse=8,
+        synonyms=leg, room=5, pair_reads=[PairRead(NS, pair, 10)], rarer_idfs={pair: 1.0},
+        n=5, pair_chunks={pair: 5},
+    )  # fmt: skip
+    assert params["x_plain"] == [*leg.plain, pair]
+    client: Any = shard
+    found = {h.doc_key8: (h.score, h.named) for h in (await store.candidates(
+        client, 1, ORG, sql, params, {})).lexical}  # fmt: skip
+    # The pair, read whole, weighs with its one row against the shard's 5 chunks, its own
+    # count alone: the names' occurrences add to the words.
+    want = bm25.term(2.0, bm25.idf(1, 5), dl=10, avgdl=10.0)
+    assert found[1] == (pytest.approx(want), 0) and found[2][1] == 1
 
 
 def test_a_statement_without_the_leg_carries_no_second_term_set() -> None:

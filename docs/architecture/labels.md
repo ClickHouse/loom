@@ -1786,8 +1786,34 @@ target's own name is not kept unread, at most 201 names a statement; where no na
 judgement statement is sent. Each slice's scope is built apart from the request
 (`namespace_labels.judged_apart`), in memos of its own: its label-state reads (the namespaces'
 incarnations, by key) are sent for each slice, twice for a slice judged only in part, and the
-candidates' scopes note nothing on the request or on the run's record. Inspect's repository totals
-take every candidate the caller reads, with no such judgement.
+candidates' scopes note nothing on the request or on the run's record.
+
+`knowledge.inspect`'s repository totals and flag precision judge their candidates the same way,
+and the namespaces of a repository's trend by the mark events the scope serves under each name
+(`document_marks.served_event_namespaces`). Each count then takes only what the scope serves,
+under the names and shadow sets it reads, a shadow's row only where its episode is served, and a
+row under a readable shadow's name or a target whose own rows the scope leaves out only where the
+condition admits its document, while a target it keeps whole passes by its name: a repository's
+open code marks (`repo_open_count`), its trend's openings and closings (`daily_events`), the flag
+precision's closed parts and its open marks older than the window (`precision_counts`), and the
+namespace's open marks by state (`namespace_states`). An event carries no label, so a shadow's
+event is judged by its episode, which carries the label of the document version it describes,
+and every event by its document. A mark or event of a document hidden from the caller counts
+nowhere and takes no place of either cap, and removals that could not be read leave out every row
+that carries one, as under any read of the condition. Each count loads its scope through
+`request_work.decided_scope`, one statement per piece of the names one form field carries
+(`label_scope.pieces`).
+
+`knowledge.inspect`'s `postings` block counts every chunk of the namespace's own name
+(`chunk_terms.postings`), those left live below the tombstone a labelled write leaves when it
+moves its document into the derived shadow included, where its `chunks` take the caller's
+condition, so the two would differ by the chunks the caller's labels hide. The block and the
+`lexical_ranks_from_text` finding go only to a caller whose label scope keeps every row of the
+namespace and of its shadow (`label_scope.keeps_every_row`), decided by the label state before
+the postings are read, as [a count over every document](#counts-over-every-document) is. Any
+other caller, one whose removals could not be read included, is answered a null block, the rule
+skipped and a `skipped` line that names no count. A label state the loader cannot read fails the
+report with a 503, as the report's other reads of the same scope do.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
@@ -3397,27 +3423,48 @@ waited for, whoever wrote it, rather than overlaid, so a slow publication lane c
 503 `PROJECTION_BEHIND` there. A parked write the caller reads is named in
 `writes_parked` but is not scored from its staged vectors. And a scope whose removals
 could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may
-leave out rows of every namespace, so no search of that org is overlaid.
+leave out rows of every namespace, so no search of that org is overlaid. No gap read
+covers a derived shadow either: in each one the search serves that its scope reads a
+label set of, it waits for the caller's own revisions alone, by their writer, as the
+reads above wait for a shadow they serve and do not list, and names a parked live head
+of the caller's there in `writes_parked`. So a search right after the caller's labelled
+write reads it, and another writer's revision there holds nothing. That wait ends at
+the same deadline, so a slow publication lane can answer 503 `PROJECTION_BEHIND` past
+`LOOM_PG_PROJECTION_WAIT_MS` right after the caller's labelled write.
 
 A search then judges each hit by its key's head, as a read by key does: a hit whose key's
 head the caller's scope leaves out answers as one of a key with no head, as `memory.get`
 answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
-holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
-stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
+holds is not served, and it is not counted in `stale_dropped`. A key is one row across
+a target and its shadow ([one current version per key](#one-current-version-per-key)),
+and a labelled write stored under one name deletes the key's version under the other
+(`labels.SUPERSEDED_TRACE`), which ClickHouse serves until the deletion is published.
+So a hit whose head under its own name is such a move's deletion answers so too when
+the key's head under the other name is one the scope leaves out that is live, or
+newer than that deletion, whatever it holds; otherwise the count would follow a write
+the caller does not read. A deletion no move made decides as any deletion the caller
+reads, whatever the other name holds, and so does a deletion newer than a deleted
+head under the other name. Its place is filled as a stale hit's place is. Whether
+the check reads the rest of the remainder, what it counts in
 `stale_dropped` and the names it reports rejected or replacing are decided as if such hits
 were served. Where only their places send a page on, or leave it shorter than it is if
 they were served, it reads the rest as private work that judges as the request did and
 keeps what it notes to itself (`namespace_labels.judged_apart`): no count or
 `Server-Timing` part counts it; only the search's time grows by it
-([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
-validation sends tell a key with such a head from one whose readable head still shows the
-document. A passage whose row its hit names is judged by that row's head, so a head the
+([search](storage-authority.md#search)). So `stale_dropped` does not tell a
+key with such a head from one whose readable head still shows the document,
+and of the statements validation sends, only its counted journal statement does
+(`pg_memory._same_content_below`): it reads a key whose readable head holds the document's
+content above the document's version, and no key with such a head. A passage whose
+row its hit names is judged by that row's head, so a head the
 scope leaves out under another session of its writer changes neither. One whose row the
 hit does not name is judged by its writer, as no session is known to judge it by: when no
 head the scope admits cuts it, it answers as hidden, uncounted, if the writer holds a head
 under some session the scope leaves out, whatever that head holds, deleted or expired too,
-and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
+or a move's deletion there whose key's head of that session under the other
+name is one the scope leaves out that is live or newer, and as stale, counted,
+if it holds none. For such a passage alone, `stale_dropped`,
 whether validation sends its second, counted heads statement (`_reads_on` on the page as
 it is if hidden hits were served) and the rejected name and replacements it reports
 (`served_kept`, `named_replacements`) can tell a writer holding a head the caller does not
