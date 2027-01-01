@@ -38308,7 +38308,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1424. **`curator.status` counts a pin candidate's readers by the receipts of its own
+1432. **`curator.status` counts a pin candidate's readers by the receipts of its own
       versions, and the weekly reminder counts in the label scope of no principal** (no
       migration, no setting, no stored form, no wire field; `receipt_reads.row_readers`,
       `curator_status._broad_rows`, `reminders._counted`, `finding_counts.alert`,
