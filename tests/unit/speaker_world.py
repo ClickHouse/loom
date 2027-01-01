@@ -417,7 +417,8 @@ class World:
     # a read with `apart` reaches; any other is stored under its own namespace with none
     decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
-    # else as its pages found it, else as a decision with no record version
+    # else as its pages found it, else as a decision with no record version (a read that
+    # does not reach a decision stored in the shadow judges it as its pages found it)
     judged: dict[MemoryKey, Judged] = field(default_factory=dict)
     # key -> its record versions, as the version reader answers them
     decision_versions: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
@@ -951,7 +952,7 @@ class World:
             out: dict[MemoryKey, Judged] = {}
             for k in keys:
                 mine = [f for f in found if f.key == k]
-                if k in w.judged:
+                if k in w.judged and reached(k, kw):
                     out[k] = w.judged[k]
                 elif read[k]:
                     out[k] = judged_versions(

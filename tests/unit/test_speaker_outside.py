@@ -233,11 +233,15 @@ async def test_a_left_decision_whose_texts_no_longer_hold_what_found_it_is_count
     assert run.detail[OUTSIDE_RECORDED] == {"speaker.decisions": 0}
 
 
+@pytest.mark.parametrize("stored", ["here", "shadow"])
 async def test_a_decision_outside_the_reach_only_an_earlier_version_quotes_is_recorded(
-    world: World,
+    world: World, stored: str
 ) -> None:
     """Kept had the reach held it, and recorded all the same: its earlier version still
-    holds the person's words once the rewrite removes them from its source."""
+    holds the person's words once the rewrite removes them from its source. The shadow
+    case fails when the judgement reads the versions under the namespace's name alone: a
+    decision a labelled write stored in the derived shadow is judged as its page found
+    it, holding no quote, and left unrecorded."""
     world.add(_planning())
     there = dataclasses.replace(_quoting("k2", REPO), quoting=False, quoted=frozenset({"r1"}))
     world.quoting[PLANNING] = [there]
@@ -247,12 +251,21 @@ async def test_a_decision_outside_the_reach_only_an_earlier_version_quotes_is_re
         sw.version("r2", "The export ships after review", current=True),
     ]
     world.stored_keys.add(there.key)
+    name, label = (REPO, 0) if stored == "here" else (f"{REPO}~derived", 7)
+    if stored == "shadow":
+        world.decision_stored[there.key] = (name, label)
     run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}})
     await speaker_saga.step_decisions(run)
     assert world.purged_keys == [] and world.kept_changes == []
     assert run.counts["decisions_outside_scope"] == 1
     [row] = world.outside.values()
-    assert (row.namespace, row.row_key, row.basis) == (REPO, key_text(there.key), "quotes")
+    stored_key = key_text((name, *there.key[1:]))
+    assert (row.namespace, row.row_key, row.label_set_id, row.basis) == (
+        REPO,
+        stored_key,
+        label,
+        "quotes",
+    )
     assert set(row.runs_sha256) == sm.text_run_hashes(ORG, [SHIP])
 
 
@@ -276,14 +289,21 @@ async def test_a_later_confirmation_that_reaches_it_purges_it_after_its_source_w
     assert run.counts["decisions_outside_scope"] == 0
 
 
+@pytest.mark.parametrize("stored", ["here", "shadow"])
 async def test_a_held_decision_only_an_earlier_version_quotes_stays_with_it_scrubbed(
-    world: World,
+    world: World, stored: str
 ) -> None:
     """Judged version by version on the recorded runs: its earlier version holds the
-    person's words and its current one does not, so it is kept, not purged."""
+    person's words and its current one does not, so it is kept, not purged. The shadow
+    case fails when the judgement reads the versions under the namespace's name alone: a
+    decision a labelled write stored in the derived shadow is judged whole on its texts,
+    which hold the words, and purged."""
     run = _run(namespaces=(REPO,))
     key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
-    _left_by_earlier(world, run, REPO, key_text(key), "decision")
+    name = REPO if stored == "here" else f"{REPO}~derived"
+    if stored == "shadow":
+        world.decision_stored[key] = (name, 7)
+    _left_by_earlier(world, run, REPO, key_text((name, *key[1:])), "decision")
     world.decision_texts[key] = [f"Ana said: {SHIP}", "The export ships after review"]
     world.decision_versions[key] = [
         sw.version("r1", f"Ana said: {SHIP}", memory_versions=(4,)),
@@ -484,7 +504,8 @@ async def test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_the
 
 
 # Fails when a later confirmation judges such a row by the shadow's name, which no reach
-# holds: the decision stays outside with the person's words.
+# holds, or reads its texts where the namespace's reader is served, which holds none of
+# them: the decision stays outside with the person's words.
 async def test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name(
     world: World,
 ) -> None:
@@ -492,6 +513,7 @@ async def test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows
     key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
     stored = key_text((f"{REPO}~derived", *key[1:]))
     _left_by_earlier(world, run, REPO, stored, "decision")
+    world.decision_stored[key] = (f"{REPO}~derived", 7)
     world.decision_texts[key] = [f"Ana said: {SHIP}"]
     world.stored_keys.add(key)
     assert await speaker_saga.step_decisions(run) == 1
