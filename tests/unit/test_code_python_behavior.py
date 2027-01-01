@@ -412,6 +412,10 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
         "reimport",
         "redefined",
         "wrong_body",
+        "missing_helper",
+        "different_helper",
+        "moved_helper",
+        "replaced_helper",
     ],
 )
 async def test_a_sibling_package_must_bind_the_public_function(
@@ -428,6 +432,21 @@ async def test_a_sibling_package_must_bind_the_public_function(
         module: b"\n" * (public.start_line - 1) + public.body.encode(),
         _BUILDER: b"NO_VALUE = object()\n",
     }
+    helpers = rows[5:6] if "NO_VALUE" in query else rows[6:8]
+    if case != "missing_helper":
+        for helper in helpers:
+            pad = helper.start_line - 1 - sources[_BUILDER].count(b"\n")
+            sources[_BUILDER] += b"\n" * pad + helper.body.encode()
+    if case == "different_helper":
+        sources[_BUILDER] = (
+            sources[_BUILDER]
+            .replace(b"fallback()", b"skip()")
+            .replace(b"render(self, spec)", b"skip(self, spec)")
+        )
+    if case == "moved_helper":
+        sources[_BUILDER] = b"\n" + sources[_BUILDER]
+    if case == "replaced_helper":
+        sources[_BUILDER] += f"{helpers[0].unit_id} = other\n".encode()
     if case == "other":
         sources[entry] = b"from other import field, NO_VALUE\n"
     if case == "unrelated":

@@ -168,7 +168,13 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
 
 
 def _definition(
-    row: CodeUnit, text: str, name: str, method: str = "", *, allow_prefix: bool = False
+    row: CodeUnit,
+    text: str,
+    name: str,
+    method: str = "",
+    *,
+    allow_prefix: bool = False,
+    companions: tuple[CodeUnit, ...] = (),
 ) -> bool:
     # The defining module can be much larger than the package initializer. Check
     # the extent and bindings on one tree without resolving its outgoing calls.
@@ -185,22 +191,27 @@ def _definition(
     ):
         return False
     children = py_member_reads._child_scopes(module)
-    if name not in py_member_reads._definitions(statements, module, children):
-        return False
-    if not method and _changes_export(tree, name, method, bindings=statements):
-        return False
-    body = _class_body(tree, module, name, method) if method else tree.body
-    return any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and not node.decorator_list
-        and node.name == (method or name)
-        and node.lineno == row.start_line
-        and (
-            node.end_lineno == row.end_line
-            or (allow_prefix and row.end_line < (node.end_lineno or 0))
-        )
-        for node in body
-    )
+    definitions = py_member_reads._definitions(statements, module, children)
+    body = _class_body(tree, module, name, method) if method and name in definitions else tree.body
+    for unit in (row, *companions):
+        target = name if unit is row else unit.symbol.partition("::")[2]
+        if target not in definitions:
+            return False
+        if not method and _changes_export(tree, target, method, bindings=statements):
+            return False
+        if not any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not node.decorator_list
+            and node.name == (method or target)
+            and node.lineno == unit.start_line
+            and (
+                node.end_lineno == unit.end_line
+                or (allow_prefix and unit.end_line < (node.end_lineno or 0))
+            )
+            for node in body
+        ):
+            return False
+    return True
 
 
 def imported_function(
@@ -237,11 +248,14 @@ class _Plan:
 
     # A related helper can have a marker imported through the same package.
     # The public function itself can span several search results.
-    related: tuple[str, str] | None = None
+    related: tuple[str, tuple[CodeUnit, ...]] | None = None
 
 
 def _plan(
-    spelling: tuple[str, str], rows: list[CodeUnit], *, related: tuple[str, str] | None = None
+    spelling: tuple[str, str],
+    rows: list[CodeUnit],
+    *,
+    related: tuple[str, tuple[CodeUnit, ...]] | None = None,
 ) -> _Plan | None:
     package, target = spelling
     name, _, method = target.partition(".")
@@ -287,7 +301,10 @@ def _plan(
     # Importing a submodule can replace a package attribute without an assignment.
     shadows |= {f"{root}{p}/{name}{ext}" for p in directories for ext in (".py", "/__init__.py")}
     if related:
-        marker, source = related
+        marker, helpers = related
+        if len(helpers) not in (1, 2) or len({u.path for u in helpers}) != 1:
+            return None
+        source = helpers[0].path
         if source.rpartition("/")[0] != f"{root}{owner}":
             return None
         shadows.add(source[:-3] + "/__init__.py")
@@ -296,6 +313,26 @@ def _plan(
                 f"{root}{p}/{marker}{ext}" for p in directories for ext in (".py", "/__init__.py")
             )
     return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules, related)
+
+
+def _matches_source(
+    units: list[CodeUnit], text: str, loc: int, method: str, allow_prefix: bool
+) -> bool:
+    lines = text.split("\n")
+    for unit in units:
+        if not 1 <= unit.start_line <= unit.end_line <= loc:
+            return False
+        actual = "\n".join(lines[unit.start_line - 1 : unit.end_line])
+        if actual != unit.body.removesuffix("\n"):
+            return False
+    return _definition(
+        units[0],
+        text,
+        units[0].symbol.split("::")[1],
+        method,
+        allow_prefix=allow_prefix,
+        companions=tuple(units[1:]),
+    )
 
 
 async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> str | None:
@@ -309,7 +346,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         return None
     paths = plan.packages | plan.modules.keys()
     if plan.related:
-        paths.add(plan.related[1])
+        paths.add(plan.related[1][0].path)
     files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
     if files.keys() != paths or any(
         not row.get("indexed_commit") or row.get("index_error") != "" or not row.get("blob_sha")
@@ -330,27 +367,33 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         )
         if not target or (paths & plan.shadows) - {target}:
             return None
+        # A new head can retain the public import but replace a helper.
+        # Verify every selected span against that head, once per module.
+        modules = {target: [plan.modules[target]]}
         if plan.related:
-            marker, source = plan.related
+            marker, helpers = plan.related
+            source = helpers[0].path
             if (
                 marker
                 and await asyncio.to_thread(imported_function, plan.entry, marker, texts, {source})
                 != source
             ):
                 return None
-        body, _ = await _verified_blob(
-            directory, target, head, files[target]["blob_sha"], max_bytes=131072, batch=batch
-        )
-    row = plan.modules[target]
-    if not body or not 1 <= row.start_line <= row.end_line <= files[target]["loc"]:
-        return None
-    text = body.decode()
-    actual = "\n".join(text.split("\n")[row.start_line - 1 : row.end_line])
-    if actual != row.body.removesuffix("\n") or not await asyncio.to_thread(
-        _definition, row, text, plan.name, plan.method, allow_prefix=plan.related is not None
-    ):
-        return None
-    return row.symbol
+            modules.setdefault(source, []).extend(helpers)
+        for path, units in modules.items():
+            body, _ = await _verified_blob(
+                directory, path, head, files[path]["blob_sha"], max_bytes=131072, batch=batch
+            )
+            if not body or not await asyncio.to_thread(
+                _matches_source,
+                units,
+                body.decode(),
+                files[path]["loc"],
+                plan.method,
+                plan.related is not None,
+            ):
+                return None
+    return plan.modules[target].symbol
 
 
 async def check_public_import(
@@ -478,13 +521,13 @@ async def binds_helper(
     owner: str,
     unit: CodeUnit,
     marker: str,
-    source: str,
+    helpers: list[CodeUnit],
 ) -> bool:
     """Resolve a sibling package through its complete initializers at the indexed head."""
     plan = _plan(
         (owner, unit.symbol.partition("::")[2]),
         [_without_repeated_context(unit)],
-        related=(marker, source),
+        related=(marker, tuple(_without_repeated_context(u) for u in helpers)),
     )
     return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
 

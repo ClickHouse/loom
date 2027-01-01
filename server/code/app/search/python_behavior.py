@@ -301,7 +301,7 @@ async def place_python_behavior(
             return ranked
         reason = "generated_method"
     if package.removeprefix("src/") != owner and not await binds_helper(
-        repo, org, ns, st, owner, public, "" if method else name, ranked[selected[0]].path
+        repo, org, ns, st, owner, public, "" if method else name, [ranked[i] for i in selected]
     ):
         return ranked
     st.result.score_explanation_extra = reason
