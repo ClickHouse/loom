@@ -9,7 +9,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { claimGap, holdsAdminGrant, holdsOrgAdmin, withdrawWords } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, orgWideAdmin, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
@@ -494,7 +494,7 @@ export function MembersDialog({
   // A repository's readers are also an org admin's own token's to change: the server admits
   // it to the ops that administer access there (`authz._administers_access`).
   const administers = holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined);
-  const canManage = manage ?? (administers || (isCode && holdsOrgAdmin(whoami, org)));
+  const canManage = manage ?? (administers || (isCode && orgWideAdmin(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one. Listing the sources administers no access, so the role read
   // decides: viewer or above, or a role not known under an admin grant or claim, where the
