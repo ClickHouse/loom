@@ -3,25 +3,27 @@
 exact BM25 top over what the reader reads and its cost, each with the query's kept-term
 pairs read and without, and the labelled check the pairs were adopted on.
 
-Half as many namespaces as a statement may hold pair reads
+One more than half as many namespaces as a statement may hold pair reads
 (`knowledge_content_lexical_pair_reads`) are placed on the first namespace's shard
 (`placed_beside`), and a labelled set (`--labelled`, a BEIR set) is written among the first
-namespace's real text and copied into each of them (`write_labelled`); then the shard's term
-statistics are refreshed as the hourly worker refreshes them. At each share of
-`gates.LEXICAL_JUDGED` and `gates.LEXICAL_RECORDED`, a reader granted groups as the filtered
-leg grants them (every group at f = 1) searches each of the first `--latency-queries`
-queries with the pair reads at their setting and at 0, and each lexical top 10 is held to
-the exact BM25 top 10 over what the reader reads, scored on the search service with the IDFs
-and average length the leg completed with (`exact_lexical_top`). A share no grant of whole
-groups reaches is recorded as such. Then the leg's cost, from the query log's figures of the
-statements of searches with no query vector (`lexical_cost`). Then `--labelled-questions` of
-the set's questions that have a relevant passage, each searched by a reader of every group,
-first of the first namespace alone, then of it and the copies beside it, where a word whose
-postings in the set outrun a read is cut in every namespace, so the cap on pair reads binds
-on a question of two pairs or more that holds one: nDCG@10 of each fused result with pairs
-and without, and of the fused result with the exact lexical top in the leg's place, the
-paired bootstrap of each against that one over the questions, and the pair reads each
-question needed beside those it read (`labelled_arm`).
+namespace's real text and dealt over them, each passage into one (`write_labelled`); then
+the shard's term statistics are refreshed as the hourly worker refreshes them. At each share
+of `gates.LEXICAL_JUDGED` and `gates.LEXICAL_RECORDED`, a reader granted groups as the
+filtered leg grants them (every group at f = 1) searches each of the first
+`--latency-queries` queries with the pair reads at their setting and at 0, and each lexical
+top 10 is held to the exact BM25 top 10 over what the reader reads, scored on the search
+service with the IDFs and average length the leg completed with (`exact_lexical_top`). A
+share no grant of whole groups reaches is recorded as such. Then the leg's cost, from the
+query log's figures of the statements of searches with no query vector (`lexical_cost`).
+Then `--labelled-questions` of the set's questions that have a relevant passage, each
+searched by a reader of every group, first of the first namespace alone, then of the
+namespaces the set is dealt over. There a word whose postings in a namespace's share of the
+set outrun a read is cut in each, so a question of two pairs or more that holds one needs
+more pair reads than a statement holds, and the namespaces served last lose theirs, each
+holding passages no other one holds. In each: nDCG@10 of each fused result with pairs and
+without, and of the fused result with the exact lexical top in the leg's place, the paired
+bootstrap of each against that one over the questions, and whether a namespace holding a
+relevant passage read fewer pair reads than it needed (`labelled_arm`).
 
 The searches are unhedged and uncut. A query whose search failed or lost a part, or whose
 exact statement failed, is counted and left out, so one failure costs one query of a run
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -342,15 +345,15 @@ async def lexical_recall(
     failed = 0
     for text in run.query_texts:
         try:
-            arms = await with_and_without_pairs([hosted.FIXED], caller, text)
-            truth = await exact_lexical_top(client, [entry], caller, arms[0], rig.TOP)
+            with_pairs, without = await with_and_without_pairs([hosted.FIXED], caller, text)
+            truth = await exact_lexical_top(client, [entry], caller, with_pairs, rig.TOP)
         except Exception as e:  # noqa: BLE001 — one query's failure must not end the leg
             failed += 1
             print(f"lexical: a query failed: {e!r}", flush=True)
             continue
         want = set(top_keys(truth, rig.TOP))
         if want:
-            for out, legs in zip(found, arms, strict=True):
+            for out, legs in zip(found, (with_pairs, without), strict=True):
                 out.append(len(want.intersection(top_keys(legs.lexical, rig.TOP))) / len(want))
     with_pairs, without = (float(np.mean(f)) if f else None for f in found)
     return Recall(with_pairs, without, failed)
@@ -391,9 +394,11 @@ async def lexical_cost(run: hosted.Run, client: ch.ContentShardClient) -> dict[s
     caller = load.reader(range(run.layouts[fixed].groups))
     parts = await posting_parts(client, entry.ns_id)
     pass_id = uuid.uuid4().hex
-    sent: list[tuple[str, Legs | None]] = []
+    sent: list[Legs | None] = []
 
-    async def search(text: str, arm: str, pair_reads: int) -> Legs | None:
+    async def search(text: str, pair_reads: int) -> int:
+        """`text` searched with `pair_reads`, tagged as the pass's next search: its index in
+        `sent`, which holds its legs, None where it failed."""
         legs = None
         try:
             with hosted.overridden("knowledge_content_lexical_pair_reads", pair_reads):
@@ -401,68 +406,79 @@ async def lexical_cost(run: hosted.Run, client: ch.ContentShardClient) -> dict[s
                     _, legs = await searched_legs([fixed], caller, text)
         except Exception as e:  # noqa: BLE001 — one search's failure must not end the leg
             print(f"lexical cost: a search failed: {e!r}", flush=True)
-        sent.append((arm, legs))
-        return legs
+        sent.append(legs)
+        return len(sent) - 1
 
     words = dict.fromkeys(
         w for t in run.query_texts for w in bm25.query_tokens(t, min_len=bm25.MIN_TERM_LEN)
     )
+    arms: dict[str, list[int]] = {"pairs": [], "without_pairs": []}
+    cut: dict[int, str] = {}  # each word searched alone whose read was cut, by its search
+    nothing: int | None = None
     with load.answered_embeds({}):
         for text in run.query_texts:
-            await search(text, "pairs", settings.knowledge_content_lexical_pair_reads)
-            await search(text, "without_pairs", 0)
-        cut = []
+            arms["pairs"].append(await search(text, settings.knowledge_content_lexical_pair_reads))
+            arms["without_pairs"].append(await search(text, 0))
         for word in words:
-            legs = await search(word, "word", 0)
-            if legs is not None and legs.plan.cut:
-                cut.append(word)
+            i = await search(word, 0)
+            if (legs := sent[i]) is not None and legs.plan.cut:
+                cut[i] = word
         if cut:
             with hosted.overridden("knowledge_content_lexical_df_share_cap", NO_DRAW_CAP):
-                await search(cut[0], "drawing nothing", 0)
+                nothing = await search(next(iter(cut.values())), 0)
     by = await hosted.statements(client, pass_id)
 
-    arms: dict[str, list[tuple[int, float]]] = {"pairs": [], "without_pairs": []}
-    rows: list[int] = []
-    beside: int | None = None
-    for i, (arm, legs) in enumerate(sent):
+    def answered(i: int) -> tuple[Legs, int, float] | None:
+        """Search `i`'s legs, and the rows and CPU ms of its candidate statements that
+        answered; None where it failed or none of them reached the log."""
+        legs = sent[i]
         found = [s for s in by.get(i, []) if s.round == "candidates" and not s.failed]
         if legs is None or not found:
-            continue
-        if arm in arms:
-            ranges = len(legs.drawn) * parts["postings"]
-            ranges += len(legs.plan.pair_reads) * parts["pair_postings"]
-            arms[arm].append((ranges, 1000 * sum(s.cpu_s for s in found)))
-        elif arm == "word" and legs.plan.cut:
-            rows.append(sum(s.rows for s in found))
-        elif arm == "drawing nothing" and not legs.plan.reads:
-            beside = sum(s.rows for s in found)
-    cpu = [
-        {
-            "arm": arm,
-            "searches": len(found),
-            "ranges": float(np.mean([r for r, _ in found])),
-            "cpu_ms": float(np.mean([ms for _, ms in found])),
-        }
-        for arm, found in arms.items()
-        if found
-    ]
+            return None
+        return legs, sum(s.rows for s in found), 1000 * sum(s.cpu_s for s in found)
+
+    def ranges(legs: Legs) -> int:
+        """A part of `postings` a word read, of `pair_postings` a pair read."""
+        pairs = len(legs.plan.pair_reads)
+        return len(legs.drawn) * parts["postings"] + pairs * parts["pair_postings"]
+
+    cpu = []
+    for arm, searches in arms.items():
+        found = [got for i in searches if (got := answered(i))]
+        if found:
+            cpu.append(
+                {
+                    "arm": arm,
+                    "searches": len(found),
+                    "ranges": float(np.mean([ranges(legs) for legs, _, _ in found])),
+                    "cpu_ms": float(np.mean([ms for _, _, ms in found])),
+                }
+            )
+    rows = [got[1] for i in cut if (got := answered(i))]
+    drew = None if nothing is None else answered(nothing)
     most = []
-    if rows and beside is not None:
-        most.append({"parts": parts["postings"], "rows": max(rows) - beside, "words": len(rows)})
+    if rows and drew is not None and not drew[0].plan.reads:
+        most.append({"parts": parts["postings"], "rows": max(rows) - drew[1], "words": len(rows)})
     return {"cpu": cpu, "rows_a_term": most}
 
 
 @dataclass(frozen=True)
 class Labelled:
-    """A labelled set written into the first namespace: each passage's id by its document's
-    first 8 key bytes, the questions drawn by id, their judgements, and each question's
-    vector by its text."""
+    """A labelled set written into the first namespace and dealt over those beside it: each
+    passage's id by its document's first 8 key bytes, the questions drawn by id, their
+    judgements, each question's vector by its text, and the namespaces that hold each
+    relevant passage of a drawn question, by id."""
 
     name: str
     passages: dict[bytes, str]
     questions: dict[str, str]
     qrels: dict[str, dict[str, int]]
     vectors: dict[str, list[float]]
+    homes: dict[str, frozenset[int]]
+
+    def holding(self, qid: str) -> set[int]:
+        """The namespaces that hold a relevant passage of question `qid`."""
+        return {ns for d, g in self.qrels[qid].items() if g > 0 for ns in self.homes.get(d, ())}
 
     def ndcg(self, qid: str, fused: Sequence[Fused]) -> float:
         """nDCG@10 of `fused` for question `qid`, each row its passage or its corpus
@@ -475,14 +491,14 @@ class Labelled:
 async def write_labelled(
     run: hosted.Run, rng: np.random.Generator, beside: Sequence[content_directory.Entry]
 ) -> Labelled:
-    """The set `--labelled` names written into the first namespace among its real text:
-    each passage a document past the corpus's (`LABELLED_FROM`), dealt by the namespace's
-    layout, chunked as a write chunks it with its title as each chunk's context and
-    embedded by the content embedder, `--in-flight` batches of `--batch` at once, and the
-    same documents, vectors and all, written into each namespace of `beside`; and
-    `--labelled-questions` of its questions that have a relevant passage, drawn at random,
-    each embedded as a search embeds its query. RuntimeError for a set with no such
-    question, and when a passage was refused or a vector dropped."""
+    """The set `--labelled` names written into the first namespace among its real text: each
+    passage a document past the corpus's (`LABELLED_FROM`), dealt by the namespace's layout,
+    chunked as a write chunks it with its title as each chunk's context and embedded by the
+    content embedder, `--in-flight` batches of `--batch` at once; each passage, vector and
+    all, written into one namespace of `beside` too, dealt in turn, so no two of them hold
+    one passage; and `--labelled-questions` of its questions that have a relevant passage,
+    drawn at random, each embedded as a search embeds its query. RuntimeError for a set with
+    no such question, and when a passage was refused or a vector dropped."""
     root = Path(run.args.labelled)
     docs, queries, qrels = beir.load(root)
     relevant = sorted(q for q in queries if any(g > 0 for g in qrels[q].values()))
@@ -490,11 +506,13 @@ async def write_labelled(
         raise RuntimeError(f"{root}: no question has a relevant passage")
     take = min(run.args.labelled_questions, len(relevant))
     drawn = sorted(relevant[int(i)] for i in rng.choice(len(relevant), take, replace=False))
+    judged = {d for q in drawn for d, g in qrels[q].items() if g > 0}
     fixed = hosted.FIXED
     entry = run.entries[fixed]
     model = entry.models[0]
     embedder = content_embedding.content_embedder(model)
     passages: dict[bytes, str] = {}
+    homes: dict[str, set[int]] = {}
 
     async def write(first: int, part: Sequence[Mapping[str, Any]]) -> None:
         chunks = [hosted.chunk_texts(d["content"], embedder) for d in part]
@@ -506,7 +524,9 @@ async def write_labelled(
         if not inputs:
             return
         vectors = await hosted.embedded(embedder, inputs, run.args.embed_concurrency)
-        written, at = [], 0
+        written: list[corpus.Document] = []
+        ids: dict[int, str] = {}
+        at = 0
         for j, (d, found) in enumerate(zip(part, chunks, strict=True)):
             if not found:
                 continue
@@ -519,9 +539,14 @@ async def write_labelled(
             )
             at += len(found)
             written.append(doc)
-            passages[doc_address(doc.uri)[:8]] = d["source_uri"].removeprefix(beir.URI_PREFIX)
-        for target in (entry, *beside):
-            got = await load.write_batch(target, written, run.layouts[fixed])
+            ids[doc.index] = d["source_uri"].removeprefix(beir.URI_PREFIX)
+            passages[doc_address(doc.uri)[:8]] = ids[doc.index]
+        dealt = [
+            (target, [d for d in written if (d.index - LABELLED_FROM) % len(beside) == i])
+            for i, target in enumerate(beside)
+        ]
+        for target, share in ((entry, written), *dealt):
+            got = await load.write_batch(target, share, run.layouts[fixed])
             if got.refused or got.vectors_dropped:
                 raise RuntimeError(
                     f"{target.namespace}: {got.refused} passages refused and "
@@ -529,6 +554,9 @@ async def write_labelled(
                 )
             if target is entry:
                 run.rows[fixed] += got.chunks
+            for d in share:
+                if ids[d.index] in judged:
+                    homes.setdefault(ids[d.index], set()).add(target.ns_id)
         run.count_rows(fixed, written)
 
     step = run.args.batch
@@ -547,32 +575,47 @@ async def write_labelled(
         questions,
         {q: qrels[q] for q in drawn},
         {t: [float(x) for x in v] for t, v in zip(texts, vectors, strict=True)},
+        {d: frozenset(found) for d, found in homes.items()},
     )
 
 
 async def placed_beside(run: hosted.Run) -> list[content_directory.Entry]:
-    """Half as many namespaces as a statement holds pair reads, at least one, placed on the
-    first namespace's shard, where `write_labelled` writes a copy of the labelled set into
-    each. A word whose postings in the set outrun a read is cut in each, as in the first, so
-    a question of two pairs or more that holds one needs more pair reads than the statement
-    holds, and the cap binds."""
-    count = max(1, -(-settings.knowledge_content_lexical_pair_reads // 2))
+    """One more than half as many namespaces as a statement holds pair reads placed on the
+    first namespace's shard, over which `write_labelled` deals the labelled set. A word
+    whose postings in a namespace's share outrun a read is cut there, so a question of two
+    pairs or more that holds one in each needs more pair reads than the statement holds:
+    the namespaces served last read fewer than all their pairs, and the passages they hold
+    are in no other namespace searched."""
+    count = settings.knowledge_content_lexical_pair_reads // 2 + 1
     names = [f"lexical-{i}" for i in range(count)]
     placed = await load.place(run.entries[hosted.FIXED].shard_ids()[0], names)
     return [placed[name] for name in names]
 
 
+def _pairs(text: str) -> int:
+    """The pairs of query `text` a namespace whose read of a word is cut reads with no cap
+    on them (`content_postings.plan`)."""
+    return len({p.term for p in content_bm25.query_pairs(text)})
+
+
 def pair_reads_needed(legs: Legs, text: str) -> int:
     """The pair reads a search of `text` needs with no cap on them: each of the query's
-    pairs in each namespace whose read of a word was cut (`content_postings.plan`)."""
-    return len(legs.plan.cut) * len({p.term for p in content_bm25.query_pairs(text)})
+    pairs in each namespace whose read of a word was cut."""
+    return len(legs.plan.cut) * _pairs(text)
+
+
+def capped(legs: Legs, text: str, holding: set[int]) -> bool:
+    """Whether a namespace of `holding` read fewer pair reads in a search of `text` than it
+    needed: each of the query's pairs where its read of a word was cut."""
+    read = Counter(r.ns_id for r in legs.plan.pair_reads)
+    return any(read[ns] < _pairs(text) for ns in holding & legs.plan.cut)
 
 
 def labelled_summary(by_question: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:
     """The questions measured, each fused result's mean nDCG@10, the paired difference of
     the fused result with pairs and of the one without from the exact leg's, bootstrapped
-    over the questions, and the questions whose search with pairs read fewer pair reads
-    than it needed, so the cap on them bound."""
+    over the questions, and the questions the cap on pair reads bound on: those where a
+    namespace holding a relevant passage read fewer than it needed (`capped`)."""
     found = list(by_question.values())
     if not found:
         return {"questions": 0, "ndcg@10": {}, "against_exact": {}, "capped": 0}
@@ -591,7 +634,7 @@ def labelled_summary(by_question: Mapping[str, Mapping[str, float]]) -> dict[str
             "pairs": against_exact("pairs"),
             "without_pairs": against_exact("without_pairs"),
         },
-        "capped": sum(q["pairs_needed"] > q["pairs_read"] for q in found),
+        "capped": sum(bool(q["capped"]) for q in found),
     }
 
 
@@ -604,9 +647,10 @@ async def labelled_arm(
 ) -> None:
     """Each labelled question searched of `entries`' namespaces by a reader of every group
     of the first, with pairs and without: each fused result's nDCG@10, the fused result's
-    with the exact lexical top in the leg's place, as deep as the search fuses the leg, and
-    the pair reads the search with pairs needed (`pair_reads_needed`) beside those it read
-    under the cap. Each question's figures are kept in the lexical section's `name` and
+    with the exact lexical top in the leg's place, as deep as the search fuses the leg, the
+    pair reads the search with pairs needed (`pair_reads_needed`) beside those it read
+    under the cap, and whether the cap bound on a namespace that holds a relevant passage
+    (`capped`). Each question's figures are kept in the lexical section's `name` and
     summed up (`labelled_summary`) and saved every `SAVE_EVERY` questions and at the end; a
     question that failed is counted and left out."""
     namespaces = [e.namespace for e in entries]
@@ -634,6 +678,7 @@ async def labelled_arm(
                 "exact": labelled.ndcg(qid, with_pairs.fused(truth)),
                 "pairs_needed": pair_reads_needed(with_pairs, text),
                 "pairs_read": len(with_pairs.plan.pair_reads),
+                "capped": capped(with_pairs, text, labelled.holding(qid)),
             }
         if i % SAVE_EVERY == 0 or i == len(labelled.questions):
             arm.update(labelled_summary(arm["by_question"]))
@@ -655,7 +700,7 @@ async def leg(run: hosted.Run, rng: np.random.Generator) -> None:
     labelled = await write_labelled(run, rng, beside)
     entry = run.entries[hosted.FIXED]
     await load.term_statistics(entry.shard_ids()[0])
-    search, _ = await hosted._clients(run)
+    search = await content_directory.search_client(entry.shard_ids()[0])
     section: dict[str, Any] = {
         "queries": len(run.query_texts),
         "recall": {},
@@ -694,4 +739,4 @@ async def leg(run: hosted.Run, rng: np.random.Generator) -> None:
         run.save(run.results)
         with load.answered_embeds(labelled.vectors):
             await labelled_arm(run, search, labelled, [entry], "labelled")
-            await labelled_arm(run, search, labelled, [entry, *beside], "labelled_beside")
+            await labelled_arm(run, search, labelled, beside, "labelled_beside")

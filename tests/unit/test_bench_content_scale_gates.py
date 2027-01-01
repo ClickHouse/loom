@@ -156,6 +156,7 @@ def passing_results() -> dict[str, Any]:
             "setting": 50_000,
         },
         "lexical": {
+            "queries": 40,
             "recall": {str(s): 0.97 for s in (*gates.LEXICAL_JUDGED, *gates.LEXICAL_RECORDED)},
             "recall_without_pairs": {
                 str(s): 0.9 for s in (*gates.LEXICAL_JUDGED, *gates.LEXICAL_RECORDED)
@@ -1054,6 +1055,38 @@ def test_a_lexical_figure_never_measured_fails_with_no_remedy() -> None:
     results = passing_results()
     results["lexical"]["recall"]["0.3"] = 0.5
     assert _line("lexical", results).then == gates.LEXICAL_MISS
+
+
+def test_a_lexical_share_or_arm_where_too_many_failed_is_not_measured() -> None:
+    results = passing_results()
+    # past 5% of the 40 queries at a judged share; at a recorded one the count is a note
+    results["lexical"]["failed"] = {"1.0": 3, "0.3": 2, "0.01": 30}
+    # three questions measured and 597 failed: the survivors are the easy ones
+    results["lexical"]["labelled"] = {**_labelled(0.0, -0.07), "questions": 3, "failed": 597}
+    # 32 of 631 questions failed, past 5% of them
+    results["lexical"]["labelled_beside"] = _labelled(-0.004, -0.07, failed=32, capped=240)
+    results["lexical"]["labelled_beside"]["questions"] = 599
+
+    found = _line("lexical", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["recall at f=1"] == gates.Check(
+        "recall at f=1", "fail", "not measured: 3 of 40 queries failed"
+    )
+    assert checks["recall at f=0.3"].verdict == "pass"
+    assert checks["recall at f=0.01"] == gates.Check(
+        "recall at f=0.01", "recorded", "0.9700, 30 queries failed"
+    )
+    name = "fused with pairs against the exact lexical leg"
+    assert checks[name] == gates.Check(name, "fail", "not measured: 597 of 600 questions failed")
+    capped = f"{name}, the pair reads capped"
+    assert checks[capped] == gates.Check(capped, "fail", "not measured: 32 of 631 questions failed")
+    # nothing measured missed, so no remedy
+    assert (found.verdict, found.then) == ("fail", "")
+    # 31 of 620 is 5%: the arm is judged
+    results["lexical"]["labelled_beside"]["failed"] = 31
+    results["lexical"]["labelled_beside"]["questions"] = 589
+    assert {c.name: c for c in _line("lexical", results).checks}[capped].verdict == "pass"
 
 
 def test_a_lexical_share_no_grant_reaches_fails_on_its_grant() -> None:

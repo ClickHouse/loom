@@ -2905,43 +2905,48 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
 - `lexical`, last, after the cost leg, on the first namespace at its full shard's rows
   (`bench/content_scale_lexical.py`): the labelled set's passages written among its real
-  text as documents of their own, dealt by its layout; half as many namespaces as a
-  statement holds pair reads (`knowledge_content_lexical_pair_reads`), at least one, placed
-  on its shard, each holding a copy of the labelled set; and the shard's term statistics
-  refreshed. At each share the lexical gate reads, a reader granted groups as the filtered
-  leg grants them searches the first `--latency-queries` held-out queries once with the pair
-  reads at their setting and once at 0. Each lexical top 10 is held to the exact BM25 top 10
-  over what the reader reads, scored on the search service with the IDFs and average length
-  the leg completed with. That top is read from the chunk versions holding a word the leg
-  drew candidates from: the best ten times as many as asked by those words' weights, then
-  every word's weight of them. A word weighs less than its IDF times k1 + 1, so the top is
-  taken when its last score is above what a chunk version left out can score; else it is
-  read from every posting of every word. Then the cost: each query searched by a reader of
-  every group with no query vector, so its candidate statement reads the lexical leg alone,
-  with the pair reads at their setting and at 0, and each arm's mean statement CPU from
-  every replica's query log beside its mean (part, term) ranges, a part of `postings` for
-  each word read and of `pair_postings` for each pair read; and each query word searched
-  alone, the most rows a word's read cut at a level read, less those of that word's search
-  with the df cap under every word's share of the chunks, so it reads no postings. Then the
-  labelled arm: `--labelled-questions` of the set's questions that have a relevant passage
-  (600 by default), drawn at random and searched by a reader of every group, first of the
-  first namespace alone, then of it with the copies beside it, where a word whose postings
-  in the set outrun a read is cut in every namespace, so the cap on pair reads binds on a
-  question of two pairs or more that holds one; in each, the fused result's nDCG@10 with
-  pairs, without, and with the exact lexical top in the leg's place, as deep as the search
-  fuses the leg, the paired bootstrap of each against that one over the questions, and each
-  question's pair reads needed beside those read. The searches run uncut and unhedged. A
-  query or question whose search failed or lost a part, or whose exact statement failed, is
-  counted and left out, and the section keeps each question's figures, saved every 50
-  questions. The gate needs recall at f = 1 to 0.03 with pairs and, in both arms, the fused
-  result with pairs within 0.01 nDCG@10 of the exact leg's on the interval's lower bound,
-  the check pairs were adopted on. It records the shares below 0.03, the recall and fused
-  results without pairs and the failures, and fails a share no grant of whole groups reads,
-  an arm that measured no question, and as not measured the arm beside the copies when the
-  cap bound on none of its questions. A miss of the labelled check is reported as a design
-  amendment; no setting is tuned from it. Each arm's CPU and the rows a word reads are
-  judged against the cost model's lexical lines (`lexical_cpu_ms`, `lexical_rows`); a cost
-  figure the leg did not write fails as not measured.
+  text as documents of their own, dealt by its layout; one more than half as many namespaces
+  as a statement holds pair reads (`knowledge_content_lexical_pair_reads`) placed on its
+  shard, the labelled set dealt over them in turn, each passage into one; and the shard's
+  term statistics refreshed. At each share the lexical gate reads, a reader granted groups
+  as the filtered leg grants them searches the first `--latency-queries` held-out queries
+  once with the pair reads at their setting and once at 0. Each lexical top 10 is held to
+  the exact BM25 top 10 over what the reader reads, scored on the search service with the
+  IDFs and average length the leg completed with. That top is read from the chunk versions
+  holding a word the leg drew candidates from: the best ten times as many as asked by those
+  words' weights, then every word's weight of them. A word weighs less than its IDF times
+  k1 + 1, so the top is taken when its last score is above what a chunk version left out can
+  score; else it is read from every posting of every word. Then the cost: each query
+  searched by a reader of every group with no query vector, so its candidate statement reads
+  the lexical leg alone, with the pair reads at their setting and at 0, and each arm's mean
+  statement CPU from every replica's query log beside its mean (part, term) ranges, a part
+  of `postings` for each word read and of `pair_postings` for each pair read; and each query
+  word searched alone, the most rows a word's read cut at a level read, less those of a
+  search that draws nothing, beside the parts of `postings`. Then the labelled arms:
+  `--labelled-questions` of the set's questions that have a relevant passage (600 by
+  default), drawn at random and searched by a reader of every group, first of the first
+  namespace alone, then of the namespaces the set is dealt over. There a word whose postings
+  in a namespace's share outrun a read is cut in each, so a question of two pairs or more
+  that holds one needs more pair reads than a statement holds, and the namespaces served
+  last read fewer than all their pairs, each holding passages no other one holds. In each
+  arm: the fused result's nDCG@10 with pairs, without, and with the exact lexical top in the
+  leg's place, as deep as the search fuses the leg, the paired bootstrap of each against
+  that one over the questions, each question's pair reads needed beside those read, and the
+  questions the cap bound on, where a namespace holding a relevant passage read fewer pair
+  reads than it needed. The searches run uncut and unhedged. A query or question whose
+  search failed or lost a part, or whose exact statement failed, is counted and left out,
+  and the section keeps each question's figures, saved every 50 questions. The gate needs
+  recall at f = 1 to 0.03 with pairs and, in both arms, the fused result with pairs within
+  0.01 nDCG@10 of the exact leg's on the interval's lower bound, the check pairs were
+  adopted on. It records the shares below 0.03, the recall and fused results without pairs
+  and the failures, and fails a share no grant of whole groups reads and an arm that
+  measured no question. As not measured it fails a judged share or an arm where more than 5%
+  of the queries or questions failed, since the searches that fail at their bound are the
+  heavy ones, and the dealt arm when the cap bound on none of its questions. A miss of the
+  labelled check is reported as a design amendment; no setting is tuned from it. Each arm's
+  CPU and the rows a word reads are judged against the cost model's lexical lines
+  (`lexical_cpu_ms`, `lexical_rows`); a cost figure the leg did not write fails as not
+  measured.
 - The rule's adopted figures are HotpotQA's, so the labelled set is BEIR's HotpotQA.
   `bench/beir_knowledge.py --fetch` takes the small sets alone: HotpotQA's archive from the
   BEIR release is unpacked to the layout it reads, `corpus.jsonl`, `queries.jsonl` and

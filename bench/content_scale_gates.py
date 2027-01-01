@@ -135,10 +135,14 @@ LEXICAL_CPU_BAND = 0.5
 # pairs within this much nDCG@10 of the fused result with the exact lexical top in the leg's
 # place, on the paired interval's lower bound.
 LEXICAL_LABELLED_MARGIN = 0.01
+# The share of a lexical arm's queries or questions that may fail: a search or exact
+# statement that fails at its bound is a heavy one, so past it those measured are the easier
+# ones, and the arm is not measured.
+LEXICAL_FAILED_MAX = 0.05
 # The labelled arms by the key the lexical section holds each under, what its checks' names
 # add, and whether it measures the cap on pair reads binding: the first namespace searched
-# alone, and beside copies of the labelled set on its shard, where a question of two pairs
-# or more with a cut word needs more pair reads than the cap.
+# alone, and the namespaces on its shard the labelled set is dealt over, where a question of
+# two pairs or more with a word cut in each needs more pair reads than the cap.
 LABELLED_ARMS = {"labelled": ("", False), "labelled_beside": (", the pair reads capped", True)}
 LEXICAL_MISS = "widen the cut-off's margin and reprice the candidate statement"
 # A miss of the labelled check changes the design: no setting is tuned from it.
@@ -961,7 +965,8 @@ def lexical(results: Results, model: Model) -> GateResult:
 def _lexical_recalls(section: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
     """The lexical leg's recall at each share with pairs, judged against `RECALL` at the
     shares of `LEXICAL_JUDGED` and recorded at the others, and without pairs, recorded;
-    and the remedies: a share no grant of whole groups reached fails on its grant."""
+    and the remedies: a share no grant of whole groups reached fails on its grant. A judged
+    share where more than `LEXICAL_FAILED_MAX` of the queries failed is not measured."""
 
     def by_share(key: str) -> dict[float, float]:
         return {float(k): float(v) for k, v in (section.get(key) or {}).items()}
@@ -972,6 +977,7 @@ def _lexical_recalls(section: Mapping[str, Any]) -> tuple[list[Check], list[str]
         by_share("failed"),
     )
     ungranted = {float(s) for s in section.get("ungranted") or ()}
+    queries = int(section.get("queries") or 0)
     checks, then, missed = [], [], False
     for share in (*LEXICAL_JUDGED, *LEXICAL_RECORDED):
         name = f"recall at f={share:g}"
@@ -979,10 +985,14 @@ def _lexical_recalls(section: Mapping[str, Any]) -> tuple[list[Check], list[str]
             checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
             then.append(f"{name}: load more documents, so whole groups can read f")
             continue
-        note = f", {failed[share]:.0f} queries failed" if failed.get(share) else ""
+        lost = failed.get(share, 0)
+        note = f", {lost:.0f} queries failed" if lost else ""
         got = recall.get(share)
         if got is None:
             checks.append(_missing(name))
+        elif share in LEXICAL_JUDGED and lost > LEXICAL_FAILED_MAX * queries:
+            detail = f"not measured: {lost:.0f} of {queries} queries failed"
+            checks.append(Check(name, "fail", detail))
         elif share in LEXICAL_JUDGED:
             checks.append(_check(name, got >= RECALL, f"{got:.4f}{note}"))
             missed = missed or got < RECALL
@@ -1001,16 +1011,19 @@ def _labelled(
 ) -> tuple[list[Check], bool]:
     """A labelled arm's fused result with pairs against the exact leg's, judged on the
     paired interval's lower bound, and the one without pairs, recorded; and whether the
-    check pairs were adopted on missed. An arm that measured no question fails, and so does
-    one that measures the cap (`capped`) where it bound on no question: it measured
-    nothing of what it is for."""
+    check pairs were adopted on missed. An arm that measured no question fails, and so do,
+    as not measured, one where more than `LEXICAL_FAILED_MAX` of the questions failed and
+    one that measures the cap (`capped`) where it bound on no question: it measured nothing
+    of what it is for."""
     name = f"fused with pairs against the exact lexical leg{where}"
     if not found:
         return [_missing(f"the labelled arm{where}")], False
+    failed = found.get("failed", 0)
     if not found.get("questions"):
-        return [
-            Check(name, "fail", f"no question measured, {found.get('failed', 0)} failed")
-        ], False
+        return [Check(name, "fail", f"no question measured, {failed} failed")], False
+    asked = found["questions"] + failed
+    if failed > LEXICAL_FAILED_MAX * asked:
+        return [Check(name, "fail", f"not measured: {failed} of {asked} questions failed")], False
     if capped and not found.get("capped"):
         detail = f"not measured: the cap bound on none of {found['questions']} questions"
         return [Check(name, "fail", detail)], False

@@ -1,5 +1,6 @@
 """bench/content_scale_lexical.py, rung H2's lexical leg: the labelled set written among the
-first namespace's text and the namespaces placed beside it on its shard; a search's legs read
+first namespace's text and dealt over the namespaces placed beside it on its shard, and the
+questions whose relevant passage's namespace the cap on pair reads cut; a search's legs read
 as it fuses them, a search that fuses with no completed leg or completes twice refused; the
 exact BM25 top from the chunk versions holding a drawn term when its bound decides it, from
 every posting when it does not; the cost pass's figures from each search's tagged
@@ -23,7 +24,7 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_lexical as lexical
 from bench import content_scale_load as load
-from server.core import bm25, ch
+from server.core import bm25, ch, content_directory
 from server.embedding import content as content_embedding
 from server.knowledge.app import content_search
 from server.knowledge.domain import content_search as search_domain
@@ -36,7 +37,7 @@ from tests.unit.test_bench_content_scale_gates import passing_model
 from tests.unit.test_bench_content_scale_hosted import _content, _h2_run, _labelled_set
 
 
-async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_beside_it(
+async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_dealt_beside(
     tmp_path, monkeypatch
 ) -> None:
     embedder = TokenEmbedder(limit=64, dim=8)
@@ -52,7 +53,7 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_b
     monkeypatch.setattr(load, "write_batch", write_batch)
     run = _h2_run(batch=2, embed_concurrency=2, labelled_questions=5)
     run.args.labelled = _labelled_set(tmp_path)
-    beside: Any = [SimpleNamespace(namespace=f"lexical-{i}") for i in range(2)]
+    beside: Any = [SimpleNamespace(namespace=f"lexical-{i}", ns_id=100 + i) for i in range(2)]
 
     found = await lexical.write_labelled(run, np.random.default_rng(0), beside)
 
@@ -70,12 +71,17 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_b
     # each chunk embedded with its context, as a write embeds it
     want = unit_vector("Alpha\n\nalpha beta gamma", 8)
     assert np.allclose(docs[0].vectors[0], corpus.unit(np.asarray(want, dtype=np.float32)))
-    # and the same documents, vectors and all, copied into each namespace beside it
+    # and each document, vectors and all, in one namespace beside it, dealt in turn
     assert {ns for ns, _ in written} == {hosted.FIXED, "lexical-0", "lexical-1"}
-    assert docs_of("lexical-0") == docs_of("lexical-1") == docs
+    assert docs_of("lexical-0") == [docs[0]]
+    assert docs_of("lexical-1") == docs[1:]
     assert found.passages == {
         doc_address(d.uri)[:8]: p for d, p in zip(docs, ("p1", "p2", "p4"), strict=True)
     }
+    # the namespaces holding each drawn question's relevant passage
+    first = run.entries[hosted.FIXED].ns_id
+    assert found.homes == {"p1": frozenset({first, 100}), "p4": frozenset({first, 101})}
+    assert (found.holding("q1"), found.holding("q2")) == ({first, 100}, {first, 101})
     # the first namespace's rows alone are the ladder's
     assert run.rows[hosted.FIXED] == 3
     assert sum(run.group_rows[hosted.FIXED].values()) + run.wide_rows[hosted.FIXED] == 3
@@ -85,8 +91,10 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_b
     assert set(found.vectors) == {"question 1", "question 2"}
 
     run.args.labelled_questions = 1
-    found = await lexical.write_labelled(run, np.random.default_rng(0), [])
+    found = await lexical.write_labelled(run, np.random.default_rng(0), beside)
     assert len(found.questions) == 1 and set(found.questions) <= {"q1", "q2"}
+    # only the drawn question's passage is kept a home
+    assert set(found.homes) == {d for q in found.questions for d in found.qrels[q]}
 
     async def refusing(entry, docs, layout):
         return load.Loaded(documents=len(docs), refused=int(entry.namespace == "lexical-1"))
@@ -96,8 +104,8 @@ async def test_the_labelled_set_is_written_among_the_first_namespaces_text_and_b
         await lexical.write_labelled(run, np.random.default_rng(0), beside)
 
 
-@pytest.mark.parametrize(("pair_reads", "placed"), [(16, 8), (3, 2), (1, 1), (0, 1)])
-async def test_half_as_many_namespaces_as_a_statement_holds_pair_reads_are_placed_beside(
+@pytest.mark.parametrize(("pair_reads", "placed"), [(16, 9), (10, 6), (3, 2), (1, 1), (0, 1)])
+async def test_one_more_than_half_the_pair_reads_a_statement_holds_are_placed_beside(
     monkeypatch, pair_reads: int, placed: int
 ) -> None:
     asked: list[tuple[int, list[str]]] = []
@@ -410,7 +418,7 @@ async def test_the_lexical_legs_cost_is_read_from_each_arms_tagged_statements(
 
 def test_a_labelled_answer_scores_its_passages_and_its_corpus_documents() -> None:
     passage = doc_address(corpus.uri_of(lexical.LABELLED_FROM))[:8]
-    labelled = lexical.Labelled("s", {passage: "p1"}, {"q1": "x"}, {"q1": {"p1": 1}}, {})
+    labelled = lexical.Labelled("s", {passage: "p1"}, {"q1": "x"}, {"q1": {"p1": 1}}, {}, {})
 
     def fused(*keys: bytes) -> list[Any]:
         return [
@@ -433,23 +441,33 @@ def test_a_labelled_arm_sums_its_questions_and_those_the_cap_bound_on() -> None:
     ndcg = {"pairs": 0.5, "without_pairs": 0.25, "exact": 0.5}
     found = lexical.labelled_summary(
         {
-            "q1": {**ndcg, "pairs_needed": 9, "pairs_read": 4},
-            "q2": {**ndcg, "pairs_needed": 4, "pairs_read": 4},
+            # the cap cut the pairs of namespaces that hold no relevant passage of q1
+            "q1": {**ndcg, "pairs_needed": 9, "pairs_read": 4, "capped": False},
+            "q2": {**ndcg, "pairs_needed": 6, "pairs_read": 4, "capped": True},
         }
     )
     assert found["questions"] == 2
     assert found["ndcg@10"] == ndcg
     assert found["against_exact"]["without_pairs"]["mean"] == -0.25
-    assert found["capped"] == 1  # q2 read every pair its cut namespaces needed
+    assert found["capped"] == 1
 
 
 def test_the_pair_reads_a_search_needed_are_its_pairs_in_each_namespace_cut() -> None:
-    # three pairs; a word's read cut in namespaces 0 and 5, read whole in 9
+    # three pairs; a word's read cut in namespaces 0 and 5, read whole in 9; under the cap
+    # namespace 0 read all three pairs and namespace 5 one
     reads = (TermRead(0, 7, 2), TermRead(5, 7, 0, 123), TermRead(9, 7), TermRead(0, 8, 1))
-    legs = lexical.Legs([], [], 100, 60.0, {}, LexicalPlan(Summed(10, 4.0, {}), reads, (), {}, {}))
-    assert lexical.pair_reads_needed(legs, "which river flows north") == 2 * 3
+    pair_reads = (*(PairRead(0, t, 10) for t in range(3)), PairRead(5, 0, 10))
+    plan = LexicalPlan(Summed(10, 4.0, {}), reads, pair_reads, {}, {})
+    legs = lexical.Legs([], [], 100, 60.0, {}, plan)
+    text = "which river flows north"
+    assert lexical.pair_reads_needed(legs, text) == 2 * 3
     # a query of no pair needs none
     assert lexical.pair_reads_needed(legs, "river") == 0
+    # the cap bound where a namespace holding a relevant passage read fewer than it needed;
+    # a namespace whose words were read whole needs none
+    assert lexical.capped(legs, text, {5}) and lexical.capped(legs, text, {0, 5})
+    assert not lexical.capped(legs, text, {0, 9})
+    assert not lexical.capped(legs, text, set())
 
 
 @pytest.mark.parametrize("cost_read", [True, False])
@@ -478,11 +496,12 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
     questions = {"q1": "which river flows north", "q2": "question one about rivers"}
 
     async def write_labelled(run_, rng, beside_):
-        assert beside_ is beside  # placed first, so the set is copied into them
+        assert beside_ is beside  # placed first, so the set is dealt over them
         events.append("written")
-        return lexical.Labelled(
-            "tiny", {passage: "p1"}, questions, {"q1": {"p1": 1}, "q2": {"p1": 1}}, {}
-        )
+        qrels = {"q1": {"p1": 1}, "q2": {"p1": 1}}
+        # the passage in the first namespace and in the second beside it
+        homes = {"p1": frozenset({0, 101})}
+        return lexical.Labelled("tiny", {passage: "p1"}, questions, qrels, {}, homes)
 
     async def placed_beside(run_):
         events.append("beside")
@@ -491,8 +510,9 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
     async def term_statistics(shard):
         events.append(("statistics", shard))
 
-    async def clients(run_: Any, ns: str = hosted.FIXED) -> Any:
-        return "search", "writer"
+    async def search_client(shard: int) -> Any:
+        assert shard == 1  # the first namespace's
+        return "search"
 
     readers: list[frozenset[bytes]] = []
 
@@ -507,10 +527,12 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
         rows = truth if pairs else [*truth[1:5], *(_ranked(k, 0.5) for k in range(20, 26))]
         vector = [_ranked(k, 1.0) for k in range(30, 40)]
         weights = {"semantic": 1.0, "lexical": 1.0}
-        # a word's read cut in every namespace; under the cap, four pair reads in all
+        # a word's read cut in every namespace; under the cap, the first namespace searched
+        # reads all three pairs and the second one
         ns_ids = [0 if ns == hosted.FIXED else 100 + int(ns[-1]) for ns in namespaces]
         reads = tuple(TermRead(ns, 7, 0) for ns in ns_ids)
-        pair_reads = tuple(PairRead(0, t, 10) for t in range(3 if len(ns_ids) == 1 else 4))
+        taken = zip(ns_ids, (3, 1), strict=False)
+        pair_reads = tuple(PairRead(ns, t, 10) for ns, k in taken for t in range(k))
         plan = LexicalPlan(Summed(10, 4.0, {7: 1.0}), reads, pair_reads if pairs else (), {}, {})
         return lexical.Legs(vector, rows, 100, 60.0, weights, plan)
 
@@ -539,7 +561,7 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
     monkeypatch.setattr(lexical, "write_labelled", write_labelled)
     monkeypatch.setattr(lexical, "placed_beside", placed_beside)
     monkeypatch.setattr(load, "term_statistics", term_statistics)
-    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(content_directory, "search_client", search_client)
     monkeypatch.setattr(lexical, "lexical_legs", lexical_legs)
     monkeypatch.setattr(lexical, "exact_lexical_top", exact_lexical_top)
     monkeypatch.setattr(lexical, "lexical_cost", lexical_cost)
@@ -578,20 +600,23 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
         "exact": 1.0,
         "pairs_needed": 3,
         "pairs_read": 3,
+        "capped": False,
     }
     assert (alone["pair_reads"], alone["capped"]) == (16, 0)
     assert alone["ndcg@10"] == {"pairs": 1.0, "without_pairs": 0.0, "exact": 1.0}
     assert alone["against_exact"]["pairs"] == {"mean": 0.0, "lower": 0.0, "upper": 0.0}
     assert alone["against_exact"]["without_pairs"]["lower"] == -1.0
-    # the first namespace with those beside it, where a question's search failed
+    # the namespaces the set is dealt over, where a question's search failed
     shared = section["labelled_beside"]
-    assert [e[1] for e in searches][-1] == (hosted.FIXED, "lexical-0", "lexical-1")
-    assert exacts[-1] == (3, 100)
-    assert (shared["namespaces"], shared["questions"], shared["failed"]) == (3, 1, 1)
+    assert [e[1] for e in searches][-1] == ("lexical-0", "lexical-1")
+    assert exacts[-1] == (2, 100)
+    assert (shared["namespaces"], shared["questions"], shared["failed"]) == (2, 1, 1)
     assert set(shared["by_question"]) == {"q1"}
-    # three namespaces cut needed nine pair reads and read four: the cap bound
+    # two namespaces cut needed six pair reads and read four, and the one holding the
+    # relevant passage read one of its three: the cap bound
     q1 = shared["by_question"]["q1"]
-    assert (q1["pairs_needed"], q1["pairs_read"], shared["capped"]) == (9, 4, 1)
+    assert (q1["pairs_needed"], q1["pairs_read"], q1["capped"]) == (6, 4, True)
+    assert shared["capped"] == 1
     # the cost read after the recall, before the labelled arms, and a failed one ends
     # nothing
     cost = events.index("cost")
@@ -610,9 +635,11 @@ async def test_h2s_lexical_leg_runs_with_pairs_and_without_and_writes_its_sectio
         assert verdicts["CPU at 4 ranges, with pairs"] == "pass"
         assert verdicts["rows a term at 3 parts"] == "pass"
     assert verdicts["fused with pairs against the exact lexical leg"] == "pass"
-    assert verdicts["fused with pairs against the exact lexical leg, the pair reads capped"] == (
-        "pass"
-    )
+    # one of three queries and one of two questions failed: not measured
+    details = {c.name: c.detail for c in line.checks}
+    assert details["recall at f=1"] == "not measured: 1 of 3 queries failed"
+    capped = "fused with pairs against the exact lexical leg, the pair reads capped"
+    assert (verdicts[capped], details[capped]) == ("fail", "not measured: 1 of 2 questions failed")
     assert verdicts["recall without pairs at f=1"] == "recorded"
     assert verdicts["recall at f=0.001: grant"] == "fail"
     assert line.then == "recall at f=0.001: load more documents, so whole groups can read f"
