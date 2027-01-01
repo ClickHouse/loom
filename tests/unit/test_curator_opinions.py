@@ -631,7 +631,7 @@ async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opin
     ]
     row = await run.open_pass(ORG, NS, int(assist.world.clock.time()), {})
     metadata = {"prompt_version": version, "opinions": stored}
-    await run.close_pass(row, failed=False, metadata=metadata)
+    await run.close_pass(row, failed=False, metadata=metadata, duration_ms=0)
     assert opinions.answered(metadata) == 1
     current = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in current.items] == [_id(2)]
@@ -1090,12 +1090,12 @@ async def test_the_lookback_reads_each_range_with_its_own_bound(
 
     # One pass, older than 150 requests; a request and a pass of one second.
     row = await run.open_pass(ORG, NS, now - 1000, {})
-    await run.close_pass(row, failed=False, metadata=stored(1000))
+    await run.close_pass(row, failed=False, metadata=stored(1000), duration_ms=0)
     for age in range(150):
         row = await run.open_request(ORG, NS, now - age, {})
         await run.close_request(row, failed=False, metadata=stored(age))
     row = await run.open_pass(ORG, NS, now - 3, {})
-    await run.close_pass(row, failed=False, metadata=stored(2000))
+    await run.close_pass(row, failed=False, metadata=stored(2000), duration_ms=0)
     lookback = await opinions._lookback(ORG, NS)
     assert sorted(reads) == [
         ("passes", ORG, [NS], 0, codes.OPINION_LOOKBACK_ROWS),

@@ -35982,6 +35982,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_purged_label.py` and `tests/unit/test_decision_purge.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1359. **A curator pass starts at its tick's start** (no migration, no setting, no stored
+      form, no wire field; `curator._tick`, `run.close_pass`, `PASS_DEAD_SECONDS`). N
+      reads the clock before any of the tick's work, its requests and passes, and every
+      pass of the tick takes that second as its start: its `run_id`, its row's
+      `started_at`, the day and version of its finding counts, the day whose report window
+      its question walk reads, and the erasures it reads; N-1's walk reads the clock's day.
+      N closes a pass row at the start plus the time the pass ran, a dead row at the start
+      of the pass that follows it, and stores `computed_at` on the same time. N-1 takes a
+      pass's start from the clock after the tick's earlier work and closes its row at the
+      clock, so the rows N-1 writes still carry how long the work before the pass ran. N
+      reads an `active` pass row as dead 960 s after its start, N-1 240 s after: N-1 reads
+      the row of a live pass of N whose tick started more than 240 s before as dead, finds
+      the namespace's lease held and counts the namespace busy, and once the pass closed
+      its row reads it closed under the lease and skips the namespace. N closes a dead row
+      N-1 wrote 720 s later than N-1 would. While both builds serve, a pass
+      row follows the build that ran the pass. A rollback needs no step.
+      `tests/unit/test_curator_worker.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1360. **A removal that the deleted list or the decision cascade reads is the removal of
+      the row under its own name, from an audit row whose labels its reader is served**
+      (no migration, no setting, no stored form, no wire field;
+      `deletions.removal_events`, `document_state.removal_events`,
+      `audit_label.answered_labels`, `decision_causes._events`). N reads the events of
+      the rows of `knowledge.list` with `deleted_only` in one statement, keyed by the name
+      each row is stored under, the namespace or its derived shadow, and its address: a
+      delete row counts for the address under either name, and a move's own row only for
+      the row under the name in its `from_namespace`. The decision cascade reads them so
+      too, one statement per namespace for the documents cited under it or its shadow. N
+      reads each key's rows once per label list they carry, drops each whose labels the
+      request is not served, as `audit.list` judges them, and takes the move, else the
+      newest delete, of those left: a delete the caller is not served counts for no row.
+      N reads no event for a key whose candidate rows carry more than
+      `deletions.LABEL_LISTS_MAX` distinct label lists, the unlabelled list included,
+      served or not. When a row it shows takes its removal from an audit row whose label
+      set the caller's scope reads through items, N marks the answer as one that read a
+      mirror, as `audit.list` does, so it holds back the store parts of `Server-Timing`
+      and marks the ledger row. The cascade runs with no caller, so on N it is served no
+      labelled audit row, and the rules after the audit rows decide the cause of a
+      tombstone whose delete carries a label. N-1 reads the events by address, one
+      statement per name the page's rows are stored under, takes every audit row whatever
+      its labels and marks no such answer: a listed shadow row can read a move of the
+      namespace's row at its address whose own row lands within its window, a row's
+      `deleted_reason`, `deleted_by` and `moved_to` can come from an audit row the caller
+      is not served, and in the cascade a labelled delete after a restore answers
+      `deleted` and a document cited under the derived shadow reads no delete row. While
+      both serve, those fields and the answer's `Server-Timing` follow the build that
+      served the request, and a cascade cause follows the build that ran the pass. A
+      rollback needs no step. `tests/unit/test_knowledge_list_deleted.py`,
+      `tests/unit/test_removal_events_sql.py` and
+      `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1359. **A decision a reader is served goes to the run's record** (no migration, no setting,
       no stored form, no wire field; `decision_targets.reader_view`). N notes each decision
       view the reader may read beside the rows the reply notes
