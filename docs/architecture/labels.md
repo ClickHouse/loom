@@ -2340,18 +2340,19 @@ The other labelled tables follow the same placement:
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
   ([columns](#every-rewrite-carries-them)). A record history reads that row for the record
-  asked (`record_query.hidden_records`), then the record's versions by the namespace's
-  name and the record's id. Before its first statement it holds the request's store
-  figures back by the scope and the org, as the reads at keys hold them
-  (`record_admission.admit_history_read`, `request_work.withhold_store_parts_under`).
-  Under a condition that reads a label column it always holds them back: its read takes
-  the versions of other label sets at the id before the condition judges them, and under a
-  removal it reads the record and its writer's row for a record it then serves nothing of,
-  and for an id no record holds finds neither and reads the versions instead. Under the
-  plain filter it holds them back in an org that may hold a labelled row, since a merged
-  granule at the edge of the namespace's versions can hold versions of its derived shadow
-  sorted beside them. In an org that holds none, the plain filter keeps them. For an
-  audience the gate holds them back. A record query judges in its statement, before
+  asked (`record_query.hidden_records`), then, unless that row hides the record, its
+  versions by the namespace's name and the record's id. Before its first statement it
+  holds the request's store figures back by the scope and the org, as the reads at keys
+  hold them (`request_work.scope_and_withhold`,
+  `request_work.withhold_store_parts_under`). Under a condition that reads a label column
+  it always holds them back: its read takes the versions of other label sets at the id
+  before the condition judges them, and under a removal it reads the record and its
+  writer's row for a record it then serves nothing of, and for an id no record holds finds
+  neither and reads the versions instead. Under the plain filter it holds them back in an
+  org that may hold a labelled row, since a merged granule at the edge of the namespace's
+  versions can hold versions of its derived shadow sorted beside them. In an org that
+  holds none, the plain filter keeps them. For an audience the gate holds them back. A
+  record query judges in its statement, before
   its `LIMIT`. While the condition leaves out a removal of the namespace, at present it
   leaves out each active record whose writer's row carries such an entry
   (`record_query._HIDDEN_BY_WRITER`). While the condition reads a label column

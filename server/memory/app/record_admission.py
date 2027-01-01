@@ -1,7 +1,6 @@
 """What a read of a namespace's records does before its first statement is sent, under
-the request's label scope of the namespace. It admits four reads: memory.record.history
-for no audience (`records.handle_memory_record_history`), memory.record.query with no
-time field (`records._matching`, for an audience too), memory.record.query at a
+the request's label scope of the namespace. It admits three reads: memory.record.query
+with no time field (`records._matching`, for an audience too), memory.record.query at a
 past time (`past_time_records.query_at`), and memory.record.conflicts
 (`records.handle_memory_record_conflicts`), whose statement the erasure fence can send
 again over the records (`admit_fenced_conflicts`).
@@ -57,23 +56,6 @@ async def admit_fenced_conflicts(org: str, label: label_scope.LabelScope) -> Non
     label sets, that the request is not served. Under the plain filter, in an org that may
     hold a labelled row, a merged granule at the edge of the namespace's records can hold
     records of its derived shadow sorted beside them, which the statement reads too."""
-    await request_work.withhold_store_parts_under(org, label)
-
-
-async def admit_history_read(org: str, label: label_scope.LabelScope) -> None:
-    """Admit memory.record.history of a record under `label`, the request's label scope of
-    its namespace, for no audience, whose gate holds the figures back itself. The history
-    reads the record's versions by the namespace's name and the record's id, so it holds
-    the request's store figures back as a read of labelled rows at keys does, decided by
-    the scope and the org whatever it finds (`request_work.withhold_store_parts_under`). A
-    scope whose condition reads a label column judges each version after `FINAL`, reading
-    the versions of other label sets at the id, and one that leaves out rows of the
-    namespace first reads the record and its writer's memory row
-    (`record_query.hidden_records`), which an unknown id has neither of. Under the plain
-    filter, in an org that may hold a labelled row, a merged granule at the edge of the
-    namespace's versions can hold versions of its derived shadow sorted beside them, which
-    the read takes too. There is no wait: under the Postgres authority the record is judged
-    by its head there (`pg_records.hidden_heads`)."""
     await request_work.withhold_store_parts_under(org, label)
 
 

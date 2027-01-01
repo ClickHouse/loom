@@ -104,7 +104,6 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     async def no_erasure(*_: Any) -> past_time.Fence:
         return past_time.Fence()
 
-    monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
     monkeypatch.setattr(h, "_schema_by_name", schema_by_name)
@@ -114,6 +113,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     async def build(
         name: str, *, written: bool = True, shadowed: bool = False, removed: bool = False
     ) -> World:
+        # Written under the ClickHouse authority, whatever an earlier world's reads took.
+        monkeypatch.setattr(pg, "enabled", lambda: False)
         path = tmp_path / name
         path.mkdir()
         store = _Sent(
@@ -204,12 +205,11 @@ async def test_a_history_beside_a_shadow_version_holds_its_figures_back(
 ) -> None:
     """The record's version, read under the plain filter, or under a scope that reads a
     set of the derived shadow and leaves out no row of the namespace. Once the parts merge,
-    the granule that holds it also holds the record's version in the shadow
-    under a set the reader does not read, and the history reads it with them. In an org
-    that may hold a labelled row, the history beside that version answers as beside none,
-    the same version, and holds its store figures back, which the rows it read would
-    tell apart. Fails when the history keeps its figures, as it did whatever its scope
-    and org."""
+    the granule that holds it also holds the record's version in the shadow under a set
+    the reader does not read, and the history reads it with them. In an org that may hold
+    a labelled row, the history beside that version answers as beside none, the same
+    version, and holds its store figures back, which the rows it read would tell apart.
+    Fails when the history keeps its figures, as it did under either scope."""
     answers: dict[bool, Any] = {}
     reads: dict[bool, int] = {}
     for shadowed in (True, False):
@@ -230,7 +230,8 @@ async def test_a_history_by_a_reader_who_lacks_a_removal_holds_its_figures_back(
     and stops, and for an id no record holds it finds none and reads the versions and
     their fields, so the statements it sends tell the two apart. Both requests hold their
     store figures back, and the answers are the same. Fails when the history keeps its
-    figures, which count those statements and the rows they read."""
+    figures for the unknown id, as it did when only its read of the writer's row held them
+    back: the figures were then there for the unknown id and missing for the record."""
     answers: dict[bool, Any] = {}
     sent: dict[bool, list[str]] = {}
     record_id = ""
@@ -252,9 +253,47 @@ async def test_a_plain_history_in_an_org_with_no_labelled_row_keeps_its_figures(
     """In an org that holds no labelled row no derived shadow holds a row and every reader
     of the namespace reads every version, so the history under the plain filter keeps its
     store figures, and a reader of a shadow's set holds them back. Fails when the history
-    holds them back whatever the org and scope."""
+    holds them back whatever the org, or keeps them for a reader of a shadow's set."""
     _, reader, possible, record_id = await world("unlabelled")
     possible[0] = False
     assert await _history(record_id) == (SERVED, False)
     reader[0] = SET_READER
     assert await _history(record_id) == (SERVED, True)
+
+
+def _postgres_heads(monkeypatch: pytest.MonkeyPatch, hidden: list[dict[str, Any]]) -> list[str]:
+    """The Postgres authority, whose statements answer `hidden`, the heads the request may
+    not read: the statements sent."""
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return hidden
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    return sent
+
+
+async def test_under_postgres_a_history_by_a_reader_who_lacks_a_removal_holds_its_figures_back(
+    world: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the history judges the record by its head there
+    (`pg_records.hidden_heads`), one Postgres statement whatever the id. For a record whose
+    head the reader may not read it then sends ClickHouse nothing, and for an id no record
+    holds it reads the versions and their fields. Both requests hold their store figures
+    back, and the answers are the same. Fails when the history keeps its figures, which
+    then tell the two apart by their ClickHouse part."""
+    answers: dict[bool, Any] = {}
+    sent: dict[bool, tuple[int, list[str]]] = {}
+    record_id = ""
+    for written in (True, False):
+        store, reader, _, written_id = await world(f"postgres-{written}", written=written)
+        record_id = written_id or record_id
+        postgres = _postgres_heads(monkeypatch, [{"rid": record_id}] if written else [])
+        reader[0] = LACKING
+        answers[written] = await _history(record_id)
+        sent[written] = (len(postgres), [sql for sql, _ in store.sent])
+    assert answers[True] == answers[False] == ([], True)
+    assert sent[True][0] == sent[False][0] == 1
+    assert sent[True][1] == [] and sent[False][1] != []
