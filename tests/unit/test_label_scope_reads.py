@@ -416,6 +416,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
+            "server.knowledge.app.drafts:term",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
             "server.knowledge.app.lexical_leg:_holding_copies",
