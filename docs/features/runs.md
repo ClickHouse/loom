@@ -1212,10 +1212,11 @@ names no field, as the SDKs' default does: one statement for the keys, a read of
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
 longer stored, whose work grows with the labelled rows the shadow holds, within what is left
 of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
-whether the namespace holds its live row. Under the Postgres memory authority a statement
-also asks Postgres for such a row ClickHouse may not show yet, and the request first waits
-once for ClickHouse to hold what your label scope admits, as `run.get` does, for its lists
-and its `memory_activity` filter alike. When the read does not end in time, ClickHouse lags
+whether the namespace holds its live row. Under the Postgres memory authority a
+statement also asks Postgres for a shadow row of a set no longer stored that
+ClickHouse may not show yet, and the request first waits once for ClickHouse to
+hold what your label scope admits, as `run.get` does, for its lists and its
+`memory_activity` filter alike. When the read does not end in time, ClickHouse lags
 past the wait, the wait finds Postgres down or every connection to it busy, or the page
 stores more than 5,000 distinct keys, the lists the fields ask for answer empty and
 `degraded` names `stored_keys_unread`; the runs are still listed, and a key is never served

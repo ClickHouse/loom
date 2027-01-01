@@ -191,12 +191,15 @@ _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
 _STORED_KEYS_MIN_S: Final = 0.1
 # What run.list's wait for Postgres leaves of its time for the barrier's read before the
 # wait and, past the wait's cap, the reads after it (`wait_searchable` ends its last pause
-# at the cap, then reads the backlog twice), so a wait past its cap ends on its own,
-# recorded in `loom.pg.search_wait_ms`, before the request's deadline cuts it. The three
-# statements took 1.4 ms (p99 2.2 ms) on a local Postgres, each on an idle connection of
-# the pool; the rest is room for a network's round trips and a wait for a connection. The
-# cost: the wait gets about 165 ms of the default 200 ms budget where the deadline alone
-# allowed about 190, and lag between the two answers unread.
+# at the cap, then reads the backlog twice), so a wait at the barrier past its cap ends on
+# its own, recorded in `loom.pg.search_wait_ms`, before the request's deadline cuts it.
+# That covers the barrier's part alone: a name the caller's scope reads in part, the
+# shadow always, waits through `admit_readable`, which records no wait and moves its end
+# on by the time of its probe and its statement, so the request's deadline bounds it. The
+# three statements took 1.4 ms (p99 2.2 ms) on a local Postgres, each on an idle
+# connection of the pool; the rest is room for a network's round trips and a wait for a
+# connection. The cost: the wait gets about 165 ms of the default 200 ms budget where the
+# deadline alone allowed about 190, and lag between the two answers unread.
 _STORED_KEYS_WAIT_RESERVE_S: Final = 0.025  # not a setting: three statements' round trips
 # The most distinct keys a run.list page's stored lists are judged by; past it they answer
 # unread. The judgment's work on the event loop grows with the keys (their encoding, the
@@ -575,11 +578,13 @@ async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> b
     its lists are judged, so neither the fold's check nor the page's judgment waits
     again, and the reads after it run sequentially where the wait says so). It runs as
     private work, within what is left of the op's judged budget (`_judged_left`), for
-    every such request, whatever the caller's labels or the page's keys: the wait is
-    capped short of that (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the
-    backstop, chiefly for the barrier's read. When it fails, with Postgres down or its
-    pool busy too, or runs past that, `degraded` names `stored_keys_unread`: the fold
-    then reads every run's lists as empty and the page serves none of them."""
+    every such request, whatever the caller's labels or the page's keys: the barrier's
+    part of the wait is capped short of that (`_STORED_KEYS_WAIT_RESERVE_S`), and the
+    deadline is the backstop, for the barrier's read and for the part over the names the
+    scope reads in part (`admit_readable`), which moves its end on by the time of its own
+    reads. When it fails, with Postgres down or its pool busy too, or runs past that,
+    `degraded` names `stored_keys_unread`: the fold then reads every run's lists as empty
+    and the page serves none of them."""
     every = [input.namespace, shadow_of(input.namespace)]
     scope = await pg_validation.caller_scope(input.org, every)
     left = _judged_left()

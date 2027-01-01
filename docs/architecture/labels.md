@@ -5737,12 +5737,15 @@ for Postgres once, for the revisions of the namespace and its shadow that the
 caller's label scope admits, as private work, within what is left of `run.list`'s
 judged latency budget (`budgets.judged_budget_ms`, the budget with the gates' waits
 it does not price added back), at least 100 ms. The wait for ClickHouse stops 25 ms
-short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the barrier's read
-before it and the two backlog reads after its last pause, which ends at its cap
-(`wait_searchable`), so a wait past it ends on its own and `loom.pg.search_wait_ms` records
-it. The deadline stays the backstop, chiefly for the barrier's read. The reserve's cost is
-lag the deadline alone would have waited out, which answers unread: at the default 200 ms
-budget the wait gets about 165 ms where the deadline allowed about 190. Its fold's
+short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the barrier's read before it and
+the two backlog reads after its last pause, which ends at its cap (`wait_searchable`),
+so a wait at the barrier past it ends on its own and `loom.pg.search_wait_ms` records
+it. The reserve and that record cover the barrier's part alone: a name the scope reads
+in part, the shadow always, waits through `admit_readable`, which records no wait and
+moves its end on by the time of its probe and its statement, so the deadline is the
+backstop for that part, as for the barrier's read. The reserve's cost is lag the
+deadline alone would have waited out, which answers unread: at the default 200 ms budget
+the wait gets about 165 ms where the deadline allowed about 190. Its fold's
 check and its page's judgment both read after that one wait, and the judgment runs within
 what is left of the budget once the page is read, at least 100 ms too. When the wait fails
 or runs past its time, the judgment runs past its own, or the key read answers more rows
