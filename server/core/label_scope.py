@@ -2888,6 +2888,10 @@ _CAPTURE_TURNS = (
     "erasure of a name the label of those facts names through the links of the facts it "
     "takes and the raw-turn chunks it reaches"
 )
+_LABEL_COPY = (
+    "a copy of each document's newest label columns, read only to judge the held rows of "
+    "the document by the head it copies; no read serves its rows"
+)
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
     "tables), written with the document and read through it"
@@ -3181,6 +3185,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        # Each document's newest row of `loom.documents`, its label columns among them, which
+        # its view copies: only the held rows' label term reads it, to judge a held row by
+        # the row it copies, and no read serves a row of it.
+        "loom.document_label_heads": _LABEL_COPY,
         "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (

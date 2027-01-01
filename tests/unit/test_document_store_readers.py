@@ -797,6 +797,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
     # A restore's note of the settings that shape a table's definition names the table.
     "server/cli/backup.py": "text",
+    # `loom document-label-heads-fill`'s help and its handler's docstring name the tables
+    # it copies between; the label heads store holds the statements.
+    "server/cli/app.py": "text",
+    "server/cli/ops.py": "text",
     # `loom doctor --rollback-to` counts the live documents a live kept copy in the
     # target's shadow stands beside at the same address; it names no document.
     "server/cli/doctor_rollback.py": "offline",
@@ -846,6 +850,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/derived_rows.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
+    # The hold waits' note of the scopes whose release deletes rows of the documents table
+    # names it; its statements read the waits alone.
+    "server/erasure/store/hold_waits.py": "text",
     "server/erasure/store/mutations.py": "erasure",
     "server/erasure/store/predicates.py": "erasure",
     "server/erasure/store/org_deletions.py": "erasure",
@@ -949,6 +956,10 @@ TABLE_MODULES: dict[str, str] = {
     # A removed document's purge deletes every version and copy, a withheld one too, and
     # its residue check counts what is left.
     "server/knowledge/store/document_purge.py": "retirement and sync, count",
+    # A delete's refresh of the label heads copies the newest row each address still
+    # stores, a withheld copy's too, and answers no row; `loom document-label-heads-fill`
+    # copies every row the view never saw and counts the rows of each namespace and month.
+    "server/knowledge/store/document_label_heads.py": "writer, offline",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
@@ -963,8 +974,9 @@ TABLE_MODULES: dict[str, str] = {
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
-    # The held list's page and the held values' count read the held rows' documents only
-    # to keep the rows the label condition admits; the count names no document.
+    # The held list's page and the held values' count read the label heads of the held
+    # rows' documents only to keep the rows the label condition admits; the count names
+    # no document.
     "server/knowledge/store/held_items.py": "label term, count",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
