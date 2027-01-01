@@ -925,8 +925,9 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
     gone meanwhile ends them `GONE`. A decision left with no version, or whose row cannot
     move to the version left (`_settled`), is purged whole, under both names of its key
     unless a person or a process stands behind its row under the other name
-    (`_kept_under_other_name`); once that purge deleted its pending rows, they are written
-    again `purged`, so the removal's counts keep them."""
+    (`_kept_under_other_name`), whose reason the purge writes to the key's `deleted` edges
+    (`decision_purge.purge_decisions`' `kept_there`); once that purge deleted its pending
+    rows, they are written again `purged`, so the removal's counts keep them."""
     from server.memory.app import decision_versions_read
 
     namespace, memory_key = key[0], key[4]
@@ -963,33 +964,33 @@ async def _expire_key(org: str, key: MemoryKey, rows: Sequence[Rederivation]) ->
         cause=left[0].cause,
         pass_id=f"{WORKER}:{left[0].removal_id}",
         vectors="now",
-        other_name=not kept,
+        kept_there=kept,
     )
     if await _unmoved(org, key, left):
         return 0  # the purge did not reach the rows yet: tried again by a later pass
     return await _purged(org, key, left)
 
 
-async def _kept_under_other_name(org: str, key: MemoryKey, cause: str) -> bool | None:
-    """Whether a person or a process stands behind the served row of the decision `key`
-    under the key's other name, where a labelled write stored it (`frozen_by`), for a
-    removal whose `cause` is not a provider's terms. The plan the expiry's rows came from
+async def _kept_under_other_name(org: str, key: MemoryKey, cause: str) -> str | None:
+    """Why a person or a process stands behind the served row of the decision `key` under
+    the key's other name, where a labelled write stored it (`frozen_by`; '' for none), for
+    a removal whose `cause` is not a provider's terms. The plan the expiry's rows came from
     may have read the namespace's row alone (a build that read no other name, or a freeze
     written since), so the expiry's purge leaves that row, as the cascade keeps it (R8).
     None when the author of the row's content was not read: the frozen rule is never
     guessed."""
     if cause in TERMS_CAUSES:
-        return False
+        return ""
     ident = (org, *key)
     row = (await decision_purge.heads_under_other_name([ident])).get(ident)
     if row is None or not decision_lineage.served(row):
-        return False
+        return ""
     author = (await decision_lineage.content_authors_of(org, key[0], [row])).get(key[4])
     if author is None:
         return None
     edges = await decision_current.key_edges(org, key, str(row.memory_id))
     kept = next((e for e in edges if e.state == "kept"), None)
-    return decision_lineage.frozen_by(row, kept, content_author=author) != ""
+    return decision_lineage.frozen_by(row, kept, content_author=author)
 
 
 async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan) -> bool:

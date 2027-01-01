@@ -1722,14 +1722,16 @@ async def unbacked_keys(
 class ShadowKey:
     """An extractor key's history under a namespace's derived shadow, as `shadow_keys`
     reads it beside the key's edges under the namespace: its newest version's memory id
-    and version, how many of the edges are not `deleted`, and the memory id and cause of
-    each `deleted` one, the address-less row a purge's confirm writes."""
+    and version, how many of the edges are not `deleted`, and the memory id, cause and
+    `kept_by` of each `deleted` one, the address-less row a purge's confirm writes, whose
+    `kept_by` names why a person or a process stands behind the row the purge left under
+    the key's other name ('' for none)."""
 
     memory_key: str
     memory_id: str
     version: int
     standing_edges: int
-    purges: tuple[tuple[str, str], ...]
+    purges: tuple[tuple[str, str, str], ...]
 
 
 async def shadow_keys(
@@ -1760,8 +1762,8 @@ async def shadow_keys(
             ) AS p
             LEFT JOIN (
                 SELECT memory_key, countIf(state != 'deleted') AS standing,
-                    groupArrayIf((toString(memory_id), toString(cause)), state = 'deleted')
-                        AS purges
+                    groupArrayIf((toString(memory_id), toString(cause), toString(kept_by)),
+                        state = 'deleted') AS purges
                 FROM loom.decision_sources FINAL
                 WHERE {_PREFIX} AND memory_key > {{after:String}} AND memory_key IN (
                     SELECT DISTINCT memory_key FROM loom.memory_versions WHERE {where}
@@ -1784,7 +1786,7 @@ async def shadow_keys(
             memory_id=str(r["memory_id"]),
             version=int(r["newest"]),
             standing_edges=int(r["standing"]),
-            purges=tuple((str(i), str(c)) for i, c in r["purges"]),
+            purges=tuple((str(i), str(c), str(k)) for i, c, k in r["purges"]),
         )
         for r in rows
     ]

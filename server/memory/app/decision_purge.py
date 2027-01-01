@@ -234,7 +234,7 @@ async def purge_decisions(
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
     saga: str = "",
-    other_name: bool = True,
+    kept_there: str = "",
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
@@ -245,7 +245,10 @@ async def purge_decisions(
     none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
     caller calls again with the rest. A key's rows under the namespace's other name, where a
     labelled write stored the decision, go too (`purge_keys`' `both_names`), unless
-    `other_name` is False: a caller that keeps the row there a person stands behind."""
+    `kept_there` names why a person or a process stands behind the row there
+    (`lineage.frozen_reason`): that row stays, and the reason is written to `kept_by` of
+    the `deleted` edges the confirm writes, so no later pass takes the row for what the
+    purge left there (`decision_residue`)."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -256,7 +259,8 @@ async def purge_decisions(
         vectors=vectors,
         due_by=due_by,
         saga=saga,
-        both_names=other_name,
+        both_names=not kept_there,
+        kept_by=kept_there,
     )
     return len(confirmed)
 
@@ -310,15 +314,24 @@ async def stating_under_other_name(
     *,
     scrubbed: Collection[int] = (),
     keeping: Collection[str] = (),
+    written_by: Collection[str] = (),
 ) -> dict[int, str]:
     """The memory versions of the extractor's decision `key` under the key's other name
     (`proposal_review.other_name`: the derived shadow), not redacted, whose text is one of
-    `texts` (content hashes) or that of one of the memory versions `scrubbed` of `key`,
-    and none of `keeping`, each with its content hash (`store.versions_stating`): what a
-    privacy removal's version plan takes there, in one read."""
+    `texts` (content hashes), that of one of the memory versions `scrubbed` of `key` or
+    that of a version there one of the actors `written_by` wrote, and none of `keeping`,
+    each with its content hash (`store.versions_stating`): what a privacy removal's
+    version plan takes there, or what the extractor wrote there of a row the lineage
+    worker keeps (`decision_residue`), in one read."""
     other = other_name((org, *key))[1:]
     return await store.versions_stating(
-        org, other, texts, scrubbed=scrubbed, scrubbed_in=key[0], keeping=keeping
+        org,
+        other,
+        texts,
+        scrubbed=scrubbed,
+        scrubbed_in=key[0],
+        keeping=keeping,
+        written_by=written_by,
     )
 
 
@@ -330,17 +343,18 @@ async def redact_other_name(
     found: Mapping[int, str],
     scrubbed: Collection[int] = (),
     keeping: Collection[str] = (),
+    written_by: Collection[str] = (),
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the key's other
-    name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` and
-    `keeping` and the versions it wrote there since, redacted as `purge_versions` redacts a
-    version under the namespace's name (`redact_decision_versions`), every other row and
-    version there left: what a privacy removal's version plan takes there while that name
-    holds a row the plan does not purge whole. The read runs again after the redaction,
-    whose mutations finish before it returns, so a key whose redaction landed is clean in
-    the same call. A version of `found` with no row in ClickHouse's history counts as left:
-    under the Postgres authority a write returns once its commit is in, and its rows reach
-    ClickHouse with the commit's publication, which the publication lanes may finish later
+    name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed`, `keeping`
+    and `written_by` and the versions it wrote there since, redacted as `purge_versions`
+    redacts a version under the namespace's name (`redact_decision_versions`), every other
+    row and version there left: what a privacy removal takes there while that name holds a
+    row it does not purge whole. The read runs again after the redaction, whose mutations
+    finish before it returns, so a key whose redaction landed is clean in the same call. A
+    version of `found` with no row in ClickHouse's history counts as left: under the
+    Postgres authority a write returns once its commit is in, and its rows reach ClickHouse
+    with the commit's publication, which the publication lanes may finish later
     (`insert_versions_over_heads`), so the caller's next call redacts it."""
     if not found:
         return Redaction(left=False, refused=0)
@@ -352,7 +366,9 @@ async def redact_other_name(
             reason=SOURCE_REMOVAL_SCRUB_REASON,
             redacted_by=CASCADE_ACTOR,
         )
-    left = await stating_under_other_name(org, key, texts, scrubbed=scrubbed, keeping=keeping)
+    left = await stating_under_other_name(
+        org, key, texts, scrubbed=scrubbed, keeping=keeping, written_by=written_by
+    )
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 
 
@@ -380,6 +396,7 @@ async def purge_keys(
     renamed: Mapping[str, str] = NONE_MOVED,
     with_ids: Mapping[str, Collection[str]] | None = None,
     both_names: bool = False,
+    kept_by: str = "",
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -405,7 +422,9 @@ async def purge_keys(
     (`_purge_other_name`), and is confirmed only once neither name holds any; a decision
     move's purge leaves them, since its copy takes the rows under the namespace's name
     alone, and so does the purge of the records a user erasure finds under the name that
-    holds each. Answers the keys confirmed."""
+    holds each. `kept_by`: why a person or a process stands behind each key's row under
+    its other name, which a purge without `both_names` leaves: written to `kept_by` of
+    the `deleted` edges the confirm writes ('' for none). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -453,7 +472,9 @@ async def purge_keys(
                     )
                     if done:
                         clean = [(namespace, *identity, k) for k in done]
-                        done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
+                        done = await _confirm(
+                            org, clean, cause=cause, pass_id=pass_id, kept_by=kept_by
+                        )
                     if done:
                         await _focus_resting(org, namespace, done)
             confirmed += [(namespace, *identity, k) for k in done]
@@ -1402,15 +1423,19 @@ async def _clean(
     return [k for part in parts for k in part if k not in left]
 
 
-async def _confirm(org: str, clean: list[MemoryKey], *, cause: str, pass_id: str) -> list[str]:
+async def _confirm(
+    org: str, clean: list[MemoryKey], *, cause: str, pass_id: str, kept_by: str = ""
+) -> list[str]:
     """The edges of the keys with nothing left (`_clean`) written `deleted`, each with the
-    label its key's edges record of its decision (`_record_labels`): no edge reads
-    `deleted` while a row of its key is readable. Answers the keys confirmed."""
+    label its key's edges record of its decision (`_record_labels`) and `kept_by`, why a
+    person or a process stands behind the row the purge left under the key's other name
+    ('' for none): no edge reads `deleted` while a row of its key is readable under the
+    name the purge took. Answers the keys confirmed."""
     edges = await decision_sources.edges_of_decisions(org, clean)
     erasure = cause == ERASURE_CAUSE
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]
     written = await decision_sources.set_edge_state(
-        todo, state="deleted", cause=cause, pass_id=pass_id, recorded_label=True
+        todo, state="deleted", cause=cause, kept_by=kept_by, pass_id=pass_id, recorded_label=True
     )
     if written == len(todo):
         return [c[4] for c in clean]

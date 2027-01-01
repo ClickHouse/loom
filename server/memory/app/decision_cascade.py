@@ -173,7 +173,7 @@ class _Seen:
     left_since: float | None = None  # the oldest gone document behind a left key
     purge_waiting_since: float | None = None  # the oldest privacy tombstone awaiting purge
     residue_at: float = 0.0  # the last turn of the shadow's residue leg
-    residue_behind: bool = False  # that turn cut its page or left a purge
+    residue_behind: bool = False  # that turn cut its page or left a key
     residue_after: str = ""  # the last key that turn read, where the next one starts
 
 
@@ -620,7 +620,9 @@ async def sweep_namespace(
 async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[str]) -> None:
     """One page of the residue a purge of the namespace's name alone left in its derived
     shadow (`decision_residue.sweep`), from where the last turn stopped while it was
-    behind; a page cut or a purge left or put off is owed at the next pass."""
+    behind; a page cut or a key left is owed at the next pass, and a page cut marks the
+    pass behind, as the cascade's does (`counts["page_cut"]`), so the walk goes on at the
+    worker's behind interval."""
     after = entry.residue_after if entry.residue_behind else ""
     try:
         swept = await decision_residue.sweep(
@@ -633,6 +635,8 @@ async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[s
         return
     entry.residue_at = time.time()
     entry.residue_behind, entry.residue_after = swept.behind, swept.after
+    if swept.cut:
+        counts["page_cut"] += 1  # not public
 
 
 def _swept(

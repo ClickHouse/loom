@@ -286,14 +286,21 @@ def _beside_reason(batch: Batch, memory_key: str) -> str | None:
     return decision_lineage.frozen_by(beside, kept, content_author=author)
 
 
-def _keeps_beside(batch: Batch, memory_key: str, cause: str) -> bool:
-    """Whether a removal under `cause` leaves the row beside the key's head
-    (`Batch.beside`) as it is: a person or a process stands behind it (`_beside_reason`)
-    and the cause is not a provider's terms. A delete then tombstones the head alone
-    (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`), as the
-    expiry does (`decision_rederive._expire_key`), and a version plan leaves the row
+def _kept_beside_by(batch: Batch, memory_key: str, cause: str) -> str:
+    """Why a removal under `cause` leaves the row beside the key's head (`Batch.beside`)
+    as it is: the reason a person or a process stands behind it (`_beside_reason`), '' for
+    none and under a provider's terms. A delete then tombstones the head alone
+    (`retire_for_privacy`) and purges the namespace's name alone, the reason written to
+    the key's `deleted` edges (`act_deletes`), as the expiry does
+    (`decision_rederive._expire_key`), and a version plan leaves the row
     (`_take_beside`)."""
-    return cause not in TERMS_CAUSES and bool(_beside_reason(batch, memory_key))
+    return "" if cause in TERMS_CAUSES else _beside_reason(batch, memory_key) or ""
+
+
+def _keeps_beside(batch: Batch, memory_key: str, cause: str) -> bool:
+    """Whether a removal under `cause` leaves the row beside the key's head as it is
+    (`_kept_beside_by`)."""
+    return bool(_kept_beside_by(batch, memory_key, cause))
 
 
 async def act(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -1533,25 +1540,28 @@ def _audit_derived(
     cause: str,
 ) -> None:
     """One audit subject per row whose head the pass's purge deleted, naming the first
-    decision, in key order, it was derived from: its `memory_id`, or for a promoted row
-    that of the row it was promoted from (by key in `sources`; its own id is no memory
-    row's), left out when none was read. Each carries that decision's label
-    (`Batch.labelled`), beside the label the pass noted of the row itself."""
+    decision, in key order, it was derived from, and that decision's first gone document,
+    none for a decision the batch read no edge of (the lineage worker's residue pass,
+    whose edges are all `deleted` and keep no address, `decision_residue`): its
+    `memory_id`, or for a promoted row that of the row it was promoted from (by key in
+    `sources`; its own id is no memory row's), left out when none was read. Each carries
+    that decision's label (`Batch.labelled`), beside the label the pass noted of the row
+    itself."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
     for ident in sorted(gone):
         decision = of_key[key_of(ident)]
-        ref = batch.first_gone(decision)
-        subject = {
+        subject: dict[str, Any] = {
             "action": "deleted",
             "reason": f"derived_from:{cause}",
             "cause": cause,
-            "address_sha256": address_sha256(ref[1]),
-            "doc_namespace": ref[0],
             "pass_id": batch.pass_id,
         }
+        if batch.edges[decision]:
+            ref = batch.first_gone(decision)
+            subject |= {"address_sha256": address_sha256(ref[1]), "doc_namespace": ref[0]}
         if writer_of(ident) == SHARED:
             memory_id = sources.get(key_of(ident))
         else:
@@ -1593,21 +1603,23 @@ async def act_deletes(
     batch: Batch, ready: Sequence[tuple[str, Verdict]], now: datetime
 ) -> list[str]:
     """Phase 2: purge the keys, one call per cause, the keys whose row beside the head a
-    person or a process stands behind (`_keeps_beside`) in a call of their own, which
-    purges the namespace's name alone; audit the confirmed ones. For a provider's terms
+    person or a process stands behind (`_kept_beside_by`) in a call of their own for each
+    reason, which purges the namespace's name alone and writes the reason to the key's
+    `deleted` edges, so the lineage worker's residue pass leaves that row
+    (`decision_residue`); audit the confirmed ones. For a provider's terms
     the rows derived from the keys go first (`purge_derived_of`), and a key whose derived
     rows are not all confirmed gone waits for the next pass. Answers the keys still
     holding edges that are not deleted (unconfirmed: a mutation still running), or every
     key of a call that failed."""
-    by_cause: dict[tuple[str, bool], list[str]] = defaultdict(list)
+    by_cause: dict[tuple[str, str], list[str]] = defaultdict(list)
     for memory_key, verdict in ready:
-        both = not _keeps_beside(batch, memory_key, verdict.cause)
-        by_cause[(verdict.cause, both)].append(memory_key)
+        kept = _kept_beside_by(batch, memory_key, verdict.cause)
+        by_cause[(verdict.cause, kept)].append(memory_key)
     purging = {memory_key for memory_key, _verdict in ready}
     # The keys whose row under the other name stays: no derived purge takes them whole.
-    apart = {k for (_cause, both), keys in by_cause.items() if not both for k in keys}
+    apart = {k for (_cause, kept), keys in by_cause.items() if kept for k in keys}
     pending: list[str] = []
-    for (cause, both), memory_keys in sorted(by_cause.items()):
+    for (cause, kept), memory_keys in sorted(by_cause.items()):
         due = due_by(batch, memory_keys, now)
         if cause in TERMS_CAUSES:
             try:
@@ -1636,7 +1648,7 @@ async def act_deletes(
                     pass_id=batch.pass_id,
                     vectors="window",
                     due_by=due,
-                    other_name=both,
+                    kept_there=kept,
                 )
             left: set[str] = set()
             if confirmed < len(keys):
