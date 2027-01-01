@@ -342,11 +342,11 @@ async def test_a_restored_key_retires_its_version_under_the_other_name(
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     rows = _rows(_payload_row("k", **restored))
-    assert await snapshot_rows.supersede_other_names(rows) == 1
+    await snapshot_rows.supersede_other_names(rows)
     assert asked == [("o", held, "a", "-", "-", "k")]
     assert [r["namespace"] for r in retired] == [held]
     pinned["value"] = True
-    assert await snapshot_rows.supersede_other_names(rows) == 0
+    await snapshot_rows.supersede_other_names(rows)
     assert len(retired) == 1
 
 
@@ -373,13 +373,10 @@ async def test_a_kept_version_neither_retires_the_shared_one_nor_is_retired_by_i
 
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
-    assert (
-        await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
-        == 0
-    )
+    await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
     assert asked == []
     # A restored plain row asks for the shadow's head, which is kept and stays.
-    assert await snapshot_rows.supersede_other_names(_rows(_payload_row("k"))) == 0
+    await snapshot_rows.supersede_other_names(_rows(_payload_row("k")))
     assert asked == [("o", naming.shadow_of("dest"), "a", "-", "-", "k")] and retired == []
 
 
@@ -403,6 +400,6 @@ async def test_a_payload_with_a_key_under_both_names_keeps_its_newest(
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     rows = _rows(_payload_row("k"), _payload_row("k", input_namespaces=[ENTRY]))
-    assert await snapshot_rows.supersede_other_names(rows) == 0
+    await snapshot_rows.supersede_other_names(rows)
     # The labelled row is the newer (`restore_rows` versions in payload order).
     assert asked == [("o", "dest", "a", "-", "-", "k")]

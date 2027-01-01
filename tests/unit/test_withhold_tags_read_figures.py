@@ -1,16 +1,20 @@
 """A read whose address check runs under a native withhold sends the withhold's tags read
-first (`copy_freshness.kept`, `documents.tags_of`), counted, which takes every row at the
-addresses whatever label columns it carries. A document there that carries a withheld
+first (`copy_freshness.kept`), counted, which takes the rows at the addresses whatever
+label columns they carry: every row of the target (`documents.tags_of`), or under a scope
+whose condition reads a label column the versions of the names it judges, a hidden one of
+the target included (`documents.served_tags`). A document there that carries a withheld
 source's tag is left out before anything else is read, so its address answers early and
 skips the holds the path of an address that holds nothing takes later. The request holds
-its store figures back before the tags read, decided by the org
-(`request_work.withhold_store_parts_in`), so `Server-Timing` and the ledger row's
-`out_ch_*` and `out_pg_*` columns are the same for a hidden document at a withheld address
-and for an empty address: `knowledge.outline`, the chunks `knowledge.synthesize` reads of a
-document (`document_reads.served_chunks`), `knowledge.get` at a revision
-(`past_time._head`), the held item a release or a purge names (`held_items._admitted_item`)
-and `GET /v1/knowledge.download`, each of which takes the target's scope and holds by it
-first, with or without a withhold (`documents.judged_scope`). In an org that holds no labelled row, every reader reads every
+its store figures back before the tags read: by the scope a reader passes, without asking
+the org under a label-reading scope (`request_work.withhold_store_parts_under`), and with
+no scope where the org may hold a labelled row (`request_work.withhold_store_parts_in`). So
+`Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are the same for a
+hidden document at a withheld address and for an empty address: `knowledge.outline`, the
+chunks `knowledge.synthesize` reads of a document (`document_reads.served_chunks`),
+`knowledge.get` at a revision (`past_time._head`), the held item a release or a purge names
+(`held_items._admitted_item`) and `GET /v1/knowledge.download`, each of which takes the
+target's scope and holds by it first, with or without a withhold
+(`documents.judged_scope`). In an org that holds no labelled row, every reader reads every
 row at the address and the figures stay.
 
 The world, its fakes and the figures of one request are those of the label-judged heads
@@ -45,6 +49,7 @@ from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import held_items as held_store
 from server.memory.app.search import pg_validation
+from server.observability import degradations
 from tests.unit.test_label_judged_heads_figures import (
     NS,
     ORG,
@@ -174,16 +179,20 @@ async def test_a_withheld_hidden_document_answers_with_the_figures_of_an_empty_a
     request's store figures for a hidden document whose withheld tag answers the address
     early, where an empty address goes on to a read that holds them back: `Server-Timing`
     and the ledger row would tell the hidden document from no document. The figures are
-    held back in both worlds before the first counted statement."""
+    held back in both worlds before the first counted statement, and the tags read
+    answers: one that failed would leave the address out as well."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     case = _ENTRIES[entry]
-    missing = await _figures(case.read)
-    _hide(reads)
-    hidden = await _figures(case.read)
+    with degradations.scoped():
+        missing = await _figures(case.read)
+        _hide(reads)
+        hidden = await _figures(case.read)
+        noted = degradations.current()
     assert (missing[0], hidden[0]) == (case.answer, case.answer)
     assert hidden[1:] == missing[1:]
     assert missing[1:] == ("app;dur=5", {}, True)
     assert reads["before_hold"] == []
+    assert not [n for n in noted if "source_withhold_unread" in n]
 
 
 @pytest.mark.parametrize("entry", list(_ENTRIES))
