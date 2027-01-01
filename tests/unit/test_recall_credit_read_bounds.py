@@ -24,7 +24,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
 from server.memory.app.ask import handler as ask_handler
 from server.memory.app.search import telemetry
-from server.memory.store import pg_memory, usage
+from server.memory.store import pg_memory, served, usage
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
@@ -219,9 +219,11 @@ def _required(function: Any) -> set[str]:
 
 def test_the_credit_funnel_requires_the_read_scope_and_the_reads_bounds() -> None:
     """A caller that names no scope or bound fails at the call instead of crediting the
-    newest row of the key under any identity, and so does a caller of either pick."""
+    newest row of the key under any identity, and so does a caller of either pick or of
+    the served row's writer."""
     assert _required(usage.record_usage_for_keys) == {"event_type", "scope", "read_agent", *_BOUNDS}
-    assert _required(usage.newest_key_ids) == {"agent", *_BOUNDS}
+    assert _required(usage.newest_key_ids) == {"scope", "agent", *_BOUNDS}
+    assert _required(served.record_served) == {"agent", "scope"}
     assert _required(pg_memory.newest_live_ids) == {"scope", "agent", *_BOUNDS}
 
 
@@ -293,7 +295,9 @@ async def test_a_pick_bounded_to_nothing_adds_no_term(labelled: bool) -> None:
 
     ch = _Statements()
     label = label_scope.every_row("n") if labelled else None
-    await usage.newest_key_ids("o", {"n": ["k"]}, label=label, ch=ch, **_EVERY)  # type: ignore[arg-type]
+    await usage.newest_key_ids(  # type: ignore[arg-type]
+        "o", {"n": ["k"]}, scope=WHOLE_NAMESPACE, label=label, ch=ch, **_EVERY
+    )
     ((sql, params),) = ch.calls
     reach = sql.partition("tombstoned_at IS NULL")[2]
     assert reach.split() == ["GROUP", "BY", "namespace,", "memory_key"]

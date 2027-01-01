@@ -62,8 +62,9 @@ def ch(tmp_path: Path) -> KeptCH:
 
 
 def _record(ch: KeptCH, agent: str, scope: ReadFilters | None = None) -> None:
-    kw = {"scope": scope} if scope else {}
-    asyncio.run(served.record_served("o", {"n": ["k"]}, agent=agent, ch=ch, **kw))  # type: ignore[arg-type]
+    asyncio.run(
+        served.record_served("o", {"n": ["k"]}, agent=agent, scope=scope or WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    )
 
 
 def _by_agent(ch: KeptCH, scope: ReadFilters | None = None) -> list[tuple[str, int]]:
@@ -334,7 +335,9 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
     holds S1, of a set the second reader reads and newer, and S2, of one it does not."""
     db = _two_copies(tmp_path)
     shadow = shadow_of("n")
-    record = served.record_served("o", {shadow: ["k"]}, agent="p", label=label, ch=db)  # type: ignore[arg-type]
+    record = served.record_served(  # type: ignore[arg-type]
+        "o", {shadow: ["k"]}, agent="p", scope=WHOLE_NAMESPACE, label=label, ch=db
+    )
     asyncio.run(record)
     rows = asyncio.run(
         db.query_all("SELECT toString(memory_id) AS m, agent FROM loom.memory_served_daily")
@@ -370,7 +373,9 @@ def test_a_labelled_pick_over_two_namespaces_lands_in_each_name_asked(tmp_path: 
     read = usage._newest_admitted_ids(db, pairs, "", {"org": "o"}, label)  # type: ignore[arg-type]
     rows = asyncio.run(read)
     assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
-    rows = asyncio.run(usage.newest_key_ids("o", asked, label=label, ch=db, **EVERY_ROW))  # type: ignore[arg-type]
+    rows = asyncio.run(
+        usage.newest_key_ids("o", asked, scope=WHOLE_NAMESPACE, label=label, ch=db, **EVERY_ROW)  # type: ignore[arg-type]
+    )
     assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
 
 
@@ -397,10 +402,11 @@ def test_a_reader_shown_a_requested_version_is_credited_on_the_copy_health_count
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="reader"))
     label = asyncio.run(recall_credit.reader_label("o", [shadow]))
-    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=label, ch=db, **EVERY_ROW))  # type: ignore[arg-type]
+    every = {"scope": WHOLE_NAMESPACE, **EVERY_ROW}
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=label, ch=db, **every))  # type: ignore[arg-type]
     assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S1)]
     shown = asyncio.run(label_scope.scope("o", ["n"]))
-    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=shown, ch=db, **EVERY_ROW))  # type: ignore[arg-type]
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=shown, ch=db, **every))  # type: ignore[arg-type]
     assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S4)]
 
 

@@ -106,6 +106,8 @@ async def test_empty_facets_skip_the_query() -> None:
             session_id=None,
             session_ids=[],
             run_id=None,
+            agent="*",
+            user_id=None,
         )
         == []
     )

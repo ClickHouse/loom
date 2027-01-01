@@ -38816,22 +38816,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.get` of a `chunk:` key reads the parent rows that class its passage inside
       the read's user bound. A search that names `*` as its user or session reads no
       `recent_first` or `anchor_first` row. A hit whose leg names no row takes its body
-      (`bodies`) from a row of the read's session, and from none under a set of sessions
-      alone. N-1 runs these reads and writes these credits with fewer of those bounds or
-      with none, so while both builds serve, the same request can be answered on N-1 from
-      rows N does not read, and can credit on N-1 a row N does not. A request bounded to
-      no agent, user, session or run reads and credits the same rows on both builds. An
+      (`bodies`) from a row of the read's session, from a row written for no session in a
+      read bounded to none, and from none under a set of sessions alone. N-1 runs these
+      reads and writes these credits with fewer of those bounds or with none, so while
+      both builds serve, the same request can be answered on N-1 from rows N does not
+      read, and can credit on N-1 a row N does not. A request bounded to no agent, user,
+      session, set of sessions or run reads and credits the same rows on both builds. An
       answer an ask stores (`memory_ask_precedents`, off by default, or an ask's
       `precedents` field) is keyed on N by a shape that holds the ask's `run_id` when it
-      names one, so N serves an ask filtered to a run only an answer N stored for that
-      run. N-1 keys the answer of such an ask as that of the same ask with no run: N-1
-      serves it to that ask under any run, and either build to that ask with no run, until
-      a write to a namespace it read, an erasure or its age limit ends it. The shape of an
-      ask that names no run is the same on both builds. A process answers by its own
-      build, and a page of a list N-1 parked can serve that list's rows on N until the
-      list expires after `search_page_ttl_s`, so the bounds hold for every request once
-      every process runs N and those lists have expired. The change stores nothing else,
-      no operator step is needed and a rollback needs none.
+      names one and a mark the shape of N-1 lacks, so N serves only an answer N stored,
+      and to an ask filtered to a run only one stored for that run. N-1 keys the answer of
+      an ask filtered to a run as that of the same ask with no run, and serves an answer
+      it stored to that ask under any run or none until a write to a namespace it read, an
+      erasure or its age limit ends it. N-1 serves no answer N stored. A process answers
+      by its own build, and a page of a list N-1 parked can serve that list's rows on N
+      until the list expires after `search_page_ttl_s`, so the bounds hold for every
+      request once every process runs N and those lists have expired. The change stores
+      nothing else, no operator step is needed and a rollback needs none.
       `tests/unit/test_recall_credit_read_bounds.py` and
       `tests/unit/test_side_reads_read_bounds.py` check N's side; the mixed-version gate
       does not check this rule.

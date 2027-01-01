@@ -32,7 +32,7 @@ async def record_served(
     ns_keys: dict[str, list[str]],
     *,
     agent: str,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:

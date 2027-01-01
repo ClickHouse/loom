@@ -455,6 +455,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
             session_ids=[],
             run_id=None,
             ch=ch,
+            agent="*",
         )
     )
 

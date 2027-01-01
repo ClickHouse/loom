@@ -239,11 +239,12 @@ read the test spared, says nothing of such a key. A recall credit lands on a row
 search could serve: the newest live row of a returned key inside the request's read scope,
 the read's user, session, set of sessions and run and, when a private search names an
 agent, among that agent's rows; a returned key that holds no such row takes none. A hit
-whose leg names no row takes its body from a row of the read's session, and from none
-under a set of sessions alone. `retrieval_cost_estimate` counts the reads that run: no
-entity-vector query and no entity embedding under a session bound, and no graph query or
-triple call for a search the graph stages do not run for (one bounded to a user, a
-session, a set of sessions or a run, and a private search of one agent's rows).
+whose leg names no row takes its body from a row of the read's session, from a row written
+for no session in a read bounded to none, and from none under a set of sessions alone.
+`retrieval_cost_estimate` counts the reads that run: no entity-vector query and no entity
+embedding under a session bound, and no graph query or triple call for a search the graph
+stages do not run for (one bounded to a user, a session, a set of sessions or a run, and a
+private search of one agent's rows).
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))

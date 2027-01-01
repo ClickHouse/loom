@@ -94,8 +94,8 @@ async def fetch_derived_aggregate(
     until: datetime | None = None,
     verbs: list[str] | None = None,
     max_items: int = 200,
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -136,9 +136,9 @@ async def fetch_derived_aggregate(
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
     the fact leg's `_build_where` bounds its own (`user_session_bounds`): `*` / `-`
     read across agents, None reads across users / sessions and an empty set across
-    sessions. The session and the session set are required, so no caller reads
-    every session by leaving them out; a read-scoped caller passes the user too, or
-    the scalar counts and the items it returns span every user of the namespace.
+    sessions. Each is required, so no caller reads every agent, user or session by
+    leaving one out: a read-scoped caller's user keeps the scalar counts and the items
+    inside that user's rows.
 
     An operand counts only while the memory at its key may hold facts
     (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's

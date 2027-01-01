@@ -265,7 +265,14 @@ async def test_a_bounded_identifier_read_serves_rows_of_its_session_alone() -> N
 
     async def served(**bound: Any) -> list[str]:
         rows = await lookups.find_by_identifier(
-            org="o", namespace="n", identifiers=["PR-1"], user_id="u1", run_id=None, ch=ch, **bound
+            org="o",
+            namespace="n",
+            identifiers=["PR-1"],
+            agent="*",
+            user_id="u1",
+            run_id=None,
+            ch=ch,
+            **bound,
         )
         return sorted(r["memory_key"] for r in rows)
 
@@ -486,7 +493,9 @@ async def test_an_added_chunks_parent_classes_are_read_inside_the_reads_bounds()
     for term, name in terms:
         assert sql.count(f" AND {term}") == 1 and params[name] == _REACH[name]
         sql = sql.replace(f" AND {term}", "")
-    plain, plain_params = await _parent_classes(session_id=None, session_ids=[], run_id=None)
+    plain, plain_params = await _parent_classes(
+        agent="*", user_id=None, session_id=None, session_ids=[], run_id=None
+    )
     assert sql == plain
     assert plain_params == {k: v for k, v in params.items() if k not in _REACH}
     # shared rows carry no writer's agent: a shared read names none
@@ -497,7 +506,9 @@ async def test_an_added_chunks_parent_classes_are_read_inside_the_reads_bounds()
 async def test_the_parent_classes_read_refuses_a_call_that_names_no_session_bound() -> None:
     ch = _Statements()
     with pytest.raises(TypeError, match="session_id"):
-        await lookups.with_parent_classes([dict(_CHUNK)], org="o", namespace="n", ch=ch)
+        await lookups.with_parent_classes(
+            [dict(_CHUNK)], org="o", namespace="n", ch=ch, agent="*", user_id=None
+        )
     assert ch.calls == []
 
 
@@ -602,6 +613,7 @@ async def test_a_stored_answer_is_keyed_apart_from_one_whose_ask_read_outside_it
     unmarked["label_scope"] = {"beside": []}
     unmarked["held_turns"] = True
     unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_every_bound"] = True
     unmarked["ranked_rows_in_scope"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "side_reads_in_bounds": True})

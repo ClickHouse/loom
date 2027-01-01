@@ -419,6 +419,8 @@ async def _spent(ns: str) -> tuple[int, float, list[str]] | None:
         session_id=None,
         session_ids=[],
         run_id=None,
+        agent="*",
+        user_id=None,
     )
     if got is None:
         return None

@@ -44,6 +44,8 @@ def test_rows_are_shared_out_per_prefix() -> None:
             session_id=None,
             session_ids=[],
             run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert (

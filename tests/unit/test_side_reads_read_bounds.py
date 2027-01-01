@@ -10,6 +10,9 @@ string and `-` read as the legs read them."""
 
 from __future__ import annotations
 
+import hashlib
+import inspect
+import json
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +21,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_crud import MemoryGetInput
 from server.memory.api.models_search import MemorySearchInput
@@ -153,6 +157,28 @@ async def test_an_ask_filtered_to_a_run_is_keyed_by_the_run() -> None:
     assert await keyed(run_id="r1") == first
 
 
+async def test_an_answer_keyed_without_the_bounds_of_the_side_reads_matches_no_ask() -> None:
+    """Fails when an ask can be served an answer stored under a key without the mark of
+    these bounds: one a build wrote whose reads beside its searches ran outside the
+    read's agent, user or run, and which names no row it read."""
+    live = Settings(_env_file=None)  # type: ignore[call-arg]
+    asked = MemoryAskInput(org="o", namespace="n", agent="a", query="q")
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    for mark in ("held_turns", "read_no_turn", "side_reads_in_bounds", "ranked_rows_in_scope"):
+        unmarked[mark] = True
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    scopes = {"n": LabelScope(targets=("n",))}
+    hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
+    assert hashed == digest({**unmarked, "side_reads_in_every_bound": True})
+    assert hashed != digest(unmarked)
+
+
 # ------------------------------------------------ the run on the reads beside the legs
 
 
@@ -204,7 +230,15 @@ async def test_the_aggregate_counts_operands_of_the_runs_memories() -> None:
     async def statement(**bound: Any) -> tuple[str, dict[str, Any]]:
         ch = _Statements([{"cnt": 0}])
         await derived.fetch_derived_aggregate(
-            ch, org="o", namespace="n", subject="user", session_id=None, session_ids=[], **bound
+            ch,
+            org="o",
+            namespace="n",
+            subject="user",
+            agent="*",
+            user_id=None,
+            session_id=None,
+            session_ids=[],
+            **bound,
         )
         return ch.calls[0]
 
@@ -298,6 +332,7 @@ async def test_the_aggregate_of_a_run_lists_the_operands_of_that_runs_memories()
             session_id=None,
             session_ids=[],
             run_id=run_id,
+            user_id=None,
         )
         return None if out is None else sorted(item["memory_key"] for item in out["items"])
 
@@ -395,6 +430,7 @@ async def test_a_finder_filtered_to_a_run_serves_rows_of_that_run_alone() -> Non
             session_ids=[],
             run_id=run_id,
             ch=ch,
+            agent="*",
         )
         return sorted(r["memory_key"] for r in rows)
 
@@ -458,6 +494,7 @@ async def _chunks_dated(ch: LocalCH, user: str | None, month: str) -> list[tuple
         session_ids=[],
         run_id=None,
         ch=ch,
+        agent="*",
     )
     return sorted((r["user_id"], r["valid_at"][:10]) for r in rows)
 
@@ -787,3 +824,29 @@ async def test_a_read_that_names_the_wildcard_takes_no_tier_row(
     # a read that names a session reads the tier, under that session
     await tiers._prepend_tier(hits, _search(**{tier: 2, "session_id": "s1"}), tier, {}, work={})
     assert [identity.session_id for identity in listed] == ["s1"]
+
+
+# ------------------------------------------------ no bound is left to a default
+
+_BOUNDED_READS = (
+    lookups.find_by_identifier,
+    lookups.with_parent_classes,
+    lookups.find_chunks_by_identifier,
+    lookups.find_chunks_by_session_date,
+    lookups.find_by_key_facet,
+    lookups.find_by_key_prefix,
+    lookups.find_by_content_terms,
+    derived.fetch_derived_aggregate,
+)
+
+
+@pytest.mark.parametrize("read", _BOUNDED_READS, ids=lambda read: read.__name__)
+def test_a_read_beside_the_legs_requires_each_bound(read: Callable[..., Any]) -> None:
+    """Fails when a caller can leave out the agent, the user, the session, the set of
+    sessions or the run and so read every one without naming it."""
+    required = {
+        name
+        for name, p in inspect.signature(read).parameters.items()
+        if p.kind is p.KEYWORD_ONLY and p.default is p.empty
+    }
+    assert {"agent", "user_id", "session_id", "session_ids", "run_id"} <= required

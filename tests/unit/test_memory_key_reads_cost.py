@@ -112,6 +112,7 @@ async def test_the_newest_row_of_a_key_reads_the_blocks_that_hold_it(
     rows = await usage.newest_key_ids(
         ORG,
         {NS: [KEY]},
+        scope=WHOLE_NAMESPACE,
         agent=None,
         user_id=None,
         session_id=None,

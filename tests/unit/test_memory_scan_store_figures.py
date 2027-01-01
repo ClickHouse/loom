@@ -160,6 +160,7 @@ async def _newest(ch: Any) -> Any:
     return await usage.newest_key_ids(
         ORG,
         {NS: ["k"]},
+        scope=WHOLE_NAMESPACE,
         agent=None,
         user_id=None,
         session_id=None,

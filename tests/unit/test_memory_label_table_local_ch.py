@@ -211,6 +211,8 @@ async def test_an_identifier_lookup_finds_the_readers_own_document(
             session_ids=[],
             ch=kept,
             run_id=None,
+            agent="*",
+            user_id=None,
         )
     assert [row["agent"] for row in found] == ["a"]
 

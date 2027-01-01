@@ -433,7 +433,7 @@ async def test_the_aggregate_and_the_digest_leg_refuse_a_call_with_no_session_bo
     neither fails instead of reading every session."""
     ch = _Statements()
     with pytest.raises(TypeError, match="session_id"):
-        await retrieval.fetch_derived_aggregate(ch, org="o", namespace="n", user_id="u1")
+        await retrieval.fetch_derived_aggregate(ch, org="o", namespace="n", user_id="u1", agent="*")
     with pytest.raises(TypeError, match="session_id"):
         await retrieval.fetch_session_summaries(
             ch,

@@ -412,6 +412,8 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         session_id=None,
         session_ids=[],
         run_id="run-1" if c["accessible"] else None,
+        agent="*",
+        user_id=None,
     )
 
 
@@ -1047,6 +1049,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_embedding=vec,
         scope=c["scope"],
         agent=AGENT,
+        user_id=user,
         case_insensitive=c["vector"],
         markers=["fixed"] if c["vector"] else None,
         order="cosine" if c["vector"] else "recent",

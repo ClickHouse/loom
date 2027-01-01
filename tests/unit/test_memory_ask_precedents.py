@@ -956,6 +956,7 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     request["held_turns"] = True
     request["read_no_turn"] = True
     request["side_reads_in_bounds"] = True
+    request["side_reads_in_every_bound"] = True
     request["ranked_rows_in_scope"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
@@ -983,6 +984,7 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     unmarked["label_scope"] = {"beside": []}
     unmarked["read_no_turn"] = True
     unmarked["side_reads_in_bounds"] = True
+    unmarked["side_reads_in_every_bound"] = True
     unmarked["ranked_rows_in_scope"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
@@ -1016,6 +1018,7 @@ async def test_a_precedent_is_keyed_apart_from_one_stored_by_the_rows_of_its_win
     unmarked["held_turns"] = True
     unmarked["read_no_turn"] = True
     unmarked["side_reads_in_bounds"] = True
+    unmarked["side_reads_in_every_bound"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "ranked_rows_in_scope": True})
     assert hashed != digest(unmarked)
@@ -1969,6 +1972,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     shape["held_turns"] = True
     shape["read_no_turn"] = True
     shape["side_reads_in_bounds"] = True
+    shape["side_reads_in_every_bound"] = True
     shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()

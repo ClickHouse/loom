@@ -8064,6 +8064,7 @@ async def _ask_fact_hit(
         "org": "o",
         "namespace": "n",
         "agent": "a",
+        "user_id": None,
         "session_id": None,
         "session_ids": [],
         "run_id": None,

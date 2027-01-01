@@ -96,6 +96,7 @@ from server.auth.machines import fleet_at
 from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import _CHClient
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.usage_score import FOLD_MARK, FOLD_MIGRATION, helped
 from server.memory.store.usage import (
     LABEL_KEPT,
@@ -808,10 +809,12 @@ async def _lookup_org_ids(
                 break
             pass_context.check_stop()
             try:
-                # A worker's pick names no reader: every agent, user, session and run.
+                # A worker's pick names no reader: the whole namespace, and every agent,
+                # user, session and run.
                 ids[org] = await newest_key_ids(
                     org,
                     keys_by_org[org],
+                    scope=WHOLE_NAMESPACE,
                     agent=None,
                     user_id=None,
                     session_id=None,

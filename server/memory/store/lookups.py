@@ -72,8 +72,8 @@ async def find_by_identifier(
     limit: int = 6,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -193,8 +193,8 @@ async def with_parent_classes(
     org: str,
     namespace: str,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -216,9 +216,8 @@ async def with_parent_classes(
     The bounds are the finders': the agent under scope `private` with an agent named, the
     user when one is named, the session and the session set (`user_session_bounds`) and
     the run (`run_bound`). A row of the key outside them classes and holds no chunk, and a
-    read that names none of them reads the key's rows under any identity. The session,
-    the session set and the run are required, so no caller reads every session or every
-    run by leaving them out.
+    read that names none of them reads the key's rows under any identity. Each of them
+    is required, so no caller reads every agent, user, session or run by leaving one out.
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
@@ -500,8 +499,8 @@ async def find_chunks_by_identifier(
     limit: int = 4,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -610,8 +609,8 @@ async def find_chunks_by_session_date(
     limit: int = 4,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -733,8 +732,8 @@ async def find_by_key_facet(
     facets: list[str],
     limit: int = 60,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -841,8 +840,8 @@ async def find_by_key_prefix(
     limit: int = 48,
     per_prefix: int = 6,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,
@@ -938,8 +937,8 @@ async def find_by_content_terms(
     limit: int = 12,
     per_term: int = 3,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
     run_id: str | None,

@@ -209,6 +209,8 @@ async def _aggregate() -> Any:
         session_id=None,
         session_ids=[],
         run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     return _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
@@ -233,6 +235,8 @@ async def test_a_sum_names_the_memory_its_unit_was_read_from() -> None:
         session_id=None,
         session_ids=[],
         run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert aggregate is not None
     hit = _derived_evidence_hit(aggregate | {"op": "sum"}, [], namespace="ns")

@@ -25,7 +25,7 @@ from server.core.label_scope import LabelScope
 from server.core.naming import every_key_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.search_sql import run_bound, user_session_bounds
 from server.memory.domain.session_memory import OUTCOMES, Signal
 from server.memory.store import pg_memory
@@ -536,7 +536,7 @@ async def newest_key_ids(
     org: str,
     ns_keys: Mapping[str, Iterable[str]],
     *,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
     agent: str | None,
     user_id: str | None,
     session_id: str | None,
@@ -555,10 +555,10 @@ async def newest_key_ids(
     been served, and `agent`, `user_id`, `session_id`, `session_ids` and `run_id` inside
     the agent, user, session, session set and run a read was bounded to (`_in_reach`): a
     usage credit passes its read's, and a served row and the usage fold's acted credit
-    pass None and an empty set, which name every one. The five are required, so no caller
-    picks across every agent, user, session or run by leaving them out. `label`, the
-    reader's label condition over the pairs' targets, keeps it inside the rows that
-    reader's labels admit, as its point lookup renders them
+    pass None and an empty set, which name every one. The scope and the five are required,
+    so no caller picks across the namespace or across every agent, user, session or run by
+    leaving one out. `label`, the reader's label condition over the pairs' targets, keeps
+    it inside the rows that reader's labels admit, as its point lookup renders them
     (`loom.memory`), so a read of a copy another reader may not see never lands on one that
     reader sees: the served reads and the usage credits of a request with a caller pass it.
     None for a request with no caller (auth off), which has no reader to hide a row from,

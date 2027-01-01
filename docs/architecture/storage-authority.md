@@ -2271,8 +2271,8 @@ ClickHouse retrieves and ranks; Postgres says what is current
   digest takes the newest dates over the live heads of its parent's key inside the read's
   agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user, session and set of
-  sessions, the evidence count the greater of the head's and its
+  keys' live heads by namespace and key, inside the read's agent, user, session, set of
+  sessions and run, the evidence count the greater of the head's and its
   `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
   read for set chunks that fails beside the chunk leg's stage 2 is made again after the
   legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks

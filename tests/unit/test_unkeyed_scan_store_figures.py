@@ -419,7 +419,15 @@ READERS: dict[str, Read] = {
         embedding_model="m",
     ),
     "derived aggregate": lambda ch: derived.fetch_derived_aggregate(
-        ch, org=ORG, namespace=NS, predicate="spent", session_id=None, session_ids=[], run_id=None
+        ch,
+        org=ORG,
+        namespace=NS,
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     ),
     "recent graph seeds": lambda ch: recent_seeds.recent_seed_entities(
         org=ORG, namespace=NS, ch=ch

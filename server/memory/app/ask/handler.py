@@ -894,6 +894,12 @@ async def ask_shape_sha256(
     # one from a row this ask does not read, and a stored answer names no row it read.
     shape["side_reads_in_bounds"] = True
     # Always set, so no precedent keyed by a shape without it matches: a build that
+    # dated a chunk from a digest of another agent or user than the read's, or read
+    # the rows an ask adds beside its searches in every run and keyed the answer of an
+    # ask filtered to a run as that of the ask with no run, may have written one from
+    # a row this ask does not read.
+    shape["side_reads_in_every_bound"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
     # reads the rows of a window alone against the scopes of the key may have stored one
     # for an ask that ranked, outside its window, a row those scopes leave out, and a
     # precedent lists such a row by namespace and key, with no label.
