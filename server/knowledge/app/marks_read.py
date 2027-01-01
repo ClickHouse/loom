@@ -440,11 +440,15 @@ async def _decisions(
     rests = RestsOnRead(edges.rests_on.get(got, ()), *listed)
     ns = got[0]
     mark = next((m for m in decided if m.open), None)
+    entries = [split_address(a) for a in rests.entries(ns)]
+    # The list serves its entries alone, so a kept edge it does not declare reads no state
+    # and no successor: each departed key read is an entry whose view is read beside it.
+    listed_refs = set(entries)
     page = await decision_mark_reads.page_decisions(
         org,
         decided,
-        [split_address(a) for a in rests.entries(ns)],
-        departed=rests.departed(mark, ns),
+        entries,
+        departed=[r for r in rests.departed(mark, ns) if r in listed_refs],
     )
     return page, rests
 
