@@ -474,8 +474,10 @@ class LexicalPlan:
     shard is weighed (`content_search.lexical_sql`). Beside them: the words it reads, rarest
     first, and their reads at their own targets, before the pair reads take a share of them;
     how many words a statement's limits dropped and the limit that bound first, `ast` or one
-    the search measures on the statement it builds, '' for none; and the shards whose
-    vector leg alone passes `STATEMENT_NODES`, which are sent none."""
+    the search measures on the statement it builds, '' for none, and for words left out by
+    its caller (`plan(only=...)`, `unpaired`) until the caller names it; and the shards sent
+    none: those whose vector leg alone passes `STATEMENT_NODES`, and, once the plan reads a
+    word, those that cannot hold the lexical leg beside it."""
 
     summed: Summed
     reads: tuple[TermRead, ...]
@@ -497,13 +499,17 @@ class LexicalPlan:
 
 def unpaired(plan: LexicalPlan, words: Collection[int]) -> LexicalPlan:
     """`plan` reading those of its words in `words` alone, each at its own target, and no
-    pair."""
+    pair: the others count as dropped, the limit that did it the caller's to name."""
+    kept = tuple(t for t in plan.kept if t in words)
+    chosen = set(kept)
     return dataclasses.replace(
         plan,
-        reads=tuple(r for r in plan.word_reads if r.term in words),
+        reads=tuple(r for r in plan.word_reads if r.term in chosen),
         pair_reads=(),
         rarer_idfs={},
         pair_chunks={},
+        kept=kept,
+        dropped=plan.dropped + len(plan.kept) - len(kept),
     )
 
 
@@ -693,8 +699,10 @@ def plan(
     `cut_ranges` ranges and the namespaces of `withholding` subtracting a withheld source: a
     term that would pass it is dropped as a term past `cap` is, and the commoner ones are
     still tried. So is each term not in `only`, when given: those the statement's other
-    limits left out (`content_search._fitted`). A shard whose vector leg alone passes the
-    budget is lost. A namespace where a term's read is cut shares its target with the
+    limits left out (`content_search._fitted`), whose limit the caller names (`bound`). A
+    shard whose vector leg alone passes the budget is lost, and so is one whose statement
+    cannot hold the lexical leg with no term read, once the plan reads a term; with no other
+    shard, it reads none. A namespace where a term's read is cut shares its target with the
     `query_pairs` it reads, at most `max_pair_reads` reads in a shard's statement and fewer
     when its terms leave less room (`_paired`,
     docs/architecture/content-shards.md#the-lexical-leg)."""
@@ -708,7 +716,15 @@ def plan(
     statements = _statements(scope, withholding)
     # A shard whose vector leg alone passes the budget stays past it whatever the plan drops.
     lost = frozenset(s for s, st in statements.items() if st.vector() > STATEMENT_NODES)
-    statements = {s: st for s, st in statements.items() if s not in lost}
+    # One whose vector leg fits but not beside the lexical leg bounds no word: it is lost
+    # once the plan reads one, and with no other shard the plan reads none.
+    crowded = {
+        s
+        for s, st in statements.items()
+        if s not in lost and st.nodes(cut_ranges) > STATEMENT_NODES
+    }
+    statements = {s: st for s, st in statements.items() if s not in lost | crowded}
+    any_holds = bool(statements) or not crowded
     shards = _shards_of(scope)
     admitted: dict[int, list[TermRead]] = {}
     bound = ""
@@ -718,10 +734,12 @@ def plan(
         reads = [_word_read(scope, ns, t, targets[ns]) for ns in targets]
         held = _by_shard(shards, reads)
         grown = {s: st.grown(held.get(s, ())) for s, st in statements.items()}
-        if all(st.nodes(cut_ranges) <= STATEMENT_NODES for st in grown.values()):
+        if any_holds and all(st.nodes(cut_ranges) <= STATEMENT_NODES for st in grown.values()):
             statements, admitted[t] = grown, reads
         else:
             bound = "ast"
+    if admitted:
+        lost |= crowded
     # The reads in the query's order; `admitted` holds the words rarest first.
     word_reads = [r for t in drawn if t in admitted for r in admitted[t]]
     # Each pair's words' document frequencies, the rarer first.

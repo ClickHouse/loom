@@ -923,7 +923,7 @@ def fitted(
     def build(shard: int, planned: postings.LexicalPlan) -> Any:
         return widest_statement(org_id, access, planned, leg, query)
 
-    plan, statements = app._fitted(make(None), {1: sorted(access.terms)}, build, make)
+    plan, statements = app._fitted(make(None), {1: sorted(access.terms)}, build, make, leg)
     return plan, statements[1]
 
 
@@ -1024,7 +1024,7 @@ def test_words_cut_and_read_to_a_limit_everywhere_keep_each_value_in_bounds_and_
     make = functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
     planned = make(None)
     assert planned.dropped == 0
-    plan, statements = app._fitted(planned, {1: ns_ids}, build, make)
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
     assert plan.dropped > 0 and plan.bound == "value"
     assert widest_value(statements[1][1]) <= ch_params.FIELD_BYTES
     # It keeps the rarest, the words read to a limit, as many as the bound holds of their
@@ -1048,7 +1048,8 @@ def test_commoner_words_read_whole_stay_beside_the_rare_cut_words_a_value_holds(
     # 30 rare words cut in each of 240 namespaces, each withholding a copy source, and 20
     # commoner words read whole in each, which the plan reads all of: the keys of the rare
     # words' cut reads pass a value's bound, and the commoner words, which add no cut read,
-    # are all kept. The search builds a few statements to find that, not one a word.
+    # are all kept. The search builds the plan's statement and the one it sends, not one a
+    # word.
     ns_ids = list(range(NS, NS + WIDEST))
     rare, common = _words("rare", 30), _words("common", 20)
     deep = dict.fromkeys(ns_ids, TermStats(1, ((0, 0, 1 << 40),)))
@@ -1068,11 +1069,158 @@ def test_commoner_words_read_whole_stay_beside_the_rare_cut_words_a_value_holds(
     make = functools.partial(app._lexical_plan, stats, [*rare, *common], [], None, {}, access)
     planned = make(None)
     assert planned.dropped == 0
-    plan, statements = app._fitted(planned, {1: ns_ids}, build, make)
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
     some = [w for w in plan.kept if w in rare]
     assert plan.kept == (*some, *common) and some == rare[: len(some)]
     assert (plan.dropped, plan.bound) == (30 - len(some), "value") and 0 < len(some) < 30
-    assert not app._passed(statements[1]) and len(built) <= 8
+    assert not app._passed(statements[1]) and len(built) == 2
+
+
+class _Statements:
+    """What builds a shard's candidate statement of a plan over `ns_ids` with no vector leg,
+    keeping each plan it built."""
+
+    def __init__(self, ns_ids: Sequence[int], access: AccessScope) -> None:
+        self.ns_ids, self.access = ns_ids, access
+        self.built: list[postings.LexicalPlan] = []
+
+    def __call__(self, shard: int, plan: postings.LexicalPlan) -> Any:
+        self.built.append(plan)
+        return store.candidate_sql(
+            ORG, self.ns_ids, [], {}, self.access, plan.reads, plan.summed.idfs, 10.0, keep=10,
+            lexical=1600, coarse=8,
+        )  # fmt: skip
+
+
+def test_words_of_mixed_reads_keep_what_a_build_a_word_keeps_in_two_builds() -> None:
+    # 48 words over 240 namespaces, each withholding a copy source: the `i`th word's list
+    # past any target in the first 5i namespaces, so cut there, and in no statistics
+    # elsewhere, so read to a limit there. Rarest first, each word reads more ranges cut and
+    # fewer to a limit than the one before, so no later word reads as much of both as one
+    # that did not fit. The search keeps what building the statement a word at a time keeps,
+    # in two builds: the plan's statement and the one it sends.
+    ns_ids = list(range(NS, NS + WIDEST))
+    words = _words("mixed", 48)
+    deep = TermStats(1, ((0, 0, 1 << 40),))
+    held = {t: dict.fromkeys(ns_ids[: 5 * i], deep) for i, t in enumerate(words)}
+    stats = ScopeStats(10**8, 10**9, held, tuple(ns_ids), _slices(ns_ids))
+    access = widest_scope(frozenset({ANA}), ns_ids)
+    build = _Statements(ns_ids, access)
+    make = functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
+    planned = make(None)
+    assert planned.kept == tuple(words)
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
+    assert len(build.built) == 2 and not app._passed(statements[1])
+    kept: list[int] = []
+    for w in planned.kept:
+        if not app._passed(build(1, postings.unpaired(planned, {*kept, w}))):
+            kept.append(w)
+    assert plan.kept == tuple(kept) and plan.bound == "value"
+    # A word that did not fit comes before others that do.
+    first = next(i for i, w in enumerate(words) if w not in kept)
+    assert 0 < first and any(w in kept for w in words[first:])
+
+
+@pytest.mark.parametrize(("namespaces", "ranges"), [(1, 64), (60, 8), (WIDEST, 64), (WIDEST, 128)])
+def test_what_the_search_counts_a_word_adds_is_never_short_of_the_statement_built(
+    monkeypatch: pytest.MonkeyPatch, namespaces: int, ranges: int
+) -> None:
+    # A query of 80 words, each cut in four namespaces of five and read to a limit in the
+    # fifth, beside a definition's names read whole in each (`widest_stats`). For sets of
+    # its words, the statement of every word less what its words add (`store.words_part`)
+    # and what the set's words add counted from their reads (`store.WordSizes`) are no less
+    # than the set's statement measures: its fields and values are those it binds but for
+    # the definition's names, held at their size with every word, and the terms of the
+    # ranges a term's cut reads are split into short of the setting's.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+    ns_ids = list(range(NS, NS + namespaces))
+    query, names = widest_query(80), widest_names(20)
+    stats, access = widest_stats(ns_ids, query, names), widest_scope(frozenset({ANA}), ns_ids)
+    make, leg = widest_plan(stats, query, names, access)
+    planned = make(None)
+    vector = np.ones(DIM, np.float32)
+
+    def statement(words: Collection[int]) -> Any:
+        return widest_statement(ORG, access, postings.unpaired(planned, words), leg, vector)
+
+    _, params, _ = every = statement(planned.kept)
+    measured = app._sizes(every)
+    rest = measured.less(store.words_part(ns_ids, params, measured))
+    reads: dict[int, list[TermRead]] = collections.defaultdict(list)
+    for r in planned.word_reads:
+        reads[r.term].append(r)
+    held = {"x_names", "x_sought", "x_run_term"}
+    for share in (0.1, 0.5, 0.9, 1.0):
+        chosen = set(planned.kept[: max(1, int(share * len(planned.kept)))])
+        counted = store.WordSizes(ns_ids, planned.summed.idfs, leg)
+        for w in planned.kept:
+            if w in chosen:
+                counted = counted.grown(counted.part(reads[w]))
+        found, got = rest.plus(counted.sizes()), app._sizes(statement(chosen))
+        assert found.fields == got.fields and found.text >= got.text
+        assert all(found.values[k] == v for k, v in got.values.items() if k not in held)
+        assert all(found.values[k] >= v for k, v in got.values.items())
+
+
+def test_a_statement_past_a_limit_the_count_missed_drops_the_commonest_words_until_it_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 40 words cut and 40 read to a limit in each of 60 namespaces (`cut_everywhere`), whose
+    # reads to a limit pass a value's bound, with what the search counts a word adds patched
+    # to nothing: it keeps every word, then drops the commonest kept until the statement it
+    # builds fits.
+    ns_ids = list(range(NS, NS + 60))
+    stats, words = cut_everywhere(ns_ids)
+    access = widest_scope(frozenset({ANA}), ns_ids)
+    build = _Statements(ns_ids, access)
+    make = functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
+    planned = make(None)
+    assert planned.dropped == 0
+    monkeypatch.setattr(store.WordSizes, "sizes", lambda self: store.Sizes(0, 0, {}))
+    plan, statements = app._fitted(planned, {1: ns_ids}, build, make, None)
+    count = len(plan.kept)
+    assert not app._passed(statements[1]) and plan.bound == "value"
+    assert plan.kept == planned.kept[:count] and plan.dropped == 80 - count > 0
+    assert app._passed(build(1, postings.unpaired(planned, planned.kept[: count + 1])))
+
+
+def test_a_shard_that_cannot_hold_the_lexical_leg_is_lost_once_the_others_read_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Shard 1 holds one namespace and shard 2 200, with the text's limit just past shard 2's
+    # statement with no word read, its vector leg alone: beside the lexical leg it passes
+    # the limit whatever the words, so it is sent none, and shard 1 reads every word. Alone,
+    # shard 2 reads none and is sent its statement with no word read.
+    one, many = [NS], list(range(NS + 1, NS + 201))
+    words = _words("word", 5)
+    whole = TermStats(1, ((0, 0, 10),))
+    held = {t: dict.fromkeys([*one, *many], whole) for t in words}
+    slices = {(NS, 1): 100, **{(ns, 2): 100 for ns in many}}
+    access = widest_scope(frozenset({ANA}), [*one, *many])
+    shards = {1: one, 2: many}
+
+    def build(shard: int, plan: postings.LexicalPlan) -> Any:
+        return store.candidate_sql(
+            ORG, shards[shard], [], {}, access, plan.reads, plan.summed.idfs, 10.0, keep=10,
+            lexical=1600, coarse=8,
+        )  # fmt: skip
+
+    def planner(namespaces: Sequence[int]) -> Planner:
+        mine = {s: n for s, n in slices.items() if s[0] in namespaces}
+        stats = ScopeStats(10**5, 10**7, held, tuple(namespaces), mine)
+        return functools.partial(app._lexical_plan, stats, words, [], None, {}, access)
+
+    make = planner([*one, *many])
+    planned = make(None)
+    bare = build(2, postings.unpaired(planned, ()))
+    monkeypatch.setattr(store, "_TEXT_BYTES", len(bare[0]) + 1)
+    plan, statements = app._fitted(planned, shards, build, make, None)
+    assert list(statements) == [1] and plan.kept == planned.kept == tuple(words)
+    assert not app._passed(statements[1])
+    make = planner(many)
+    plan, statements = app._fitted(make(None), {2: many}, build, make, None)
+    assert statements == {2: bare} and not plan.reads
+    assert (plan.dropped, plan.bound) == (5, "text")
 
 
 def test_a_glossary_statement_of_a_long_query_keeps_each_value_in_bounds() -> None:
@@ -2094,7 +2242,9 @@ async def test_a_search_whose_plan_drops_words_notes_them_on_its_ledger_row_alon
     # A query of 40 words over 240 namespaces, each word's list there past any target, the
     # later words the commoner: each word cut in every namespace takes about 5 KB of the cut
     # reads' array, so the search drops the commonest. What the search reads is what this
-    # test checks, so the deadline leaves a traced run all the time it takes.
+    # test checks, so the deadline leaves a run under coverage all the time it takes; the
+    # statements the fit builds, its cost, are counted by
+    # `test_words_of_mixed_reads_keep_what_a_build_a_word_keeps_in_two_builds`.
     monkeypatch.setattr(app, "budget_s", lambda shape: 60.0)
     fakes = _Search(monkeypatch, [_entry(f"docs{i}", NS + i, 1) for i in range(WIDEST)])
     query = " ".join(f"word{i}" for i in range(40))

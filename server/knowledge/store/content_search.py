@@ -23,9 +23,11 @@ passages the names alone found, beside its best `keep` others.
 
 from __future__ import annotations
 
+import copy
 import heapq
 import itertools
-from collections.abc import Collection, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 from uuid import UUID
@@ -170,6 +172,29 @@ def _split_at(run: Sequence[_Cut]) -> int:
     return min(range(1, len(run)), key=lambda i: past(0, i) + past(i, len(run)))
 
 
+_OR = " OR "
+
+
+def _group_range(g: int) -> str:
+    """The condition of the words read whole in the `g`th set of namespaces."""
+    return f"(term IN _wt[{g}] AND ns_id IN _wn[{g}])"
+
+
+def _run_range(j: int, shared: bool) -> str:
+    """The condition of the `j`th run of cut reads, which reads each namespace to its own
+    cut-off when several share it."""
+    own = ""
+    if shared:
+        own = (
+            f" AND (level, doc_key8) < (transform(ns_id, _un[{j}], _ul[{j}], toUInt16(0)), "
+            f"transform(ns_id, _un[{j}], _uk[{j}], toUInt64(0)))"
+        )
+    return (
+        f"(term = _ut[{j}] AND ns_id IN _un[{j}] AND (level < _ul[{j}][-1] "
+        f"OR level = _ul[{j}][-1] AND doc_key8 < _uk[{j}][-1]){own})"
+    )
+
+
 # The columns every read of the lexical leg returns.
 _READ_COLUMNS = (
     "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
@@ -231,7 +256,7 @@ def lexical_sql(
     for term, namespaces in sorted(whole.items()):
         groups.setdefault(tuple(sorted(namespaces)), []).append(term)
     params.update(x_whole_terms=list(groups.values()), x_whole_ns=[list(g) for g in groups])
-    ranges = [f"(term IN _wt[{g}] AND ns_id IN _wn[{g}])" for g in range(1, len(groups) + 1)]
+    ranges = [_group_range(g) for g in range(1, len(groups) + 1)]
     # The server's planning time grows with the ranges: past the setting, cut reads share.
     runs = _runs(cut, settings.knowledge_content_lexical_cut_ranges)
     params.update(
@@ -240,24 +265,14 @@ def lexical_sql(
         x_run_level=[[lv for lv, _, _ in run] for _, run in runs],
         x_run_key=[[key for _, key, _ in run] for _, run in runs],
     )
-    for j, (_, run) in enumerate(runs, 1):
-        own = ""
-        if len(run) > 1:
-            own = (
-                f" AND (level, doc_key8) < (transform(ns_id, _un[{j}], _ul[{j}], toUInt16(0)), "
-                f"transform(ns_id, _un[{j}], _uk[{j}], toUInt64(0)))"
-            )
-        ranges.append(
-            f"(term = _ut[{j}] AND ns_id IN _un[{j}] AND (level < _ul[{j}][-1] "
-            f"OR level = _ul[{j}][-1] AND doc_key8 < _uk[{j}][-1]){own})"
-        )
+    ranges += [_run_range(j, len(run) > 1) for j, (_, run) in enumerate(runs, 1)]
     read = [
         "WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, "
         "{x_whole_ns:Array(Array(UInt64))} AS _wn, "
         "{x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, "
         "{x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk "
         f"SELECT {_READ_COLUMNS} FROM postings "
-        f"WHERE {where} AND ({' OR '.join(ranges) or '0'})"
+        f"WHERE {where} AND ({_OR.join(ranges) or '0'})"
     ]
     if limited:
         # One branch for them all, its bitmap check over their namespaces alone: a check
@@ -664,18 +679,235 @@ _TEXT_BYTES = 235_929
 _FIELDS = 900
 
 
-def limit_shares(sql: str, params: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, float]:
-    """The share a candidate statement `sql` with `params` and the settings `sent` takes of
-    each limit ClickHouse enforces on what it is sent, by name: its text (`text`), its values
-    and settings (`fields`) and its widest value as the client renders it (`value`). It
-    passes one whose share is past 1. The nodes of its syntax tree are the plan's to count
-    (`content_postings.STATEMENT_NODES`)."""
-    widest = max(map(ch_params.rendered_width, params.values()), default=0)
-    return {
-        "text": len(sql.encode()) / _TEXT_BYTES,
-        "fields": (len(params) + len(sent)) / _FIELDS,
-        "value": widest / ch_params.FIELD_BYTES,
-    }
+@dataclass(frozen=True)
+class Sizes:
+    """What ClickHouse limits of a statement it is sent, or what a part of one adds to it:
+    the bytes of its text, its form fields (a bound value or a setting each) and the bytes
+    of each value as the client renders it (`ch_params.rendered_width`), by name."""
+
+    text: int
+    fields: int
+    values: Mapping[str, int]
+
+    def plus(self, part: Sizes) -> Sizes:
+        """These sizes with `part`'s added."""
+        values = dict(self.values)
+        for name, width in part.values.items():
+            values[name] = values.get(name, 0) + width
+        return Sizes(self.text + part.text, self.fields + part.fields, values)
+
+    def less(self, part: Sizes) -> Sizes:
+        """These sizes with `part`'s taken away."""
+        negated = {name: -width for name, width in part.values.items()}
+        return self.plus(Sizes(-part.text, -part.fields, negated))
+
+    def shares(self) -> dict[str, float]:
+        """The share of each limit ClickHouse enforces on what it is sent, by name: the text
+        (`text`), the values and settings (`fields`) and the widest value (`value`). A
+        statement passes one whose share is past 1. The nodes of its syntax tree are the
+        plan's to count (`content_postings.STATEMENT_NODES`)."""
+        return {
+            "text": self.text / _TEXT_BYTES,
+            "fields": self.fields / _FIELDS,
+            "value": max(self.values.values(), default=0) / ch_params.FIELD_BYTES,
+        }
+
+    def passed(self) -> str:
+        """The first limit a statement of these sizes passes, by name, '' for none."""
+        return next((limit for limit, share in self.shares().items() if share > 1), "")
+
+
+def statement_sizes(sql: str, params: Mapping[str, Any], sent: Mapping[str, Any]) -> Sizes:
+    """The sizes of a candidate statement `sql` with `params`, sent with the settings
+    `sent`."""
+    values = {name: ch_params.rendered_width(value) for name, value in params.items()}
+    return Sizes(len(sql.encode()), len(params) + len(sent), values)
+
+
+# The values of the lexical leg that grow with the words it reads (`lexical_sql`).
+_GROWING = (
+    "x_terms",
+    "x_idfs",
+    "x_plain",
+    "x_whole_terms",
+    "x_whole_ns",
+    "x_run_term",
+    "x_run_ns",
+    "x_run_level",
+    "x_run_key",
+    "x_limited",
+)
+
+
+def words_part(ns_ids: Sequence[int], params: Mapping[str, Any], measured: Sizes) -> Sizes:
+    """What the words the lexical leg reads add to a shard's candidate statement built over
+    the namespaces `ns_ids` there with `params`, whose sizes are `measured`, as `WordSizes`
+    counts it: the values that grow with the words, the conditions of their ranges, and the
+    bitmap check and the two fields of the reads to a limit. The rest of the statement is
+    the same with fewer words, or no larger."""
+    conditions = [
+        *map(_group_range, range(1, len(params["x_whole_terms"]) + 1)),
+        *(_run_range(j, len(run) > 1) for j, run in enumerate(params["x_run_ns"], 1)),
+    ]
+    text = len(_OR.join(conditions) or "0")
+    limited = params.get("x_limited")
+    if limited:
+        text += len(vector_codes.readable_term(ns_ids, {ns for ns, _ in limited}))
+    values = {name: measured.values[name] for name in _GROWING if name in params}
+    return Sizes(text, 2 if limited else 0, values)
+
+
+@dataclass(frozen=True)
+class WordPart:
+    """What one word's reads on a shard add to its candidate statement on their own: the
+    bytes of the elements they add to each value, the namespaces it is read whole in and the
+    bytes that set adds as a new one, its cut reads, and the namespaces it is read to a
+    limit in."""
+
+    values: Mapping[str, int]
+    whole: tuple[int, ...]
+    whole_bytes: int
+    cut: int
+    limited: frozenset[int]
+
+
+class WordSizes:
+    """What the words the lexical leg reads add to a shard's candidate statement over the
+    namespaces `ns_ids` there, scoring with `idfs` and the glossary leg's `synonyms`, as
+    `words_part` counts the statement `lexical_sql` builds, or more (`sizes`): each word's
+    part is counted once (`part`) and the words are taken one by one (`grown`). What the
+    statement's shape leaves open until it is built is counted at its most: short of the
+    setting's ranges, as many ranges of cut reads as the reads can fill count as read by
+    several namespaces, and as the last ones, and each range a term's reads are split into
+    past its first as holding the widest term."""
+
+    def __init__(
+        self, ns_ids: Sequence[int], idfs: Mapping[int, float], synonyms: Synonyms | None
+    ) -> None:
+        self._ns_ids = list(ns_ids)
+        self._on = frozenset(ns_ids)
+        self._idfs = idfs
+        self._plain = None if synonyms is None else frozenset(synonyms.plain)
+        words = () if synonyms is None else synonyms.words
+        # A definition's words are scored whatever the statement reads.
+        self._scored = frozenset(t for t in words if t in idfs)
+        self._ranges = settings.knowledge_content_lexical_cut_ranges
+        self._values: Counter[str] = Counter()
+        for t in self._scored:
+            self._values["x_terms"] += ch_params.rendered_width(t)
+            self._values["x_idfs"] += ch_params.rendered_width(float(idfs[t]))
+        self._groups: frozenset[tuple[int, ...]] = frozenset()
+        self._cut_words = self._cut_reads = self._shared = self._widest = 0
+        self._limited: frozenset[int] = frozenset()
+        self._limited_text = 0
+
+    def part(self, reads: Iterable[TermRead]) -> WordPart | None:
+        """What one word's `reads` add on their own, as `lexical_sql` sorts them: None when
+        none is of a namespace here."""
+        mine = [r for r in reads if r.ns_id in self._on]
+        if not mine:
+            return None
+        term, width = mine[0].term, ch_params.rendered_width
+        values: Counter[str] = Counter()
+        if term not in self._scored and term in self._idfs:
+            values["x_terms"] = width(term)
+            values["x_idfs"] = width(float(self._idfs[term]))
+        if self._plain is not None and term in self._plain:
+            values["x_plain"] = width(term)
+        limited = [r for r in mine if r.limit is not None]
+        whole = tuple(sorted(r.ns_id for r in mine if r.limit is None and r.level is None))
+        cut = [r for r in mine if r.limit is None and r.level is not None]
+        if whole:
+            values["x_whole_terms"] = width(term)
+        if cut:
+            values["x_run_term"] = width(term)
+            values["x_run_ns"] = sum(width(r.ns_id) for r in cut)
+            values["x_run_level"] = sum(width(r.level) for r in cut)
+            values["x_run_key"] = sum(width(r.key) for r in cut)
+        if limited:
+            values["x_limited"] = sum(width((r.ns_id, r.term)) for r in limited)
+        # A new set of namespaces is one more array of them, and one more of its words.
+        whole_bytes = 2 + sum(map(width, whole))
+        return WordPart(values, whole, whole_bytes, len(cut), frozenset(r.ns_id for r in limited))
+
+    def grown(self, part: WordPart | None) -> WordSizes:
+        """These words and the one of `part`."""
+        if part is None:
+            return self
+        out = copy.copy(self)
+        out._values = self._values + Counter(part.values)
+        if part.whole and part.whole not in self._groups:
+            out._groups = self._groups | {part.whole}
+            out._values["x_whole_terms"] += 2
+            out._values["x_whole_ns"] += part.whole_bytes
+        if part.cut:
+            out._cut_words += 1
+            out._cut_reads += part.cut
+            out._shared += part.cut > 1
+            out._widest = max(self._widest, part.values["x_run_term"])
+        if not part.limited <= self._limited:
+            out._limited = self._limited | part.limited
+            out._limited_text = len(vector_codes.readable_term(self._ns_ids, out._limited))
+        return out
+
+    def sizes(self) -> Sizes:
+        """What these words add to the statement, no less than `words_part` counts of it."""
+        # Past the setting's ranges a term is one range; short of them its reads are split
+        # until there are as many ranges as the setting or each holds one read (`_runs`),
+        # and no more ranges hold several reads than there are reads past one a range.
+        runs = max(self._cut_words, min(self._ranges, self._cut_reads))
+        shared = self._shared
+        if self._cut_words < self._ranges:
+            shared = runs - max(0, 2 * runs - self._cut_reads)
+        v = self._values
+        values = {
+            "x_terms": _list_bytes(v["x_terms"]),
+            "x_idfs": _list_bytes(v["x_idfs"]),
+            "x_whole_terms": _list_bytes(v["x_whole_terms"]),
+            "x_whole_ns": _list_bytes(v["x_whole_ns"]),
+            "x_run_term": _list_bytes(v["x_run_term"] + (runs - self._cut_words) * self._widest),
+        }
+        # Each range's reads are one array of each.
+        for name in ("x_run_ns", "x_run_level", "x_run_key"):
+            values[name] = _list_bytes(v[name] + 2 * runs)
+        if self._plain is not None:
+            values["x_plain"] = _list_bytes(v["x_plain"])
+        if self._limited:
+            values["x_limited"] = _list_bytes(v["x_limited"])
+        text = _ranges_bytes(len(self._groups), runs, shared) + self._limited_text
+        return Sizes(text, 2 if self._limited else 0, values)
+
+
+def _list_bytes(elements: int) -> int:
+    """The bytes `ch_params.rendered_width` counts of a list value whose elements take
+    `elements` bytes in it: theirs and its brackets, or an empty list's."""
+    return elements + 2 if elements else 4
+
+
+def _ranges_bytes(groups: int, runs: int, shared: int) -> int:
+    """The bytes of the ranges' conditions of the postings read with `groups` sets of
+    namespaces whose words are read whole and `runs` ranges of cut reads, the last `shared`
+    of them several reads' (`lexical_sql`)."""
+    count = groups + runs
+    if not count:
+        return len("0")
+    return (
+        _indexed_bytes(1, groups, _group_range)
+        + _indexed_bytes(1, runs - shared, lambda j: _run_range(j, False))
+        + _indexed_bytes(runs - shared + 1, runs, lambda j: _run_range(j, True))
+        + len(_OR) * (count - 1)
+    )
+
+
+def _indexed_bytes(first: int, last: int, condition: Callable[[int], str]) -> int:
+    """The bytes of `condition(j)` for each `j` from `first` to `last`: its length changes
+    with the digits of `j` alone."""
+    total = 0
+    while first <= last:
+        top = min(last, 10 ** len(str(first)) - 1)
+        total += (top - first + 1) * len(condition(first))
+        first = top + 1
+    return total
 
 
 def candidate_settings(*, threads: int, min_rows: int, query_id: str) -> dict[str, Any]:
@@ -999,6 +1231,9 @@ __all__ = [
     "HeadCheck",
     "PageKey",
     "ShardAnswer",
+    "Sizes",
+    "WordPart",
+    "WordSizes",
     "answer",
     "cancel",
     "candidate_settings",
@@ -1008,8 +1243,9 @@ __all__ = [
     "completion_sql",
     "head_terms",
     "lexical_sql",
-    "limit_shares",
     "page",
     "page_sql",
     "segments_sql",
+    "statement_sizes",
+    "words_part",
 ]

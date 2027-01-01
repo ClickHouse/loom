@@ -849,11 +849,17 @@ def test_a_shard_whose_vector_leg_alone_passes_the_budget_is_lost_and_bounds_no_
     assert plan.lost == {2}
     assert plan.dropped == 0 and {r.term for r in plan.reads} == set(words)
     # With fewer, its vector leg alone fits, but not beside the lexical leg, which a plan
-    # that reads any word puts in each shard's statement: it is not lost, and no word is
-    # read.
+    # that reads any word puts in each shard's statement: it is lost as well, and shard 1
+    # still reads every word.
     fewer = _pair_plan(scope(450), words, [])
-    assert not fewer.lost and not fewer.reads
-    assert (fewer.dropped, fewer.bound) == (5, "ast")
+    assert fewer.lost == {2}
+    assert fewer.dropped == 0 and {r.term for r in fewer.reads} == set(words)
+    # With no other shard, the plan reads no word, and the shard sends its vector leg.
+    alone = ScopeStats(
+        10**5, 10**7, held, tuple(range(2, 452)), {(ns, 2): 100 for ns in range(2, 452)}
+    )
+    only = _pair_plan(alone, words, [])
+    assert not only.lost and not only.reads and (only.dropped, only.bound) == (5, "ast")
 
 
 def test_a_namespace_short_of_room_for_every_pair_reads_the_rarest_first() -> None:
