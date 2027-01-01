@@ -67,4 +67,6 @@ async def _writers_published(org: str, namespace: str, label: label_scope.LabelS
     if pg.enabled() and judges_writers(label, namespace):
         from server.memory.app.search import pg_validation
 
+        # Every revision, whatever the caller reads: a writer's row it does not read hides
+        # that writer's records only once ClickHouse holds it.
         await pg_validation.admit_review_rows(org, [namespace])

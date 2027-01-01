@@ -1905,13 +1905,15 @@ async def _ordinary_inspect(
         listed = await run.listed(model)
         # The decision rows, the audit's findings and the rows the cascade's counts judge
         # their edges by are memory rows: under Postgres they are read once ClickHouse
-        # holds what the namespace committed, in one wait the audit does not repeat, and
-        # none at all once Postgres was found down (already said).
+        # holds what the namespace committed that the caller's label scope admits, in one
+        # wait the audit does not repeat, and none at all once Postgres was found down
+        # (already said).
         published = pg_validation.published_reads(
             input.org,
             [input.namespace],
             lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
             down=bool(run.pg_not_answered),
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
         )
         async with published:
             decisions = await run.decisions(listed)

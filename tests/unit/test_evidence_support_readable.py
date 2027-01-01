@@ -8,15 +8,18 @@ repeats across writers, and `loom.memory_belief_sources` has no identity or labe
 so the links of another version at a hit's key, and their turns, add nothing to the count.
 The one exception is the link table's own: it keeps one row per key and turn, so a later
 link of another memory of the key to the same turn takes the hit's link away (the merge
-case). Every statement runs on clickhouse-local."""
+case). A link a write retired is counted on no replica that trails the retirement.
+Every statement runs on clickhouse-local."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
 from server.auth.context import current_auth
+from server.core import ch as ch_module
 from server.core import label_scope
 from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
@@ -211,9 +214,25 @@ def _shared(*entries: str, tombstoned: bool = False, version: int = 1) -> str:
     )
 
 
+class TrailingReplica:
+    """Two replicas of one cluster: a plain read lands on the one that holds `behind`, which
+    has not fetched the parts written after those rows, and a read at sequential consistency
+    waits until the replica holds every part written before it, `caught_up`."""
+
+    def __init__(self, behind: Sequence[str], caught_up: Sequence[str]) -> None:
+        self.behind, self.caught_up = RecordedCH(*behind), RecordedCH(*caught_up)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None, **kw: Any
+    ) -> Any:
+        sent = ch_module.statement_settings(sql, settings)
+        sequential = sent.get("select_sequential_consistency") == 1
+        return await (self.caught_up if sequential else self.behind).query_all(sql, params, **kw)
+
+
 async def _count(
     monkeypatch: pytest.MonkeyPatch,
-    ch: RecordedCH,
+    ch: RecordedCH | TrailingReplica,
     *hits: _MemorySearchHit,
     user: str = "",
     agent: str = "",
@@ -610,3 +629,41 @@ async def test_a_label_scope_that_cannot_load_raises_before_any_statement(
     with pytest.raises(TimeoutError):
         await _count(monkeypatch, ch, _hit("home", "alice"))
     assert ch.answers == []
+
+
+# Alice's row of `note` stored in the shadow under a set the caller does not read, linked to
+# the turn its capture stored beside it, and the version a write then stored at its id under
+# the set the caller reads. The write retired the link first (`apart_turns.retire_links`):
+# `RETIREMENT`, its tombstone.
+WIDENED = (
+    _memory(SHADOW, "alice", "note", NOTE, UNREAD),
+    _link(SHADOW, "note", NOTE, 3),
+    _turn(SHADOW, 3),
+    _memory(SHADOW, "alice", "note", NOTE, READ, version=2),
+)
+RETIREMENT = _link(SHADOW, "note", NOTE, 3, tombstoned=True)
+
+
+async def test_a_replica_that_trails_a_link_s_retirement_counts_no_retired_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica holds the version that admits the caller and not yet the retirement written
+    before it, so a plain read there counts the retired link, whose turn the caller's labels
+    never read. The count reads at sequential consistency, which waits for the retirement,
+    and counts none. Fails when the count reads plainly."""
+    _labels(monkeypatch)
+    replicas = TrailingReplica((*TABLES, *WIDENED), (*TABLES, *WIDENED, RETIREMENT))
+    hit = _hit("note", "alice", SHADOW)
+    assert await _count(monkeypatch, replicas.behind, hit) == 1
+    assert await _count(monkeypatch, replicas, hit) == 0
+    assert len(replicas.caught_up.answers) == 1
+
+
+async def test_a_count_under_targets_alone_reads_plainly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retirement tombstones links under a derived shadow's name alone, so the count of a
+    page whose hits are stored in targets reads plainly and waits for no replica. Fails when
+    every count reads at sequential consistency."""
+    _labels(monkeypatch)
+    replicas = TrailingReplica((*TABLES, *SERVED), (*TABLES, *SERVED))
+    assert await _count(monkeypatch, replicas, _hit("home", "alice")) == 2
+    assert (len(replicas.behind.answers), len(replicas.caught_up.answers)) == (1, 0)

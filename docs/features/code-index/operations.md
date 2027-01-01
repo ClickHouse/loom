@@ -822,7 +822,12 @@ no site.
 
 For a prose question, `code.search` favors implementation files over tests,
 benchmarks, lockfiles, CI workflows and documentation trees. A question that
-names a file or asks about one of those categories keeps its usual ranking.
+asks about one of those categories keeps its usual ranking. Naming a source
+file keeps the penalty for test filenames. For example, if a long bug report
+names both `test_requests.py` and `requests/sessions.py` in a traceback,
+search lowers the test file's score unless the opening asks for tests.
+Naming only `test_requests.py` keeps its usual score.
+
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
 directory matches the repository name. A tour also ranks licenses, locale
@@ -1116,8 +1121,20 @@ Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 Use places to locate code. When an answer depends on the order of checks,
 a return value or an exception, use `bodies: "auto"` to request source.
-This can cost more tokens. If you already know the file and line range,
-request just the missing lines with `code.read`.
+Keep the full behavior question in `query`. Leaving out an input or a
+second call can hide the code that determines the answer. The `graph`
+profile's `loom_op` example sets a budget for the source and locations.
+
+```json
+{
+  "op": "code.search",
+  "arguments": { "query": "What does read(0) return?", "bodies": "auto", "token_budget": 2400 }
+}
+```
+
+If the result leaves a branch or return value unclear, use `code.read`
+with `ranges` to request just the missing lines. If you already know the
+file and line range, call `code.read` directly.
 
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
 It normally shows up to two matching `lines` of at most 120 characters each.

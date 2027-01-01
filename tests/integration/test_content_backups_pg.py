@@ -126,9 +126,6 @@ async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) ->
         return f"Disk('backups', 'content-{run}/{backups.shard_path(0, shard_id)}/{name}/')"
 
     assert await cw.submit(entry, [_write(entry, "doc://ann/first", "first notes")]) == [None]
-    # The document's postings as pairs too: the writers fill no pair row yet.
-    pairs = "INSERT INTO pair_postings SELECT * FROM postings WHERE ns_id = {ns_id:UInt64}"
-    await c.execute(pairs, {"ns_id": entry.ns_id})
     full = backups.backup_name(await store.now(c), full=True)
     await store.start(c, database, disk(full), None, f"it-{run}-full")
     assert (await _ended(c, f"it-{run}-full"))["status"] == "BACKUP_CREATED"
@@ -147,7 +144,8 @@ async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) ->
         assert after == before
         # Both documents' rows, the one only the full backup holds too.
         assert after["heads"][0] >= 2 and after["segments"][0] >= 2
-        assert after["pair_postings"][0] > 0
+        # A pair of each document, "first notes" and "second notes", as the writer wrote it.
+        assert after["pair_postings"][0] >= 2
     finally:
         await c.execute(f"DROP DATABASE IF EXISTS {restored} SYNC")
 
