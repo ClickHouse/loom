@@ -60,6 +60,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
 from server.erasure.store import steps_held as held_steps
+from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
@@ -2718,39 +2719,19 @@ async def delete_label_heads_by_user(
     )
 
 
-# The rows a label reach reached (`label_reach`): of a label set naming an erased name, or
-# carrying a removal entry naming one, as the label heads and documents both hold them.
-_REACHED: Final = (
-    "(label_set_id IN {reach_sets:Array(UInt64)}"
-    " OR hasAny(reach_removed, {reach_entries:Array(String)}))"
-)
-# Of those, the rows of a label set the erasure's plan admits (`steps_labels._hit`).
-_REACH_ADMITTED: Final = "label_set_id IN {reach_admitted:Array(UInt64)}"
-# The label sets and removal entries a label reach reached in one namespace, and the label
-# sets its plan admits there (None: every reached one, under an org-wide plan).
-Reach = tuple[Sequence[int], Sequence[str], Sequence[int] | None]
-
-
 # The scope of a saga as the label heads and documents both hold it: a namespace saga's
-# namespaces, or a user saga's own rows; with `reach`, those rows the label reach reached
-# and its plan admits, as the step takes them.
+# namespaces, or a user saga's own rows; with `reach`, the rows of its one namespace a
+# label reach reached and its plan admits, by the step's own filter of them.
 def _heads_scope(
-    scope_type: str, scope: str | Sequence[str], reach: Reach | None = None
+    scope_type: str, scope: str | Sequence[str], reach: pg_steps.LabelReach | None = None
 ) -> tuple[str, dict[str, Any]]:
-    params: dict[str, Any]
+    if reach is not None:
+        (namespace,) = [scope] if isinstance(scope, str) else scope
+        return label_steps.reached_where(namespace, reach.sets, reach.entries, reach.admitted)
     if scope_type == "namespace":
         names = [scope] if isinstance(scope, str) else list(scope)
-        where, params = "namespace IN {ns:Array(String)}", {"ns": names}
-    else:
-        where, params = "user_id = {uid:String}", {"uid": str(scope)}
-    if reach is None:
-        return where, params
-    sets, entries, admitted = reach
-    params = {**params, "reach_sets": list(sets), "reach_entries": list(entries)}
-    if admitted is None:
-        return f"{where} AND {_REACHED}", params
-    params["reach_admitted"] = list(admitted)
-    return f"{where} AND {_REACHED} AND {_REACH_ADMITTED}", params
+        return "namespace IN {ns:Array(String)}", {"ns": names}
+    return "user_id = {uid:String}", {"uid": str(scope)}
 
 
 # The scope's label head rows whose document holds a row at that version in
@@ -2775,15 +2756,16 @@ async def label_heads_left(
     scope_type: str,
     scope: str | Sequence[str],
     *,
-    reach: Reach | None = None,
+    reach: pg_steps.LabelReach | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """How many of the scope's label head rows have no row of their document at that
     version in `loom.documents`: what an erasure run by a build with no
     `document_label_heads.delete` step left, or a release of held documents by such a
-    build. With `reach`, the label sets and removal entries a label reach reached in the
-    scope's namespace and the label sets its plan admits there, only the heads of those
-    rows: what such a build's label reach left in a namespace it reached, and no more.
+    build. With `reach`, of the scope's one namespace only the heads of the rows a label
+    reach reached and its plan admits there, as the step takes them
+    (`steps_labels.reached_where`): what such a build's label reach left in a namespace
+    it reached, and no more.
     Read as a decision, sequentially consistent: a replica behind a document written
     since would count its head, and the delete would take it."""
     client = ch or _default_client()
@@ -2802,39 +2784,44 @@ async def delete_label_heads_left(
     scope_type: str,
     scope: str | Sequence[str],
     *,
-    reach: Reach | None = None,
+    reach: pg_steps.LabelReach | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Delete the scope's label head rows `label_heads_left` counts, with `reach` those of
-    the rows a label reach reached alone. One delete binds the
-    keys of the scope's rows that stay (`_heads_kept`), usually few, and holds none of the
-    rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
-    read in key order and deleted a page at a time, each page after the last key of the
-    one before, so the reads end whatever a delete takes. Both reads take the legal hold
-    filter the run is under (`beside_holds`), as the delete does: a run of a held
-    scope's pages lists only the rows it may delete, and under one page's filter the
-    rows that stay are that page's alone. Every statement is a decision, its reads
-    sequentially consistent. A document written between a read and its delete loses its
+    the rows a label reach reached and its plan admits alone. One delete binds the keys of
+    the scope's rows that stay (`_heads_kept`), usually few, and holds none of the rows it
+    deletes: it takes the scope's other heads stamped (`ingested_at`) no later than the
+    second its read of those keys began, so a document stamped after that second keeps
+    its head. Past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are read in
+    key order and deleted a page at a time, each page after the last key of the one
+    before, so the reads end whatever a delete takes; a document written after a page's
+    read holds a version, and so a key, the page does not name. Both reads take the legal
+    hold filter the run is under (`beside_holds`), as the delete does: a run of a held
+    scope's pages lists only the rows it may delete, and under one page's filter the rows
+    that stay are that page's alone. Every statement is a decision, its reads
+    sequentially consistent. A document stamped no later than that second whose row
+    lands after the read, as a publication the Postgres authority makes late, loses its
     head until its next write, which keeps its held values out. The rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
     held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
     scoped = {"org": org, **params, **held_params}
     with sequential_reads(), decision_reads():
-        kept = await client.query_all(
+        read = await client.query_one(
+            "SELECT toUnixTimestamp(now()) AS at, groupArray(k) AS ks FROM ("
             f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
             f"WHERE org = {{org:String}} AND {where} AND {_heads_kept(where)}{held} "
-            "LIMIT {n:UInt32}",
+            "LIMIT {n:UInt32})",
             params={**scoped, "n": LABEL_HEADS_KEPT_MAX + 1},
         )
+        kept = [int(k) for k in (read or {}).get("ks") or ()]
         if len(kept) <= LABEL_HEADS_KEPT_MAX:
-            keys = sorted(int(r["k"]) for r in kept)
-            term, bound = none_of(_HEAD_KEY, keys, "kept", of="UInt64")
+            term, bound = none_of(_HEAD_KEY, sorted(kept), "kept", of="UInt64")
             return await delete_scoped(
                 LABEL_HEADS_TABLE,
                 org=org,
-                scope_where=f"{where} AND {term}",
-                params={**params, **bound},
+                scope_where=f"{where} AND {term} AND ingested_at <= toDateTime({{cut:UInt32}})",
+                params={**params, **bound, "cut": int((read or {}).get("at") or 0)},
                 ch=client,
             )
         deleted, past = 0, ""

@@ -383,6 +383,53 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
+class _WrittenAfterRead:
+    """`ch`, in which a document `doc://e` is written, stamped the second after, right
+    after the delete's read of the rows that stay."""
+
+    def __init__(self, ch: clickhouse_local.KeptCH) -> None:
+        self.ch = ch
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        row = await self.ch.query_one(sql, params, **kw)
+        if "groupArray(k)" in sql:
+            await self.ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id,"
+                " ingested_at) VALUES ('acme', 'team', 'doc://e', 3, 'u3',"
+                " now() + INTERVAL 1 SECOND)"
+            )
+        return row
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.ch, name)
+
+
+@_LOCAL
+def test_the_delete_of_the_heads_left_keeps_a_head_written_after_its_read(
+    tmp_path: Path,
+) -> None:
+    """Fails when the delete of the label heads a namespace erasure left, which binds the
+    keys of the rows it read as staying, takes the head of a document written after that
+    read: `doc://e`, stamped the second after, keeps its head beside `doc://d`'s, written
+    before the read, and the erased documents' heads go."""
+
+    async def scenario() -> tuple[int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _write(ch, _WRITERS)
+        await _merged(ch)
+        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
+        await _write(ch, (("doc://d", 11, "u1"),))
+        written = cast(Any, _WrittenAfterRead(ch))
+        deleted = await steps_memory.delete_label_heads_left(
+            "acme", "namespace", ["team"], ch=written
+        )
+        return deleted, await ch.query_all(_STORED)
+
+    deleted, heads = asyncio.run(scenario())
+    assert heads == _stored(("doc://d", 11, "u1"), ("doc://e", 3, "u3"))
+    assert deleted == 3
+
+
 class _PageReads:
     """`ch`, counting the page reads of the paged delete of the label heads left."""
 

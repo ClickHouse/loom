@@ -509,9 +509,16 @@ async def _label_heads_left_paged(client: _SettingsRecorder) -> None:
     """The delete of the label heads an erasure left past the rows that stay one delete
     binds: its read of those rows finds more of them, its page read one key left, and
     the delete's own count follows it."""
+    recorded = client.query_one
+
+    async def kept_read(sql: str, params: Any = None, settings: Any = None, **kw: Any) -> Any:
+        row = await recorded(sql, params, settings, **kw)
+        return {"at": 0, "ks": [1]} if "groupArray(k)" in sql else row
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
-        async with _reads_answer(client, [{"k": 1}], [{"k": 2}]):
+        patch.setattr(client, "query_one", kept_read)
+        async with _reads_answer(client, [{"k": 2}]):
             await steps_memory.delete_label_heads_left(
                 "acme",
                 "namespace",

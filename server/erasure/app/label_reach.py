@@ -188,7 +188,7 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
 
 
 async def admitted_reach(
-    org: str, namespace: str | Sequence[str], row: RequestRow
+    org: str, namespace: str | Sequence[str], row: Mapping[str, object]
 ) -> list[tuple[str, labels.Reached, list[int] | None]]:
     """Each namespace the erased label names of the scope reach whose rows the request's
     plan admits, with what it holds of them and the label set ids the plan admits there

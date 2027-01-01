@@ -20,7 +20,7 @@ from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 
 if TYPE_CHECKING:
-    from server.erasure.store.steps_memory import Reach
+    from server.erasure.store.steps_pg import LabelReach
 
 
 def _bucket_client_installed() -> bool:
@@ -492,8 +492,10 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     centroids of clustered document copies a rollout left (rules 14, 158, 202, 247, 253,
     296, 730 and 1302 of docs/architecture/rolling-upgrades.md), the rows of other
     namespaces an erased name's labels reach that a late write left (its rule on label
-    entries an erasure replaced) and the read receipts that landed after their census
-    (docs/architecture/read-receipts.md). For a saga whose steps name
+    entries an erasure replaced), the label heads (`loom.document_label_heads`) a saga, a
+    label reach or a release of held documents by a build without their step left (its
+    rule on the held list's label heads) and the read receipts that landed after their
+    census (docs/architecture/read-receipts.md). For a saga whose steps name
     `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
     from erased vectors, and `--resume` re-centres each under its namespace's clusters
     lease, then deletes the scope's copy rows written before the census. With `--purge`,
@@ -752,11 +754,16 @@ async def _label_heads_left(
     saga whose steps name `label_reach.STEP`, whichever build ran that step, the same
     rows among those it reached in other namespaces of a label set its plan admits there,
     which such a build took whole through the document steps without their heads
-    (`_reached`). A document written since the census, or one a legal hold keeps, holds
-    its row, so its head stays. Counted, and with `resume` deleted, beside the documents
-    a legal hold covers, under the heads' step's own name. How many are left."""
+    (`label_reach.admitted_reach`: from the label state at the incarnation of the
+    erasure's recorded time, which outlives the rows the erasure deleted, as a rerun of
+    the step finds them, so the check is never wider than the step). A document written
+    since the census, or one a legal hold keeps, holds its row, so its head stays.
+    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
+    the heads' step's own name. How many are left."""
+    from server.core.ch import decision_reads
     from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import LABEL_HEADS_STEP
+    from server.erasure.store.steps_pg import LabelReach
 
     steps = row.get("steps_completed") or ()
     left = 0
@@ -765,28 +772,13 @@ async def _label_heads_left(
             ch, row, scope_type, scope, None, "an erasure without their step", resume=resume
         )
     if scope_type == "namespace" and label_reach.STEP in steps:
-        for namespace, reach in (await _reached(row, scope)).items():
-            what = f"a label reach in {namespace}"
-            left += await _heads_left(ch, row, "namespace", [namespace], reach, what, resume=resume)
+        with decision_reads():
+            for n, r, admitted in await label_reach.admitted_reach(str(row["org"]), scope, row):
+                kept = None if admitted is None else tuple(admitted)
+                reach = LabelReach(tuple(r.label_set_ids), tuple(r.entries), kept)
+                what = f"a label reach in {n}"
+                left += await _heads_left(ch, row, "namespace", [n], reach, what, resume=resume)
     return left
-
-
-async def _reached(row: Mapping[str, Any], scope: str | Sequence[str]) -> dict[str, Reach]:
-    """{namespace: (label sets, removal entries, admitted label sets)} the saga's
-    `label_reached.erase` step reached outside its scope and its stored plan admits rows
-    of, as the step finds them again on a rerun (`label_reach.admitted_reach`): from the
-    label state at the incarnation of the erasure's recorded time, which outlives the rows
-    the erasure deleted, with the label sets the plan admits there (None: every reached
-    one, under an org-wide plan), so the check is never wider than the step. Empty for a
-    saga with no plan."""
-    from server.core.ch import decision_reads
-    from server.erasure.app import label_reach
-    from server.erasure.store.rows import RequestRow
-
-    request = cast(RequestRow, dict(row))
-    with decision_reads():
-        reached = await label_reach.admitted_reach(str(row["org"]), scope, request)
-    return {n: (r.label_set_ids, r.entries, admitted) for n, r, admitted in reached}
 
 
 async def _heads_left(
@@ -794,7 +786,7 @@ async def _heads_left(
     row: Mapping[str, Any],
     scope_type: str,
     scope: str | Sequence[str],
-    reach: Reach | None,
+    reach: LabelReach | None,
     what: str,
     *,
     resume: bool,

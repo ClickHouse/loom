@@ -3475,12 +3475,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ten million document rows needs the table migration 552 creates. After step 5, clear
    each with step 2's `loom migrate --target` from the new build, then run the dry run
    again until it passes.
-   Size the stop first: past a million turns, which this counts as migration 200's check
-   does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns; past ten million rows in `loom.documents` (`table = 'documents'`
-   in the same count), `loom document-label-heads-fill`, about 10 minutes per 100 million
-   rows however many namespaces hold them; and the first boot copies the document chunks'
-   vectors into their coded copy ([document vectors stored in the coded
+   Size the stop first: past a million turns, which the first query below counts as
+   migration 200's check does, the stop also lasts `loom lexical-stats-rebuild --backfill`,
+   about 180 minutes per 100 million turns; past ten million rows in `loom.documents`,
+   which the second counts, `loom document-label-heads-fill`, about 10 minutes per 100
+   million rows however many namespaces hold them; and the first boot copies the document
+   chunks' vectors into their coded copy ([document vectors stored in the coded
    copy](#document-vectors-stored-in-the-coded-copy)). Put the database
    `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
@@ -3488,6 +3488,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    SELECT sum(rows) FROM system.parts
    WHERE active AND database = '<LOOM_CH_DATABASE>'
      AND table IN ('conversations', 'memory_evidence')
+   ```
+
+   ```sql
+   SELECT sum(rows) FROM system.parts
+   WHERE active AND database = '<LOOM_CH_DATABASE>'
+     AND table = 'documents'
    ```
 
    Under the Postgres authority, also list the unfinished erasures whose scope is a
