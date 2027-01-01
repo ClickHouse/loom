@@ -175,6 +175,26 @@ async def test_a_second_operation_keeps_the_outline(second: str) -> None:
     assert await _reply(st, page, cap, query) == previous
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "What is the default value of capacity?",
+        "What capacity does it use by default?",
+        "What does Queue.take_one do when capacity is reached?",
+        "What is the default limit?",
+    ],
+)
+async def test_a_question_about_a_class_default_preserves_it(request_text: str) -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", "capacity: int = 25", 1
+    )
+    query = "I use Queue.take_one. " + request_text
+    previous, _ = budget_units(page, cap)
+    assert "capacity" in previous[0].body and previous[1].elided
+    assert await _reply(st, page, cap, query) == previous
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body

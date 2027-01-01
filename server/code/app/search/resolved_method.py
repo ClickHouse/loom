@@ -54,11 +54,14 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
         or not _qualified(method, query)
     ):
         return False
-    # The actual question can ask for a different method that never
-    # reached the page. A plain verb alone does not name that method.
+    # A method named in the setup need not be the subject of the question.
     request = _requests(query)
     parts, _ = spelled_names(request, _MAX_NAMES)
     target = bare_name(method.symbol)
+    if not re.search(rf"\b{re.escape(target)}\b", request) and not re.search(
+        r"\b(?:it|(?:this|that) (?:method|call))\b", request, re.I
+    ):
+        return False
     owner = re.escape(bare_name(page[0].symbol))
     if re.search(rf"\b{owner}\b(?!\s*(?:\.|::){re.escape(target)}\b)", request) or re.search(
         r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
@@ -69,13 +72,13 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
         return False
     # In a result question, 'do I get' does not refer to a method called get.
     subject = re.sub(r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", query, flags=re.I)
-    # A plain name like 'peek' can be absent from the result cards
-    # even though its declaration is present in the outline.
-    members = set(re.findall(r"\b(?:def|fn)\s+(\w+)", page[0].body))
+    # The outline may be the only source of another member or its default.
+    members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
+    members.update(re.findall(r"\b(\w+)\s*(?::(?!:)|=(?!=|>))", page[0].body))
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
-        and not (members - {target}).intersection(re.findall(r"\b\w+\b", subject))
+        and not (members - {target}).intersection(re.findall(r"\b\w+\b", _requests(subject)))
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 
@@ -96,6 +99,7 @@ def fit_resolved_method(
     outline, method = ranked[:2]
     if (
         len(query) > MAX_BODY_CHARS
+        or len(outline.body) > MAX_BODY_CHARS
         or method.kind != "function"
         or not method.path.endswith((".py", ".rs"))
         or method.path != outline.path
@@ -103,7 +107,7 @@ def fit_resolved_method(
         or method.symbol.rpartition("::")[0] != outline.symbol
         or not method.unit_id
         or method.unit_id != str(st.definition_rows[0].get("chunk_id"))
-        or not method.body
+        or not 0 < len(method.body) <= MAX_BODY_CHARS
         or method.elided
         or method.granularity != "unit"
         or method.body.startswith(continuation_prefixes())
