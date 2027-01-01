@@ -398,10 +398,12 @@ async def whole_texts(org: str, key: MemoryKey, row: MemoryRow) -> WholeTexts:
 
 
 async def key_texts(org: str, key: MemoryKey) -> set[str]:
-    """The content hashes of every memory version of the decision `key` under both names
-    of its namespace, whatever the caller reads (`records.writer_versions`' `every_name`):
-    every text the key holds, a redacted one too, since a redaction keeps the hash. What
-    a speaker erasure's purge of the whole key asked for (`decision_residue`)."""
+    """The content hashes of every memory version of the decision `key` under either name
+    of its namespace, whatever the caller reads (`records.writer_versions`' `every_name`),
+    a redacted one too, since a redaction keeps the hash: every text of the key. The
+    caller matches them in the shadow alone, all of whose versions a speaker erasure's
+    purge of the whole key asked for (`decision_residue`); under the namespace's name they
+    hold texts people wrote after that purge."""
     namespace, agent, user_id, session_id, memory_key = key
     writer = (agent, user_id, session_id, memory_key)
     with decision_reads():

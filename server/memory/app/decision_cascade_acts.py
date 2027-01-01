@@ -1951,9 +1951,11 @@ async def settle_in_shadow(
     a delete's redaction keeps it (`_redact_kept_whole`); for a key of `here`, whose row a
     move stored back under the namespace's name, so do its versions there
     (`_redact_here`). For a key of `whole`, one of `here` a speaker erasure's purge took
-    whole, the history under the other name loses every text the key holds but the row's
-    own (`decision_purge.key_texts`): that purge asked for every version there, a person's
-    too, and the row's own words stay served under the namespace's name. The rows derived
+    whole, the history under the other name loses every text the key holds, the row's own
+    too (`decision_purge.key_texts`): that purge asked for every version there, a person's
+    too. The redaction keeps each version's hash, which the author read of the row and
+    `_redact_here` match, and what it scrubs by the text is the shadow's, so the row under
+    the namespace's name keeps its text and its records. The rows derived
     from each key of `taken` (key → its purge's cause) under a provider's terms go first
     (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
     `taken` whose purge may run, those not under a provider's terms and those whose
@@ -1976,7 +1978,7 @@ async def settle_in_shadow(
             batch,
             k,
             goes=goes,
-            keeping=keeping,
+            keeping=() if k in whole else keeping,
             scrubbed=(),
             behind=False,
             written_by=EXTRACTOR_ACTORS,

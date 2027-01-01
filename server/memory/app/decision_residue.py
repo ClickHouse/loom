@@ -70,7 +70,7 @@ version a person wrote reading as restored: the restore's record went with the e
 a wait row's newest write may follow its last purge. A key written since, or with no
 record, is left. No row living on under the namespace's name is taken whole (`_judge`).
 Where the turn keeps such a row of a key the saga took whole, the key's history in the
-shadow loses every text but that row's own, in place: its rows stay, so the key stays on
+shadow loses every text, that row's own too, in place: its rows stay, so the key stays on
 the shadow's pages and is judged at each walk, and it goes with that row once nothing keeps
 the row, while the saga's record lasts. A process keeps, with its turns in a namespace, the
 start of its last whole walk through the shadow's pages and the memory ids the audit named
@@ -79,8 +79,8 @@ walk did; an audit row readable more than a day after its time is found only by 
 that had not walked the shadow. A record has limits: a saga's lives as long as the
 erasure's ledger row, about 90 days after the request, a wait row 90 days after its
 release, and an audit write fails open and the audit's retention drops rows; past its
-record a key is left, a row kept under the namespace's name and its redacted rows in the
-shadow included.
+record a key is left, a row kept under the namespace's name and its rows in the shadow,
+their texts redacted, included.
 
 Each row whose head the purge took is audited `deleted` (`decision.cascade`, reason
 `source_removed:<cause>`), carrying the label of the row as the pass read it, and counted
@@ -200,7 +200,7 @@ class _Page:
     `here`: the keys whose memory a move stored under the namespace's name, where it lives
     on (`_living_on`). `whole`: the keys of `here` a speaker erasure took whole whose row
     under the namespace's name the turn keeps, whose history in the shadow loses every
-    text but that row's own."""
+    text, that row's own too."""
 
     causes: Mapping[str, str]
     heads: Mapping[str, MemoryRow]
@@ -272,9 +272,9 @@ async def sweep(
     the history of each kept under a privacy cause redacted and the rows derived from each
     taken under a provider's terms purged (`decision_cascade_acts.settle_in_shadow`), then
     the taken keys ready purged there, a group of at most `GROUP_KEYS` keys at a time, and
-    audited. The first page starts a walk through the shadow in `audit_mark`, and the last ends it,
-    once the erasure's records of its keys are read. Nothing is sent while the mutation
-    tables are behind (`decision_purge.mutations_behind`)."""
+    audited. The first page starts a walk through the shadow in `audit_mark`, and the last
+    ends it, once the erasure's records of its keys are read. Nothing is sent while the
+    mutation tables are behind (`decision_purge.mutations_behind`)."""
     if not after:
         audit_mark.begin(time.time_ns())
     page = await store.shadow_keys(org, namespace, PAGE_KEYS, after=after)
@@ -415,7 +415,7 @@ async def _judge(
     left. A speaker erasure takes no such row whole: its saga's purge took every version
     under that name, so the row there was written since, and it is judged as a privacy
     cause's. The key's rows in the shadow, which that purge asked for, go with it, and
-    where the turn keeps it, lose every text but its own (`_Page.whole`): a purge of them
+    where the turn keeps it, lose every text, its own too (`_Page.whole`): a purge of them
     alone would leave the pass no key to judge that row by once nothing keeps it."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))

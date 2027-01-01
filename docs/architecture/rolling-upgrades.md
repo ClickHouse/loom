@@ -39227,7 +39227,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is judged as rule 1448 judges it, and a row living on under the namespace's name is
       not taken whole: the saga's purge took every version there, so that row was written
       since. Where N keeps that row, the history in the shadow of a key the saga takes
-      whole loses every text the key holds but that row's own, the move's tombstone's
+      whole loses every text the key holds, that row's own and the move's tombstone's
       among them, in place (`decision_purge.key_texts`), and its rows stay, so N judges
       the key again at each walk and takes it with the row once nothing keeps the row,
       while the saga's record lasts. So N takes an N-1 replica's leftovers at its first
@@ -39239,10 +39239,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version. The records have limits: a saga's lives as long as the erasure's ledger
       row, about 90 days after the request, a wait row 90 days after its release, and an
       audit write fails open and the audit's retention drops rows, so N finds nothing of
-      a purge past those, a row it kept and the key's redacted rows in the shadow
-      staying from then on, and under the Postgres authority a late extraction's copy a
-      person stands behind stays. A rollback needs no step: N-1 reads no such record,
-      and N takes the rows once it serves again, while their records last.
+      a purge past those, a row it kept and the key's rows in the shadow, their texts
+      redacted, staying from then on, and under the Postgres authority a late
+      extraction's copy a person stands behind stays. A rollback needs no step: N-1
+      reads no such record, and N takes the rows once it serves again, while their
+      records last.
       `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
       mixed-version gate does not check this rule.
 

@@ -2834,6 +2834,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # what only its purge deletes: the decision's records, any status, and its memory
     # versions under the namespace's name.
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
+    # Every text of a decision under either name, which the residue pass redacts from the
+    # shadow's history of a key a speaker erasure took whole whose row living on it keeps.
+    await decision_purge.key_texts("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
     # tell whether it landed; and those stating a text the extractor wrote under either
