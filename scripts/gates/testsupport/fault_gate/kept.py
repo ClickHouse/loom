@@ -6,12 +6,12 @@ database of the run's own on the kept writer service, read through the kept sear
 and dropped at teardown.
 
 A server reaches the cell and the shards as one ClickHouse user, so the gate reaches the
-services as the run did, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD`, and starts its own
-stores with the same. Cloud backs the services up, so the servers read the writer's backup
-configuration with the key in `LOOM_CONTENT_CLOUD_API_KEY`, which only views the services
-and their backups; the gate finds the writer's service with it. The shards hold no backups of
-Loom's to judge (I5), and the services keep no filesystem cache log to judge a cold search by
-(I4): the local profile's run judges both.
+services as the run did, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD`, and adds that user to
+the cell's replicas, which start with the dev user. Cloud backs the services up, so the
+servers read the writer's backup configuration with the key in `LOOM_CONTENT_CLOUD_API_KEY`,
+which only views the services and their backups; the gate finds the writer's service with
+it. The shards hold no backups of Loom's to judge (I5), and the services keep no filesystem
+cache log to judge a cold search by (I4): the local profile's run judges both.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ import httpx
 
 from scripts.gates.testsupport.fault_gate import cold_reads
 from scripts.gates.testsupport.fault_gate.deployment import (
+    CH_PASSWORD,
+    CH_USER,
     SHARDS,
     ContentDeployment,
     GateError,
@@ -89,6 +91,11 @@ class KeptDeployment(ContentDeployment):
             raise GateError(
                 "the kept services are reached as the run reached them: set LOOM_CH_USER and "
                 "LOOM_CH_PASSWORD"
+            )
+        if user == CH_USER and password != CH_PASSWORD:
+            raise GateError(
+                f"the cell's replicas start with the dev user {CH_USER}, which the gate cannot "
+                "give another password: reach the kept services as another user"
             )
         super().__init__(run_id, out)
         self.ch_user, self.ch_password = user, password

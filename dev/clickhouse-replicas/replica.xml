@@ -23,11 +23,11 @@
     <keeper_map_path_prefix>/keeper_map_tables</keeper_map_path_prefix>
     <!-- The login of the cluster a Replicated database makes under its own name, which
          Loom reads every replica through: CREATE DATABASE ... ENGINE = Replicated(...)
-         SETTINGS collection_name = 'replicas'. It is the user the compose file creates. -->
+         SETTINGS collection_name = 'replicas'. -->
     <named_collections>
         <replicas>
-            <cluster_username from_env="CLICKHOUSE_USER"/>
-            <cluster_password from_env="CLICKHOUSE_PASSWORD"/>
+            <cluster_username>loom</cluster_username>
+            <cluster_password>loomdev</cluster_password>
         </replicas>
     </named_collections>
 </clickhouse>

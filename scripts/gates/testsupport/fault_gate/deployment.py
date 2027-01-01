@@ -677,16 +677,8 @@ class ReplicatedDeployment(Deployment):
     # -- ClickHouse -------------------------------------------------------------------------
 
     def compose(self, *args: str, timeout: float = 300) -> None:
-        # The replicas take the run's ClickHouse user (the compose file's defaults are the
-        # dev user).
-        env = {
-            **os.environ,
-            "LOOM_REPLICAS_CH_USER": self.ch_user,
-            "LOOM_REPLICAS_CH_PASSWORD": self.ch_password,
-        }
         self.run(
             ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), *args],
-            env=env,
             timeout=timeout,
         )
 
@@ -725,8 +717,30 @@ class ReplicatedDeployment(Deployment):
                 raise GateError(f"port {port} already answers: another replica stack runs")
         self.compose("up", "-d", "--wait", timeout=600)
         for replica in (1, 2):
+            if self.ch_user != CH_USER:
+                self.add_ch_user(replica)
             for db in ("loom", "loom_telemetry"):
                 self.ch_command(replica, CREATE_DATABASE.format(db=db))
+
+    def add_ch_user(self, replica: int) -> None:
+        """The run's ClickHouse user on `replica`, made by the dev user the replicas start
+        with and given every grant that user holds, the `replicas` named collection among
+        them, which creating a Replicated database needs."""
+        import clickhouse_connect
+        from clickhouse_connect.driver.binding import quote_identifier
+
+        user = quote_identifier(self.ch_user)
+        client = clickhouse_connect.get_client(
+            host="127.0.0.1", port=CH_PORTS[replica - 1], username=CH_USER, password=CH_PASSWORD
+        )
+        try:
+            client.command(
+                f"CREATE USER {user} IDENTIFIED BY {{password:String}}",
+                parameters={"password": self.ch_password},
+            )
+            client.command(f"GRANT CURRENT GRANTS ON *.* TO {user} WITH GRANT OPTION")
+        finally:
+            client.close()
 
     def kill_replica(self, replica: int) -> None:
         self.compose("kill", f"ch-{replica}")
@@ -1135,13 +1149,14 @@ class PostgresDeployment(ReplicatedDeployment):
         for name in self.servers:
             self.start_server(name)
         time.sleep(float(self.facts["window_s"]))
+        # Every user on the replicas that writes: the dev one and the run's (`add_ch_user`).
+        users = sorted({CH_USER, self.ch_user})
         self.loom(
             "cell",
             "attach",
             "--cell",
             CELL,
-            "--ch-allow-user",
-            self.ch_user,
+            *[arg for user in users for arg in ("--ch-allow-user", user)],
             env=self.operator_env(),
             timeout=900,
         )

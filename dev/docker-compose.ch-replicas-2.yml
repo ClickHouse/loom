@@ -7,8 +7,7 @@
 #   docker compose -f dev/docker-compose.ch-replicas-2.yml down -v
 #
 # ch-1 answers HTTP on 127.0.0.1:28123 and ch-2 on 28124. LOOM_CLICKHOUSE_IMAGE picks the release,
-# as dev/ci_start_clickhouse.sh does. A dev stack: the user and password are the dev default,
-# or LOOM_REPLICAS_CH_USER and LOOM_REPLICAS_CH_PASSWORD.
+# as dev/ci_start_clickhouse.sh does. A dev stack: the password is the dev default.
 name: loom-ch-replicas-2
 
 x-keeper: &keeper
@@ -37,8 +36,8 @@ x-replica: &replica
     retries: 60
 
 x-replica-env: &replica-env
-  CLICKHOUSE_USER: ${LOOM_REPLICAS_CH_USER:-loom}
-  CLICKHOUSE_PASSWORD: ${LOOM_REPLICAS_CH_PASSWORD:-loomdev}
+  CLICKHOUSE_USER: loom
+  CLICKHOUSE_PASSWORD: loomdev
   CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
 
 x-replica-volumes: &replica-volumes

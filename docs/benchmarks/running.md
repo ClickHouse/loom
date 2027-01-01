@@ -2733,11 +2733,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   - `faults`: the fault gate's `content` profile with its shards on the kept writer service
     ([fault gate](../architecture/failure-and-recovery.md#fault-gate)). Its servers and the
     cell's stores are local. It reaches the services as the run did, with `LOOM_CH_USER` and
-    `LOOM_CH_PASSWORD`, and starts its own stores with that user, since a server reaches
-    the cell and the shards as one. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's
-    organization that can view the services and their backups, with which the gate finds the
-    writer's service and the servers read its backup configuration. It is not the ladder's
-    key, which stops and deletes the services, and no server gets that one.
+    `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
+    user, since a server reaches the cell and the shards as one.
+    `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view the
+    services and their backups, with which the gate finds the writer's service and the
+    servers read its backup configuration. It is not the ladder's key, which stops and
+    deletes the services, and no server gets that one.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings

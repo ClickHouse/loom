@@ -1,32 +1,41 @@
 """The fault gate's content profile on the content scale ladder's kept services
 (scripts/gates/testsupport/fault_gate/kept.py): the shards are databases of the run on the
-kept writer service, whose Cloud service backs them up; the gate and its own stores take
-the run's ClickHouse user; the servers get a key that views the services and never the
-ladder's key; setup starts no backup store or shard container; and the target refuses to
-start without its services, its key or the run's user."""
+kept writer service, whose Cloud service backs them up; the gate takes the run's ClickHouse
+user and adds it to its own replicas, which start with the dev user; the servers get a key
+that views the services and never the ladder's key; setup starts no backup store or shard
+container; and the target refuses to start without its services, its key or the run's
+user."""
 
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
+import clickhouse_connect
 import httpx
 import pytest
+import yaml
 
 from bench import content_scale_hosted as hosted
 from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import census, kept
+from scripts.gates.testsupport.fault_gate import deployment as deployment_module
 from scripts.gates.testsupport.fault_gate.deployment import (
+    CH_PASSWORD,
+    CH_PORTS,
+    CH_USER,
     COMPOSE,
     GateError,
     PostgresDeployment,
+    ReplicatedDeployment,
 )
 from scripts.gates.testsupport.fault_gate.kept import KeptDeployment
+from tests.integration._replicated_database import CREATE_DATABASE
 
 WRITER = "writer.example.invalid:8443"
 SEARCH = "search.example.invalid:8443"
@@ -166,24 +175,94 @@ def test_the_servers_take_the_run_s_user_and_the_view_key_but_never_the_ladder_s
     assert kept.LADDER_KEY == hosted.CLOUD_KEY
 
 
-def test_the_gate_s_own_replicas_take_the_run_s_user(
+class Client:
+    """clickhouse_connect's client: each statement, with the login it ran as."""
+
+    def __init__(self, ran: list[tuple[Any, ...]], port: int, username: str, password: str):
+        self.ran, self.login = ran, (port, username, password)
+
+    def command(self, sql: str, parameters: dict[str, str] | None = None) -> None:
+        self.ran.append((*self.login, sql, parameters))
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("dev_user", [False, True], ids=["run-user", "dev-user"])
+def test_the_gate_s_own_replicas_get_the_run_s_user_before_its_databases(
+    dev_user: bool, deployment: KeptDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        clickhouse_connect,
+        "get_client",
+        lambda host, port, username, password: Client(ran, port, username, password),
+    )
+    monkeypatch.setattr(deployment_module, "answers", lambda port: False)
+    monkeypatch.setattr(deployment, "compose", lambda *args, timeout: ran.append(args))
+    if dev_user:
+        deployment.ch_user, deployment.ch_password = CH_USER, CH_PASSWORD
+
+    ReplicatedDeployment.start_clickhouse(deployment)
+
+    run = (deployment.ch_user, deployment.ch_password)
+    expected: list[tuple[Any, ...]] = [("up", "-d", "--wait")]
+    for port in CH_PORTS:
+        if not dev_user:
+            add = "CREATE USER `ladder` IDENTIFIED BY {password:String}"
+            grant = "GRANT CURRENT GRANTS ON *.* TO `ladder` WITH GRANT OPTION"
+            expected += [
+                (port, CH_USER, CH_PASSWORD, add, {"password": "ladder-secret"}),
+                (port, CH_USER, CH_PASSWORD, grant, None),
+            ]
+        expected += [
+            (port, *run, CREATE_DATABASE.format(db=db), None) for db in ("loom", "loom_telemetry")
+        ]
+    assert ran == expected
+
+
+def test_the_replicas_start_with_the_dev_user_that_every_config_they_mount_names() -> None:
+    compose = yaml.safe_load(COMPOSE.read_text())
+    env = compose["x-replica-env"]
+    bootstrap = env["CLICKHOUSE_USER"]
+    assert (bootstrap, env["CLICKHOUSE_PASSWORD"]) == (CH_USER, CH_PASSWORD)
+    mounts = [v.split(":")[0] for v in compose["x-replica-volumes"]]
+    configs = [m for m in mounts if m.endswith(".xml")]
+    assert "../deploy/clickhouse-config/nlp_user_settings.xml" in configs
+    assert "./clickhouse-replicas/replica.xml" in configs
+    logins = []
+    for config in configs:
+        root = ElementTree.parse(COMPOSE.parent / config).getroot()
+        # The image's setup gives its password to CLICKHOUSE_USER alone: a server with
+        # another user declared without one refuses to start.
+        for user in root.findall("users/*"):
+            assert user.tag == bootstrap or user.find("password") is not None, (config, user.tag)
+        for replica in root.findall("remote_servers/*/shard/replica"):
+            logins.append((replica.findtext("user"), replica.findtext("password")))
+        for collection in root.findall("named_collections/*"):
+            login = collection.findtext("cluster_username"), collection.findtext("cluster_password")
+            logins.append(login)
+    # The replicas read each other, and a Replicated database reads them, as that user.
+    assert logins and set(logins) == {(CH_USER, CH_PASSWORD)}
+
+
+def test_the_cell_attaches_with_the_dev_and_the_run_s_user_allowed(
     deployment: KeptDeployment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ran: list[dict[str, str]] = []
-    monkeypatch.setattr(deployment, "run", lambda argv, env, timeout: ran.append(env))
-    deployment.compose("up", "-d")
-    [env] = ran
-    assert (env["LOOM_REPLICAS_CH_USER"], env["LOOM_REPLICAS_CH_PASSWORD"]) == (
-        "ladder",
-        "ladder-secret",
-    )
-    # The replicas read each other as that user too: no config they mount names the dev
-    # login, which a run's user would not have.
-    mounts = re.findall(r"- \./(\S+\.xml):/etc/clickhouse-server/", COMPOSE.read_text())
-    assert "clickhouse-replicas/replica.xml" in mounts
-    for mount in mounts:
-        config = (COMPOSE.parent / mount).read_text()
-        assert "loomdev" not in config and ">loom<" not in config, mount
+    ran: list[tuple[str, ...]] = []
+    monkeypatch.setattr(deployment, "loom", lambda *args, **kw: ran.append(args))
+    monkeypatch.setattr(deployment, "start_server", lambda name, cell=True: None)
+    monkeypatch.setattr(deployment, "stop_server", lambda name: None)
+    monkeypatch.setattr(deployment, "operator_env", lambda: {})
+    deployment.cell_sha = "sha"
+    deployment.facts["window_s"] = 0
+
+    deployment._prepare_and_attach()
+
+    attach = ran[-1]
+    assert attach[:2] == ("cell", "attach")
+    allowed = [attach[i + 1] for i, arg in enumerate(attach) if arg == "--ch-allow-user"]
+    assert allowed == ["ladder", CH_USER]
 
 
 def test_the_kept_target_reads_no_shard_itself(deployment: KeptDeployment) -> None:
@@ -210,25 +289,29 @@ def test_teardown_drops_the_run_s_databases_once_setup_reached_the_services(
 
 
 @pytest.mark.parametrize(
-    ("results", "unset", "refusal"),
+    ("results", "changed", "refusal"),
     [
-        ({}, "", "--results names no kept services"),
-        (RESULTS, "LOOM_CONTENT_CLOUD_API_KEY", "set LOOM_CONTENT_CLOUD_API_KEY"),
-        (RESULTS, "LOOM_CH_PASSWORD", "set LOOM_CH_USER and LOOM_CH_PASSWORD"),
+        ({}, {}, "--results names no kept services"),
+        (RESULTS, {"LOOM_CONTENT_CLOUD_API_KEY": None}, "set LOOM_CONTENT_CLOUD_API_KEY"),
+        (RESULTS, {"LOOM_CH_PASSWORD": None}, "set LOOM_CH_USER and LOOM_CH_PASSWORD"),
+        (RESULTS, {"LOOM_CH_USER": CH_USER}, "cannot give another password"),
     ],
-    ids=["no-kept-services", "no-key", "no-user"],
+    ids=["no-kept-services", "no-key", "no-user", "dev-user-named"],
 )
 @pytest.mark.usefixtures("env")
 def test_the_kept_target_refuses_to_start_without_its_services_key_or_user(
     results: dict[str, Any],
-    unset: str,
+    changed: dict[str, str | None],
     refusal: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    if unset:
-        monkeypatch.delenv(unset)
+    for name, value in changed.items():
+        if value is None:
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, value)
     monkeypatch.setattr(census, "check", lambda root: [])
     monkeypatch.setattr(fault_gate, "sign_as_the_servers", lambda: None)
     path = tmp_path / "h1.json"
