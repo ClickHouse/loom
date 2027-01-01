@@ -3073,16 +3073,17 @@ def _checking(
     """The op's label scope of the target, built with `short` by a build that checks the
     items of the sets `checked` alone, as a citation's does (`namespace_labels.citing`):
     one that checks the set 7's loads it, as read by its id, and reads it when `reads`;
-    one that checks other sets' reads none."""
-    capped = short.get("capped", frozenset())
+    one that checks other sets' reads none. Each leaves out the rows of the target that
+    `short` leaves out (`unheld`), which no check of the shadow's sets changes."""
+    kept = {"capped": short.get("capped", frozenset()), "unheld": short.get("unheld", {})}
     if (SHADOW, 7) not in checked:
-        return label_scope.LabelScope(targets=targets, shadows={}, capped=capped)
+        return label_scope.LabelScope(targets=targets, shadows={}, **kept)
     return label_scope.LabelScope(
         targets=targets,
         shadows={SHADOW: (7,)} if reads else {},
         loaded={SHADOW: frozenset({7})},
         items_judged={SHADOW: frozenset({7})},
-        capped=capped,
+        **kept,
     )
 
 

@@ -985,13 +985,16 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
 
 
 async def _passing(call: _Call, work: Awaitable[DraftDocRow]) -> DraftDocRow | None:
-    """`work`, one address of a tree, in a block of its address alone (`_alone`); None
-    where the address refuses every rerun alike, which `degraded` notes: a document a
-    person protected against agents' writes, one whose live version the caller does not
-    read a hold covers (`_held_address`), and label sets past the item bounds
-    (`_past_bound`)."""
+    """`work`, one address of a tree, in a block of its address alone
+    (`code_drafts.one_address`): the label scope judged at its address, before its model
+    call or at its write, serves no read of the tree's next address, and the next
+    judgement counts the sets at its own address alone toward the item bounds. None where
+    the address refuses every rerun alike, which `degraded` notes: a document a person
+    protected against agents' writes, one whose live version the caller does not read a
+    hold covers (`_held_address`), and label sets past the item bounds (`_past_bound`)."""
     try:
-        return await _alone(work)
+        with code_drafts.one_address():
+            return await work
     except DocumentLockedError:
         call.degrade("protected_skipped")
     except ValidationError as e:
@@ -1026,15 +1029,6 @@ def _stopped(e: DraftLimitError) -> Stopped:
         if e.extra.get("reason") == "namespace_drafts_max"
         else "author_drafts_max"
     )
-
-
-async def _alone(work: Awaitable[DraftDocRow]) -> DraftDocRow:
-    """`work`, one document's pipeline in a tree, in a block of its address alone
-    (`code_drafts.one_address`): the label scope its write judged at its address serves
-    no read of the tree's next document, and the next write's judgement counts the sets
-    at its own address alone toward the item bounds."""
-    with code_drafts.one_address():
-        return await work
 
 
 async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:

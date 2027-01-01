@@ -147,7 +147,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
     `detail`. Nothing without a plan (a row an older build registered). The Postgres heads
     of every namespace go first; then, a namespace at a time, a derived shadow before its
     target (`_by_plan`), the turns of a shadow (`_turns`) and right after them the
-    ClickHouse rows of the namespace; then the documents and episodes of each
+    ClickHouse rows of the namespace; then the documents, episodes and drafts of each
     (`_erase_documents_of`). So the turns are judged on the heads every namespace keeps,
     before the rows that name them go, the shadow's and its target's alike. The rows
     erased."""
