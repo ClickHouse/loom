@@ -3189,7 +3189,10 @@ those ops. A `connected` source's owner is named as `writer` or `admin` on the n
 grant held through a group, or on a collection above the place, admits the person at the
 gate but is not the owner's standing, which is read from the grants of the place under
 the person's own spellings. Without it `add` answers `CONNECTION_UNAVAILABLE`, and a
-source whose owner loses it stops. On a `connected` source only its owner adds items or changes `include`, since
+source whose owner loses it stops. A connected source's `add`, `check` and `update` run as
+[private work](live-broker.md#private-work) (`fail_closed.private_answer`), and one that
+refuses because the caller's grant on the namespace could not be read counts as the
+server's failure in the request's ledger row. On a `connected` source only its owner adds items or changes `include`, since
 the items read with the owner's account; its owner or an admin of the namespace may
 `check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
 items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
@@ -3966,7 +3969,9 @@ recording source in the mirror answers an empty `probe`, and an update of a reco
 source names in `config` only the people the call sent
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
-the view, and the transport adds and removes nothing.
+the view, and the transport adds and removes nothing. A check, a rotation of the
+credential and an add of a source are refused under a request narrowed to an audience, 403
+`audience_unsupported`: the transports' read-scope step refuses them, and no handler runs.
 
 ### The mirror
 
@@ -6909,11 +6914,14 @@ unset, writes one `knowledge.source.copies_purged` audit row in the source's nam
 (`removals.COPIES_PURGED`, its subject built by `removals.receipt_subject`): the source's
 name, id and kind, the cause, the mechanism `revocation`, the records of the cause
 changed since `revoked_since` in states `removed` and `purged` (`removed`) and
-`deferred` (`deferred`), and `done_at`. Right after the row it sets `revoked_purged_at`
-under the sources lease, while the stored `revoked_since` is unchanged, rather than with
-the turn's state at its end, so a later failure of the turn does not lose the mark. A
-receipt that could not be written is written by a later turn; only a failure between the
-row and its mark writes the row a second time.
+`deferred` (`deferred`), and `done_at`. The row is stored whole, and any caller but one
+with no principal whose read is not narrowed to an audience reads its counts as `null`,
+as a rolling source's receipt ([revocation of a rolling
+source](source-governance.md#revocation-of-a-rolling-source)). Right after the row it
+sets `revoked_purged_at` under the sources lease, while the stored `revoked_since` is
+unchanged, rather than with the turn's state at its end, so a later failure of the turn
+does not lose the mark. A receipt that could not be written is written by a later turn;
+only a failure between the row and its mark writes the row a second time.
 
 The release leg's evaluator for (`slack`, `credential_revoked`) removes a released
 document while the clock that wrote its record still runs, one that began no later than

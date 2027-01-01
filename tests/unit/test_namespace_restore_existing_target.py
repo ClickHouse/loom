@@ -748,6 +748,77 @@ async def test_a_row_protection_leaves_out_is_not_counted_as_written(wire, monke
     }
 
 
+@pytest.mark.asyncio
+async def test_a_row_the_insert_left_out_retires_no_version_under_the_other_name(
+    wire, monkeypatch
+) -> None:
+    """Both restored keys hold a live version under the other name, the target's derived
+    shadow. Fails when the restore retires the one of the key whose row the insert left
+    out because its memory turned protected while it wrote (`insert_version_rows`): no
+    restored row took its place, so its writer never asked for its removal. The written
+    key's version there is retired, as a keyed write's is."""
+    import server.memory.store as memory_repo
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import handlers, snapshot_rows
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    set_current_auth(
+        AuthInfo(
+            subject="owner@x",
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    retired: list[Any] = []
+
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
+        return False, [r for r in rows if r["memory_key"] == "during"]
+
+    async def _heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        # Each key's live version under the shadow, and none under the target.
+        return {
+            k: {"namespace": k[1], "memory_key": k[5], "content_sha256": "c" * 64, "value": '"v"'}
+            for k in keys
+            if k[1] == shadow_of(NS)
+        }
+
+    async def _tombstone(rows: Any, *, trace: str, op: str, superseded: bool) -> list[Any]:
+        assert (trace, op, superseded) == ("superseded:label", "namespace.restore", True)
+        retired.extend(rows)
+        return list(rows)
+
+    monkeypatch.setattr(snapshot_rows, "insert_version_rows", _insert)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _heads)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", _tombstone)
+    inp = _restore_input()
+    memories = [
+        _SnapshotMemoryRow(
+            memory_id=f"3333333{i}-3333-3333-3333-333333333333",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=f'"{key}"',
+            confidence=1.0,
+            source_trace="",
+            pinned=False,
+        )
+        for i, key in enumerate(("during", "written"))
+    ]
+    payload = inp.payload.model_copy(update={"memories": memories, "memory_count": 2})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert (out.counts["written_as_content"], out.counts["skipped_protected"]) == (1, 1)
+    assert [(r["namespace"], r["memory_key"]) for r in retired] == [(shadow_of(NS), "written")]
+
+
 # ------------------------------------------------- a required regression suite
 
 _HELD_KEY, _HELD_TEXT = "metric/net_revenue/definition", "Net revenue is gross less refunds."

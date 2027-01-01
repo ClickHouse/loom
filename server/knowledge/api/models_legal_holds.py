@@ -113,7 +113,8 @@ class HoldConflicts(BaseModel):
     # deferred until no hold covers them.
     rule_matched: int = 0
     # Documents the hold keeps whose purge a revoked credential asked for, in the
-    # namespace or its mirror, deferred until no hold covers them.
+    # namespace (and in its mirror, to a request that reads every copy), deferred until
+    # no hold covers them.
     revocation_purge: int = 0
 
 
