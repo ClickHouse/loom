@@ -425,6 +425,89 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
         await transaction.rollback()
 
 
+async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
+    seeded: tuple[Any, dict[tuple[str, str], int]],
+    sent: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_memory.other_sets_unpublished`. Shadows owing their memory rows: "x"'s
+    revision 1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared,
+    which never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
+    unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one of
+    set 11. Fails when Postgres refuses the statement, when it answers for a revision of a
+    live set, another org's or one parked with its payload cleared, misses an owed, parked
+    or unconfirmed one of another set or one with no journal row, answers a shadow past the
+    bound as holding none, or reads the owed deliveries past their index; rolled back, so
+    the other tests see the seeded rows."""
+    conn, _ = seeded
+    row = pg_memory.MEMORY_ROW
+    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v")}
+    # (org, shadow, seq, label set, lease, last error, settled)
+    revisions = [
+        (ORG, shadows["x"], 1, 7, "now() + interval '30 seconds'", "", False),
+        (ORG, shadows["x"], 2, 9, "now() + interval '30 seconds'", "", False),
+        (ORG, shadows["y"], 1, 9, "'infinity'", pg_memory.PAYLOAD_CLEARED, False),
+        (ORG, shadows["z"], 1, 9, "'infinity'", "boom", False),
+        (ORG, shadows["w"], 1, 9, "now()", "", True),
+        (OTHER, shadows["x"], 1, 11, "now() + interval '30 seconds'", "", False),
+    ]
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        for org, shadow, seq, label_set, lease, error, settled in revisions:
+            await _journal_rows(conn, org, shadow, "generate_series($3::bigint, $3::bigint)", seq)
+            await conn.execute(
+                "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
+                "jsonb_build_object('label_set_id', $4::bigint)) "
+                "WHERE org = $1 AND namespace = $2 AND seq = $3",
+                org,
+                shadow,
+                seq,
+                label_set,
+            )
+            # A settled delivery owes no target.
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                f"last_error) VALUES ($1, $2, $3, $4, {lease}, $5)",
+                org,
+                shadow,
+                seq,
+                0 if settled else row,
+                error,
+            )
+        await _point_at_journal(conn)
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "committed_at) SELECT org, namespace, 'memory', '[]', 1, seq, committed_at "
+            "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
+            ORG,
+            shadows["w"],
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "committed_at) VALUES ($1, $2, 1, $3, now() + interval '30 seconds', now())",
+            ORG,
+            shadows["v"],
+            row,
+        )
+        found = pg_memory.other_sets_unpublished
+        assert await found(ORG, shadows["x"], {7})
+        assert not await found(ORG, shadows["x"], {7, 9})
+        assert not await found(ORG, shadows["y"], {7})
+        assert await found(ORG, shadows["z"], {7})
+        assert not await found(ORG, shadows["z"], {9})
+        assert await found(ORG, shadows["w"], {7})
+        assert not await found(ORG, shadows["w"], {9})
+        assert await found(ORG, shadows["v"], {7, 9})
+        assert await found(OTHER, shadows["x"], {7})
+        await _read_through_the_index(conn, sent)
+        # Past the bound of one: "x"'s two owed revisions, both of live sets, are not judged.
+        monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 1)
+        assert await found(ORG, shadows["x"], {7, 9})
+    finally:
+        await transaction.rollback()
+
+
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:

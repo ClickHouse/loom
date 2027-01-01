@@ -1115,6 +1115,65 @@ async def unpublished(
     )
 
 
+async def other_sets_unpublished(org: str, shadow: str, sets: Iterable[int]) -> bool:
+    """Whether `shadow` holds a revision whose memory row ClickHouse may not show yet, on
+    every replica, of a label set other than `sets` or whose journal row is not found: one
+    whose delivery still owes that row, one parked owing it (but with PAYLOAD_CLEARED,
+    which never sends), or one whose delivery marker no confirm has seen on every replica.
+    For a read that judges the shadow's rows in ClickHouse against every set stored now
+    (`key_holders.trace_hits_read`) after a wait that leaves out the revisions its caller
+    does not read: a user's erasure deletes sets without waiting for the rows that carry
+    them, so such a row can still be owed. One statement, each kind one range of its index
+    (memory_deliveries_owed, memory_deliveries_parked, the markers' primary key) read no
+    further than `UNPUBLISHED_MAX` rows, each one probe of the journal's; a kind holding
+    more answers True, since the rows past the bound are not judged. It reads set ids
+    alone, and its condition passes over rows the caller does not read, so that caller
+    runs it as private work."""
+    if pg.unstorable(org) or pg.unstorable(shadow):
+        return False  # Postgres holds no such scope, so nothing of it is owed
+    args: list[Any] = [org, shadow, MEMORY_ROW]
+    bind = label_scope.binder(args)
+    most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
+    known = bind(sorted(sets))
+    outside = (
+        "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
+        f"= ANY({known}::numeric[]), false)"
+    )
+
+    def judged(table: str, alias: str, where: str, order: str = "") -> str:
+        # The first rows of the kind, numbered, so a row past the bound answers; each
+        # pointed at its journal row as the wait's read points it (`unpublished`).
+        ordered = f"ORDER BY {alias}.{order}" if order else ""
+        rows = (
+            f"SELECT {alias}.org, {alias}.namespace, {alias}.seq, {alias}.committed_at, "
+            f"row_number() OVER ({ordered}) AS nth FROM {table} {alias} "
+            f"WHERE {alias}.org = $1 AND {alias}.namespace = $2 AND {where} {ordered} "
+            f"LIMIT {scanned}"
+        )
+        return (
+            f"EXISTS (SELECT 1 FROM ({rows}) d LEFT JOIN loom.memory_journal j ON {_POINTED} "
+            f"WHERE d.nth > {most} OR {outside})"
+        )
+
+    owing = "d.targets & $3 <> 0"
+    delivered = bind(list(unconfirmed.DELIVERED))
+    kinds = (
+        judged("loom.memory_deliveries", "d", f"{_OWED_DELIVERY} AND {owing}", "seq"),
+        judged(
+            "loom.memory_deliveries",
+            "d",
+            f"{_PARKED_DELIVERY} AND {owing} AND d.last_error <> '{PAYLOAD_CLEARED}'",
+        ),
+        judged(
+            unconfirmed.TABLE,
+            "u",
+            f"u.tbl = ANY({delivered}::text[]) AND u.seq IS NOT NULL",
+            "id",
+        ),
+    )
+    return bool(await pg.fetchval(f"SELECT {' OR '.join(kinds)}", *args))
+
+
 async def parked_among(
     org: str, namespace: str, seqs: Sequence[int], owed: int, kind: Parked
 ) -> bool:

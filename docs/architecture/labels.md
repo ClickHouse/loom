@@ -2875,10 +2875,13 @@ over every revision of those names, so the wait runs as private work.
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's
-`bulk_revision`; the read serves what ClickHouse held before that write. A revision the
-caller reads still holds the read, and answers 503 past the wait. One that parks while the
-read waits for it refuses a review queue, and names `writes_parked` for a read that names
-parked writes (for `memory.search_trace`, only while it is its key's live head).
+`bulk_revision`; the read serves what ClickHouse held before that write. The one read that
+judges rows by every label set stored, a search trace's hits that name no row, asks
+Postgres for such a revision of a set no longer stored and serves none of those hits while
+one is ([reading a shadow](#reading-a-shadow)). A revision the caller reads still holds the
+read, and answers 503 past the wait. One that parks while the read waits for it refuses a
+review queue, and names `writes_parked` for a read that names parked writes (for
+`memory.search_trace`, only while it is its key's live head).
 
 A caller that waits for every revision of its names, whatever its caller reads, says why
 beside the call, and `tests/unit/test_reads_wait_for_readable_revisions.py` lists each with
@@ -5544,9 +5547,16 @@ and `memory.outcome_run` share:
   shadow's range of each table's sort key, and stops at the first such row; while one is
   stored, no such hit is served. An admin's `memory.delete_unreadable` of each such row
   does not reopen those hits, since its tombstone keeps the row's label: they are served
-  again once retention or an erasure has removed every version of each such row. Whether
-  the statement runs follows the hits, the scope and the shadow's live sets, never the
-  rows.
+  again once retention or an erasure has removed every version of each such row. Under the
+  Postgres authority such a row may not be in ClickHouse yet: the wait before these reads
+  leaves out the revisions the scope does not read
+  ([waiting for publication](#waiting-for-publication)), and the erasure deletes the sets
+  without waiting for the rows that carry them. So a statement before that one asks
+  Postgres whether the shadow holds a revision of any other set, or whose journal row is
+  not found, that is still owed, parked, or not yet shown on every replica
+  (`pg_memory.other_sets_unpublished`), each kind read no further than 1,000 rows, past
+  which it answers that it does; while one is, no such hit is served either. Whether the
+  statements run follows the hits, the scope and the shadow's live sets, never the rows.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
 labelled version of it in the shadow, so the name alone cannot tell which of them a hit

@@ -36030,13 +36030,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       holds the request's store figures back as the rule on that hold states, on N under
       the scope its wait then follows (`request_work.scope_and_withhold` in
       `past_time.get_past` and `search_past`): N waits for the revisions that scope
-      admits, N-1 for every revision of the namespace. While both builds serve, the same
-      read can wait, answer 503 or note a parked write by the replica that served it. The
-      statements read the tables N-1 reads and write nothing. No operator step is needed
-      and a rollback needs none. `tests/unit/test_reads_wait_for_readable_revisions.py`
-      checks N's side, and the `integration-postgres` job runs N's statements
-      (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
-      check this rule.
+      admits, N-1 for every revision of the namespace. A judgment of a search trace's hits
+      that name no row (`key_holders.trace_hits_read`) also asks Postgres on N whether the
+      derived shadow holds a revision of a label set no longer stored, or whose journal
+      row is not found, that ClickHouse may not show yet
+      (`pg_memory.other_sets_unpublished`), and serves none of those hits while it does;
+      N-1 waits for that revision at the barrier, then leaves the hits out for its row.
+      While both builds serve, the same read can wait, answer 503 or note a parked write
+      by the replica that served it. The statements read the tables N-1 reads and write
+      nothing. No operator step is needed and a rollback needs none.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` and
+      `tests/unit/test_key_holders.py` check N's side, and the `integration-postgres` job
+      runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

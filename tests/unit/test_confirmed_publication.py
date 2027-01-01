@@ -703,6 +703,10 @@ _STATEMENTS: list[Any] = [
         )
         for kind in ("heads", "history")
     ),
+    pytest.param(
+        lambda: pg_memory.other_sets_unpublished("o", "n~derived", {1, 2}),
+        id="other-sets-unpublished",
+    ),
 ]
 
 

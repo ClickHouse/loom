@@ -13,7 +13,7 @@ from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
-from server.core import label_scope, naming
+from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
@@ -22,6 +22,7 @@ from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
 from server.memory.domain.search_types import TraceHit, split_chunk_key
+from server.memory.store import pg_memory
 from server.memory.store.reads import SHADOW_ROW_TABLES, HiddenKeys, ReadChunk, WriterKey
 
 # The keys of the hits a search computes from the rows it read, which name no row
@@ -196,8 +197,14 @@ async def trace_hits_read(
       statement asks whether the shadow holds a row of any other set in the tables those
       hits are judged by (`reads.shadow_holds_other_sets`): a user's erasure takes the
       label sets that hold the user's person entry and leaves the rows that carry them,
-      which no request reads, so such a row leaves every such hit unserved too. Whether it
-      runs follows the hits listed, the scope and the shadow's live sets, never the rows.
+      which no request reads, so such a row leaves every such hit unserved too. Under the
+      Postgres authority a statement before it asks whether the shadow holds a revision of
+      any other set, or whose journal row is not found, that ClickHouse may not show yet:
+      owed, parked or unconfirmed (`pg_memory.other_sets_unpublished`). The wait leaves out
+      the revisions the request does not read, and an erasure deletes sets without waiting
+      for their rows, so such a revision leaves every such hit unserved as well. Whether
+      either runs follows the hits listed, the scope and the shadow's live sets, never the
+      rows.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -272,7 +279,7 @@ async def trace_hits_read(
                 if (
                     live_sets is None
                     or not label_scope.keeps_every_row(label, namespace, live_sets)
-                    or await memory_repo.shadow_holds_other_sets(
+                    or await _other_sets_in_shadow(
                         org, shadow, live_sets, _judged_tables(keys, chunk_at, entity_of)
                     )
                 ):
@@ -299,6 +306,22 @@ async def trace_hits_read(
         if ok:
             served.add(h)
     return {h for h in served if h.memory_key not in live - held}
+
+
+async def _other_sets_in_shadow(
+    org: str, shadow: str, live_sets: frozenset[int], tables: set[str]
+) -> bool:
+    """Whether `shadow` holds a row of a label set other than `live_sets`, in ClickHouse
+    in `tables` (`reads.shadow_holds_other_sets`) or, under the Postgres authority, one
+    ClickHouse may not show yet (`pg_memory.other_sets_unpublished`): the wait before the
+    judgment leaves out the revisions the caller does not read, and a user's erasure deletes
+    sets without waiting for the rows that carry them. Postgres is asked first, so a row it
+    no longer holds as owed, parked or unconfirmed is one ClickHouse shows by the time it is
+    asked. Both are asked whatever the first answers, so which statements run follows the
+    hits, the scope and the live sets alone."""
+    unpublished = pg.enabled() and await pg_memory.other_sets_unpublished(org, shadow, live_sets)
+    stored = await memory_repo.shadow_holds_other_sets(org, shadow, live_sets, tables)
+    return unpublished or stored
 
 
 def _judged_tables(
@@ -358,7 +381,7 @@ async def run_keys_served(
     time before the run began, lets each read skip the rows logged before it; with none,
     each page reads every row the namespace's log keeps."""
     judged_by = judge or partial(trace_hits_read, org, namespace)
-    scope = await label_scope.scope(org, [namespace])
+    label = await label_scope.scope(org, [namespace])
     keys: list[str] = []
     hits: list[TraceHit] = []
     pending = {TraceHit(k) for k in also if k}
@@ -369,7 +392,7 @@ async def run_keys_served(
         # taken. Whether it fails follows the lag alone, not how many pages hits left out
         # took.
         names = [namespace, naming.shadow_of(namespace)]
-        async with pg_validation.published_reads(org, names, scope=scope):
+        async with pg_validation.published_reads(org, names, scope=label):
             while True:
                 page = await memory_repo.run_trace_keys(
                     org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch

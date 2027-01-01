@@ -179,6 +179,8 @@ _CALLERS = {
     "server/memory/app/graph_relink.py": "the oldest owed row's commit only moves a sweep's "
     "start earlier; sends nothing",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
+    "server/memory/app/key_holders.py": "only leaves out more of a search trace's hits "
+    "that name no row, while the shadow owes ClickHouse a row of another set; sends nothing",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
     "server/memory/app/period_digest.py": "decides a write, which commits",

@@ -19,6 +19,7 @@ from server.memory.app import key_holders
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.domain.search_types import TraceHit
+from server.memory.store import pg_memory
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, NS = "o", "ns"
@@ -513,6 +514,102 @@ def test_a_hit_that_names_no_row_is_not_served_while_the_shadow_holds_a_row_no_o
     served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {*hits, named}))
     assert served == ({named} if other else {*hits, named})
     assert asked == [(_SH, frozenset({7}), tables)]
+
+
+def _postgres_owes_another_set(
+    monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> list[tuple[str, tuple[Any, ...]]]:
+    """Under the Postgres authority, a reader of every live set of the shadow judging a
+    hit that names no row at `k`, whose rows it reads, after a wait that passed
+    (`published_reads`): ClickHouse holds no row of another set, and Postgres answers
+    whether the shadow still owes one (`owed`) to the statement asking
+    (`pg_memory.other_sets_unpublished`). Returns the Postgres statements sent."""
+    from server.auth import namespace_labels
+    from server.core import pg
+
+    scope = LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7})})
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    @asynccontextmanager
+    async def published(org: str, namespaces: Any, *args: Any, **kw: Any) -> AsyncIterator[None]:
+        yield
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        return set(rows)
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset({7})
+
+    async def fetchval(sql: str, *args: Any) -> bool:
+        sent.append((sql, args))
+        return owed
+
+    _judged_by_name(monkeypatch, {(NS, "k"): True})
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(pg_validation, "published_reads", published)
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    return sent
+
+
+@pytest.mark.parametrize("owed", [False, True], ids=["none-owed", "other-set-owed"])
+def test_a_hit_that_names_no_row_is_not_served_while_postgres_owes_a_row_no_one_reads(
+    monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> None:
+    """Fails when a hit that names no row is served while the shadow still owes ClickHouse
+    a row of a label set no longer stored: the wait before the judgment left that revision
+    out, since the reader does not read it, and a user's erasure deleted its set without
+    waiting for it, so ClickHouse, which the other reads ask, holds no such row yet. A hit
+    that names its row is judged by that row."""
+    _postgres_owes_another_set(monkeypatch, owed)
+    named = TraceHit("k", NS, "id-1")
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
+    assert served == ({named} if owed else {TraceHit("k"), named})
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch, owed: bool) -> tuple[list[str], list[Any]]:
+    """What a judgment of a hit that names no row asks, in order, of Postgres and of
+    ClickHouse for a row of another set, and the Postgres statements sent, while Postgres
+    owes one (`owed`) or not."""
+    from server.memory import store
+
+    order: list[str] = []
+    sent = _postgres_owes_another_set(monkeypatch, owed)
+    real = pg_memory.other_sets_unpublished
+
+    async def other_sets(org: str, shadow: str, sets: Any, tables: Any, **_: Any) -> bool:
+        order.append("clickhouse")
+        return False
+
+    async def postgres(org: str, shadow: str, sets: Any) -> bool:
+        order.append("postgres")
+        return await real(org, shadow, sets)
+
+    with monkeypatch.context() as m:
+        m.setattr(store, "shadow_holds_other_sets", other_sets)
+        m.setattr(pg_memory, "other_sets_unpublished", postgres)
+        asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k")}))
+    return order, sent
+
+
+def test_postgres_is_asked_for_a_row_of_another_set_whatever_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whether Postgres is asked for an unpublished row of another set, or
+    ClickHouse for a stored one, or what is sent, follows what either holds rather than the
+    hits, the scope and the live sets: one statement each, the same in both worlds, the
+    Postgres one first, with the shadow and its live sets."""
+    order, sent = _asked(monkeypatch, owed=False)
+    order_owed, sent_owed = _asked(monkeypatch, owed=True)
+    assert order == order_owed == ["postgres", "clickhouse"]
+    assert [s for s, _ in sent] == [s for s, _ in sent_owed] and len(sent) == 1
+    assert sent[0][1][:2] == (ORG, _SH) and [7] in sent[0][1]
 
 
 @pytest.mark.parametrize(
