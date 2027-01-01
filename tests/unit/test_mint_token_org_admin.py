@@ -163,10 +163,9 @@ def test_the_row_a_refusal_names_is_made_by_loom_org_admin_add(
     monkeypatch.setattr(org_cli, "run_connected", lambda run, **_k: asyncio.run(run(None)))
     monkeypatch.setattr(org_cli, "_admin_add", admin_add)
     assert cli.main([*_MINT, "--org", "acme", "--roles", "org_admin"]) == 1
-    for said, org, subject in (
-        (authz.org_admin_how(), "oth", "oz@oth.test"),
-        (capsys.readouterr().err, "acme", "oz@oth.test"),
-    ):
+    refusal = capsys.readouterr().err
+    subject = "oz@oth.test"
+    for said, org in ((authz.org_admin_how(), "oth"), (refusal, "acme")):
         [printed] = re.findall(r"`(loom org admin add [^`]*)`", said)
         argv = shlex.split(printed.replace("<org>", org).replace("<subject>", subject))
         assert cli.main(argv[1:]) == 0

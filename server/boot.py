@@ -213,7 +213,7 @@ async def warn_collection_named_namespaces() -> list[str]:
             "a process with sign-in off, bound to 127.0.0.1, reads and writes them as any "
             "name, so copy what they hold to a new name there; a setting that needs sign-in, "
             "such as LOOM_ORG_HOST_SUFFIX or LOOM_SCIM_TOKEN, refuses to start it, so leave "
-            "that unset in that process alone"
+            "such a setting unset in that process only"
         )
     logging.getLogger(__name__).warning(
         "namespaces named like collections admit no one while sign-in is on (the first 20): "

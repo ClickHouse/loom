@@ -152,12 +152,12 @@ def org_admin_how() -> str:
     from server.core import org_admins
 
     mint = "`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`"
-    sso = (
-        ""
-        if org_connections.deployment_refusal()
-        else "; a member of the admin group of the org's own sign-in connection carries it "
-        "from sign-in"
-    )
+    sso = ""
+    if not org_connections.deployment_refusal():
+        sso = (
+            "; a member of the admin group of the org's own sign-in connection carries the "
+            "role from sign-in"
+        )
     if not org_admins.kept():
         return (
             "an admin of every namespace is not an org admin: this deployment keeps no org "
