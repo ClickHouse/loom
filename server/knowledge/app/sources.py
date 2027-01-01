@@ -198,6 +198,7 @@ from server.knowledge.app import (
     mode_advice,
     overlap,
     screening,
+    served_counts,
     source_access,
     source_covering,
     source_draw,
@@ -7596,6 +7597,10 @@ async def handle_knowledge_source_remove(
 ) -> KnowledgeSourceRemoveOutput:
     name = _confirmed_removal_name(input)
     reason, requester = _removal_asked_by(input)
+    # Its reads and its counts take every copy, whatever the caller reads: decided before
+    # the first, by the label state alone.
+    await served_counts.held_back(input.org)
+    whole = await served_counts.counts_whole(input.org, input.namespace)
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module
 
@@ -7652,25 +7657,20 @@ async def handle_knowledge_source_remove(
                 # Before the retired row: the worker reads the change to remove every copy
                 # for good, and reads none as a restorable retirement.
                 at, change = await _write_removal_change(src, worker, reason, requester, stamp)
-            copies = await _removal_copies(src, stamp, worker=worker, queued=pending_delete)
+            copies = await _removal_copies(
+                src, stamp, worker=worker, queued=pending_delete, counted=whole
+            )
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
 
             await retire(src)
             await _write_removed(retired, queued)
-            await _mark_removed(src, stamp)
-            await _drop_presenters(src)
-            await _drop_exclusions(src)
-            await _drop_audits(src.org, src.namespace, [src])
-            await catalog_admin.blank_card(src)
-            unsettled = await _drop_governance(src.org, src.namespace, [src])
-            if src.kind in ARCHIVE_KINDS:
-                await _end_import_jobs(src)
+            unsettled = await _drop_removed_state(src, stamp)
             await _retract_late_links(src)  # last: a slow pass costs no other step
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
     catalog_admin.start_index(src)
-    withheld = src.access in domain.MIRROR_ACCESS
+    mirrored = src.access in domain.MIRROR_ACCESS
     if change is not None:
         # Outside the sources lease: the change is written and the row inactive, so the
         # worker removes whatever this request's bound leaves.
@@ -7682,27 +7682,50 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
+    # The copies are counted for a caller whose labels hide none of them, and never for a
+    # mirror's removal for good.
+    counted = whole and not (mirrored and change is not None)
     return KnowledgeSourceRemoveOutput(
         name=src.name,
-        documents_pending=0 if withheld else pending,
-        documents_on_hold=on_hold,
+        documents_pending=(0 if mirrored else pending) if counted else None,
+        documents_on_hold=on_hold if counted else None,
         copies=copies,
-        documents_withheld=withheld and change is not None,
+        documents_withheld=not counted,
         change_id=change.change_id if change is not None else "",
     )
+
+
+async def _drop_removed_state(src: KnowledgeSource, at: datetime) -> dict[str, list[str]]:
+    """Under the sources lease, once the registry row of `src` is retired: the removal's
+    mark at `at` (`_mark_removed`), then what the source leaves goes with it, in order:
+    its presenters, its exclusion list, its extractor audits, its catalog card, its
+    governance (`_drop_governance`, whose unsettled check ids it answers) and a chat
+    archive's open import jobs."""
+    await _mark_removed(src, at)
+    await _drop_presenters(src)
+    await _drop_exclusions(src)
+    await _drop_audits(src.org, src.namespace, [src])
+    await catalog_admin.blank_card(src)
+    unsettled = await _drop_governance(src.org, src.namespace, [src])
+    if src.kind in ARCHIVE_KINDS:
+        await _end_import_jobs(src)
+    return unsettled
 
 
 # `copies` of a removal that queued the purge of a rolling source's copies.
 _PURGING = "purging"
 
 
-async def _removal_copies(src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool) -> str:
+async def _removal_copies(
+    src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool, counted: bool
+) -> str:
     """A removal's `copies`: `purging` once it queued the purge of a rolling source's
-    copies, else a worker source's word ("" for any other source). Called before the row
-    is retired, the last time the source's mode reads as it was."""
+    copies, else a worker source's word ("" for any other source), the word of a source
+    that holds copies when the caller is not `counted` (`_removed_copies`). Called before
+    the row is retired, the last time the source's mode reads as it was."""
     if await _queue_rolling_purge(src, at):
         return _PURGING
-    return await _removed_copies(src, queued=queued) if worker else ""
+    return await _removed_copies(src, queued=queued, counted=counted) if worker else ""
 
 
 async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
@@ -7985,18 +8008,25 @@ async def _copies_for_good(
         return at, await store.count_documents(src.org, *domain.home(at))
 
 
-async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
+async def _removed_copies(src: KnowledgeSource, *, queued: bool, counted: bool) -> str:
     """`copies` of a removed worker source: `retiring` when it holds a stored copy,
     `none` otherwise. The caller holds the sources lease and reads this before the
     retirement runs. An assigned source's copies are counted in its namespace; a mirrored
     one's, and a source worker's registration's, in the mirror its retirement was queued
-    under (`queued`), and a `live` one or a namespace without a mirror stores none."""
+    under (`queued`), and a `live` one or a namespace without a mirror stores none. A
+    caller who is not `counted`, whose labels may hide a copy, is answered `retiring`
+    wherever copies are counted, with no count read: `none` would tell that no hidden
+    copy was there."""
     from server.knowledge.app.mirrors import live_mirror
 
     with sequential_reads():
         if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
+            if not counted:
+                return "retiring"
             held = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
         elif queued and (mirror := await live_mirror(src.org, src.namespace)):
+            if not counted:
+                return "retiring"
             held = await store.count_documents(src.org, mirror, domain.source_id_tag(src.source_id))
         else:
             held = 0
@@ -9253,8 +9283,10 @@ def _terms_audit(sent: Mapping[str, Any] | None) -> dict[str, Any]:
 def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any) -> dict[str, Any]:
     """Which source was removed and, for a removal with its documents, why, the requester
     sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
-    and the change that records it, which holds the requester in full. A mirrored source's
-    count is withheld."""
+    and the change that records it, which holds the requester in full and the copies
+    found. Every reader of the namespace's audit lists the row, so it records the counts
+    only in an org where no reader is hidden a copy (`served_counts.recorded`), and none
+    where the answer withheld them (`documents_withheld`)."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
@@ -9267,8 +9299,12 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     return subject | {
         "reason": input.reason or "privacy",
         **audit_requester(input.org, input.namespace, input.requester),
-        "documents_pending": None if withheld else response.get("documents_pending", 0),
-        "documents_on_hold": response.get("documents_on_hold", 0),
+        "documents_pending": None
+        if withheld
+        else served_counts.recorded(response.get("documents_pending", 0)),
+        "documents_on_hold": None
+        if withheld
+        else served_counts.recorded(response.get("documents_on_hold", 0)),
         "change_id": response.get("change_id", ""),
     }
 

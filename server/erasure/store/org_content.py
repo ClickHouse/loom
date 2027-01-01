@@ -43,7 +43,10 @@ async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     if not cluster:
         await c.execute(sql)
         return
-    # The client's own cut names no replica, so the DDL bound and its margin end before it.
+    # The client's own cut names no replica, so the DDL bound and its margin end before it;
+    # under a cut below four seconds the margin outlasts it, so the client's cut can end the
+    # call first, with an error that names no replica. That ends only the client's wait: the
+    # drop stays queued, as on a timeout.
     seconds = max(1, int(min(wait_s, ch.client_cut_s("ddl") - 3)))
     await c.execute(
         f"{sql} ON CLUSTER {quote_identifier(cluster)}",

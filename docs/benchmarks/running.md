@@ -2509,16 +2509,28 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --section embedder=embedder-cost.json --model model.json
 ```
 
-- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as
-  a write chunks it and embedded by the content embedder the settings name, or the generator
-  the rig calibrated (`--corpus generator --rig rig.json --leg growth`, for the slope and
-  bytes checks), as load whether its check passed or not. The generator runs the growth leg
-  alone: no gate reads which corpus a section came from, so a generator's filtered or
-  latency cells would be merged with the real corpus's. The first `--queries` documents of
-  distinct first words are held out as the queries. Documents are dealt over the namespaces
-  as at rung `L`. The load writes `--in-flight` batches at once, each batch's namespaces at
-  once, and embeds the next batches while those write, in `--embed-concurrency` calls a
-  batch.
+- The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
+  documents), chunked as a write chunks it and embedded by the content embedder the settings
+  name. For the slope and bytes checks it is the generator the rig calibrated instead, as
+  load whether its check passed or not: `--corpus generator --rig rig.json --leg growth`.
+  The generator runs the growth leg alone: no gate reads which corpus a section came from,
+  so a generator's filtered or latency cells would be merged with the real corpus's. The
+  first `--queries` documents of distinct first words are held out as the queries. Documents
+  are dealt over the namespaces as at rung `L`, one in 2,000 of them namespace-wide. The
+  last namespace deals the others into one group a 10 documents by each document's index,
+  and the one before it into as many groups by its directory, so a directory's documents
+  share a group, as a team's private files do. The other namespaces deal them into 4,096
+  groups by index. A real document's directory is its path's parent and a generated one's is
+  its topic. How far a group follows topic rests on the corpus: the namespace holds one
+  document in ten of each directory, so where most directories hold a few files, as in code,
+  a group gathers several directories and the deal comes near the index deal. The filtered
+  leg records how far it went. The load deals the directory namespace for every leg, so
+  `run` reads every line of `--texts` and refuses a file at a line that is not UTF-8 or not
+  a JSON object, or a document that names no path, rather than stopping the load partway.
+  Blank lines are skipped. The read is a pass of one core over the file, an hour or more at
+  rung `H2`'s 10^9 documents, so it comes after every other refusal. The load writes
+  `--in-flight` batches at once, each batch's namespaces at once, and embeds the next
+  batches while those write, in `--embed-concurrency` calls a batch.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2541,11 +2553,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   source, size and table in its `generator` section, which rung `H3`'s gate reads
   ([below](#rung-h3)). Each generator point records the generator's spec, and `growth`
   refuses a generator point of another spec than `--rig`'s.
-- `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
-  10 documents), each trained on its rows once the load is in, readers granted groups at
-  each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
-  0.001 from the model file; each draw's readable share as the server counts it, and the
-  rows its records scan for recall 0.95.
+- `filtered`: on the first namespace (groups at a fixed count), the last (one group a 10
+  documents) and the one before it (as many groups, by directory), each trained on its rows
+  once the load is in, readers granted groups at each share from 0.3 to 0.001, as many draws
+  as the share needs, rung `L`'s count at 0.001 from the model file; each draw's readable
+  share as the server counts it, and the rows its records scan for recall 0.95. A share that
+  no grant of whole groups reaches is recorded as such and the leg goes on; each share's
+  draws are saved as they are measured. Beside them it records how far the directory deal
+  follows topic, over the 4,096 lowest-numbered groups to take a document, a uniform sample
+  of them in any file order: documents a directory, directories a group, and the share of a
+  group's documents its largest directory holds, which the judge shows beside the cells. The
+  judge holds every cell of each deal to the same lines: a grant that reaches f, enough
+  draws, each draw's share within 5% of f, and the mean rows at most 25% over the model's.
+  The rows feed upper limits, the price, latency and the narrow reader's budget, so a mean
+  more than 25% under the model's passes and says the model is pessimistic there. A miss of
+  the directory deal amends the design before the next hosted run; no probe count is chosen
+  from its result.
 - `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
   times with the shards' caches dropped and warm, read from every replica's query log by
   the tables each statement reads; a replica's GET rate over rounds of cold searches as
@@ -2602,10 +2625,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
 
 - `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
   vectors are the content embedder's alone, so the growth line checks no generator slope.
-- The latency and org legs' reader reads every group of the fixed layout, so all of each
-  namespace dealt that way, and as many of the last namespace's groups as hold 0.001 of
-  it, the narrowest share the design serves: all of its groups would be a principal a
-  group, ten million at this rung.
+- The latency and org legs' reader is granted groups 0 to N - 1, N the fixed layout's
+  4,096 groups or 0.001 of a granted namespace's groups, whichever is larger: every group
+  of a namespace dealt at the fixed count and a narrow slice of the last two. In the last
+  namespace that slice holds about 0.001 of the rows, the narrowest share the design
+  serves; the directory deal's groups differ in size, so in the one before it the slice
+  holds what their directories do. All of their groups would be a principal a group, ten
+  million in each at this rung.
 - `org`: at each checkpoint, each class searched one search at a time after a pass that
   warms it, then warm and fully cold: each search's time, whether it came back complete,
   the shards in its scope, and its candidate statements' CPU, hedges and refills included,

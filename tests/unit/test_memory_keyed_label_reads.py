@@ -42,6 +42,8 @@ ENTRY = "finance#0:default_label"
 HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 TESTS = "NOT hasAny(reach_removed, {ls_u0:Array(String)})"
 NAMES = "namespace IN {lk_n:Array(String)}"
+# How a read of ids without FINAL groups their versions: one group a key that holds the id.
+BY_KEY = "GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id"
 MID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -249,10 +251,22 @@ async def test_a_status_or_version_read_by_id_judges_each_key_that_holds_the_id(
     await memory_reads.versions_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) == 2
     for statement in ch.calls:
-        grouped = " ".join(statement.sql.split()).split(" GROUP BY ", 1)[1]
-        assert grouped.startswith(
-            "namespace, agent, user_id, session_id, memory_key, memory_id HAVING "
-        )
+        assert f" {BY_KEY} HAVING " in " ".join(statement.sql.split())
+
+
+async def test_the_scope_check_of_conflict_peers_judges_each_key_that_holds_the_id(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the scope check of a conflict's peers groups an id's versions by the
+    name alone: the label condition then tests the id's newest version under any key of
+    the name, so a peer a restore left under another key is reported as hidden once the
+    scope leaves out the newest version of the key it was first written under."""
+    ch = RecordingCH(strict=False)
+    await conflicts_repo.ids_in_scope(ch, ORG, NS, [MID], WHOLE_NAMESPACE)
+    (statement,) = ch.calls
+    grouped, having = " ".join(statement.sql.split()).split(" HAVING ", 1)
+    assert grouped.endswith(f" {BY_KEY}")
+    assert "argMax(reach_removed, version) AS reach_removed" in grouped and TESTS in having
 
 
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
@@ -571,7 +585,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
         "memory_key": "k",
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [located])
-    ch.on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on(BY_KEY, [{"mid": readable}])
     (row,) = await conflicts_repo.list_conflicted(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     named = [readable] if hides else [hidden, readable]
     assert (row["conflict_with"], row["conflict_with_hidden"]) == (named, hides)
@@ -595,7 +609,7 @@ async def test_a_proposal_names_no_conflicting_peer_the_scope_hides_under_the_wh
 
     monkeypatch.setattr(label_scope, "_loader", load)
     page = [MemoryProposal(memory_key="k", memory_id=MID, conflict_with=[hidden, readable])]
-    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch = RecordingCH().on(BY_KEY, [{"mid": readable}])
     await proposals_ops._keep_visible_conflicts(ch, ORG, NS, page, WHOLE_NAMESPACE)
     assert page[0].conflict_with == ([readable] if hides else [hidden, readable])
     assert [TESTS in c.sql for c in ch.calls] == ([True] if hides else [])

@@ -7,7 +7,7 @@ cycle.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
@@ -731,6 +731,50 @@ def hit_row_key(hit: Any, namespace: str = "") -> RowKey:
         session_id,
         str(getattr(hit, "memory_key", "") or ""),
     )
+
+
+class TraceHit(NamedTuple):
+    """A hit a search's trace row lists (`loom.search_trace_log`): its key, and the row it
+    came from as the search recorded it (`trace_row`): the namespace that row is stored in
+    and its memory id, each '' where the search read none."""
+
+    memory_key: str
+    namespace: str = ""
+    memory_id: str = ""
+
+
+def trace_row(hit: Any, namespace: str) -> tuple[str, str]:
+    """The (namespace, memory_id) a search of `namespace` records in its trace row for a
+    hit it served (`returned_rows`): the id of the head the search's head read found
+    holding the hit (`_memory_id`), with the namespace it read that head in (`hit_row`);
+    for a hit with no such head, the namespace its leg read the row in, a labelled row's
+    derived shadow (`stored_namespace`), else the namespace the hit names when that is
+    another target, and '' where the leg read no namespace of a row of `namespace`. A
+    current-state hit's leg reads no id: the search names the row it quotes after the
+    answer, before the trace row's insert (`telemetry._name_current_state`)."""
+    memory_id = str(getattr(hit, "_memory_id", "") or "")
+    if memory_id:
+        return hit_row(hit, namespace)[0], memory_id
+    if stored := stored_namespace(hit):
+        return stored, ""
+    named = str(getattr(hit, "namespace", "") or "")
+    return (named if named and target_of(named) != namespace else ""), ""
+
+
+def trace_hits(keys: Sequence[Any], rows: Sequence[Any]) -> list[TraceHit]:
+    """The hits a trace row lists: each of its `returned_keys` with the row its
+    `returned_rows` names at the same place, a tuple or a mapping. A trace row logged
+    before the log named rows holds none, and names no row for any key."""
+    if len(rows) != len(keys):
+        return [TraceHit(str(k)) for k in keys]
+    return [TraceHit(str(k), *_trace_row_parts(r)) for k, r in zip(keys, rows, strict=True)]
+
+
+def _trace_row_parts(row: Any) -> tuple[str, str]:
+    if isinstance(row, Mapping):
+        return str(row.get("namespace") or ""), str(row.get("memory_id") or "")
+    namespace, memory_id = row
+    return str(namespace or ""), str(memory_id or "")
 
 
 @dataclass(frozen=True)
