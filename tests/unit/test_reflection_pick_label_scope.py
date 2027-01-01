@@ -191,7 +191,7 @@ _HIDDEN_PEERS = {
         memory_type="semantic",
         removed=LAPSED,
     ),
-    # Passes on main too: the join matches the outcome's namespace, never a shadow.
+    # The namespace match alone keeps a shadow row out of the pick.
     "in_the_derived_shadow": _row_at_key(
         session_id="-", status="active", namespace=f"{NS}~derived", label=7
     ),

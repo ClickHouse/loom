@@ -36996,9 +36996,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       any live reflection of the same agent and user, and asks no guard before the model
       call. While both serve, a pass N-1 runs still leaves out a session whose key holds
       only a reflection of another session of that agent and user that carries a removal
-      entry, where N writes the session its reflection beside it; and N-1 still picks a
-      session whose key holds an accepted fact of another agent, user or type, makes its
-      model call and meets the write's 409, where N leaves it out or skips it. Once N has
+      entry, where N writes the session its reflection beside it unless it is an accepted
+      fact the guard reads; and N-1 still picks a session whose key holds an accepted fact
+      of another agent, user or type that the write's guard reads, makes its model call and
+      meets the write's 409, where N leaves it out or skips it. Once N has
       written a session's reflection, both builds find it at the session's identity and
       leave the session out. A worker status row of a pass N-1 ran has no
       `keys_holding_facts`. Neither build stores anything else new, so a rollback needs no

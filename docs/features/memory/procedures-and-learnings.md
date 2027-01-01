@@ -360,9 +360,9 @@ carries a removal entry, an accepted fact whose removal entry lapsed for some re
 row in the namespace's derived shadow. What the pass writes is served alike to every reader,
 so a row some of them are not served must not decide whether it exists. The pass writes the
 session's own reflection beside such a row once; after that, its own reflection leaves the
-session out. A pinned row of that kind can still refuse the write through the pin guard,
-which refuses a writer beside a pinned row it cannot read (409 `PINNED_CONFLICT`, naming no
-row).
+session out. A pinned `active` or `conflicted` row whose removal entry lapsed can still
+refuse the write through the pin guard, which refuses a writer beside a pinned row it cannot
+read (409 `PINNED_CONFLICT`, naming no row).
 
 ## Learnings review queue
 
