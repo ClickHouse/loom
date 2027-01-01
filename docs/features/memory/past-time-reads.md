@@ -1151,11 +1151,11 @@ sets "As recorded at" to the start of the history.
 
 Every code above is a 422. Three more refusals are not about the request's fields:
 
-| Code                  | Status | When                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                      |
-| `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
-| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable.                                                                                                                                                  |
+| Code                  | Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                                                                                                                                 |
+| `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed that the caller's label scope admits, and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there waits for every revision, one the scope does not admit included, and also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable.                                                                                                                                                                                                                                                             |
 
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.
@@ -1179,14 +1179,14 @@ page lists; `namespace.history_coverage` leaves nothing.
   nearer than that is not `settled`: the answer lists `pending`, and a key with no
   version yet answers `pending` instead of `no_recorded_assertion`.
 - **The Postgres memory authority.** A past-time read first waits at the delivery
-  barrier until ClickHouse holds every revision the namespace committed, or answers 503
-  `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
-  head check and the refusal check read the authority's own heads
-  ([storage authority](../../architecture/storage-authority.md)). A past-time
-  `memory.record.query` waits only for a caller whose label condition leaves out a
-  removal, once, before its first statement: that statement and the one that reads where
-  its record history starts judge each record by ClickHouse's copy of its writer's memory
-  row. It waits for every memory row the namespace committed, and answers 503
+  barrier until ClickHouse holds every revision the namespace committed that the
+  caller's label scope admits, or answers 503 `PROJECTION_BEHIND`. Content then comes
+  from ClickHouse's version history, and the head check and the refusal check read the
+  authority's own heads ([storage authority](../../architecture/storage-authority.md)).
+  A past-time `memory.record.query` waits only for a caller whose label condition leaves
+  out a removal, once, before its first statement: that statement and the one that reads
+  where its record history starts judge each record by ClickHouse's copy of its writer's
+  memory row. It waits for every memory row the namespace committed, and answers 503
   `PROJECTION_BEHIND` while a memory delivery of the namespace is parked.
 - **An older build.** A server that does not read the time fields serves today's state
   with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns

@@ -48,10 +48,11 @@ On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and
 It counts the distinct keys returned by the searches logged under the `run_id` from a minute
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
-`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
-waits the same way but is never refused for it: when the wait fails, the close is stored as
-usual and answers `recalled: -1`.
+`run.get` first waits for ClickHouse to hold every revision committed in the namespace and
+its derived shadow that your label scope admits, and answers 503 when it lags past the
+wait, whatever keys the run was served. `run.complete` with the log on waits the same way but
+is never refused for it: when the wait fails, the close is stored as usual and answers
+`recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -1211,15 +1212,18 @@ names no field, as the SDKs' default does: one statement for the keys, a read of
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
 longer stored, whose work grows with the labelled rows the shadow holds, within what is left
 of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
-whether the namespace holds its live row. Under the Postgres memory authority the request
-first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
-filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
-finds Postgres down or every connection to it busy, or the page stores more than 5,000
-distinct keys, the lists the fields ask for answer empty and `degraded` names
-`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
-same Postgres failure after the wait, at the read of the shadow's label sets, fails the
-request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
-a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+whether the namespace holds its live row. Under the Postgres memory authority a
+statement also asks Postgres for a shadow row of a set no longer stored that
+ClickHouse may not show yet, and the request first waits once for ClickHouse to
+hold what your label scope admits, as `run.get` does, for its lists and its
+`memory_activity` filter alike. When the read does not end in time, ClickHouse lags
+past the wait, the wait finds Postgres down or every connection to it busy, or the page
+stores more than 5,000 distinct keys, the lists the fields ask for answer empty and
+`degraded` names `stored_keys_unread`; the runs are still listed, and a key is never served
+unjudged. The same Postgres failure after the wait, at the read of the shadow's label sets,
+fails the request with a 503 instead. Raising the op's budget
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time; a smaller
+`limit` keeps a page under the key bound. The
 dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
 opened from it until the run's own read answers. While your labels may hide a row of the
 namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
@@ -1770,8 +1774,11 @@ answers without the session's reads while a rolling upgrade lasts
   key, and none of a namespace where your labels may hide a row
   ([labels](../architecture/labels.md)). A key left out answers as if the run was never
   served it and never reported it, takes no place in the 500 items, and a request whose
-  every receipt is of such a key answers `found: false`. Under the Postgres memory authority the
-  call first waits for ClickHouse once. When that wait fails, the judgment of the keys does
+  every receipt is of such a key answers `found: false`. Under the Postgres
+  memory authority the call first waits for ClickHouse once, for what your
+  label scope admits, loaded once over every namespace the call names, and it
+  judges a namespace's keys only where that scope and the namespace's own scope
+  both read every row. When that wait fails, the judgment of the keys does
   not end within the op's latency budget or reads more rows than its keys' ceiling, or the
   receipts hold more than 5,000 items or name, with the report, more than 5,000 keys, no
   memory item and no reported key is listed, `degraded` names `stored_keys_unread` and the

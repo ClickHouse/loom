@@ -477,11 +477,8 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     order: list[str] = []
 
     async def _admit(org: str, namespaces: list[str], **kw: object) -> bool:
-        order.append(f"admit {namespaces} owed={kw.get('owed')}")
+        order.append(f"admit {namespaces} owed={kw.get('owed')} scope={kw.get('scope')}")
         return False
-
-    async def _admit_readable(org: str, namespaces: list[str], **kw: object) -> None:
-        order.append(f"admit_readable {namespaces} owed={kw.get('owed')}")
 
     async def _scope(*_a: object) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=("n",))
@@ -493,7 +490,6 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(memory_rollback, "reads_scope", _scope)
     monkeypatch.setattr(pg_validation, "admit", _admit)
-    monkeypatch.setattr(pg_validation, "admit_readable", _admit_readable)
     monkeypatch.setattr(handler, "get_client", lambda: object())
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     with pytest.raises(ValidationError):
@@ -501,11 +497,10 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [
-        f"admit ['n'] owed={owed}",
-        f"admit_readable ['n~derived'] owed={owed}",
-        "earliest",
-    ]
+    # One wait under the caller's scope: the shadow, whose rows it may not read, waits for
+    # the revisions the scope admits alone (`pg_validation.admit_readable`).
+    scope = label_scope.LabelScope(targets=("n",))
+    assert order == [f"admit ['n', 'n~derived'] owed={owed} scope={scope}", "earliest"]
 
 
 # ------------------------------------------------- a required regression suite
