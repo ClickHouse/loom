@@ -93,6 +93,19 @@ def _production(unit: CodeUnit) -> bool:
     )
 
 
+def _wildcard(unit: CodeUnit) -> bool:
+    """A wildcard can replace a binding without spelling its name in this snippet."""
+    if "*" not in unit.body or "import" not in unit.body:
+        return False
+    if unit.elided or len(unit.body) > MAX_BODY_CHARS:
+        return True
+    try:
+        tree = ast.parse(unit.body)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    return any(isinstance(n, ast.alias) and n.name == "*" for n in ast.walk(tree))
+
+
 def _imports(ranked: list[CodeUnit], path: str, target: str, name: str) -> bool:
     module = module_scope(target)
     owner = module.removeprefix("src.")
@@ -100,7 +113,11 @@ def _imports(ranked: list[CodeUnit], path: str, target: str, name: str) -> bool:
     if target.rpartition("/")[0] == path.rpartition("/")[0]:
         allowed.add("." + module.rpartition(".")[2])
     for unit in ranked:
-        if unit.path != path or unit.symbol or name not in unit.body:
+        if unit.path not in (path, target) or unit.symbol:
+            continue
+        if _wildcard(unit):
+            return False
+        if unit.path != path or name not in unit.body:
             continue
         if len(unit.body) > MAX_BODY_CHARS or unit.elided:
             return False
@@ -111,7 +128,7 @@ def _imports(ranked: list[CodeUnit], path: str, target: str, name: str) -> bool:
         except (SyntaxError, ValueError, RecursionError):
             return False
         if not binding_counts(ast.walk(tree))[name] and not any(
-            isinstance(item, ast.alias) and item.name in {name, "*"} for item in ast.walk(tree)
+            isinstance(item, ast.alias) and item.name == name for item in ast.walk(tree)
         ):
             continue
         binding = call_bindings(path, unit.body).imports.get(name)

@@ -111,6 +111,9 @@ async def test_a_composite_cannot_return_to_the_decorator_method() -> None:
         ("from .model import unrelated as build", False),
         ("from .model import build as other", False),
         ("from .model import build\nbuild = replacement", False),
+        ("from .other import *", False),
+        ("from .model import build\nfrom .other import *", False),
+        ("from .model import build  # from .other import *", True),
     ],
 )
 @pytest.mark.parametrize("discarded", [False, True])
@@ -123,6 +126,21 @@ async def test_visible_imports_must_agree_with_the_factory(
     header.kind, header.symbol = "file_header", ""
     (hidden if discarded else rows).append(header)
     assert (await _place(rows, hidden) is not rows) == valid
+
+
+@pytest.mark.parametrize("module", ["__init__", "api", "model"])
+@pytest.mark.parametrize("kind", ["file_header", "other"])
+async def test_a_separate_wildcard_can_replace_the_factory_or_receiver(
+    module: str, kind: str
+) -> None:
+    rows, hidden = _rows()
+    export = _row("", 2, "from .api import option", module="__init__")
+    export.kind, export.symbol = "file_header", ""
+    rows.append(export)
+    patch = _row("", 67, "from .current import *", module=module)
+    patch.kind, patch.symbol = kind, ""
+    hidden.append(patch)
+    assert await _place(rows, hidden) is rows
 
 
 async def test_a_sibling_package_cannot_import_the_name_from_another_module() -> None:
