@@ -10,13 +10,14 @@ of the org's labels, one that reads it only for the version an open publication 
 lets in among them, as a document's head read judges by it; under the plain filter the
 org decides: an org with no label set and no removal entry keeps its figures.
 `stewardship.list` reads every item's row (`store.namespace_state`), then each item's
-head, and decides by the same scope before its first read.
+head, and decides by the same scope before its first read, as does `knowledge.list` with
+`mine`, which derives the same items.
 
 A defect these fail on: an op whose `Server-Timing`, or whose answer, tells a hidden
 assigned target from a key nobody assigned; a list whose `Server-Timing` tells a namespace
-whose one item is hidden from one with no item; an op that sends its first statement
-before it decides; and one that holds the figures back in an org that holds no labelled
-row.
+whose one item is hidden from one with no item; an op, a `mine` list among them, that
+sends its first statement before it decides; and one that holds the figures back in an
+org that holds no labelled row.
 """
 
 from __future__ import annotations
@@ -35,7 +36,8 @@ from server.core import label_scope, pg, request_work
 from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.knowledge.app import document_reads
+from server.knowledge.api.models_knowledge import KnowledgeListInput
+from server.knowledge.app import copy_freshness, document_reads
 from server.knowledge.store import documents
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -164,14 +166,22 @@ class _TargetCH:
         return {}, set(uris) & self.documents
 
 
-def _world(target: Target, scope: LabelScope, *, assigned: bool) -> _TargetCH:
+def _world(
+    target: Target,
+    scope: LabelScope,
+    *,
+    assigned: bool,
+    events: list[dict[str, Any]] | None = None,
+) -> _TargetCH:
     """A key nobody assigned, or an assigned target whose memory or document `scope`
-    hides."""
+    hides, whose stewardship rows are `events`: by default its `assign` row, as
+    `target_events` selects it."""
     if not assigned:
         return _TargetCH([], [])
+    rows = [_assigned(target)] if events is None else events
     if target == MEMORY:
-        return _TargetCH([_assigned(target)], [_hidden_row(scope)])
-    return _TargetCH([_assigned(target)], [], frozenset({target[1]}))
+        return _TargetCH(rows, [_hidden_row(scope)])
+    return _TargetCH(rows, [], frozenset({target[1]}))
 
 
 @pytest.fixture
@@ -375,10 +385,9 @@ async def test_a_list_times_an_item_whose_target_is_hidden_as_no_item(
     label."""
     scope_of(scope)
     org_labels(False)
-    hidden = _world(target, scope, assigned=True)
     worlds = {
         "no item": _TargetCH([], []),
-        "a hidden item": _TargetCH([_listed(target)], hidden.hidden, hidden.documents),
+        "a hidden item": _world(target, scope, assigned=True, events=[_listed(target)]),
     }
 
     async def listed() -> Any:
@@ -389,6 +398,45 @@ async def test_a_list_times_an_item_whose_target_is_hidden_as_no_item(
     assert seen["no item"][1] == "app;dur=1"
     for case, ch in worlds.items():
         assert ch.held and all(ch.held), (case, ch.held)
+
+
+class _Stop(Exception):
+    """Ends a call at its read of the namespace's items."""
+
+
+@pytest.mark.parametrize("scope", HIDING, ids=HIDING_IDS)
+async def test_a_mine_list_decides_before_it_reads_the_items(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`knowledge.list` with `mine` derives each namespace's items as `stewardship.list`
+    does, and a list that finds nothing of the caller's reads no document after them: the
+    figures are held back before the items are read, under each scope that reads a label
+    column, before this replica's org check has seen a label."""
+    scope_of(scope)
+    org_labels(False)
+    held: list[bool] = []
+
+    async def named(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *names]
+
+    async def withheld(org: str, namespaces: Any, **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    async def items(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        held.append(request_work.store_parts_withheld())
+        raise _Stop
+
+    monkeypatch.setattr(document_reads, "readable_namespaces", named)
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    monkeypatch.setattr(store, "namespace_state", items)
+    with _request(), pytest.raises(_Stop):
+        await document_reads.handle_knowledge_list(
+            KnowledgeListInput(org=ORG, namespace=NS, mine=True)
+        )
+    assert held == [True]
 
 
 # Each op and a target it reads: the namespace takes no review, which is refused unread.

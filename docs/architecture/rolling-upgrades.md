@@ -36329,22 +36329,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are not rewritten. A rollback needs no step. `tests/unit/test_curator_opinions.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1371. **`stewardship.list` decides its store figures by the request's scope of the
-      namespace, the version an open publication request lets in included** (no
-      migration, no setting, no stored form, no wire field; `stewardship.attention` calls
+1371. **`stewardship.list` and `knowledge.list` with `mine: true` decide their store
+      figures by the request's scope of the namespace, the version an open publication
+      request lets in included** (no migration, no setting, no stored form, no wire field;
+      `stewardship.attention`, the derivation both read, calls
       `request_work.withhold_store_parts_under` with `label_scope.scope` in place of
       `reads.revision_scope`, before `store.namespace_state`). For a caller whose only
       label term is an open publication request, N holds back the statement count, rows
-      and bytes read of each `stewardship.list` call before its first read, whatever this
+      and bytes read of each such call before its first read of the items, whatever this
       replica's org check has seen: its `Server-Timing` carries no `ch` or `pg` part and
-      its ledger row no `out_ch_*` or `out_pg_*` figures. N-1 leaves the decision for such
-      a caller to the org check, so before this replica's check sees a label it counts the
-      figures of a namespace with no item, and of one whose only item is a hidden memory,
-      and holds them back only once a document item's head read does. While both builds
+      its ledger row no `out_ch_*` or `out_pg_*` figures. N holds back those of a stale
+      `knowledge.list` whose page holds a row too, since it derives the items of the
+      page's namespaces for its steward columns. N-1 leaves the decision for such a caller
+      to the org check, so before this replica's check sees a label it counts the figures
+      of a namespace with no item, and of one whose only item is a hidden memory, and
+      holds them back only once a document item's head read does. A `mine` list that
+      finds nothing of the caller's reads no document after the items. While both builds
       serve, the figures N-1 reports can still tell a namespace whose one item is hidden
-      from one with no item. Every other caller, and `curator.status`, which decides by the
-      same scope already, is answered the same on both builds. Both builds answer the same
-      body and write the same rows. A rollback needs no step.
+      from one with no item. Every other caller, and `curator.status` and
+      `namespace.worklist`, which decide by the same scope already, are answered the same
+      on both builds. Both builds answer the same body and write the same rows. A rollback
+      needs no step.
       `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 

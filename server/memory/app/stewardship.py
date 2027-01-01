@@ -559,8 +559,8 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     caller who lacks it is not. The items are read whatever their targets the scope
     admits, and the targets' reads follow them, so the request's scope of the namespace
     decides the request's store figures before the items are read
-    (`request_work.withhold_store_parts_under`), as `_target_events` decides them: its
-    condition reads a label column wherever that of a memory's head read does
+    (`request_work.withhold_store_parts_under`), as `_target_events` decides them: the
+    scope's condition reads a label column wherever that of a memory's head read does
     (`revision_scope`) or a document's (`documents.judged_scope`, which keeps the version
     an open publication request lets in). A scope that reads a label column for that
     version alone holds the figures back whatever this replica's org check has seen, so a
