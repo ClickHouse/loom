@@ -2424,13 +2424,13 @@ depends on what the copy holds of the key:
 With no live row, each kind of derived row has a bound of its own, each time to its second,
 a later write's in that second too:
 
-| Derived rows | Retired |
-|---|---|
-| The key's search rows | Those below the tombstone of the delete that removed the newest version |
-| The active records of a kind its writer wrote | Those below the last delete that removed a row of that kind |
-| `memory.set` chunks that no live head of the copy writes | Those made by the last delete |
-| A procedure's runs | Those made by the last delete that removed a procedure: another writer's procedure may record a run at the key after it and before a later delete of another type, and that run stays |
-| The live search rows of a summary built from the key that the copy holds tombstoned | All |
+| Derived rows                                                                        | Retired                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The key's search rows                                                               | Those below the tombstone of the delete that removed the newest version                                                                                                               |
+| The active records of a kind its writer wrote                                       | Those below the last delete that removed a row of that kind                                                                                                                           |
+| `memory.set` chunks that no live head of the copy writes                            | Those made by the last delete                                                                                                                                                         |
+| A procedure's runs                                                                  | Those made by the last delete that removed a procedure: another writer's procedure may record a run at the key after it and before a later delete of another type, and that run stays |
+| The live search rows of a summary built from the key that the copy holds tombstoned | All                                                                                                                                                                                   |
 
 A clear retires no chunk, so the rule for chunks is that of the newest other delete: a
 `memory.delete_version` before a clear keeps every live head's, and a `memory.delete`
