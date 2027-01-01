@@ -95,10 +95,20 @@ class MutationStillRunning(TimeoutError):
 
 class ReplicaUnreachable(BackendUnavailableError):
     """A replica did not answer an erasure's read of every replica: no connection try
-    reached it, or it did not answer in time (`ch_errors.no_answer`). An outage, so the
-    saga gives the attempt back (`saga._gives_back_attempt`) and the recovery worker runs
-    it again once the replica answers. A replica that answers with a refusal, such as one
-    whose remote user lacks the grant (497), is no outage, and its attempt counts."""
+    reached it, or the connection to it broke or timed out (`ch_errors.no_answer`). An
+    outage, so the saga gives the attempt back (`saga._gives_back_attempt`) and the
+    recovery worker runs it again once the replica answers. A replica that answers with a
+    refusal, such as one whose remote user lacks the grant (497), is no outage, and its
+    attempt counts. So does a replica that accepts the read and then hangs: the read
+    reaches its own deadline first (`BackendTimeoutError`, or 159 from
+    `max_execution_time`), which a costly read reaches as well."""
+
+
+class WaitCut(BackendUnavailableError):
+    """A wait for a mutation reached the end of the work that runs it (`cut_at`: a worker
+    pass's deadline, or a share of the pass) before its own limit, with the command still
+    pending: the work ran out, not the wait, so the saga gives the attempt back
+    (`saga._gives_back_attempt`) and a later pass waits again."""
 
 
 async def replica_rows(
@@ -123,6 +133,25 @@ class MutationsAhead(BackendUnavailableError):
     attempt counts, as for a mutation of the saga's own that outlasts its wait
     (`MutationStillRunning`): one that keeps failing, or traffic that never leaves the
     table idle, ends the saga abandoned for a person to see."""
+
+
+# When each wait for a mutation inside `cut_at` ends at the latest (monotonic).
+_CUT_AT: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "loom_erasure_wait_cut", default=float("inf")
+)
+
+
+@contextlib.contextmanager
+def cut_at(at: float) -> Iterator[None]:
+    """End each wait for a mutation inside the block at `at` (monotonic), or at an
+    enclosing block's earlier end: a wait whose command is still pending there, before its
+    own limit, raises `WaitCut` after one last poll. Its own limit running out first raises
+    `MutationStillRunning`, which counts the attempt."""
+    token = _CUT_AT.set(min(_CUT_AT.get(), at))
+    try:
+        yield
+    finally:
+        _CUT_AT.reset(token)
 
 
 # The saga whose steps are running, for the mutation tag. With the saga id in
@@ -511,8 +540,9 @@ async def wait_for_saga_done(*, wait_s: float, ch: _CHClient | None = None) -> N
     table, for up to `wait_s` in all: the barrier before a census, which counts on one
     replica. A step run again after its wait stopped counts on one replica too, which can
     have applied a command another has not, and sends nothing. Past the wait
-    `MutationStillRunning`, a command that keeps failing `MutationFailed`, and a replica
-    that does not answer `ReplicaUnreachable`. Nothing outside a saga."""
+    `MutationStillRunning`, at the end of an enclosing `cut_at` `WaitCut`, a command that
+    keeps failing `MutationFailed`, and a replica that does not answer
+    `ReplicaUnreachable`. Nothing outside a saga."""
     tags = _saga_tags()
     if not tags:
         return
@@ -826,12 +856,14 @@ async def wait_for_mutation(
     the wait ends at the first that lists none, the first poll too: for a tag several
     commands carry (a saga's prefix), where the newest command listed may be a finished
     one. `cluster`: the servers to ask (`replica_cluster`), read here when None. A
-    replica that does not answer fails the poll, and so the step (`ReplicaUnreachable`)."""
+    replica that does not answer fails the poll, and so the step (`ReplicaUnreachable`).
+    Inside `cut_at` the wait also ends at the block's end (`WaitCut`)."""
     ch = ch or _default_client()
     if cluster is None:
         cluster = await replica_cluster(ch)
     sql, params = _mutation_read(cluster, table, tag, pending_only=pending_only)
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
+    cut = _CUT_AT.get()
     started = time.monotonic()
     seen = False
     # The polls in a row that report a failure: when the first came, and how many of them
@@ -902,7 +934,13 @@ async def wait_for_mutation(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
                 f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
-        await asyncio.sleep(mutation_poll_s(elapsed))
+        left = cut - time.monotonic()
+        if left <= 0:
+            raise WaitCut(
+                f"the wait for mutation {tag} on {table} reached the end of its pass "
+                f"after {elapsed:.0f}s"
+            )
+        await asyncio.sleep(min(mutation_poll_s(elapsed), left))
 
 
 def ns_list_predicate(where: str) -> str:

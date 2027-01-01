@@ -573,7 +573,10 @@ create MergeTree-family tables with replicated engines.
    [abandoned](../features/memory/retention-and-erasure.md#abandoned-sagas) after its
    attempts. Once the grant is in place, resume it with `loom erasure-re-verify --resume`.
    A replica that does not answer fails the erasure's attempt without counting it, and the
-   recovery worker runs the saga again once the replica answers.
+   recovery worker runs the saga again once the replica answers. A replica that never
+   comes back therefore holds every erasure, and `LoomErasureBehind` fires once a saga
+   stays failed for 15 minutes: drop the replica from the Replicated database
+   (`SYSTEM DROP DATABASE REPLICA`) or from the `LOOM_CH_CLUSTER` cluster definition.
 
 Once the refreshable views exist, run this query as the migration user. Replace both
 occurrences of `loom` with your `LOOM_CH_DATABASE` value. Expect a row for each view

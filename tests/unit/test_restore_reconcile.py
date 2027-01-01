@@ -5352,7 +5352,7 @@ def _run_steps_of(
     asyncio.run(replay._run_steps(input, "e1", [("probe", step)], row))
 
 
-@pytest.mark.parametrize("scope_type", sorted(set(_PATH_SCOPES) - {"speaker"}))
+@pytest.mark.parametrize("scope_type", sorted(_PATH_SCOPES))
 def test_a_replay_waits_for_every_replica_once_its_steps_end(
     monkeypatch: pytest.MonkeyPatch, _replicas_caught_up: list[str], scope_type: str
 ) -> None:
@@ -5368,6 +5368,29 @@ def test_a_replay_waits_for_every_replica_once_its_steps_end(
 
     _run_steps_of(monkeypatch, scope_type, step)
     assert waited == [[]] and _replicas_caught_up == ["e1"]
+
+
+@pytest.mark.parametrize("scope_type", sorted(_PATH_SCOPES))
+def test_a_replay_whose_wait_for_every_replica_fails_fails_at_its_census_step(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when a replay whose wait for every replica did not end ends as if every
+    replica had finished its commands, which `replay` then records completed while a
+    replica serves the rows, or names the failure other than the census step's."""
+    from server.erasure.app.saga_steps import ErasureStepError
+    from server.erasure.store import mutations
+
+    async def still_running() -> None:
+        raise mutations.MutationStillRunning("a command is still running on a replica")
+
+    async def step(*a: Any, **k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(replay, "every_replica_done", still_running)
+    with pytest.raises(ErasureStepError) as raised:
+        _run_steps_of(monkeypatch, scope_type, step)
+    assert raised.value.step == "verify.residue"
+    assert isinstance(raised.value.cause, mutations.MutationStillRunning)
 
 
 @pytest.mark.parametrize("scope_type", sorted(_PATH_SCOPES))

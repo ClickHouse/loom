@@ -22,7 +22,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
@@ -99,10 +99,10 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
     MutationsAhead,
-    MutationStillRunning,
     completed,
     current_doc_filter,
     current_saga,
+    cut_at,
     doc_filter_scope,
     find_pending_mutation,
     mutation_poll_s,
@@ -212,39 +212,33 @@ def mirrors_reached(scope: _NS) -> int:
 
 
 # The longest one attempt waits, before its census, for every replica to finish the
-# saga's commands: well inside the recovery worker's pass (`recovery.MAX_PASS_SECONDS`,
-# 900 s), so a replica that answers but never lists a command, as one that lost its Keeper
-# session, ends the attempt counted and leaves the pass to the batch's other sagas.
+# saga's commands, past which the attempt counts: well inside the recovery worker's pass
+# (`recovery.MAX_PASS_SECONDS`, 900 s).
 CENSUS_WAIT_S: Final = 300.0  # not a setting: sized to fit the recovery pass deadline
-# What a census wait leaves of its worker pass, for the run's terminal rows.
+# What a wait for a mutation leaves of its worker pass, for the run's terminal rows.
 _PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
 
 
-class CensusWaitCut(BackendUnavailableError):
-    """The wait before a census reached its worker pass's deadline with a command of the
-    saga still pending on a replica: the pass ran out, not the replica, so the attempt is
-    given back (`saga._gives_back_attempt`) and a later pass waits again."""
+def pass_cut(stop_at: float | None = None) -> AbstractContextManager[None]:
+    """End each wait for a mutation inside the block (`mutations.cut_at`)
+    `_PASS_MARGIN_S` before the running worker pass's deadline, or at `stop_at`
+    (monotonic, a leg's share of the pass) when that comes first: a wait cut there raises
+    `WaitCut`, which gives the attempt back, so a replica that never lists a command (one
+    that lost its Keeper session) cannot hold the pass past its terminal rows. No end
+    outside a pass with no `stop_at`."""
+    end = time.monotonic() + pass_context.time_left() - _PASS_MARGIN_S
+    return cut_at(end if stop_at is None else min(end, stop_at))
 
 
 async def every_replica_done() -> None:
     """Wait until every replica has finished each command the running saga sent
     (`wait_for_saga_done`), before a census that reads one replica: for up to
     `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when shorter, past which
-    `MutationStillRunning` counts the attempt. Inside a worker pass the wait ends
-    `_PASS_MARGIN_S` before the pass's deadline when that comes first, and a wait cut there
-    raises `CensusWaitCut`. A replica that does not answer raises `ReplicaUnreachable`,
-    which gives the attempt back; one that refuses the read counts it."""
-    budget = min(float(settings.erasure_mutation_wait_s), CENSUS_WAIT_S)
-    left = pass_context.time_left() - _PASS_MARGIN_S
-    if left >= budget:
-        await wait_for_saga_done(wait_s=budget)
-        return
-    try:
-        await wait_for_saga_done(wait_s=max(0.0, left))
-    except MutationStillRunning as e:
-        raise CensusWaitCut(
-            "the wait for every replica before the census reached its pass's deadline"
-        ) from e
+    `MutationStillRunning` counts the attempt. Inside `pass_cut` the wait ends at the
+    block's end (`WaitCut`, given back). A replica that does not answer raises
+    `ReplicaUnreachable`, which gives the attempt back; one that refuses the read counts
+    it."""
+    await wait_for_saga_done(wait_s=min(float(settings.erasure_mutation_wait_s), CENSUS_WAIT_S))
 
 
 async def _step_verify_residue(

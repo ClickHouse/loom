@@ -62,7 +62,6 @@ from server.erasure.app.saga_steps import (
     PG_ONLY_STEPS,
     SESSION_STEPS,
     USER_STEPS,
-    CensusWaitCut,
     ErasureStepError,
     _step_verify_residue,
     authority_steps,
@@ -71,6 +70,7 @@ from server.erasure.app.saga_steps import (
     census_spellings,
     erased_scope,
     mirrors_reached,
+    pass_cut,
     pin_person_hashes,
     pinning_in,
     record_held_waits,
@@ -111,14 +111,14 @@ _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
 # answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
 # be read, a write another unfinished erasure holds back, a ClickHouse replica that did not
-# answer, a wait for every replica its pass's deadline cut): one warning line, no traceback.
+# answer, a wait for a mutation its pass's deadline cut): one warning line, no traceback.
 _TRANSIENT_FAILURES = (
     ErasureBackendError,
     *pg.STORE_NOT_NOW,
     HoldsUnreadableError,
     ErasureUnfinished,
     erasure_mutations.ReplicaUnreachable,
-    CensusWaitCut,
+    erasure_mutations.WaitCut,
 )
 
 
@@ -141,13 +141,12 @@ def _gives_back_attempt(e: BaseException) -> bool:
     holds of its scope (`HoldsUnreadableError`), or whose read of every ClickHouse replica
     one did not answer (`ReplicaUnreachable`): an outage never abandons a deletion. A
     replica that refuses that read, as one whose remote user lacks the grant, counts: the
-    saga ends abandoned until a person fixes the grant and resumes it. Nor does a census
-    whose wait for every replica its worker pass's deadline cut (`CensusWaitCut`): the pass
-    ran out, not the replica. A wait that ran out within the pass counts
-    (`MutationStillRunning`): a replica that answers but never lists the saga's command, as
-    one that lost its Keeper session, then ends the saga abandoned. Nor
-    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
-    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a user
+    saga ends abandoned until a person fixes the grant and resumes it. Nor does a step or
+    census whose wait for a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the
+    pass ran out, not the wait. A wait that ran out its own limit counts
+    (`MutationStillRunning`). Nor does a step refused while a namespace is being restored
+    (`NamespaceRestoring`): a restore ends, or waits for an operator, so it never abandons
+    a deletion. Nor does a user
     saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
@@ -166,7 +165,7 @@ def _gives_back_attempt(e: BaseException) -> bool:
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
         return True
-    if isinstance(cause, (erasure_mutations.ReplicaUnreachable, CensusWaitCut)):
+    if isinstance(cause, (erasure_mutations.ReplicaUnreachable, erasure_mutations.WaitCut)):
         return True
     if isinstance(cause, NamespaceRestoring):
         return True
@@ -838,9 +837,11 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         await _checkpoint_running(row, run.completed)
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one. A user
-    # saga's row pins the person hashes its entity step and census key.
+    # saga's row pins the person hashes its entity step and census key. Inside a worker
+    # pass each wait for a mutation ends before the pass does (`pass_cut`).
     with (
         erasure_mutations.saga_scope(erasure_id),
+        pass_cut(),
         erasure_mutations.recorded_scope(run.requested_at),
         governance_journal.journalled_by("erasure.request"),
         pinning_in(row) if input.scope_type == "user_id" else nullcontext(),

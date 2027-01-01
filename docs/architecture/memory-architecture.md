@@ -3837,30 +3837,41 @@ statement's `WHERE` as a condition that always holds), and before the census
 `saga_steps.every_replica_done` reads every replica's `system.mutations` for commands
 carrying it (`wait_for_saga_done`) and waits until each replica lists each of them done. A
 replica that does not list one yet counts it pending. The wait lasts `CENSUS_WAIT_S`
-(300 s), or `erasure_mutation_wait_s` when shorter, and ends a minute before the deadline
-of the worker pass that runs it, so one saga cannot hold the recovery pass's batch. A
-released hold's run of its documents (`hold_waits._run_docs`) waits the same way before
-its residue read, and `loom reconcile` at the end of its replay's steps
-(`replay._run_steps`). The shared proven-query purge confirms a record by a count on one
-replica and leaves its mutations to this wait.
+(300 s), or `erasure_mutation_wait_s` when shorter. A released hold's run of its documents
+(`hold_waits._run_docs`) waits the same way before its residue read, and `loom reconcile`
+at the end of its replay's steps (`replay._run_steps`), a speaker erasure's inside its
+saga too. The shared proven-query purge confirms a record by a count on one replica and
+leaves its mutations to this wait.
 
-An erasure's read of every replica that a replica does not answer raises
-`ReplicaUnreachable`, and `saga._gives_back_attempt` gives that attempt back: an outage
-never abandons a deletion, and the recovery worker runs the saga again once the replica
-answers. So does a census wait cut by its pass's deadline (`CensusWaitCut`). A replica
-that refuses the read, as one whose remote user lacks the grant, counts the attempt, and
-so does a census wait that runs out (`MutationStillRunning`), as for a replica that
-answers but never lists the saga's command because it lost its Keeper session. Such a
-saga ends abandoned after `max_attempts`, and `loom erasure-re-verify --resume` runs it
-again once the cause is fixed. Inside a removal's quorum scope a synchronous statement's
-wait accepts the active replicas ([quorum writes](governance-journal.md#quorum-writes)),
-but the census waits for every replica: an inactive replica holds the saga until it
-catches up, or ends it abandoned. A mutation sent to another ClickHouse service, such as a
-content shard, is waited for by its own step alone. On SharedMergeTree every replica lists
-the one shared command, and on ClickHouse Cloud these reads ask every replica of the
-`default` cluster. A worker's read of its own newest mutation (`latest_mutation`, the
-retention and patch-fold checks) leaves out a replica that does not answer, which still
-counts against the mutation being done.
+Inside a worker pass every wait for a mutation ends before the pass does
+(`saga_steps.pass_cut`, which sets `mutations.cut_at`): a saga's waits, a step's own and
+the census's, a minute before the recovery pass's deadline, and a released hold's page at
+its leg's `stop_at` in the governance pass, so a replica that never lists a command cannot
+hold the pass past its terminal rows or its later legs. A wait cut there raises `WaitCut`.
+An erasure's read of every replica that a replica does not answer (no connection, or one
+that broke or timed out, `ch_errors.no_answer`) raises `ReplicaUnreachable`.
+`saga._gives_back_attempt` gives both back: an outage never abandons a deletion, and the
+recovery worker runs the saga again at a later pass. A released page cut there stays
+waiting. A wait that runs out its own limit counts the attempt (`MutationStillRunning`),
+and so does a replica that refuses the read, as one whose remote user lacks the grant, or
+one that accepts it and hangs until the read's own deadline (`BackendTimeoutError`, or
+159). Such a saga ends abandoned after `max_attempts`, and
+`loom erasure-re-verify --resume` runs it again once the cause is fixed. A replica that
+answers but never lists the saga's command, as one that lost its Keeper session, holds a
+step's wait, whose own limit (`erasure_mutation_wait_s`, an hour by default) outlasts the
+recovery pass, so each pass cuts it and gives the attempt back. Inside a removal's quorum
+scope a synchronous statement's wait accepts the active replicas
+([quorum writes](governance-journal.md#quorum-writes)), but the census waits for every
+replica: an inactive replica holds the saga until it catches up, given back while it does
+not answer and ended abandoned after `max_attempts` when the census wait runs out. A
+replica that never comes back holds every erasure until it is dropped from the Replicated
+database or the `LOOM_CH_CLUSTER` cluster definition; `LoomErasureBehind` fires once a
+saga stays failed for 15 minutes or one has been in progress for a day. A mutation sent to
+another ClickHouse service, such as a content shard, is waited for by its own step alone.
+On SharedMergeTree every replica lists the one shared command, and on ClickHouse Cloud
+these reads ask every replica of the `default` cluster. A worker's read of its own newest
+mutation (`latest_mutation`, the retention and patch-fold checks) leaves out a replica
+that does not answer, which still counts against the mutation being done.
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces

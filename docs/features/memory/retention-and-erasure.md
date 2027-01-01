@@ -949,21 +949,32 @@ flowchart TD
   again counts on one replica and can find nothing left to delete while another replica
   still applies its first run's delete. So before the census the saga waits until every
   replica lists each delete the saga sent done, for up to 5 minutes, or
-  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter, and a minute before the end of the
-  recovery pass that runs it. A released hold's run of its documents waits the same way
-  before it counts them, and `loom reconcile` before its census.
+  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter. A released hold's run of its documents
+  waits the same way before it counts them, and `loom reconcile` before its census, a
+  person erasure's replay included.
 - **A replica outage never abandons an erasure.** A replica that does not answer fails
   the attempt without counting it, and the recovery worker runs the saga again once the
-  replica answers. A wait that the recovery pass's end cuts short counts none either. A
-  replica that refuses the read, as when its remote user lacks the grant the [deployment
-  guide](../../operations/deployment.md#replicated-mergetree-tables) sets up, counts the
-  attempt, and so does a census wait that runs out, as for a replica that answers but
-  never applies the delete (one that lost its Keeper session). Such a saga ends
-  abandoned after its attempts ([abandoned sagas](#abandoned-sagas)): fix the cause, then
-  resume it with `loom erasure-re-verify --resume`. Inside an erasure's quorum writes, a
-  synchronous statement's wait accepts the active replicas, but the census waits for
-  every replica, so an inactive replica holds the saga until it catches up, or ends it
-  abandoned.
+  replica answers. Inside the recovery pass, each wait for a delete, a step's own and the
+  census's, ends a minute before the pass's deadline, and a wait cut there counts no
+  attempt either; a released hold's run of its documents stops at its share of its pass
+  and leaves the documents waiting. A wait that runs out its own limit counts the
+  attempt. A replica that refuses the read, as when its remote user lacks the grant the
+  [deployment guide](../../operations/deployment.md#replicated-mergetree-tables) sets up,
+  counts it, and so does one that accepts the read and then hangs until the read's own
+  deadline. Such a saga ends abandoned after its attempts ([abandoned
+  sagas](#abandoned-sagas)): fix the cause, then resume it with
+  `loom erasure-re-verify --resume`. A replica that answers but never applies a delete,
+  as one that lost its Keeper session, holds each step that waits for it to the pass's
+  cut, since a step's own limit (an hour by default) outlasts the pass, so its saga is
+  run again at each pass and recorded failed meanwhile. Inside an erasure's quorum
+  writes, a synchronous statement's wait accepts the active replicas, but the census
+  waits for every replica, so an inactive replica holds the saga until it catches up:
+  given back while it does not answer, and ended abandoned after its attempts when the
+  census wait runs out. A replica that never comes back holds every erasure, and
+  `LoomErasureBehind` fires once a saga stays failed for 15 minutes or one has been in
+  progress for a day: bring the replica back, or drop it from the Replicated database or
+  the `LOOM_CH_CLUSTER` cluster definition, and the next recovery pass runs the saga
+  again.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

@@ -831,7 +831,7 @@ async def _run_page(
     if _ends(run, stop_at):
         return False
     try:
-        attempt = await _attempt(org, namespace, runner, erasure_id, page)
+        attempt = await _attempt(org, namespace, runner, erasure_id, page, stop_at=stop_at)
     except FilterOverflow:
         if len(page) == 1:
             # No later call fits it either: it waits, logged, without holding the leg.
@@ -866,15 +866,22 @@ async def _attempt(
     runner: ReleaseRunner,
     erasure_id: str,
     page: Sequence[Mapping[str, Any]],
+    *,
+    stop_at: float | None = None,
 ) -> tuple[set[str], bool] | None:
     """One run of `page`: the documents its runner left and whether it asked for an
     index rebuild; None when the runner failed, which leaves every row waiting.
-    FilterOverflow passes through."""
+    FilterOverflow passes through. Each wait for a mutation in the run ends at `stop_at`,
+    the leg's share of the pass, or before the pass's own end (`saga_steps.pass_cut`), so
+    a replica that never lists a command leaves the page waiting without holding the
+    pass's other legs."""
+    from server.erasure.app import saga_steps
+
     docs = [str(r["source_uri"]) for r in page]
     with index_due() as due:
         try:
             # The erasure's record covers what its release deletes, as it covers its saga's.
-            with governance_journal.journalled_by("erasure.request"):
+            with governance_journal.journalled_by("erasure.request"), saga_steps.pass_cut(stop_at):
                 await runner.run(org, namespace, docs, erasure_id=erasure_id, rows=page)
             left: set[str] = set()
         except ReleaseLeft as e:

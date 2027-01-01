@@ -926,6 +926,35 @@ async def test_a_replica_that_does_not_answer_gives_the_census_attempt_back(
     assert _counted(raised.value) is not outage
 
 
+class _Pending:
+    """Two replicas on which a command of the saga on `loom.t` stays pending: the wait
+    before the census finds it, and each poll lists it running. No clickhouse-local, so a
+    wait of minutes on the manual clock runs at once."""
+
+    def __init__(self) -> None:
+        self.polls = 0
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert sql == replicas.CLUSTER_SQL
+        return _TWO_REPLICAS
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        assert _EVERY_REPLICA in sql
+        if sql.lstrip().startswith("SELECT DISTINCT database, table"):
+            return [{"database": "loom", "table": "t"}]
+        self.polls += 1
+        return [_RUNNING]
+
+
+def _in_pass(monkeypatch: pytest.MonkeyPatch, clock: ManualClock, left_s: float) -> None:
+    """A worker pass with `left_s` seconds to its deadline, on the wait's manual clock."""
+    monkeypatch.setattr(saga_steps, "time", clock)
+    monkeypatch.setattr(saga_steps.pass_context, "time_left", lambda: left_s)
+
+
+@_REPLICAS
 @pytest.mark.parametrize(
     ("wait_s", "pass_left_s", "waited_s", "cut"),
     [
@@ -937,29 +966,114 @@ async def test_a_replica_that_does_not_answer_gives_the_census_attempt_back(
     ids=["own-bound", "setting", "pass-deadline", "pass-nearly-over"],
 )
 async def test_each_census_wait_ends_inside_its_recovery_pass(
-    monkeypatch: pytest.MonkeyPatch, wait_s: int, pass_left_s: float, waited_s: float, cut: bool
+    monkeypatch: pytest.MonkeyPatch,
+    _mutation_clock: ManualClock,
+    wait_s: int,
+    pass_left_s: float,
+    waited_s: float,
+    cut: bool,
 ) -> None:
     """The wait before the census lasts `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when
     shorter, and ends a minute before its worker pass's deadline when that comes first.
     Fails when one saga's wait can hold its recovery pass past the deadline, or when a
     wait the pass cut counts the attempt (the pass ran out, not the replica), or one that
     ran out on its own bound gives it back."""
-    waits: list[float] = []
-
-    async def still_running(*, wait_s: float) -> None:
-        waits.append(wait_s)
-        raise erasure_mutations.MutationStillRunning("a command is still running")
-
+    ch = _Pending()
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
     monkeypatch.setattr(settings, "erasure_mutation_wait_s", wait_s)
-    monkeypatch.setattr(saga_steps.pass_context, "time_left", lambda: pass_left_s)
-    monkeypatch.setattr(saga_steps, "wait_for_saga_done", still_running)
-    with pytest.raises(
-        (erasure_mutations.MutationStillRunning, saga_steps.CensusWaitCut)
-    ) as raised:
+    _in_pass(monkeypatch, _mutation_clock, pass_left_s)
+    began = _mutation_clock.monotonic()
+    with (
+        erasure_mutations.saga_scope(_SAGA),
+        saga_steps.pass_cut(),
+        pytest.raises(
+            (erasure_mutations.MutationStillRunning, erasure_mutations.WaitCut)
+        ) as raised,
+    ):
         await saga_steps.every_replica_done()
-    assert waits == [waited_s]
-    assert isinstance(raised.value, saga_steps.CensusWaitCut) is cut
+    assert _mutation_clock.monotonic() - began == waited_s and ch.polls >= 1
+    assert isinstance(raised.value, erasure_mutations.WaitCut) is cut
     assert _counted(raised.value) is not cut
+
+
+@_NO_BINARY
+@_REPLICAS
+@pytest.mark.parametrize(
+    ("wait_s", "waited_s", "cut"), [(3600, 30.0, True), (10, 10.0, False)], ids=["pass", "own"]
+)
+async def test_a_step_waiting_on_a_replica_that_never_lists_its_command_ends_inside_its_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    _mutation_clock: ManualClock,
+    wait_s: int,
+    waited_s: float,
+    cut: bool,
+) -> None:
+    """Replica 2 lost its Keeper session: it answers every read and never lists the step's
+    delete. Fails when the step's own wait, an hour by default, runs past a minute before
+    its recovery pass's deadline, which the supervisor then cuts before the pass records
+    the attempt or publishes the saga states, or when a wait the pass's end cut counts the
+    attempt. A wait that runs out its own limit first counts it."""
+    ch = _Replicas("unlisted")
+    monkeypatch.setattr(settings, "erasure_mutation_wait_s", wait_s)
+    _in_pass(monkeypatch, _mutation_clock, 90.0)
+    began = _mutation_clock.monotonic()
+    with (
+        erasure_mutations.saga_scope(_SAGA),
+        saga_steps.pass_cut(),
+        erasure_mutations.step_scope(_STEP),
+        pytest.raises(
+            (erasure_mutations.MutationStillRunning, erasure_mutations.WaitCut)
+        ) as raised,
+    ):
+        await _send(ch)
+    assert len(ch.sent) == 1 and _mutation_clock.monotonic() - began == waited_s
+    assert isinstance(raised.value, erasure_mutations.WaitCut) is cut
+    assert _counted(raised.value) is not cut
+
+
+@_REPLICAS
+async def test_a_release_page_a_replica_holds_ends_at_its_legs_share_of_the_pass(
+    monkeypatch: pytest.MonkeyPatch, _mutation_clock: ManualClock
+) -> None:
+    """A released document's first run sent a delete that replica 2 never finishes. Fails
+    when the run again of its page waits past its leg's `stop_at`, a share of the
+    governance pass, which leaves the pass's later legs what remains, or when the page's
+    rows are marked done rather than left waiting."""
+    from collections import defaultdict
+
+    from server.erasure.app import hold_waits
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import steps_held
+
+    ch = _Pending()
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
+    monkeypatch.setattr(hold_waits, "time", _mutation_clock)
+    _in_pass(monkeypatch, _mutation_clock, 600.0)
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=(("legal", "doc://a"),))
+
+    async def release_keys(*_args: Any, **_kw: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    async def nothing(*_args: Any, **_kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", ())
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", nothing)
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    hold_waits.load_runners()
+    runner = hold_waits.RELEASE_RUNNERS["namespace"]
+    page = [{"source_uri": "doc://a", "erasure_id": _SAGA}]
+    run = hold_waits._Pass(finished=defaultdict(list), indexed=set())
+    began = _mutation_clock.monotonic()
+    ran = await hold_waits._run_page(
+        "org-a", "legal", runner, _SAGA, page, run, "namespace", began + 20.0
+    )
+    assert ran and run.left and not run.finished["namespace"]
+    assert _mutation_clock.monotonic() - began == 20.0
 
 
 class _Driver:
