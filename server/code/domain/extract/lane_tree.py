@@ -44,6 +44,19 @@ MAX_ROUTE_FACETS = 400  # not a setting: a file's route facets are cut here, as 
 MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS  # not a setting: loops that add no route stop here too
 
 
+@dataclass(frozen=True)
+class TwinSymbol(Symbol):
+    """One of several definitions of a file that had one id until the parser numbered all
+    but the first (`read#2` in TypeScript, ` #2` on a Swift signature). A name in the source
+    can end the same way: only this type says that the parser wrote the number. It stays on
+    a copy made by `replace`, so a later step that changes an id does not lose it."""
+
+
+def twin(symbol: Symbol, **changes: str) -> TwinSymbol:
+    """`symbol` as one of a set of twins, with its number, if it has one, in `changes`."""
+    return TwinSymbol(**{**vars(symbol), **changes})
+
+
 class Skip:
     """The type of `SKIP`."""
 
@@ -309,9 +322,11 @@ __all__ = [
     "SKIP",
     "Frame",
     "LaneWalk",
+    "TwinSymbol",
     "RouteFacets",
     "Skip",
     "arguments",
+    "twin",
     "route_join",
     "route_path",
     "squash",

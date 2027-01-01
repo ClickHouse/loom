@@ -35,9 +35,8 @@ from server.code.app.index import gitrepo, mirrors
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.resolve import _innermost, definitions_at_lines
-from server.code.domain.extract.lane_tree import MAX_SIGNATURE
+from server.code.domain.extract.lane_tree import TwinSymbol
 from server.code.domain.extract.py_notebooks import is_notebook_path
-from server.code.domain.extract.treesitter import symbol_id
 from server.code.store.pr_reviews_rows import ReviewComment
 from server.core.ch import own_write_reads
 from server.embedding.embedder import served_model_label
@@ -50,8 +49,6 @@ logger = logging.getLogger(__name__)
 PLACED_KINDS = (*DEFINITION_KINDS, "struct")
 # not a setting: the definition rows one read takes; a read cut there checks no comment
 _ROWS_LIMIT = 20_000
-# not a setting: more than ` #<n>` takes, however many twins a file holds
-_ORDINAL_ROOM = 12
 
 
 async def place_comments(cfg: Any, comments: Mapping[int, Sequence[ReviewComment]]) -> None:
@@ -131,8 +128,9 @@ async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewC
 async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[dict[str, Any]]:
     """The definitions of `path` at `sha`, parsed as the ingest parses it; none for a
     file or a commit the mirror cannot give, nor for a notebook, whose parsed lines are not
-    the file's. `ambiguous` marks a definition whose id the file holds more than once, the
-    ordinal a parser adds to tell such twins apart left out."""
+    the file's. `ambiguous` marks a definition whose id the file holds more than once, and
+    one of a set of twins that the parser numbered to tell apart (`TwinSymbol`): the
+    numbers follow the source order, so they do not say which twin is which."""
     if is_notebook_path(path):
         return []
     try:
@@ -149,7 +147,6 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     if parsed is None or parsed.degraded:
         return []
     held = Counter(s.id for s in parsed.symbols)
-    unnumbered = Counter(_unnumbered_id(s) for s in parsed.symbols)
     return _tie_broken(
         [
             {
@@ -157,21 +154,12 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
                 "symbol_id": s.id,
                 "start_line": s.start_line,
                 "end_line": s.end_line,
-                "ambiguous": held[s.id] > 1 or unnumbered[_unnumbered_id(s)] > 1,
+                "ambiguous": held[s.id] > 1 or isinstance(s, TwinSymbol),
             }
             for s in parsed.symbols
             if s.kind in PLACED_KINDS
         ]
     )
-
-
-def _unnumbered_id(symbol: Any) -> str:
-    """The symbol id of a parsed definition without the ordinal a parser gives a repeat
-    (`read#2` in TypeScript, ` #2` on a Swift signature): the ordinals follow the source
-    order, so they do not say which twin is which. The Swift ordinal takes the place of the
-    end of a signature as long as `MAX_SIGNATURE`, so signatures compare without that end."""
-    signature = re.sub(r" #\d+$", "", symbol.signature)[: MAX_SIGNATURE - _ORDINAL_ROOM]
-    return symbol_id(re.sub(r"#\d+$", "", symbol.qualified_name), signature)
 
 
 async def at_head(

@@ -171,7 +171,7 @@ async def test_the_walk_starts_once_no_process_below_the_labels_can_still_publis
     """The walk reads no head while a process below the record labels beat within a live
     window and the shutdown drain, stopped ones included; once its newest beat is older,
     the pass records the walk's start on Postgres's clock and walks from the first head."""
-    margin_ms = int(record_relabel._older_build_margin_s() * 1000)
+    margin_ms = int(instances.older_build_margin_s() * 1000)
     state = walk([_page(0, None)], below_ms=margin_ms)
     state.cursor = None
     out = await record_relabel.run_pass()

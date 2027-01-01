@@ -55,10 +55,11 @@ backfill --paths-file`` over the TypeScript tree of a namespace.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.lane_tree import twin
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_typescript_locals import local_functions
 from server.code.domain.extract.lang_typescript_nodes import (
@@ -849,19 +850,19 @@ def _number_duplicates(symbols: list[Symbol]) -> None:
     names = {s.qualified_name for s in symbols}
     if len(names) == len(symbols):
         return
-    seen: set[str] = set()
+    first: dict[str, int] = {}
     next_suffix: dict[str, int] = {}
     for i, symbol in enumerate(symbols):
-        identity = symbol.id
-        if identity not in seen:
-            seen.add(identity)
+        earlier = first.setdefault(symbol.id, i)
+        if earlier == i:
             continue
+        symbols[earlier] = twin(symbols[earlier])
         qname = symbol.qualified_name
         number = next_suffix.get(qname, 2)
         while f"{qname}#{number}" in names:
             number += 1
         next_suffix[qname] = number + 1
-        symbols[i] = replace(
+        symbols[i] = twin(
             symbol, name=f"{symbol.name}#{number}", qualified_name=f"{qname}#{number}"
         )
 

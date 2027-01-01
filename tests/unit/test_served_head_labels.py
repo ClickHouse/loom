@@ -429,6 +429,6 @@ async def test_memory_for_file_hands_the_trust_read_its_rows_with_every_fact(
         lacking.extend(decision_trust._lacks_facts(r) for r in rows)
         return {}
 
-    monkeypatch.setattr(for_file, "trust_fields", trust)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust)
     await for_file.guided_file_rows("o", rows)
     assert lacking == [False]

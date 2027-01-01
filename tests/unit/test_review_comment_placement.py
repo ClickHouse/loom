@@ -1202,6 +1202,10 @@ async def test_a_comment_in_a_notebook_is_on_the_file(
 _TS_ONE = "class C {\n  read() { return 1; }\n}\n"
 _TS_TWINS = "class C {\n  read() { return 1; }\n  static read() { return 3; }\n}\n"
 _TS_SWAPPED = "class C {\n  static read() { return 3; }\n  read() { return 1; }\n}\n"
+_TS_LITERAL_TWINS = _TS_TWINS.replace("read", '"read#2"')
+_TS_LITERAL_SWAPPED = _TS_SWAPPED.replace("read", '"read#2"')
+_NG_A = "namespace N {\n@Component({ selector: 'x' })\nexport class C { a() { return 1; } }\n}\n"
+_NG_B = _NG_A.replace("a()", "b()")
 _TS_SPACED = "class C {\n  read() { return 1; }\n  static read( ) { return 3; }\n}\n"
 _TS_SPACED_SWAPPED = "class C {\n  static read( ) { return 3; }\n  read() { return 1; }\n}\n"
 _SWIFT = "extension C {\n  func read() {}\n}\nextension C {\n  func read() {}\n}\n"
@@ -1213,6 +1217,9 @@ _SWIFT_LONG = _SWIFT.replace("read()", "read(" + ", ".join(f"a{i}: Int" for i in
     ("path", "made_on", "head", "lines"),
     [
         ("w/items.ts", _TS_TWINS, _TS_SWAPPED, (2, 3)),
+        ("w/items.ts", _TS_LITERAL_TWINS, _TS_LITERAL_SWAPPED, (2, 3)),
+        # the selector is part of the first class's id, written after the numbering
+        ("w/items.ts", _NG_A + _NG_B, _NG_B + _NG_A, (2, 6)),
         ("w/items.ts", _TS_ONE, _TS_SWAPPED, (2, 3)),
         ("w/items.ts", _TS_SPACED, _TS_SPACED_SWAPPED, (2, 3)),
         ("w/C.swift", _SWIFT, _SWIFT, (2, 5)),
@@ -1220,6 +1227,8 @@ _SWIFT_LONG = _SWIFT.replace("read()", "read(" + ", ".join(f"a{i}: Int" for i in
     ],
     ids=[
         "typescript-swapped",
+        "typescript-literal-name-swapped",
+        "angular-components-swapped",
         "typescript-gains-a-twin",
         "typescript-spaced",
         "swift",
@@ -1235,22 +1244,38 @@ async def test_a_numbered_twin_takes_no_comment(
     lines: tuple[int, int],
 ) -> None:
     mirror = _Mirror(tmp_path, monkeypatch)
-    c = await _placed(mirror, 7, made_on, path, 2, "ana")
-    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    # `_placed` numbers a comment by its pull, and a stored comment is one row for its number
+    made = [await _placed(mirror, 5 + n, made_on, path, n, f"r{n}") for n in lines]
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, made)))
     at = _at_head(mirror, head, path)
     for line in lines:
-        assert await _shown(repo, at, path, (line, line)) == ([], 1)
+        assert await _shown(repo, at, path, (line, line)) == ([], 2)
 
 
+@pytest.mark.parametrize(
+    ("methods", "shown"),
+    [
+        (['"read#2"()'], ["r2"]),
+        (["read()", '"read#2"()'], ["r2", "r3"]),
+        (['"read#2"()', "read()"], ["r2", "r3"]),
+        (['"case #1"()', '"case #2"()'], ["r2", "r3"]),
+        # the parser numbers the second `read` past the literal name: `read#3`
+        (["read()", "static read()", '"read#2"()'], [None, None, "r4"]),
+    ],
+    ids=["alone", "after-its-base", "before-its-base", "two-literals", "beside-twins"],
+)
 async def test_a_name_that_only_looks_numbered_keeps_its_comment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, methods: list[str], shown: list[str | None]
 ) -> None:
-    source = 'class C {\n  "read#2"() { return 1; }\n}\n'
+    source = "class C {\n" + "".join(f"  {m} {{ return 1; }}\n" for m in methods) + "}\n"
     mirror = _Mirror(tmp_path, monkeypatch)
-    c = await _placed(mirror, 7, source, "w/items.ts", 2, "ana")
-    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    lines = range(2, 2 + len(methods))
+    made = [await _placed(mirror, 5 + n, source, "w/items.ts", n, f"r{n}") for n in lines]
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, made)))
     at = _at_head(mirror, source, "w/items.ts")
-    assert await _shown(repo, at, "w/items.ts", (2, 2)) == (["ana"], 1)
+    for line, reviewer in zip(lines, shown, strict=True):
+        got, count = await _shown(repo, at, "w/items.ts", (line, line))
+        assert (got, count) == ([reviewer] if reviewer else [], len(methods))
 
 
 def test_a_named_comment_keeps_the_place_of_its_files_newest_one() -> None:
