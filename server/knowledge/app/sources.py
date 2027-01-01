@@ -2112,29 +2112,28 @@ class _WorkerViewer:
     """Who the caller is to a namespace's sources: a namespace administrator, which no
     request narrowed to an audience is, or a worker registration's canonical owner who
     still writes there. Each grant and the caller's subject are read at most once per
-    request, and only once a source needs them, except the admin grant a list reads
-    first (`list_admin`)."""
+    request, and only once a source needs them, except the admin grant of the namespace a
+    list or an inspect names, which each reads first, whatever the namespace or the source
+    holds: a grant that could not be verified counts the answer as the server's failure,
+    as `live.source.list` counts it, and asked later, that mark would depend on which rows
+    asked, some of them hidden from the caller."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
         self._roles: dict[tuple[str, str, Role], bool] = {}
 
-    async def _role(self, org: str, namespace: str, role: Role, *, marks: bool = False) -> bool:
+    async def _role(self, org: str, namespace: str, role: Role) -> bool:
         """Whether the caller holds `role` on the namespace; False where the grant is
-        refused or could not be verified. With `marks`, a grant that could not be verified
-        also counts the answer as the server's failure, through the private work around
-        the read (`keeping_unverified`); without it, the read decides only what the answer
-        shows."""
+        refused or could not be verified. One that could not be verified also counts the
+        answer as the server's failure, through the private work around the read
+        (`keeping_unverified`): the answer shows less than the caller may be shown."""
         key = (org, namespace, role)
         if key not in self._roles:
-            with fail_closed.keeping_unverified(private_work()) if marks else private_work():
+            with fail_closed.keeping_unverified(private_work()):
                 try:
-                    self._roles[key] = await authz.row_in_scope(
-                        org, namespace, role, hides_answer=marks
-                    )
+                    self._roles[key] = await authz.row_in_scope(org, namespace, role)
                 except Exception:  # noqa: BLE001 — an unverifiable grant shows nothing
-                    if marks:
-                        fail_closed.note_answered_unverified()
+                    fail_closed.note_answered_unverified()
                     self._roles[key] = False
         return self._roles[key]
 
@@ -2144,15 +2143,11 @@ class _WorkerViewer:
     async def admin_in(self, org: str, namespace: str) -> bool:
         return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
 
-    async def list_admin(self, org: str, namespace: str) -> bool:
-        """`admin_in` of the namespace a list names, read before any of its sources asks,
-        whatever the namespace holds: a grant that could not be verified shows no field
-        only an admin is shown and counts the answer as the server's failure, as
-        `live.source.list` counts it. Asked later, the mark would depend on which rows
-        asked, some of them hidden from the caller."""
-        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN, marks=True)
-
     async def owner(self, src: KnowledgeSource) -> bool:
+        """Whether the caller is the canonical owner of the worker registration `src`, a row
+        the answer holds, and still writes in its namespace. The writer grant is read only
+        for the caller's own registration, so its mark depends on no row hidden from the
+        caller."""
         if await self._caller.owner() != (src.org, src.owner_subject):
             return False
         return await self._role(src.org, src.namespace, Role.WRITER)
@@ -2426,7 +2421,7 @@ async def handle_knowledge_source_list(
     caller = _Caller()
     viewer = _WorkerViewer(caller)
     # Read and cached first, so its mark depends only on the token and the namespace named.
-    await viewer.list_admin(input.org, input.namespace)
+    await viewer.admin_in(input.org, input.namespace)
     now = utc_now()
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.
@@ -3215,6 +3210,8 @@ async def handle_knowledge_source_inspect(
             src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
         viewer = _WorkerViewer(caller)
+        # Read and cached first, so its mark depends only on the token and the source named.
+        await viewer.admin_in(src.org, src.namespace)
         owned, details = await _source_access(src, caller)
         states = await _inspected_states(src, details)
         detail = _state_detail(states.get(src.name))

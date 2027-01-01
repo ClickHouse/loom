@@ -1587,6 +1587,9 @@ class _Rewritten(NamedTuple):
 def _as_stated(held: record_rewrites.StoredField | None) -> RecordFieldInput | None:
     """The input that writes a field row stored `unknown` or `rejected` again as stored:
     that state and its evidence id, with no value. None for any other row."""
+    # An `absent` row is not kept: beside a value in the record's JSON it is what a rewrite
+    # leaves when its record row is written and its field rows are not (every decision
+    # record stores one for each empty field), and the next rewrite writes the value's row.
     if held is None or held.value_state not in ("unknown", "rejected"):
         return None
     state: Literal["unknown", "rejected"] = (
