@@ -833,13 +833,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.store.documents:_judged_sql": (
         "the term of the deleted list, of the lists that keep deleted documents "
-        "(`include_superseded`), and of the reads that answer from a deleted document "
-        "(`moved_and`, `deleted_heads_and`), that judges an address across its target and "
-        "shadow whatever label each row carries, as `label_split` does, less another "
-        "person's kept version the request does not read (`unkept_and`); the second flags "
-        "the shadow's rows the request's label condition admits, to judge by, and filters by "
-        "none: it serves no row, and each read applies the request's label condition to the "
-        "rows it answers"
+        "(`include_superseded`) and the stale list's page, and of the reads that answer "
+        "from a deleted document (`moved_and`, `deleted_heads_and`), that judges an address "
+        "across its target and shadow whatever label each row carries, as `label_split` "
+        "does, less another person's kept version the request does not read "
+        "(`unkept_and`); the second flags the shadow's rows the request's label condition "
+        "admits, to judge by, and filters by none: it serves no row, and each read applies "
+        "the request's label condition to the rows it answers"
+    ),
+    "server.knowledge.store.documents:_in_shadow_sql": (
+        "the addresses `_judged_sql` and `outranked_and` judge, those a derived shadow holds "
+        "a row at whatever its label: it bounds the judgement's read and serves no row"
     ),
     "server.knowledge.store.documents:deleted_heads_and": (
         "the term of a legal hold's page of documents and its counts per source "
@@ -850,6 +854,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "namespace's deleted addresses, and takes the request's label condition only to pick "
         "out the shadow's rows it leaves out, to judge by, never to serve one: it serves no "
         "row, and the read applies the request's removal condition to the rows it answers"
+    ),
+    "server.knowledge.store.documents:outranked_and": (
+        "the stale list's page under the plain filter, which admits marks without reading "
+        "their documents: it leaves out an address whose target holds a tombstone a "
+        "shadow's row outranks whatever label that row carries, as `_judged_sql` judges it, "
+        "so the address pages as one that never held a document; it serves no row"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "

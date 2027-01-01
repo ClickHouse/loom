@@ -3159,6 +3159,18 @@ def _request_work_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _regex_budget_left_as_found() -> Iterator[None]:
+    """Start every test with no request's regex budget, and put back what was there: a sync
+    test that calls `blacklist_guard.begin_request_budget()` binds the main thread's, and
+    every later test's values would then add up in it instead of each having the whole."""
+    from server.memory.app.blacklist_guard import _request_work
+
+    token = _request_work.set(None)
+    yield
+    _request_work.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _election_term_left_as_found() -> Iterator[None]:
     """Start every test in no workers term, and put back what was there: a sync test that
     begins a pass under a held or `on` lease binds its term in the main thread's context,
