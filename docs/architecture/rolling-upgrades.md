@@ -39303,7 +39303,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_assistant_receipts.py` and `tests/unit/test_insights_doc_sets.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1454. **A `knowledge.search` by words alone or by date counts the shadow rows its audience
+1457. **A `knowledge.search` by words alone or by date counts the shadow rows its audience
       withheld for their label** (no migration, no setting, no stored form, no wire field;
       `search.audience_counted`, `search._label_withheld`, `search_legs.collect`). Under an
       audience that narrows what the request reads, in an answer that reports coverage, a
