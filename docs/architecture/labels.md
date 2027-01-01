@@ -6045,10 +6045,19 @@ no row holds now and a per-item decision's key whose live row is in the mirror. 
 `namespaces` and `keys` near 5,000 items or keys, such a caller can roughly count a run's
 keys of those two kinds, and a run past a bound answers its memory items unread. That
 residual is accepted, as `run.list`'s is. A caller whose scope may hide a row is handed no
-memory item there, and the bound gives it no such note. The receipt read stays under the
-caller-shaped ceilings, which count every receipt of the run, those of hidden keys included,
-so whether it is refused with 422 follows the run's receipts as a whole. With
-`include_content` each listed revision's text is read through its history's own label check.
+memory item there, and the bound gives it no such note. The receipt read is not
+caller-shaped: it runs as the server's ClickHouse user under none of the caller-shaped row
+and memory ceilings, which count the rows and memory of the whole statement, the receipts of
+the keys left out included, so no 422 follows those receipts. Its time is bounded by the
+caller-shaped time ceiling, or by the read deadline where that is shorter, and by nothing
+when both are 0; a read stopped at that bound answers 504, as one past the read deadline
+does. Its memory grows up to 256 MiB, where its grouping spills to disk, and past it for one
+item's recorded pairs, which do not split. The receipts of hidden keys still add to the
+read's time, so to whether it ends inside the bound and to the call's latency, to whether
+the spill runs out of temporary disk, and, through one item's pairs, to its memory: no 422
+follows them, but a failure past the bound can. With `include_content` the read of the
+listed documents' passages, which takes their receipts alone, stays under the caller-shaped
+ceilings, and each listed revision's text is read through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
