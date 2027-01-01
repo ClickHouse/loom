@@ -1,11 +1,12 @@
 """A decision move's edges on clickhouse-local (schema.sql): the move copies the edges of
 its key that are not `deleted` (`decision_moves._EDGES`), and its clean-up at the source
 writes the moved decision's edges `deleted` with the cause `moved`, which no cascade count
-takes (`decision_sources.set_edge_state`). A `deleted` row records a deletion made in the
-namespace that holds it: an earlier decision at the key, purged for good there. The copy
-leaves it there, and the clean-up keeps it where it holds the key's address-less row at a
-document namespace, so each deletion counts once, in the namespace where it happened, and
-the target's counts depend on no row of the source."""
+takes (`decision_sources.set_edge_state`). A `deleted` row records what left the namespace
+that holds it at the key: an earlier decision purged for good there, which counts there, or
+one that moved away, which counts nowhere. The copy leaves it there, and the clean-up keeps
+a counted one where it holds the key's address-less row at a document namespace, so each
+deletion counts once, in the namespace where it happened, and the target's counts depend on
+no row of the source. Each row is read back whole."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from server.memory.app import decision_lineage, decision_purge
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     MOVED_CAUSE,
+    UNKNOWN_LABEL,
     LineageEdge,
     PurgedLabel,
     extractor_key,
@@ -86,22 +88,82 @@ def _stored(edge: LineageEdge, version: int, label: PurgedLabel | None = None) -
 # Decisions at the key purged for good in the mirror before the one it holds now was
 # mined: one whose purge recorded the mirror's plain label, at the document namespace the
 # moved decision cites too, and one whose label is not known, at another.
-_PURGED = _edge(1, MIRROR, "", state="deleted", cause="source_removed")
-_PURGED_ELSEWHERE = _edge(3, "other", "", state="deleted", cause="source_removed")
+_PURGED = dataclasses.replace(
+    _edge(1, MIRROR, "", state="deleted", cause="source_removed"), pass_id="purge"
+)
+_PURGED_ELSEWHERE = dataclasses.replace(_PURGED, memory_id=_id(3), doc_namespace="other")
 # The decision the move takes to the collection: a live edge at the mirror's documents and
-# a kept one at a document namespace where no deletion stands.
-_LIVE = _edge(2, MIRROR, "a.md")
-_KEPT = dataclasses.replace(_edge(2, "third", "b.md"), state="kept", kept_by="attested")
+# a kept one at a document namespace where no deletion stands, each with the text and the
+# address a clean-up takes off and the scope the copy replaces.
+_LIVE = dataclasses.replace(
+    _edge(2, MIRROR, "a.md"),
+    section="Intro",
+    doc_user_id="u1",
+    speaker="speaker-1",
+    speaker_keys=("k1",),
+    record_ids=("r1",),
+    judged_version=3,
+    scope="item-1",
+)
+_KEPT = dataclasses.replace(_LIVE, doc_namespace="third", source_uri="b.md", state="kept")
+_KEPT = dataclasses.replace(_KEPT, kept_by="attested")
+# An earlier incarnation's edge the cascade retired, at a document namespace of its own: its
+# version moves with the key's history, and so does the edge.
+_RETIRED = dataclasses.replace(
+    _LIVE, memory_id=_id(5), doc_namespace="fourth", source_uri="c.md", state="retired"
+)
+_RETIRED = dataclasses.replace(_RETIRED, cause="source_retired")
 
 
-async def _rows(ch: KeptCH, namespace: str) -> dict[tuple[str, str], tuple[str, str, str]]:
-    """(document namespace, address) → (state, cause, memory id) of each edge of the key."""
+def _full(edge: LineageEdge, version: int, label: PurgedLabel = UNKNOWN_LABEL) -> dict:
+    """Every column of `edge`'s row at `version`, recording `label`, but `changed_at`, the
+    store's clock: what `_rows` reads back."""
+    return store._row(edge, version) | {"purged_label": label}
+
+
+def _copied(edge: LineageEdge) -> LineageEdge:
+    """`edge` as a move to the collection copies it: the namespace replaced, no scope."""
+    return dataclasses.replace(edge, key=(COLLECTION, *edge.key[1:]), scope="")
+
+
+def _cleaned(edge: LineageEdge, pass_id: str) -> LineageEdge:
+    """`edge` as a move's clean-up writes its address-less row: `deleted` with the cause
+    `moved`, with no address, text or speaker."""
+    return dataclasses.replace(
+        edge,
+        source_uri="",
+        section="",
+        doc_user_id="",
+        quotes=(),
+        check_flags=(),
+        speaker="",
+        speaker_keys=(),
+        state="deleted",
+        cause=MOVED_CAUSE,
+        kept_by="",
+        pass_id=pass_id,
+    )
+
+
+_INTS = ("doc_revision", "judged_version", "version")
+
+
+async def _rows(ch: KeptCH, namespace: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """(document namespace, address) → every column of each edge of the key but
+    `changed_at`, as `_full` gives them."""
     rows = await ch.query_all(
-        "SELECT doc_namespace, source_uri, state, cause, toString(memory_id) AS id"
+        "SELECT * EXCEPT (memory_id, purged_label, changed_at), toString(memory_id) AS"
+        " memory_id, purged_label.namespace AS label_namespace,"
+        " purged_label.reach_removed AS label_removed"
         " FROM loom.decision_sources FINAL WHERE namespace = {ns:String}",
         {"ns": namespace},
     )
-    return {(r["doc_namespace"], r["source_uri"]): (r["state"], r["cause"], r["id"]) for r in rows}
+    out = {}
+    for r in rows:
+        row = {k: int(v) if k in _INTS else v for k, v in r.items()}
+        row["purged_label"] = (row.pop("label_namespace"), tuple(row.pop("label_removed")))
+        out[(row["doc_namespace"], row["source_uri"])] = row
+    return out
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, scope: LabelScope, possible: bool) -> None:
@@ -134,6 +196,7 @@ async def test_a_move_counts_each_deletion_at_its_key_once_where_it_happened(
             _stored(_PURGED_ELSEWHERE, 5),
             _stored(_LIVE, 10),
             _stored(_KEPT, 10),
+            _stored(_RETIRED, 10),
         ],
     )
     monkeypatch.setattr(store, "_default_client", lambda: ch)
@@ -168,14 +231,19 @@ async def test_a_move_counts_each_deletion_at_its_key_once_where_it_happened(
         "reads every row": (2, 0),
         "lacks an entry": (1, 0),
     }
+    # The target holds the standing edges, the earlier incarnation's retired one too, as
+    # stored but for the namespace and the scope; the source keeps each counted deletion as
+    # its purge wrote it, and the clean-up's row stands at the other document namespaces.
     assert await _rows(ch, COLLECTION) == {
-        (MIRROR, "a.md"): ("live", "", _id(2)),
-        ("third", "b.md"): ("kept", "", _id(2)),
+        (MIRROR, "a.md"): _full(_copied(_LIVE), 10),
+        ("third", "b.md"): _full(_copied(_KEPT), 10),
+        ("fourth", "c.md"): _full(_copied(_RETIRED), 10),
     }
     assert await _rows(ch, MIRROR) == {
-        (MIRROR, ""): ("deleted", "source_removed", _id(1)),
-        ("other", ""): ("deleted", "source_removed", _id(3)),
-        ("third", ""): ("deleted", MOVED_CAUSE, _id(2)),
+        (MIRROR, ""): _full(_PURGED, 5, (MIRROR, ())),
+        ("other", ""): _full(_PURGED_ELSEWHERE, 5),
+        ("third", ""): _full(_cleaned(_KEPT, "move"), 11),
+        ("fourth", ""): _full(_cleaned(_RETIRED, "move"), 11),
     }
 
 
@@ -187,7 +255,9 @@ async def test_a_moves_clean_up_writes_its_row_where_no_counted_deletion_stands(
     none at a document namespace whose address-less row is another `moved` row, or answers
     an edge whose deletion it left standing as not written, which would keep its key
     unconfirmed."""
-    earlier_move = _edge(4, "third", "", state="deleted", cause=MOVED_CAUSE)
+    earlier_move = dataclasses.replace(
+        _edge(4, "third", "", state="deleted", cause=MOVED_CAUSE), pass_id="earlier"
+    )
     ch = KeptCH(tmp_path, ddl("decision_sources"), ddl("memory"))
     await ch.insert(
         store.TABLE,
@@ -205,6 +275,6 @@ async def test_a_moves_clean_up_writes_its_row_where_no_counted_deletion_stands(
     )
     assert written == 2
     assert await _rows(ch, MIRROR) == {
-        (MIRROR, ""): ("deleted", "source_removed", _id(1)),
-        ("third", ""): ("deleted", MOVED_CAUSE, _id(2)),
+        (MIRROR, ""): _full(_PURGED, 5, (MIRROR, ())),
+        ("third", ""): _full(_cleaned(_KEPT, "removal"), 11),
     }

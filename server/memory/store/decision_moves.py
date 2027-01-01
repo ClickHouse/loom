@@ -19,8 +19,9 @@ rows it wrote, and the review records, a plain `MergeTree`, are copied only wher
 holds no review of that id. The edges are copied after every other keyed row, in one
 statement, and before the records, which a move copies last: a target that holds the
 decision's edges holds every copied row but the records, and one that holds its records
-too holds the whole copy. A `deleted` edge is not copied: it records an earlier decision
-at the key purged for good in the source, a deletion that counts there alone."""
+too holds the whole copy. A `deleted` edge is not copied: it records what left the source
+at the key, a decision purged for good there or one that moved away, and counts, if at
+all, only there."""
 
 from __future__ import annotations
 
@@ -205,8 +206,8 @@ _REVIEWS_ONTO: Final = _Copy(
     final=False,
 )
 # The edges, last, with the scope the moved records name: every edge of the key but a
-# `deleted` one, which records a decision purged for good in the source and stays there,
-# where that deletion happened and counts.
+# `deleted` one, which records what left the source at the key, a decision purged for good
+# there or one that moved away, and counts, if at all, only there.
 _EDGES: Final = _Copy(
     "loom.decision_sources",
     f"{_OWN_KEY} AND state != 'deleted'",
