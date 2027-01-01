@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_errors, governance_journal, label_scope, pg, session_sql
+from server.core import ch_errors, governance_journal, label_scope, pg, request_work, session_sql
 from server.core.ch import caller_shaped, class_timeout_s, sequential_reads, statement_ceilings
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendTimeoutError
@@ -690,12 +690,14 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
     """memory_keys written under this run_id inside `scope`. Episodic observations
     are counted separately and the run's own reflection is reported as
     `reflection_key`: neither is a fact the run produced. Only rows the request's label
-    condition admits."""
+    condition admits. A run id is no part of the sort key, so the read scans the
+    namespace by its names and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
@@ -714,12 +716,13 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
     """The run's live observations inside `scope` that the request's label condition
-    admits."""
+    admits. The count scans the namespace by its names, so it holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(
-        params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL

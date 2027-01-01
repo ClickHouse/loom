@@ -2676,6 +2676,43 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
         _judged.reset(bound)
 
 
+# The loader a write no request carries judges its peers in, bound by `peers_judged_as`;
+# None elsewhere.
+_peers: ContextVar[Loader | None] = ContextVar("loom_label_peers", default=None)
+
+
+@contextmanager
+def peers_judged_as(loader: Loader | None) -> Iterator[None]:
+    """A write that runs in no request and rewrites rows it reads, held to their hash,
+    judges its peers through `loader`, the scope of no principal
+    (`namespace_labels.unattended_loader`): every read of the block marked
+    `judging_peers` answers through it, and every other read, of the write's own rows
+    among them, as it would outside. `judged_as` cannot bind such a write: its own row
+    would read as missing when it carries a removal entry whose rule lapsed. None binds
+    nothing."""
+    if loader is None:
+        yield
+        return
+    bound = _peers.set(loader)
+    try:
+        yield
+    finally:
+        _peers.reset(bound)
+
+
+@contextmanager
+def judging_peers() -> Iterator[None]:
+    """The block reads a write's peers: the rows under other keys it may merge into, be
+    stored as a duplicate of, be refused by, flag in conflict or refine, the other rows of
+    its key, a pinned row of its key under another agent, user or session, the rows a
+    restored row was a duplicate of or in conflict with, and the frozen decisions the
+    extractor weighs a candidate against. Inside `peers_judged_as`, every `scope` of the
+    block answers through its loader, as inside `judged_as`, and `judging` is true;
+    elsewhere the block reads as any other."""
+    with judged_as(_peers.get()):
+        yield
+
+
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
     the installed check answers it (True when it cannot read the org's label state). In a
@@ -2695,8 +2732,8 @@ def readiness_check() -> readiness.CheckResult:
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); inside
-    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
-    installed."""
+    `judged_as`, and in a `judging_peers` block inside `peers_judged_as`, the scope its
+    loader answers; the plain namespace filter when no loader is installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
     if (judged := _judged.get()) is not None:
         return await judged(org, key)

@@ -38,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, REPO_ROOT
 from server.core.schema import journal, migrate
+from server.knowledge.store import document_label_heads
 from server.router import routing
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -322,6 +323,18 @@ async def test_a_refused_attempt_is_not_sent(
 
 
 @pytest.mark.asyncio
+async def test_the_label_heads_delete_is_checked_against_the_move_listing(
+    on_a_cell: list[frozenset[str]],
+) -> None:
+    client = _Client()
+    await document_label_heads.clear("x", "team", ["doc://a"], ch=client)  # type: ignore[arg-type]
+    assert on_a_cell == [frozenset({"x"})]
+    [(sql, _, _)] = client.calls
+    assert "DELETE FROM loom.document_label_heads" in sql
+    assert len(client.reads) == 1  # waited for: the rewrite that follows needs it done
+
+
+@pytest.mark.asyncio
 async def test_a_process_with_no_map_reads_the_rows_before_it_mutates(
     on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,6 +400,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/content_term_stats.py": _HELPER,
     "server/knowledge/store/conversations.py": _HELPER,
     "server/knowledge/store/datasets.py": _HELPER,
+    "server/knowledge/store/document_label_heads.py": _HELPER,
     "server/knowledge/store/ingestions.py": _CLEARED,
     "server/memory/store/capture_inbox.py": _KEEPER,
     "server/memory/store/graph_projections.py": _KEEPER,

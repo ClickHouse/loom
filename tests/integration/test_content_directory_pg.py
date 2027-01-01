@@ -6,9 +6,9 @@ draws ids that carry the cell's number and never come back, and refuses ids a sh
 a released lease row is taken over; a shard's writes reach its database on the warehouse's
 writer service and its searches on its search service, one service for both in a
 single-service warehouse, and a change of the warehouse's row moves them; a warehouse's
-search replica bounds; the reader's rule on `placement` rows (moved, dropping, restoring)
-and a move's target check; and a process with no listener hears another's change within
-the fence."""
+search replica bounds and its writer replicas; the reader's rule on `placement` rows
+(moved, dropping, restoring) and a move's target check; and a process with no listener
+hears another's change within the fence."""
 
 from __future__ import annotations
 
@@ -469,6 +469,33 @@ async def test_a_warehouse_row_holds_its_search_replicas_and_refuses_inverted_bo
             await content_directory.register_warehouse(
                 w, f"{pooled.name}-x", shards.writer, shards.search, search_replicas=(3, 2)
             )
+
+
+async def test_a_warehouse_row_records_its_writer_replicas_and_refuses_none(
+    shards: Shards,
+) -> None:
+    """Fails when a registered warehouse records other than one writer replica, a count
+    set is not what the registry reads next, or the table keeps a count below one."""
+    a, _ = shards.pooled
+    name = (await content_directory.get_shard(a)).warehouse
+    assert (await content_directory.get_warehouse(name)).writer_replicas == 1
+    try:
+        async with content_directory.writing() as w:
+            await content_directory.set_writer_replicas(w, name, 2)
+        content_directory._registry.clear()
+        assert (await content_directory.get_warehouse(name)).writer_replicas == 2
+        with pytest.raises(asyncpg.CheckViolationError):
+            await shards.fetch(
+                "UPDATE loom.content_warehouses SET writer_replicas = 0 WHERE warehouse = $1",
+                name,
+            )
+        with pytest.raises(ShardRefused, match="not registered"):
+            async with content_directory.writing() as w:
+                await content_directory.set_writer_replicas(w, f"{name}-x", 2)
+    finally:
+        async with content_directory.writing() as w:
+            await content_directory.set_writer_replicas(w, name, 1)
+        content_directory._registry.clear()
 
 
 async def test_a_reader_behind_the_shard_reads_again_once_then_refuses(shards: Shards) -> None:
