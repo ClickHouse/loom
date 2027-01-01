@@ -37,9 +37,9 @@ from server.core.label_scope import LabelScope, namespaces_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.domain import content_glossary
-from server.knowledge.domain.access_groups import AccessScope
+from server.knowledge.domain.access_groups import PRINCIPAL_NAMESPACE, AccessScope
 from server.knowledge.domain.content_glossary import Synonyms
-from server.knowledge.domain.content_postings import Hit, TermRead
+from server.knowledge.domain.content_postings import Hit, PairRead, TermRead
 from server.knowledge.domain.content_search import ChunkKey
 from server.knowledge.domain.vector_lists import Candidate, Slice
 from server.knowledge.store import access_groups as group_store
@@ -170,6 +170,13 @@ def _split_at(run: Sequence[_Cut]) -> int:
     return min(range(1, len(run)), key=lambda i: past(0, i) + past(i, len(run)))
 
 
+# The columns every read of the lexical leg returns.
+_READ_COLUMNS = (
+    "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
+    "term, term_count, chunk_length"
+)
+
+
 def lexical_sql(
     params: dict[str, Any],
     ns_ids: Sequence[int],
@@ -181,30 +188,25 @@ def lexical_sql(
     synonyms: Synonyms | None = None,
     room: int = 0,
     owned: Mapping[int, tuple[int, int]] | None = None,
+    pair_reads: Sequence[PairRead] = (),
+    rarer_idfs: Mapping[int, float] | None = None,
+    n: int = 0,
+    pair_chunks: Mapping[int, int] | None = None,
 ) -> str:
-    """The lexical leg over `ns_ids` of one shard: the planner's reads of the namespaces
-    there (`TermRead`) in one scan, a range of each (namespace, term): the whole reads of a
-    term one condition, their namespaces in a bound array; those cut at a level one range
-    each while they number at most `knowledge_content_lexical_cut_ranges`, and past that one
-    range a run of one term's (`_runs`), which reads to the run's deepest boundary and keeps
-    each posting below its own namespace's; and the reads with a `limit` in one branch, each
-    term's best postings in each of its namespaces, as many as the largest limit. Each
-    posting is kept only when its namespace's bitmap in the statement (`_r<i>`, in `ns_ids`
-    order) holds its group index, and scored by BM25 with the scope's statistics; the best
-    `keep` chunk versions a group index are kept, of the documents the shard owns of a
-    namespace of `owned` (`vector_codes.owned_term`). A chunk under two group indexes
-    after a permission change is two rows with one score. With the glossary leg's `synonyms`
-    (`_glossary_sql`), the best `room` that the names alone found come apart. Values bound
-    in `params`."""
+    """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
+    index by BM25, over the postings of the planner's `reads` of the namespaces there and
+    the pair rows of its `pair_reads` (`_pair_rows`), each kept when its namespace's bitmap
+    in the statement (`_r<i>`, in `ns_ids` order) holds its group index, of the documents
+    the shard owns of a namespace of `owned`. A chunk under two group indexes after a
+    permission change is two rows with one score. With the glossary leg's `synonyms`
+    (`_glossary_sql`), the best `room` that the names alone found come apart. How the reads
+    become ranges: docs/architecture/content-shards.md#the-lexical-leg. Values bound in
+    `params`."""
     params.update(
         x_terms=list(idfs),
         x_idfs=[float(v) for v in idfs.values()],
         x_avgdl=float(avgdl) or 1.0,
         x_keep=keep,
-    )
-    columns = (
-        "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
-        "term, term_count, chunk_length"
     )
     mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
     where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}{mine}"
@@ -249,7 +251,8 @@ def lexical_sql(
     read = [
         "WITH {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, "
         "{x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk "
-        f"SELECT {columns} FROM postings WHERE {where} AND ({' OR '.join(ranges) or '0'})"
+        f"SELECT {_READ_COLUMNS} FROM postings "
+        f"WHERE {where} AND ({' OR '.join(ranges) or '0'})"
     ]
     if limited:
         # One branch for them all, its bitmap check over their namespaces alone: a check
@@ -257,15 +260,29 @@ def lexical_sql(
         params.update(x_limited=sorted(limited), x_limit=max(limited.values()))
         readable = vector_codes.readable_term(ns_ids, {ns for ns, _ in limited})
         read.append(
-            f"SELECT {columns} FROM postings WHERE org_id = {{org_id:UInt64}} AND {readable}{mine} "
-            "AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} "
+            f"SELECT {_READ_COLUMNS} FROM postings WHERE org_id = {{org_id:UInt64}} "
+            f"AND {readable}{mine} AND (ns_id, term) IN {{x_limited:Array(Tuple(UInt64, UInt64))}} "
             "ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term"
         )
     union = " UNION ALL ".join(f"({q})" for q in read)
+    idf = "transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0))"
+    paired = [r for r in pair_reads if r.ns_id in on_shard]
+    if paired:
+        # Each row carries its IDF, and whether it is a pair's.
+        rows = _pair_rows(
+            params,
+            ns_ids,
+            paired,
+            rarer_idfs=rarer_idfs or {},
+            n=n,
+            pair_chunks=pair_chunks or {},
+            owned=owned or {},
+        )
+        union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
+        idf = "idf"
     if synonyms is not None:
         terms = {r.term for r in reads if r.ns_id in on_shard}
-        return _glossary_sql(params, union, terms, synonyms, room)
-    idf = "transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0))"
+        return _glossary_sql(params, union, terms, synonyms, room, {r.term for r in paired})
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{x_avgdl:Float64}")
     return (
         "SELECT ns_id, doc_key8, content_version, chunk, group_index, "
@@ -277,33 +294,136 @@ def lexical_sql(
     )
 
 
+# A pair read reads `pair_postings` in (level, key) order a granule at a time
+# (`019_pair_postings.sql`), so it stops a few granules past its limit in each part, the
+# blocks in flight when it is reached, where one scan of several keys reads each pair's list
+# to its end.
+_PAIR_READ = "max_block_size = 256, read_in_order_use_buffering = 0"
+
+
+def _pair_rows(
+    params: dict[str, Any],
+    ns_ids: Sequence[int],
+    reads: Sequence[PairRead],
+    *,
+    rarer_idfs: Mapping[int, float],
+    n: int,
+    pair_chunks: Mapping[int, int],
+    owned: Mapping[int, tuple[int, int]],
+) -> str:
+    """The rows the pair `reads` of one shard find that the caller reads, each with its
+    pair's IDF and marked as a pair's: each read its own scan of one (namespace, pair) to
+    its limit, of the keys the shard owns of a namespace of `owned`, and the IDF from the
+    rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and each pair's
+    `pair_chunks`, the shard's counted chunks of the namespaces that read it
+    (docs/architecture/content-shards.md#the-lexical-leg). Values bound in `params`."""
+    at = {ns: i for i, ns in enumerate(ns_ids)}
+    terms = sorted({r.term for r in reads})
+    params.update(
+        x_pair_terms=terms,
+        x_pair_limits=[r.limit for r in reads],
+        x_pair_ns=sorted({r.ns_id for r in reads}),
+        x_rarer_terms=list(rarer_idfs),
+        x_rarer_idfs=[float(v) for v in rarer_idfs.values()],
+        x_n=n,
+        x_pair_chunks=[pair_chunks.get(t, 0) for t in terms],
+        r_wide=PRINCIPAL_NAMESPACE,
+    )
+    scans = []
+    for j, r in enumerate(reads, 1):
+        i, k = at[r.ns_id], terms.index(r.term) + 1
+        # The keys the shard owns of a namespace spread over shards, in the scan's bounds,
+        # so its limit counts them alone and the key index skips the rest of each level.
+        mine = ""
+        if r.ns_id in owned:
+            params[f"x_own_lo{i}"], params[f"x_own_hi{i}"] = owned[r.ns_id]
+            mine = f" AND doc_key8 BETWEEN {{x_own_lo{i}:UInt64}} AND {{x_own_hi{i}:UInt64}}"
+        scans.append(
+            f"(SELECT *, _pl[{j}] AS lim, bitmapContains(_r{i}, group_index) AS readable "
+            f"FROM pair_postings WHERE org_id = {{org_id:UInt64}} AND ns_id = {{rn{i}:UInt64}} "
+            f"AND term = _pt[{k}]{mine} ORDER BY level, doc_key8 LIMIT _pl[{j}])"
+        )
+    # N counts the visible chunks of each namespace's namespace-wide groups alone.
+    wide = (
+        "SELECT ns_id, arrayJoin(bitmapToArray(groupBitmapMergeState(groups))) "
+        "FROM access_principal_groups WHERE org_id = {org_id:UInt64} "
+        "AND ns_id IN {x_pair_ns:Array(UInt64)} AND principal = {r_wide:FixedString(16)} "
+        "GROUP BY ns_id"
+    )
+    marked = (
+        "SELECT *, count() OVER (PARTITION BY ns_id, term) >= lim AS reached, "
+        f"hidden = 0 AND (ns_id, group_index) IN ({wide}) AS counted "
+        f"FROM ({' UNION ALL '.join(scans)})"
+    )
+    tallied = (
+        "SELECT *, countIf(counted) OVER (PARTITION BY term) AS found, "
+        "max(reached) OVER (PARTITION BY term) AS cut, "
+        f"_pc[indexOf(_pt, term)] AS pair_chunks FROM ({marked})"
+    )
+    # Read whole, the count against the shard's chunks of the namespaces that read the pair;
+    # cut, or counting no fewer rows than the statistics count those chunks, the rarer
+    # word's bound, never below the count.
+    bound = (
+        "transform(term, {x_rarer_terms:Array(UInt64)}, {x_rarer_idfs:Array(Float64)}, "
+        "toFloat64(0))"
+    )
+    idf = (
+        "if(cut OR found >= pair_chunks, "
+        f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')}), "
+        f"{bm25.idf_sql('found', 'pair_chunks')})"
+    )
+    return (
+        "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "
+        "{x_pair_chunks:Array(UInt64)} AS _pc "
+        f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({tallied}) "
+        f"WHERE readable SETTINGS {_PAIR_READ}"
+    )
+
+
 _LEXICAL_KEY = "ns_id, doc_key8, content_version, chunk, group_index"
 
 
 def _glossary_sql(
-    params: dict[str, Any], union: str, read: Collection[int], leg: Synonyms, room: int
+    params: dict[str, Any],
+    union: str,
+    read: Collection[int],
+    leg: Synonyms,
+    room: int,
+    pair_terms: Collection[int] = (),
 ) -> str:
     """The lexical leg's scoring with the glossary leg's names over the postings `union`
     reads, the terms of `read` (`content_glossary`): each chunk version adds its names'
     occurrences to each of the term's words. One that holds none of the query's own terms
-    was found by the names alone (`named`) and is kept only when it holds every read word
-    of a sought name. The best `keep` of the others and the best `room` (at least 1) of
-    those come back, each kept in one bounded sorted array, so the rows are scored once and
-    never sorted whole. Values bound in `params`."""
+    and none of its pairs read (`pair_terms`) was found by the names alone (`named`) and is
+    kept only when it holds every read word of a sought name. A pair row adds its own
+    weight, with the IDF its row carries (`_pair_rows`). The best `keep` of the others and
+    the best `room` (at least 1) of those come back, each kept in one bounded sorted array,
+    so the rows are scored once and never sorted whole. Values bound in `params`."""
     params.update(
         x_words=list(leg.words),
         x_names=content_glossary.statement_names(leg.names, read),
         x_sought=content_glossary.statement_names(leg.sought_terms(), read),
-        x_plain=list(leg.plain),
+        x_plain=[*leg.plain, *sorted(pair_terms)],
         x_room=room,
     )
+    # The pair rows' weights, summed apart and added to the words' score.
+    pair_sum = pair_column = pair_added = ""
+    if pair_terms:
+        weight = bm25.bm25_term_sql(
+            "term_count", "idf", dl="chunk_length", avgdl="{x_avgdl:Float64}"
+        )
+        pair_sum, pair_column, pair_added = (
+            f", sumIf({weight}, pair) AS paired",
+            ", paired",
+            " + paired",
+        )
     grouped = (
         f"SELECT {_LEXICAL_KEY}, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, "
-        "any(chunk_length) AS dl, groupArray(term) AS ts, groupArray(term_count) AS tfs "
+        f"any(chunk_length) AS dl, groupArray(term) AS ts, groupArray(term_count) AS tfs{pair_sum} "
         f"FROM ({union}) GROUP BY {_LEXICAL_KEY}"
     )
     counted = (
-        f"SELECT {_LEXICAL_KEY}, hidden, hidden_passage, dl, ts, tfs, "
+        f"SELECT {_LEXICAL_KEY}, hidden, hidden_passage, dl, ts, tfs{pair_column}, "
         "arraySum(n -> arrayMin(w -> tfs[indexOf(ts, w)], n), "
         "{x_names:Array(Array(UInt64))}) AS occ, "
         "NOT hasAny(ts, {x_plain:Array(UInt64)}) AS named, "
@@ -314,8 +434,8 @@ def _glossary_sql(
     term = bm25.bm25_term_sql(tf, "idf", dl="dl", avgdl="{x_avgdl:Float64}")
     scored = (
         f"SELECT {_LEXICAL_KEY}, hidden, hidden_passage, named, "
-        f"arraySum((t, idf) -> {term}, {{x_terms:Array(UInt64)}}, {{x_idfs:Array(Float64)}}) "
-        f"AS score FROM ({counted}) WHERE NOT named OR holds_sought"
+        f"arraySum((t, idf) -> {term}, {{x_terms:Array(UInt64)}}, {{x_idfs:Array(Float64)}})"
+        f"{pair_added} AS score FROM ({counted}) WHERE NOT named OR holds_sought"
     )
     # Ascending by the negated score, then the key: best first, equal scores by key.
     carried = [*_LEXICAL_KEY.split(", "), "hidden", "hidden_passage", "named"]
@@ -348,13 +468,18 @@ def candidate_sql(
     room: int = 0,
     org_lists: Sequence[int] | None = None,
     owned: Mapping[int, tuple[int, int]] | None = None,
+    pair_reads: Sequence[PairRead] = (),
+    rarer_idfs: Mapping[int, float] | None = None,
+    n: int = 0,
+    pair_chunks: Mapping[int, int] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
     leg is lost), its best `keep` code rows past `after` when given, from the org's lists of
     `org_lists` when given (`vector_codes.leg_parts`); the lexical leg's `reads`, its best
     `lexical` chunk versions and, with the glossary leg's `synonyms`, its best `room` the
-    names alone found (no reads, or `after` given: none); each namespace's `placement` row;
+    names alone found (no reads, or `after` given: none), and its `pair_reads` weighed with
+    `rarer_idfs`, `n` and `pair_chunks` (`lexical_sql`); each namespace's `placement` row;
     and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
     legs keep only the documents the shard owns of a namespace of `owned`, one spread over
     shards. A follow-up below a shard's bound (`after`) reads the vector leg alone. Its text, its
@@ -395,7 +520,19 @@ def candidate_sql(
         arms.append(f"SELECT {vector} FROM ({parts.scan} SETTINGS {_settings(ch.SHARD_SCAN_READ)})")
     if reads and after is None:
         found = lexical_sql(
-            params, ns_ids, reads, idfs, avgdl, lexical, synonyms=synonyms, room=room, owned=owned
+            params,
+            ns_ids,
+            reads,
+            idfs,
+            avgdl,
+            lexical,
+            synonyms=synonyms,
+            room=room,
+            owned=owned,
+            pair_reads=pair_reads,
+            rarer_idfs=rarer_idfs,
+            n=n,
+            pair_chunks=pair_chunks,
         )
         values = {
             "kind": str(_LEXICAL),

@@ -2498,11 +2498,11 @@ source causes the week's task. The task names no source and no document.
 what is withheld now, in the `sync` block of an assigned source whose assignment decodes,
 paused or not and whatever its status:
 
-| Field                | Value                                                                                                                                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `copies_withheld_at` | When the copies stop being served unless the worker verifies the connection first: the time the bounds count from plus the smaller bound, ISO UTC to the second. A time in the past has happened. |
-| `copies_delete_at`   | When the copies are deleted unless the worker verifies the connection first: the same time plus the copy age bound. Once it has passed, `copies_expired_at` says when the retirement was queued.  |
-| `copies_withheld`    | How many live copies of the source are withheld now, 0 when it holds none. `null` for a source that is not withheld, for one past its deletion time and for every other kind of source.           |
+| Field                | Value                                                                                                                                                                                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copies_withheld_at` | When the copies stop being served unless the worker verifies the connection first: the time the bounds count from plus the smaller bound, ISO UTC to the second. A time in the past has happened.                            |
+| `copies_delete_at`   | When the copies are deleted unless the worker verifies the connection first: the same time plus the copy age bound. Once it has passed, `copies_expired_at` says when the retirement was queued.                             |
+| `copies_withheld`    | How many live copies of the source that the caller's labels let it read are withheld now, 0 when there is none. `null` for a source that is not withheld, for one past its deletion time and for every other kind of source. |
 
 In `copies_withheld`, and in the list's `copy_counts.withheld_sources`, a source is
 withheld while `copies_withheld_at` has passed and `copies_delete_at` has not. A source
@@ -2521,7 +2521,9 @@ does not grow with the copies a served source holds. A list with more than 500 w
 sources runs one such statement for each 500, and a list with none runs none; `inspect`
 counts its one source's key range. The number is of the copies the worker wrote: a
 member's document under the source's address prefix is withheld with them and is not in
-it.
+it. A copy can carry a removal entry, and the number leaves out one the caller's label
+scope of the namespace hides, as a read answers it missing; the request holds its store
+figures back before the count ([labels](labels.md#reading-labelled-rows)).
 
 The same block says whether the source's own rhythm is slower than a bound:
 
