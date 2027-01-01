@@ -80,7 +80,7 @@ def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
-    selected = select_go(ranked, query)
+    selected = select_go(ranked, query, duplicates)
     if not selected:
         return ranked
     for i in selected:

@@ -63,9 +63,45 @@ def test_a_loop_variable_needs_the_slice_element_type() -> None:
     fields = _unit("", 2, "    enabled bool\n    shoots []*Tree\n}", "other")
     query = "What does oak.Full() return? What if I use AddLeaf afterward?"
     assert select_go([root, struct, fields, _SIZE], query) == (0, 3)
+    tail = _unit(
+        "Tree",
+        3,
+        "// … continued from type Tree struct {\n    shoots []*Tree\n}",
+        "class_skeleton",
+    )
+    assert select_go([root, tail, _SIZE], query, [struct]) == (0, 2)
+    assert select_go([root, tail, _SIZE], query) == ()
+    assert select_go([root, tail, _SIZE], query, [struct, struct]) == ()
     for line in ("shoots []Other", "// shoots []*Tree", "shoots Tree"):
         other = _unit("", 2, f"    enabled bool\n    {line}\n}}", "other")
         assert select_go([root, struct, other, _SIZE], query) == ()
+
+
+@pytest.mark.parametrize(
+    ("field", "selected"),
+    [
+        ("shoots []*Shrub", ()),
+        ("nested struct {\n    shoots []*Tree\n    }", ()),
+        ("shoots []*Tree", (0, 3)),
+    ],
+)
+def test_only_direct_fields_of_the_declared_receiver_bind_a_loop_value(
+    field: str, selected: tuple[int, ...]
+) -> None:
+    root = _unit(
+        "Tree::Full",
+        30,
+        "func (t Tree) Full() bool {\n"
+        "    for _, branch := range t.shoots {\n"
+        "        if branch.size() == 0 { return false }\n"
+        "    }\n    return true\n}",
+    )
+    orchard = "type Orchard struct {\n    shoots []*Tree\n}\n"
+    tree = "type Tree struct {\n    " + field + "\n}"
+    shrub = "type Shrub struct {\n    size func() int\n}"
+    struct = _unit("Tree", 6, tree, "class_skeleton")
+    combined = _unit("", 3, orchard + tree + "\n" + shrub, "other")
+    assert select_go([root, struct, combined, _SIZE], "What does oak.Full() return?") == selected
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from itertools import islice
 
 from server.code.app.search.definitions import _MAX_NAMES
@@ -65,18 +66,25 @@ def _subject(query: str) -> tuple[str, str] | None:
     return receiver, name
 
 
-def _code(unit: CodeUnit) -> str:
+def _lines(unit: CodeUnit) -> list[str]:
     if (
         unit.elided
         or unit.granularity != "unit"
         or unit.start_line < 1
         or len(unit.body) > MAX_BODY_CHARS
     ):
-        return ""
-    lines = retained_source_lines(
-        dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
+        return []
+    lines = (
+        retained_source_lines(
+            dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
+        )
+        or []
     )
-    code = _INERT.sub(" ", "".join(lines or ())).strip()
+    return [line.rstrip("\r\n") + "\n" for line in lines]
+
+
+def _clean(lines: list[str]) -> str:
+    code = _INERT.sub(" ", "".join(lines)).strip()
     if re.search(r"""["'`]|/\*|\*/""", code):
         return ""
     return code
@@ -85,7 +93,7 @@ def _code(unit: CodeUnit) -> str:
 def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
     if unit.kind != "function":
         return None
-    code = _code(unit)
+    code = _clean(_lines(unit))
     head = _DECL.match(code)
     if not head or not code.endswith("}"):
         return None
@@ -107,7 +115,57 @@ def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
     return receiver, code
 
 
-def _range_sites(ranked: list[CodeUnit], root: CodeUnit, body: str, receiver: str) -> set[int]:
+def _shape_source(shape: CodeUnit, ranked: list[CodeUnit], hidden: Sequence[CodeUnit]) -> str:
+    # A large struct can rank by its middle piece. Start at the declared
+    # line, even if an overlapping chunk contains an earlier struct.
+    parts = [shape, *(u for u in hidden if u.path == shape.path and u.symbol == shape.symbol)]
+    if len(parts) > 4:
+        return ""
+    parts.sort(key=lambda u: u.start_line)
+    start = parts[0].start_line
+    lines: list[str] = []
+    for part in parts:
+        if (
+            part.kind != "class_skeleton"
+            or part.start_line != start + len(lines)
+            or not (piece := _lines(part))
+        ):
+            return ""
+        lines.extend(piece)
+    end = parts[-1].end_line
+    tails = [
+        u
+        for u in ranked
+        if u.path == shape.path and u.kind == "other" and u.start_line <= end < u.end_line
+    ]
+    if len(tails) == 1 and (tail := _lines(tails[0])):
+        # Only extend a source fragment along an identical overlap.
+        count = end - tails[0].start_line + 1
+        overlap = min(count, len(lines))
+        if lines[-overlap:] == tail[count - overlap : count]:
+            lines.extend(tail[count:])
+    return _clean(lines)
+
+
+def _slice_fields(code: str, owner: str) -> set[str]:
+    if not (head := re.match(rf"type\s+{re.escape(owner)}\s+struct\s*{{", code)):
+        return set()
+    field = re.compile(rf"\s*(\w+) \[\]\*?{re.escape(owner)}\s*")
+    fields = set()
+    depth = 1
+    for line in code[head.end() :].splitlines():
+        if depth == 1 and (match := field.fullmatch(line)):
+            fields.add(match[1])
+        for brace in re.finditer("[{}]", line):
+            depth += 1 if brace[0] == "{" else -1
+            if not depth:
+                return fields
+    return set()
+
+
+def _range_sites(
+    ranked: list[CodeUnit], root: CodeUnit, body: str, receiver: str, hidden: Sequence[CodeUnit]
+) -> set[int]:
     """A guard on a ranged value needs a slice of the same receiver type."""
     loops = [m for m in _RANGE.finditer(body) if m[2] == receiver]
     if not loops:
@@ -116,23 +174,13 @@ def _range_sites(ranked: list[CodeUnit], root: CodeUnit, body: str, receiver: st
     shapes = [u for u in ranked if u.symbol == owner and u.kind == "class_skeleton"]
     if len(shapes) != 1 or (shape := shapes[0]).path != root.path or shape.elided:
         return set()
-    # A large struct can continue in an overlapping source chunk.
-    chunks = [
-        u
-        for u in ranked
-        if u.path == root.path
-        and (u is shape or u.kind == "other")
-        and u.start_line <= shape.end_line
-        and u.end_line >= shape.start_line
-    ]
-    if len(chunks) > 4:
-        return set()
-    field = re.compile(rf"(?m)^[ \t]*(\w+) \[\]\*?{re.escape(bare_name(owner))}[ \t]*$")
-    fields = {name for u in chunks for name in field.findall(_code(u).partition("\n}")[0])}
+    fields = _slice_fields(_shape_source(shape, ranked, hidden), bare_name(owner))
     return {m.end() for m in loops if m[3] in fields}
 
 
-def select_go(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+def select_go(
+    ranked: list[CodeUnit], query: str, hidden: Sequence[CodeUnit] = ()
+) -> tuple[int, ...]:
     """Return original indices in call order, leaving the pool and its scores intact."""
     if not ranked or len(ranked) > 3 * _POOL or len(query) > MAX_BODY_CHARS:
         return ()
@@ -176,7 +224,7 @@ def select_go(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:?=(?!=)|[ \t]+(?!\*?{typ}\b(?!\.))[\w*\[<])", body
     ):
         return ()
-    sites = _range_sites(ranked, root, body, receiver)
+    sites = _range_sites(ranked, root, body, receiver, hidden)
     chosen = [index]
     for call in islice(_CALL.finditer(body), 12):
         obj, helper = call.groups("")
