@@ -11520,6 +11520,9 @@ fn default_knowledge_delete_output_marks_cleared() -> Vec<MarkRef> {
 fn default_knowledge_delete_output_marks_open() -> Vec<MarkRef> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_delete_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_draft_decide_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

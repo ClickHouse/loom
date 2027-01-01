@@ -93,10 +93,10 @@ def test_a_libyaml_parse_never_runs_the_pure_loader(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.slow
-def test_a_2_mib_document_loads_within_seconds_of_cpu_under_libyaml() -> None:
-    """The ontology file bound (2 MiB, 6,400 rich terms) parses in about 0.6 s with libyaml
-    in both passes, where the pure loader takes about 6 s. The bound is on the process's CPU
-    time, which other work on the host does not add to."""
+def test_a_2_mib_document_loads_within_a_few_plain_libyaml_loads() -> None:
+    """The ontology file bound (2 MiB, 6,400 rich terms) loads in about twice the CPU time
+    of a plain libyaml load, where one pass of the pure loader takes more than six times as
+    long. Both sides are measured here, so a slow machine slows both."""
     term = (
         "  - kind: entity_type\n    name: customer_{i}\n    aliases: [client_{i}, buyer_{i}]\n"
         "    description: |-\n      A paying account, never a trial. Excludes test accounts.\n"
@@ -108,6 +108,9 @@ def test_a_2_mib_document_loads_within_seconds_of_cpu_under_libyaml() -> None:
     text += "".join(term.format(i=i) for i in range(6_400))
     assert len(text.encode()) > 2 * 1024 * 1024 * 0.9
     started = time.process_time()
+    yaml.load(text, Loader=yaml.CSafeLoader)
+    plain = time.process_time() - started
+    started = time.process_time()
     _root, data = load_mapping(text, max_depth=6, loader=yaml.CSafeLoader, what="the document")
     assert len(data["terms"]) == 6_400
-    assert time.process_time() - started < 3.0
+    assert time.process_time() - started < 5 * plain
