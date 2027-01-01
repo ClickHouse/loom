@@ -559,6 +559,7 @@ async def _check_import_page(
         "match",
         "wrapper",
         "subject",
+        "test_off_page",
         "two_calls",
         "roomy",
         "spent",
@@ -574,6 +575,9 @@ async def _check_import_page(
         "differs",
         "constrained",
         "other_owner",
+        "spaced_owner",
+        "spaced_arrow",
+        "spaced_scope",
         "named_slot",
         "constructor",
         "numbered_slot",
@@ -657,7 +661,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     if case == "no_room":
         slot.path = "src/widget/unused.py"
     rows = [rest[0], other, slot, *rest[1:], impl]
-    if case in ("match", "wrapper", "subject"):
+    if case == "test_off_page":
+        rows[3].path = "tests/test_queue.py"
+    if case in ("match", "wrapper", "subject", "test_off_page"):
         rows[0] = CodeUnit(
             path="src/ops.py",
             symbol="src.ops::build",
@@ -691,6 +697,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         row.via = "both"
     query = {
         "other_owner": "What does self.client.message(data) return?",
+        "spaced_owner": "What does self. client.message(data) return?",
+        "spaced_arrow": "What does this-> client.message(data) return?",
+        "spaced_scope": "What does obj:: client.message(data) return?",
         "wrapper": "Which functions wrap client.message(data)?",
         "subject": "How does build() handle an exception from client.message(data)?",
         "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
@@ -711,7 +720,7 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
             st,
             rows,
             query=query,
-            top_k=5,
+            top_k=3 if case == "test_off_page" else 5,
             path_prefix="",
             sort_by="score",
             min_fan_in=0,
@@ -729,13 +738,13 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     expected = [str(i) for i in range(len(rows))]
     if case == "constructor":
         expected[2], expected[6] = expected[6], expected[2]
-    if case in ("match", "wrapper", "subject", "two_calls", "roomy"):
+    if case in ("match", "wrapper", "subject", "two_calls", "roomy", "test_off_page"):
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
-        if case in ("match", "wrapper", "subject"):
-            await _check_import_page(index, st, ranked, query, caller=case != "match")
-        else:
-            assert st.body_group == ((ranked[2].unit_id,) if case == "roomy" else ())
+        if case in ("match", "wrapper", "subject", "test_off_page"):
+            await _check_import_page(
+                index, st, ranked, query, caller=case in ("wrapper", "subject")
+            )
         assert st.result.score_explanation_extra == "public_import"
     elif case not in (
         "bad_hash",

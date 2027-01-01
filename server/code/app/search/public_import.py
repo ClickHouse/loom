@@ -646,7 +646,11 @@ async def place_imported(
         or not asks_for_implementation(query)
     ):
         return ranked
-    calls = set(_CALL.findall(query))
+    calls = set()
+    for call in _CALL.finditer(query):
+        if query[: call.start()].rstrip().endswith((".", "::", "->")):
+            return ranked
+        calls.add((call[1], call[2]))
     if len(calls) != 1:
         return ranked
     package, name = calls.pop()
@@ -685,10 +689,7 @@ async def place_imported(
             out = ranked.copy()
             out[i] = unit.model_copy(update={"score": ranked[i].score})
             out[j] = ranked[i].model_copy(update={"score": unit.score})
-            from server.code.app.search.function_question import called_body
-
-            if called_body(query, out, page_size=_FIRST_PAGE, verified_export=i) == i:
-                st.body_group = (unit.unit_id,)
+            st.imported_id = unit.unit_id
             prior = st.result.score_explanation_extra
             st.result.score_explanation_extra = (
                 f"{prior}, public_import" if prior else "public_import"

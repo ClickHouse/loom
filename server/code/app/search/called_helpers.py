@@ -439,7 +439,7 @@ async def place_called(
         and ranked[0].path == root.path
         and ranked[0].symbol == root.symbol.rpartition("::")[0]
     ):
-        st.body_group = (root.unit_id,)
+        st.named_method_id = root.unit_id
 
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
         sid = st.definition_rows[0]["symbol_ids"][0]

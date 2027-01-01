@@ -250,13 +250,15 @@ def _owns_call(
     parts: list[tuple[str, ...]],
     symbols: list[str],
     units: list[CodeUnit],
+    *,
+    verified: bool,
 ) -> bool:
     """A shared suffix does not make two modules or receivers interchangeable."""
     symbol = unnumbered(unit.symbol)
     name = bare_name(symbol)
     method = symbol.count("::") > 1 or (pathless(unit.path) and "::" in symbol)
     if not re.search(rf"(?:\.|::|->)\s*{re.escape(name)}\s*\(", query):
-        return not method
+        return not method and not verified
     call = _QUALIFIED_CALL.search(query)
     if not call or call[1] != name or query[: call.start()].rstrip().endswith((".", "::", "->")):
         return False
@@ -264,6 +266,8 @@ def _owns_call(
     path = tuple(re.split(r"::|\.", written))
     if path not in parts:
         return False
+    if verified:
+        return len(path) == 2
     # A package initializer or a module at the source root can have the
     # same import spelling as a longer raw symbol in another directory.
     suffix = "." + ".".join(path)
@@ -305,7 +309,7 @@ def called_body(
     units: list[CodeUnit],
     *,
     page_size: int | None = None,
-    verified_export: int | None = None,
+    verified_export: str = "",
 ) -> int | None:
     """Keep the one called function on a tight page, with its actual owner visible."""
     if "```" in query or "~~~" in query:
@@ -331,9 +335,12 @@ def called_body(
         return None
     # A stronger owner later in the ranking can rule out a re-export on this page.
     symbols = [unnumbered(u.symbol) for u in units]
-    if verified_export is not None:
+    if verified_export:
         # The package binding settles ownership, not the subject of the question.
-        index, qualified = verified_export, True
+        matches = [i for i, u in enumerate(page) if u.unit_id == verified_export]
+        if len(matches) != 1:
+            return None
+        index, qualified = matches[0], True
     else:
         targets = named_targets(query, symbols)
         matches = [
@@ -361,7 +368,7 @@ def called_body(
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
-        or (verified_export is None and not _owns_call(query, unit, parts, symbols, units))
+        or not _owns_call(query, unit, parts, symbols, units, verified=bool(verified_export))
         # A name can occur in its own qualifier, as in parse.parse().
         or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
         or unit.body.startswith(continuation_prefixes())

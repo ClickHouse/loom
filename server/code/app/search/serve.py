@@ -145,6 +145,18 @@ async def _serve_page(
             and not result.abstain
             and not result.partial
         )
+        preferred = None
+        if prefer:
+            if (
+                st.named_method_id
+                and min(top_k, len(ranked)) > 1
+                and ranked[1].unit_id == st.named_method_id
+            ):
+                preferred = 1
+            else:
+                preferred = called_body(
+                    question, ranked, page_size=top_k, verified_export=st.imported_id
+                )
         await fill_page(
             repo,
             org,
@@ -155,7 +167,7 @@ async def _serve_page(
             bodies=bodies,
             token_budget=token_budget,
             section_tokens=section_tokens,
-            preferred_body=called_body(question, ranked, page_size=top_k) if prefer else None,
+            preferred_body=preferred,
             body_group=_body_group(st, ranked, top_k) if prefer else (),
         )
     if constrained and scope is not None:

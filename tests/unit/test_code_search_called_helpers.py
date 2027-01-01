@@ -434,8 +434,9 @@ _CALLBACK = "What does Queue.process return if my callback throws an exception?"
 
 
 @pytest.mark.parametrize("reason", ["timeout", "page", "cost"])
+@pytest.mark.parametrize("spelling", ["process", "process(job)"])
 async def test_an_unavailable_group_cannot_let_the_outline_hide_the_named_method(
-    monkeypatch: pytest.MonkeyPatch, reason: str
+    monkeypatch: pytest.MonkeyPatch, reason: str, spelling: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 1.0)
     repo = _callback()
@@ -452,11 +453,10 @@ async def test_an_unavailable_group_cannot_let_the_outline_hide_the_named_method
         "kind": "class_skeleton",
     }
     repo.leaders = [outline, repo.root, *repo.rows]
-    query, top_k = _CALLBACK, 5
+    query, top_k = _CALLBACK.replace("process", spelling), 5
     if reason == "timeout":
         repo.edges_for_symbols = AsyncMock(side_effect=TimeoutError())
     else:
-        query = _CALLBACK.replace("process", "process(job)")
         top_k = 2 if reason == "page" else 3
         helper = repo.defs[2]
         helper["content"] = helper["content"].replace(
