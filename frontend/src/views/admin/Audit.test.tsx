@@ -615,7 +615,19 @@ describe("Audit evidence pack tab", () => {
 
   it.each([
     ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
-    ["auth off", { authenticated: false }],
+    // As `authOffWhoami` answers, in the org the page acts in.
+    ["auth off", { authenticated: false, org: "dev" }],
+    [
+      "a platform admin who administers the org",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "dev",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+    ],
   ])("is shown to %s", (_, whoami) => {
     useStore.setState({ whoami: whoami as api.WhoAmI });
     render(<Audit />);
@@ -630,6 +642,34 @@ describe("Audit evidence pack tab", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
     render(<Audit />);
     expect(tabNames()).not.toContain("Evidence pack");
+  });
+
+  // compliance.export and the pack route take an org admin of the org the page shows, on a
+  // token of that org (`authz.org_admin_of`, `admit_org`); a token of `*` administers none.
+  it.each([
+    [
+      "a platform admin who administers its own org and opened another",
+      {
+        authenticated: true,
+        subject: "ana",
+        org: "ops",
+        roles: ["platform_admin", "org_admin"],
+        reads_org: true,
+        org_reach: true,
+      },
+    ],
+    ["an org admin of another org", { authenticated: true, subject: "ana", org: "other", roles: ["org_admin"] }],
+    ["an org admin token of org *", { authenticated: true, subject: "ana", org: "*", roles: ["org_admin"] }],
+  ])("is hidden from %s, and ?tab=evidence opens Events", async (_, whoami) => {
+    useStore.setState({ whoami: whoami as api.WhoAmI });
+    const { unmount } = render(<Audit />);
+    expect(tabNames()).not.toContain("Evidence pack");
+    unmount();
+    window.history.replaceState(null, "", "/admin/activity?tab=evidence");
+    render(<Audit />);
+    expect(screen.getByRole("tab", { name: /Events/ })).toHaveAttribute("aria-selected", "true");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Export evidence pack" })).toBeNull();
   });
 
   it("opens from ?tab=evidence", async () => {
