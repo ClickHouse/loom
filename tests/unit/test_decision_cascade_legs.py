@@ -2014,8 +2014,10 @@ async def test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there(
     beside the namespace's row, that row keeps its own verdict (R9, R2p): a served one
     leaves every read by the cascade's tombstone, and the purge takes the namespace's name
     alone. With no one behind it, the served rows leave every read by the cascade's
-    tombstone and the key is purged under both names. Either way the audit row carries the
-    shadow row's label. Fails when the pass judges the namespace's row alone, purges the
+    tombstone and the key is purged under both names. The audit row carries the shadow
+    row's label where that row is the head or the purge takes it, and not where the purge
+    takes the namespace's name alone and writes nothing there, the row's history stating no
+    text it takes. Fails when the pass judges the namespace's row alone, purges the
     row a person stands behind, keeps the namespace's row nobody stands behind served, or
     reads the shadow row's author under the namespace's name alone."""
     ns_row, tombstoned, kept_here = HERE[here]
@@ -2082,8 +2084,12 @@ async def test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there(
         ((keys, kw),) = fake.named("purge_decisions")
         assert keys == [key] and kw["other_name"] is not bool(kept_by)
         assert subject["action"] == "deleted" and counts["deleted"] == 1
-    label = audit_label.stored_subject("acme", NS, subject)[audit_label.FIELD]
-    assert [entry["namespace"] for entry in label] == [SHADOW]
+    stored = audit_label.stored_subject("acme", NS, subject)
+    if kept_by and kept_here is not None:
+        # The purge takes the namespace's name alone and finds nothing to redact there.
+        assert audit_label.FIELD not in stored
+    else:
+        assert [entry["namespace"] for entry in stored[audit_label.FIELD]] == [SHADOW]
     # The served head's author, then the shadow row's beside it, each under the
     # namespace's name first.
     first = [NS, NS] if here == "both names served" else [NS]

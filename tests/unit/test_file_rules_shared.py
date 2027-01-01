@@ -620,8 +620,23 @@ class _OwnCH(_NsCH):
             if p["any_actor"] or r["actor"] in p["actors"]
         ]
         if "linked" in p:
-            return [r for r in rows if (r["namespace"], r["memory_id"]) in p["linked"]]
+            return [r for r in rows if _stored(r) in p["linked"]]
         return [r for r in rows if r["matched_files"]]
+
+
+def _stored(row: dict[str, Any]) -> tuple[str, ...]:
+    """Where `row` is stored, as a link made from it names it: its namespace, writer and
+    id."""
+    writer = [row[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")]
+    return (*writer, row["memory_id"])
+
+
+def _made_from(row: dict[str, Any]) -> dict[str, Any]:
+    """The columns of a link that name `row` as the row it was made from."""
+    return dict(zip(_STORED_AT, _stored(row), strict=True))
+
+
+_STORED_AT = ("namespace", "agent", "user_id", "session_id", "memory_key", "memory_id")
 
 
 def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> list[str | None]:
@@ -1063,9 +1078,8 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
         if "records" not in kw["namespaces"]:
             return []
         return [
-            {
-                "namespace": "records",
-                "memory_id": "id-lesson",
+            _made_from(lesson | {"namespace": "records"})
+            | {
                 "code_namespace": "code-x",
                 "state": "changed",
                 "anchored_commit": "0123456789abcdef",
@@ -1747,8 +1761,9 @@ async def test_a_taken_up_rule_names_the_callers_row_that_only_a_code_link_reach
     from server.memory.store import code_links as store_links
 
     async def links(org: str, trunks: list[str], paths: list[str], **kw: Any) -> list[Any]:
-        link = {"memory_id": "id-rules/new", "code_namespace": "code-x", "state": "changed"}
-        held = link | {"namespace": "team-pay", "anchored_commit": "0123456789ab"}
+        link = {"code_namespace": "code-x", "state": "changed"}
+        held = link | _made_from(new | {"namespace": "team-pay"})
+        held |= {"anchored_commit": "0123456789ab"}
         return [held] if "team-pay" in kw["namespaces"] else []
 
     async def current(org: str, held: list[dict[str, Any]]) -> list[dict[str, Any]]:

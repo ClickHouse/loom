@@ -346,9 +346,9 @@ async def handle_conflicts_list(
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
     # Each row's trust fields, joined with its record's class
-    # (`decision_trust.class_with_people`), read under the name its row is stored in, a
-    # page that lists one id under two names in a call for each (`apply_page_trust`). A
-    # high row, listed without its value, takes no people, no check flag and no class of
+    # (`decision_trust.class_with_people`), read under the name its row is stored in: one
+    # read, and one more for each further stored row of an id (`decision_trust.trust_by_row`).
+    # A high row, listed without its value, takes no people, no check flag and no class of
     # its record: the listing writes no audit row.
     await apply_page_trust(
         input.org,

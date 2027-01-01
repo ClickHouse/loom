@@ -77,6 +77,7 @@ from server.core import (
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.core.naming import key_names, target_of
 from server.erasure.app import entity_names
 from server.memory.app import (
@@ -100,6 +101,7 @@ from server.memory.domain.decision_people import (
 from server.memory.domain.decision_rederive import states_nothing, stripped
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.decision_statement import stage_forms
 from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -113,6 +115,7 @@ from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON, statement_hashes
 from server.memory.domain.set_chunk_session import set_chunk_session_id
+from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
@@ -332,6 +335,40 @@ async def stated_by_key(org: str, key: MemoryKey) -> Stated:
         ],
         sorted({v.version for v in history.get((*writer, memory_key), [])}),
     )
+
+
+def own_forms(row: MemoryRow, statements: Iterable[Collection[str]]) -> set[str]:
+    """The content hashes of the text `row` states, in either stage form: a person stands
+    behind those words as decided and as proposed. The forms come from the row's own text,
+    read whole (`decision_statement.stage_forms`), which no strip or rewrite of a record
+    changes, and from each statement that holds the row's hash (each of `statements` is one
+    version's forms, `VersionRead.statement_hashes`), for a text read cut."""
+    sha = row_content_sha256(row)
+    value = row.value
+    forms: set[str] = set()
+    if isinstance(value, str) and sha256_value(value) == sha:
+        forms = {sha256_value(t) for t in stage_forms(value)}
+    return {sha, *forms, *(h for held in statements if sha in held for h in held)}
+
+
+class WholeTexts(NamedTuple):
+    """What a delete of a whole decision takes from the history of a row kept under the
+    key's other name (`whole_texts`), as `stating_under_other_name` reads them."""
+
+    goes: set[str]  # the texts of the decision's records, in either stage form
+    keeping: set[str]  # the kept row's own text, in either stage form
+    scrubbed: list[int]  # the key's memory versions under the namespace's name
+
+
+async def whole_texts(org: str, key: MemoryKey, row: MemoryRow) -> WholeTexts:
+    """The texts a delete of the whole decision `key` takes from the history of `row`, the
+    row a person or a process keeps under the key's other name, before its purge takes the
+    namespace's name alone: each of its records' statements and each of its memory
+    versions' texts under the namespace's name, read from what only that purge deletes
+    (`stated_by_key`), less the row's own text in either form (`own_forms`)."""
+    stated = await stated_by_key(org, key)
+    goes = {h for forms in stated.statements for h in forms}
+    return WholeTexts(goes, own_forms(row, stated.statements), stated.versions)
 
 
 async def stating_under_other_name(
