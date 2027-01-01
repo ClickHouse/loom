@@ -38946,7 +38946,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_side_reads_read_bounds.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1447. **The lineage worker purges the rows a purge of the namespace's name alone left in its
+1448. **The lineage worker purges the rows a purge of the namespace's name alone left in its
       derived shadow, and a purge that keeps a row there marks on its edges why it stays**
       (no migration, no setting, no wire field; `decision_residue.sweep`,
       `decision_sources.shadow_keys`, `decision_purge.purge_decisions`' `kept_there`,
@@ -38998,7 +38998,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_a_purge_under_the_other_name_over_a_head_written_since_deletes_nothing`) check
       N's side; the mixed-version gate does not check this rule.
 
-1448. **A decision move's purge of its source takes the decision's rows under the source's
+1449. **A decision move's purge of its source takes the decision's rows under the source's
       derived shadow, all but a served row there a person or a process stands behind, and
       its `deleted` edges say why that row stays** (no migration, no setting, no wire field;
       `decision_moves._apart`, `decision_moves._redacted_there`, `decision_moves._purge`,
