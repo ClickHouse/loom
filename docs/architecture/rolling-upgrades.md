@@ -36087,6 +36087,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1363. **A decision a reader is served goes to the run's record** (no migration, no setting,
+      no stored form, no wire field; `decision_targets.reader_view`). N notes each decision
+      view the reader may read beside the rows the reply notes
+      (`request_work.note_served_aside`): the rows at the key in its read scope, which N's
+      read of them selects with their namespace and label columns
+      (`records.decision_rows_in_scope`, `labelled`), and the record whose text it serves,
+      which N's reads of the active records and of the record history select with its
+      namespace and label columns (`records.active_decision_records`,
+      `records.decision_record_history`); under the Postgres authority an active record's
+      label columns are those of its writer's memory row, which the head is judged by
+      (`pg_records.kind_heads`). A decision the reader cannot read notes nothing of its own,
+      and N reads the successor of a get's departed Rests on key only once that key reads
+      readable, and no state of a kept edge the list does not declare, where N-1 reads both
+      and so sends more statements for such a get; a write's `not_live` key reads its
+      successor in both builds. A readable view its caller reads is noted whether or not the
+      reply serves it, as a decision part's successor read in the same round as the part,
+      which over-records and never under-records. For a reply that notes a row of its own,
+      as a `knowledge.get` notes its document, N-1 records no decision of another namespace
+      its marks or Rests on list name, no label set of a decision stored in a derived shadow
+      and no removal its rows or record carry, so a write of a run N-1 recorded may lack
+      labels that one N recorded carries. N's history read selects the newest record's label
+      columns under every label scope, where N-1's selected them only while the condition
+      read them, and N's Postgres head read joins each head's writer row, which N-1's did
+      not. Both builds answer the same. A rollback needs no step.
+      `tests/unit/test_decision_views_run_record.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1363. **`memory.record.history` holds the request's store figures back by its label
       scope** (no migration, setting, stored form or wire field;
       `request_work.scope_and_withhold` in `records.handle_memory_record_history`). For a
