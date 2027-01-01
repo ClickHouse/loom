@@ -2483,6 +2483,7 @@
 3f47dda24a1b	SELECT toString(record_id) AS rid, any(schema_name) AS schema, min(version) AS first_version, max(version) AS last_version, argMax(record_json, version) AS fields, argMax(reach_removed, version) AS re
 3f49a1538f62	SELECT toString(erasure_id) AS eid, any(reference) AS reference, uniqExact(namespace, source_uri) AS documents, groupBitXor(if(namespace = {ns:String}, cityHash64(source_uri), cityHash64(namespace, so
 3f513989075c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+3f5196e57368	SELECT DISTINCT memory_key FROM loom.memory_versions WHERE org = {org:String} AND namespace IN {names:Array(String)} AND agent = ? AND user_id = ? AND session_id = ? AND memory_key IN {keys:Array(Stri
 3f5cd3035838	SELECT count() AS n FROM loom.entity_pairs WHERE org = {org:String} AND (hasAny(person_keys, {contact_keys:Array(String)}) AND NOT ((namespace, left_address) IN {ends:Array(Tuple(String, String))}) AN
 3f6b03814b57	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 3f78923f542c	SELECT org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, label_set_id, reach_removed, actor, tombstoned_at, source_trace FROM loom.memory FINAL PREWHERE (org, namespac
@@ -7604,7 +7605,6 @@ c1fcf5161f9b	DELETE FROM loom.run_reads WHERE (org = {org:String} AND namespace 
 c201dd184ac0	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 c20603a8770b	SELECT source_uri, doc_id, title, ingested_at FROM loom.documents FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND content_sha256 = {sha:String} AND content_sha256 != ? AND source_u
 c20f07060352	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
-c21038b84c93	SELECT DISTINCT memory_key FROM loom.memory_versions WHERE org = {org:String} AND namespace IN {names:Array(String)} AND agent = ? AND user_id = ? AND session_id = ? AND memory_key IN {keys:Array(Stri
 c23149dbc3c9	SELECT h.agent AS agent, h.user_id AS user_id, h.session_id AS session_id, h.memory_key AS memory_key, toString(h.memory_id) AS mid, h.sha AS sha, h.written_on AS written_on, count() OVER () AS total
 c23a211ca066	SELECT DISTINCT toString(scope_kind) AS held_kind, multiIf(scope_kind = ?, ?, scope_kind = ?, scope_value, user_id) AS holder, toString(digest) AS hash FROM loom.memory_refusals WHERE org={org:String}
 c23b4b4f760b	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em

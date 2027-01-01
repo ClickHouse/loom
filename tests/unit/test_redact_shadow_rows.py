@@ -334,6 +334,43 @@ async def test_a_shadow_versions_rows_are_scrubbed_under_the_shadow_and_recorded
     ]
 
 
+@pytest.mark.parametrize("keep", [False, True], ids=["purged", "kept"])
+async def test_a_redaction_told_to_keep_the_change_requests_leaves_them(
+    redacting: tuple[KeptCH, list[dict[str, Any]], list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    keep: bool,
+) -> None:
+    """Fails when a redaction leaves the change requests on the key, under both of its
+    names, or when one told to keep them (`keep_requests`: a decision move's redaction of a
+    kept row's history, whose purge carries each one the target lacks and then deletes
+    them) deletes them."""
+    from server.memory.store import change_requests, history
+
+    ch, _records, _announced = redacting
+    await _seed(ch)
+    purged: list[tuple[Any, ...]] = []
+
+    async def purge_keys(org: str, names: Any, keys: Any) -> None:
+        purged.append((org, tuple(names), list(keys)))
+
+    monkeypatch.setattr(change_requests, "purge_keys", purge_keys)
+    target = await history.find_history_target(ORG, LABELLED_ID, 100)
+    assert target is not None
+    out = await curation.redact_version(
+        ORG,
+        target,
+        100,
+        memory_id=LABELLED_ID,
+        reason="pii",
+        redacted_by="",
+        gated=False,
+        keep_requests=keep,
+    )
+    assert out.redacted
+    who = (WHO["agent"], WHO["user_id"], WHO["session_id"], KEY)
+    assert purged == ([] if keep else [(ORG, (TARGET, SHADOW), [who])])
+
+
 REMOVED = "gone#0"
 
 

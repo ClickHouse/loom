@@ -90,16 +90,14 @@ FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
 LIMIT {{lim:UInt32}}"""
-# The keys of `keys` that hold, under either name of the namespace ({names}), a version a
-# redaction stamped in or after the second of the key's stamp ({secs}, each key's), read
-# without FINAL: any row a mutation stamped shows the redaction ran.
-_REDACTED_SINCE: Final = f"""
+# The extractor's keys of `keys` that hold, under either of the namespace's names
+# ({names}), a version a redaction stamped, read without FINAL: any row a mutation stamped
+# shows the redaction ran.
+_REDACTED: Final = f"""
 SELECT DISTINCT memory_key
 FROM loom.memory_versions
 WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}} AND {EXTRACTOR_ROWS_SQL}
-  AND memory_key IN {{keys:Array(String)}}
-  AND toUnixTimestamp(redacted_at)
-    >= {{secs:Array(UInt32)}}[indexOf({{keys:Array(String)}}, memory_key)]
+  AND memory_key IN {{keys:Array(String)}} AND redacted_at IS NOT NULL
 LIMIT {{lim:UInt32}}"""
 # The keys of `keys` whose target namespace ({to}) holds, at the key of `to_keys` in the
 # same place, a live or kept edge under a memory id the source namespace's edges of the key
@@ -333,26 +331,24 @@ async def memory_versions(
     return [int(r["version"]) for r in rows]
 
 
-async def redacted_since(
-    org: str, namespace: str, stamps: Mapping[str, int], *, ch: _CHClient | None = None
+async def redacted_keys(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
 ) -> set[str]:
-    """The keys of `stamps` (the extractor's key in `namespace` -> a version stamp, in
-    wall-clock nanoseconds) that hold, under either of the namespace's names, a version a
-    redaction stamped in or after the second the key's stamp falls in: `redacted_at` holds
-    whole seconds, so one stamped in that second may be older than the stamp. `memory.redact`
-    stamps every version it scrubs before it deletes the key's change requests
-    (`curation.redact_version`), so a request it deleted since the stamp shows here."""
-    if not stamps:
+    """The extractor's keys of `keys` in `namespace` that hold, under either of the
+    namespace's names, a version a redaction stamped, at any time. A version's
+    `redacted_at` is when its redaction began: `memory.redact` stamps the versions it
+    scrubs, then runs its other deletes, and deletes the key's change requests last
+    (`curation.redact_version`), so no time it stores bounds when a request went."""
+    if not keys:
         return set()
-    keys = sorted(stamps)
+    wanted = sorted(set(keys))
     params = {
         "org": org,
         "names": naming.key_names(namespace),
-        "keys": keys,
-        "secs": [stamps[k] // 1_000_000_000 for k in keys],
-        "lim": len(keys),
+        "keys": wanted,
+        "lim": len(wanted),
     }
-    rows = await (ch or _default_client()).query_all(_REDACTED_SINCE, params)
+    rows = await (ch or _default_client()).query_all(_REDACTED, params)
     return {str(r["memory_key"]) for r in rows}
 
 
