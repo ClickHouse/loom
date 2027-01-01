@@ -837,9 +837,12 @@ _IN_STATE = {
     "run_id": ("unknown", "r-7"),
     "question_id": ("rejected", "q-3"),
 }
+# A field stored `absent` with an evidence id, of which the record's text holds no value.
+_EMPTY = "answered_via"
 _READ_BACK = """
-SELECT field_name, field_type, toString(value_state) AS state, value_string, value_number,
-       value_bool, toString(evidence_id) AS evidence
+SELECT org, namespace, schema_name, field_name, field_type, toString(value_state) AS state,
+       value_string, value_number, value_bool, toString(evidence_id) AS evidence, version,
+       tombstoned_at
 FROM loom.memory_record_fields FINAL
 WHERE record_id = {rid:UUID}"""
 
@@ -850,16 +853,23 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
 ) -> None:
     """On the tables as the schema declares them: a record with one field row stored
     `unknown` and one `rejected`, each with an evidence id and no value, one `absent` with
-    no evidence, the three values in the record's text, and an owner ref that holds the
-    person's key. The erasure form rewrites the record. The rows read back are those of
-    the record's fields, each compared whole: the first two fields in their states with
-    their evidence and no value, the `absent` one and the owner ref without the key as a
-    `value`, and every other field as the `value` its row held, with no evidence. The text
-    holds every value but the key. Fails when a row stored `unknown` or `rejected` is read
-    back as a `value` or holds no evidence, when the `absent` row is kept beside its
-    value, or when a row is read back with another type, value or evidence id."""
+    no evidence beside a value in the record's text, one `absent` with an evidence id and
+    no value there, and an owner ref that holds the person's key. The erasure form
+    rewrites the record. The rows read back are one for each field of the record, all at
+    the one version the rewrite writes, which is the record row's and above the seeded
+    one. Each is compared on its org, namespace, schema, type, state, three values,
+    evidence id and tombstone time, not on its creation time or its label columns: the
+    first two fields in their states with their evidence and no value, the `absent` one
+    beside a value and the owner ref without the key as a `value`, the empty `absent` one
+    `absent` with its evidence, and every other field as the `value` its row held, with no
+    evidence. The text holds every value but the key. Fails when a row stored `unknown` or
+    `rejected` is read back as a `value` or holds no evidence, when the `absent` row is
+    kept beside its value, when the empty `absent` row is read back without its evidence
+    id, when a field is read back in no row, in two, or in a row of another org,
+    namespace, schema or version, or when a row is read back with another type, value or
+    evidence id."""
     ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
-    whole = {**SAID, "addressed_to": "human:bo"}
+    whole = {**SAID, "addressed_to": "human:bo", _EMPTY: None}
     whole |= {name: value for name, (_state, value) in _IN_STATE.items()}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
     await ch.insert("loom.memory_records", [record])
@@ -869,6 +879,7 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
         "loom.memory_record_fields",
         [of | {"field_name": name, "value_string": str(value)} for name, value in SAID.items()]
         + [of | {"field_name": "addressed_to", "value_state": "absent"}]
+        + [of | {"field_name": _EMPTY, "value_state": "absent", "evidence_id": EVIDENCE}]
         + [
             of | {"field_name": name, "value_state": state, "evidence_id": EVIDENCE}
             for name, (state, _value) in _IN_STATE.items()
@@ -885,28 +896,40 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
     assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
     read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    # The read filters by record id alone: a second row of a field, under another org,
+    # namespace or schema, is counted before the rows are folded by field name.
+    assert len(read) == len(whole)
     rows = {
         r["field_name"]: (
+            r["org"],
+            r["namespace"],
+            r["schema_name"],
             r["field_type"],
             r["state"],
             r["value_string"],
             r["value_number"],
             r["value_bool"],
+            r["tombstoned_at"],
         )
         for r in read
     }
     # Every field of the record is a text field: a row holds no number and no boolean.
     written = {name: ("value", str(value)) for name, value in whole.items()}
-    written |= {"owner_ref": ("value", _ref([]))}
+    written |= {"owner_ref": ("value", _ref([])), _EMPTY: ("absent", "")}
     written |= {name: (state, "") for name, (state, _value) in _IN_STATE.items()}
-    assert rows == {name: ("string", *row, 0.0, False) for name, row in written.items()}
+    assert rows == {
+        name: (ORG, NS, "decision", "string", *row, 0.0, False, None)
+        for name, row in written.items()
+    }
     assert {r["field_name"]: r["evidence"] for r in read} == {
-        name: EVIDENCE if name in _IN_STATE else None for name in whole
+        name: EVIDENCE if name in (*_IN_STATE, _EMPTY) else None for name in whole
     }
     (stored,) = await ch.query_all(
-        "SELECT record_json FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
+        "SELECT record_json, version FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
         {"rid": OTHER},
     )
+    assert {int(r["version"]) for r in read} == {int(stored["version"])}
+    assert int(stored["version"]) > 2
     assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref([])}
 
 
