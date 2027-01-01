@@ -50667,6 +50667,7 @@ class RunRow(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    counts_withheld: NotRequired[bool]
 
 
 class PrivateSignal(TypedDict, total=False):

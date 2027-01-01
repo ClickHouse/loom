@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import audit_label, label_scope, org_registry, turn_labels
+from server.core import audit_label, label_scope, org_registry, request_work, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -92,7 +92,13 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.app import per_item, run_as_served, run_text
-from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
+from server.tasks.app.run_privacy import (
+    STORE_WRITES,
+    decide_pass_figures,
+    hide_store_writes,
+    stamp_store_writes,
+    withhold_pass_figures,
+)
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
 from server.tasks.domain.run_summary import (
@@ -113,6 +119,7 @@ from server.tasks.domain.session_runs import (
     REQUEST_GOAL,
     SESSION_RUN,
     is_curator_run_id,
+    is_pass_run_id,
     is_request_run_id,
     is_reserved_run_id,
     pass_run_id,
@@ -2380,6 +2387,15 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # missing.
     if is_request_run_id(input.run_id):
         return RunGetOutput(found=False)
+    # Whether a pass's figures are served is decided by the id's shape and the caller's
+    # label state, before the row is read. The read of any other id holds its store
+    # figures back where the org may hold a labelled row: its granule can hold a request
+    # row, whose metadata the read takes before it drops the row.
+    if is_pass_run_id(input.run_id):
+        withheld = not await decide_pass_figures(input.org, input.namespace)
+    else:
+        withheld = False
+        await request_work.withhold_store_parts_in(input.org)
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
@@ -2390,6 +2406,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    if withheld:
+        withhold_pass_figures([run])
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     # The traced keys and the stored ones are judged together, the stored ones kept in
@@ -2422,7 +2440,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if stashed:
         recalled = _merge_recalled(recalled, stashed)
     since, until = _run_window(existing)
-    elapsed = max(0, int((until - since).total_seconds()))
+    # A withheld pass's close is not served, nor the time it took.
+    elapsed = 0 if withheld else max(0, int((until - since).total_seconds()))
     turns, unpriced, cost = 0, 0, 0.0
     if names_session(run.session_id):
         turns, unpriced, cost = await runs_store.run_cost(
@@ -2619,8 +2638,9 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
     )
 
 
-# The field a `run.list` row carries whatever `fields` names.
-_RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
+# The fields a `run.list` row carries whatever `fields` names: its id, and on a curator
+# pass whose figures are withheld the mark that says the zeros are not counted.
+_RUN_LIST_ALWAYS: Final = frozenset({"run_id", "counts_withheld"})
 
 
 def _run_list_filters(input: RunListInput) -> tuple[list[str], dict[str, Any]]:
@@ -2662,6 +2682,8 @@ def _run_list_filters(input: RunListInput) -> tuple[list[str], dict[str, Any]]:
 async def handle_run_list(input: RunListInput) -> RunListOutput:
     """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
     where, params = _run_list_filters(input)
+    # Decided before the first read, whatever the page holds: it orders the page too.
+    pass_figures = await decide_pass_figures(input.org, input.namespace)
     ch = get_client()
     coverage = None
     if input.served_key:
@@ -2682,6 +2704,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         limit=limit,
         offset=offset,
         order_by=input.order_by,
+        pass_figures=pass_figures,
     )
     # The count reads the namespace's runs under FINAL, so it runs only where the page cannot
     # tell the total. The first page counts beside the page, even when the page alone would do.
@@ -2704,6 +2727,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
+    if not pass_figures:
+        withhold_pass_figures(runs)
     # A row leaves out its recalled keys: judging them against the caller's labels reads
     # the namespace's rows at every key a page stores. run.get serves a run's, judged.
     for run in runs:

@@ -1407,6 +1407,16 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.label_heads_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
+    # A restore's and a capture recheck's read of every head of their ids in a shadow,
+    # deleted ones too, which locates the ids' keys through an external table of the ids
+    await M.heads_of_ids_for_write(
+        ORG,
+        NS,
+        ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+        ch=ch,
+        strong=True,
+        include_tombstoned=True,
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version

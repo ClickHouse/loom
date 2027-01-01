@@ -676,6 +676,34 @@ def _whole_head(mid: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_heads_of_ids_reads_every_head_of_every_id_in_one_statement(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of every head of many ids keeps one head per id, as
+    `heads_by_ids` does, or reads a deleted head without `include_tombstoned`."""
+    from server.memory.store import reads
+
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert await pg_memory.heads_of_ids(NUL, "n", [a]) == []
+    assert fake.calls == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.rows = [
+        {"memory_id": uuid.UUID(a), **_record(_whole_head(a))},
+        {"memory_id": uuid.UUID(a), **_record({**_whole_head(a), "agent": "b"})},
+    ]
+    heads = await reads.heads_of_ids_for_write("o", "n", [a.upper(), b, "not-a-uuid"])
+    assert list(heads) == [a.upper()] and len(heads[a.upper()]) == 2
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(x) for x in sorted([a, b])], "o", "n")
+    assert "DISTINCT ON" not in sql and "tombstoned_at' IS NULL" in sql
+    assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
+    fake.calls.clear()
+    await pg_memory.heads_of_ids("o", "n", [a], include_tombstoned=True)
+    sql, _ = fake.only()
+    assert "tombstoned_at' IS NULL" not in sql
+
+
+@pytest.mark.asyncio
 async def test_heads_by_ids_reads_every_id_in_one_statement(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1386,6 +1414,9 @@ _COUNTED_READS = [
     ),
     pytest.param(
         lambda _fake: pg_memory.heads_by_ids("o", "n", [_MID]), itemgetter(_MID), id="heads_by_ids"
+    ),
+    pytest.param(
+        lambda _fake: pg_memory.heads_of_ids("o", "n", [_MID]), itemgetter(0), id="heads_of_ids"
     ),
     pytest.param(
         lambda _fake: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
