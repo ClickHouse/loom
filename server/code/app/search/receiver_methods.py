@@ -12,6 +12,7 @@ from server.code.app.search.python_bindings import (
     writes_attribute,
 )
 from server.code.domain.anchor import unnumbered
+from server.code.domain.extract import py_member_reads
 from server.code.domain.idents import spelled_names
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit, _python_class_without_doc_prefix
@@ -108,7 +109,7 @@ def _question(root: CodeUnit, fn: _Function, owner: str, query: str) -> str | No
     return None
 
 
-def _calls(fn: _Function) -> set[str]:
+def _calls(fn: _Function, *, include_discarded: bool = False) -> set[str]:
     # Defaults and annotations run at definition time. A standalone call
     # whose result is discarded need not explain the value the caller sees.
     nodes = list(ast.walk(ast.Module(body=fn.body, type_ignores=[])))
@@ -117,7 +118,7 @@ def _calls(fn: _Function) -> set[str]:
         n.func.attr
         for n in nodes
         if isinstance(n, ast.Call)
-        and n not in discarded
+        and (include_discarded or n not in discarded)
         and isinstance(n.func, ast.Attribute)
         and isinstance(n.func.value, ast.Name)
         and n.func.value.id == "self"
@@ -217,13 +218,58 @@ def _unchanged(
         if not constructor:
             return False
         chain = [constructor, *chain]
+    # A discarded result does not make a call free of side effects. Check
+    # visible direct callees once, without expanding the chain recursively.
+    others = set().union(*(_calls(fn, include_discarded=True) for fn in chain)) - names
+    indices = [i for call in others for i in methods.get(call, ())]
+    if len(indices) > 12:
+        return False
+    for i in indices:
+        if not (other := _method(ranked[i])):
+            return False
+        chain = [*chain, other]
     return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
+
+
+def _replaced(unit: CodeUnit, declarations: dict[str, set[int]], targets: set[str]) -> bool:
+    """A module import or assignment can replace a class or one of its methods."""
+    if unit.kind not in {"other", "file_header"} or not any(n in unit.body for n in declarations):
+        return False
+    if unit.elided or len(unit.body) > _BODY_CHARS:
+        return True
+    if not declarations.keys() & set(re.findall(r"\w+", unit.body)):
+        return False
+    try:
+        nodes = py_member_reads._binding_nodes(ast.parse(unit.body))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    # A class header can also occur as a file-level snippet at the very same line.
+    outside = [
+        node
+        for node in nodes
+        if not (
+            isinstance(node, ast.ClassDef)
+            and unit.start_line + node.lineno - 1 in declarations.get(node.name, set())
+        )
+    ]
+    return bool(
+        declarations.keys() & binding_counts(outside).keys()
+        or writes_attribute(outside, targets | _HOOKS)
+    )
 
 
 def _consistent_outlines(
     ranked: list[CodeUnit], hidden: Sequence[CodeUnit], owners: set[str], indices: list[int]
 ) -> bool:
     root = ranked[0]
+    targets = {ranked[i].symbol.rpartition("::")[2] for i in indices}
+    scopes = {ranked[i].symbol.rpartition("::")[0] for i in indices}
+    declarations = {
+        scope.rpartition("::")[2]: {
+            u.start_line for u in ranked if u.path == root.path and u.symbol == scope
+        }
+        for scope in scopes
+    }
     # A hidden constructor can replace even a method defined in the subclass.
     for unit in hidden:
         if unit.path != root.path:
@@ -233,6 +279,8 @@ def _consistent_outlines(
         if symbol in owners or (parent in owners and leaf in _HOOKS):
             return False
     for unit in ranked:
+        if unit.path == root.path and _replaced(unit, declarations, targets):
+            return False
         if (
             unit.kind != "class_skeleton"
             or unit.path != root.path

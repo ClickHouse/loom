@@ -405,6 +405,35 @@ def test_a_private_method_in_the_base_has_a_different_mangled_name() -> None:
     assert select_receiver(rows, _SETTING) == ()
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "from replacement import Packet",
+        "from replacement import Other as Packet",
+        "Packet = Replacement",
+        "Packet.should_refresh = replacement",
+        "setattr(Packet, 'should_refresh', replacement)",
+    ],
+)
+def test_the_visible_base_must_still_supply_the_setting_check(statement: str) -> None:
+    rows = _signed()
+    rows.append(
+        CodeUnit(path=rows[0].path, kind="other", start_line=18, end_line=18, body=statement)
+    )
+    assert select_receiver(rows, _SETTING) == ()
+
+
+def test_a_discarded_call_can_still_replace_the_next_method() -> None:
+    rows = _parts()
+    rows[0] = _method(
+        "render_text",
+        12,
+        "    def render_text(self):\n        self.reset()\n        return self.collect()",
+    )
+    rows.append(_method("reset", 35, "    def reset(self): self.collect = replacement"))
+    assert select_receiver(rows, "What does Packet.render_text() return?") == ()
+
+
 def test_a_second_class_with_the_same_name_makes_the_owner_uncertain() -> None:
     rows = _parts()
     rows.append(
