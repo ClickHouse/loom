@@ -189,17 +189,21 @@ async def forget(
 async def forget_dropped(shard: Shard, c: ch.ContentShardClient) -> bool:
     """Delete every backup of `shard`, a dedicated shard an org deletion dropped, which holds
     no other org, under the shard's lease, through `c` on its warehouse's writer service:
-    False, deleting none, while that service still takes one of them, since it would land
-    after the deletion. True with no destination, which holds none."""
+    False, deleting none, while a look at the shard holds the lease, which may start one, or
+    that service still takes one of them, since it would land after the deletion. True with
+    no destination, which holds none."""
     if not settings.content_backup_destination:
         return True
     dest = backups.destination(settings.content_backup_destination)
     path = backups.shard_path(settings.cell_number, shard.shard)
-    async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
-        if any(p.startswith(f"{path}/") for p in await store.running(c, f"{dest.url}/")):
-            return False
-        for b in await store.listed(dest, path):
-            await store.delete(dest, f"{path}/{b.name}")
+    try:
+        async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
+            if any(p.startswith(f"{path}/") for p in await store.running(c, f"{dest.url}/")):
+                return False
+            for b in await store.listed(dest, path):
+                await store.delete(dest, f"{path}/{b.name}")
+    except leases.LeaseBusy:
+        return False
     return True
 
 

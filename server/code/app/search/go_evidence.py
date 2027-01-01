@@ -19,11 +19,13 @@ from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
+_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|(?<!\w)'[^']*'(?!\w)""")
+
 # Only the physical lines of one declaration count. Raw strings can span lines.
 _INERT = re.compile(r"""//[^\n]*|/\*(?s:.*?)\*/|`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
-_DECL = re.compile(
-    r"func (?:\(([^\W\d]\w*) \*?([^\W\d]\w*)\) )?([^\W\d]\w*)\([^(){}\n]*\)[^{}\n]*\{"
-)
+_HEAD = r"func (?:\(([^\W\d]\w*) \*?([^\W\d]\w*)\) )?([^\W\d]\w*)"
+_DECL = re.compile(_HEAD + r"\([^(){}\n]*\)[^{}\n]*\{")
+_VISITOR = re.compile(_HEAD + r"\(\w+ func\(\*?\w+\)\) \{")
 _CALL = re.compile(r"(?<![\w.])(?:(\w+)\.)?(\w+)\(")
 _RANGE = re.compile(r"\bfor _, (\w+) := range (\w+)\.(\w+) \{\s*if [(! ]*(?=\1\.)")
 
@@ -36,7 +38,7 @@ def _subject(query: str) -> tuple[str, str] | None:
     if "?" not in query or "```" in query or "~~~" in query or not asks_for_implementation(query):
         return None
     # Neither a selector nor a lookup word inside a quoted argument is a request.
-    query = re.sub(r""""(?:\\.|[^"\\])*"|(?<!\w)'[^']*'(?!\w)""", " ", query)
+    query = _QUOTED.sub(" ", query)
     names, _ = spelled_names(query, _MAX_NAMES + 1)
     selectors = [p for p in names if len(p) > 1]
     if len(names) > _MAX_NAMES or len(selectors) != 1 or len(selectors[0]) != 2:
@@ -90,11 +92,11 @@ def _clean(lines: list[str]) -> str:
     return code
 
 
-def _declaration(unit: CodeUnit) -> tuple[str, str] | None:
+def _declaration(unit: CodeUnit, *, visitor: bool = False) -> tuple[str, str] | None:
     if unit.kind != "function":
         return None
     code = _clean(_lines(unit))
-    head = _DECL.match(code)
+    head = (_VISITOR if visitor else _DECL).match(code)
     if not head or not code.endswith("}"):
         return None
     receiver, owner, name = head.groups("")
@@ -178,6 +180,21 @@ def _range_sites(
     return {m.end() for m in loops if m[3] in fields}
 
 
+def go_source(path: str) -> bool:
+    return (
+        path.endswith(".go")
+        and not _noise_path(path, prose=True)
+        and not is_generated_file(path)
+        and not is_ci_or_docs_path(path)
+        and not is_vendored(path)
+    )
+
+
+def package_selector(unit: CodeUnit) -> tuple[str, str]:
+    package, _, member = unnumbered(unit.symbol).partition("::")
+    return bare_name(package), member
+
+
 def select_go(
     ranked: list[CodeUnit], query: str, hidden: Sequence[CodeUnit] = ()
 ) -> tuple[int, ...]:
@@ -185,16 +202,13 @@ def select_go(
     if not ranked or len(ranked) > 3 * _POOL or len(query) > MAX_BODY_CHARS:
         return ()
     first = ranked[0]
-    if (
-        not first.path.endswith(".go")
-        or _noise_path(first.path, prose=True)
-        or is_generated_file(first.path)
-        or is_ci_or_docs_path(first.path)
-        or is_vendored(first.path)
-        or not (subject := _subject(" ".join(query.split())))
-    ):
+    if not go_source(first.path) or not (subject := _subject(" ".join(query.split()))):
         return ()
     instance, name = subject
+    # File saturation can hide a package function behind the method
+    # of a type whose name also fits the receiver.
+    if any(package_selector(u) == subject and go_source(u.path) for u in hidden):
+        return ()
     by_name: dict[str, list[int]] = defaultdict(list)
     for i, unit in enumerate(ranked):
         if unit.path.endswith(".go") and unit.symbol:

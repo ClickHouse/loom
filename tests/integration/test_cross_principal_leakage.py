@@ -28662,7 +28662,7 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     """A bot reading as a person under a consent is served the person's document with the
     label the person's own session reads: the label is the namespace's, never the reader's.
     Skipped where the server under test has delegation off, which refuses every such
-    token."""
+    token; any other refusal fails."""
     operator = mint_test_token(
         org="*",
         namespaces=["*"],
@@ -28695,9 +28695,12 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
         person, org, ns_roles={ns: "viewer"}, act=bot_subject, parent_subjects=[bot_subject]
     )
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
-        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"})
-    if who.json().get("act") != bot_subject:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"}).json()
+    # Matched on the refusal's text: `consent.verify`'s reason code, `delegation_inactive`,
+    # also covers an ended bot and an inactive account.
+    if who.get("reason") == "delegation is turned off":
         pytest.skip("the server under test has delegation off")
+    assert who.get("act") == bot_subject, who
     labels = []
     for token in (_signed_in(mint_test_token, org, [ns], person), delegated):
         query = {"org": org, "namespace": ns, "query": f"{nonce} rota"}
@@ -30068,15 +30071,16 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     for org in (a, b):
         read = await shard_segments.text_at(org, "team", now, columns=("content",))
         assert read == {_TEXT_URI: {"content": text}}, org
-    assert await shard_segments.text_at(b, "team", later) == {}
+    shown = ("content", "content_preview")
+    assert await shard_segments.text_at(b, "team", later, columns=shown) == {}
     # Org A's segments of that version, as stored, in org B's namespace under B's own head.
     eb = entries[b]
     await _content_head(client, eb, _SEAL_VERSION + 1, keys[b])
     moved = {"org_id": eb.org_id, "ns_id": eb.ns_id, "org": eb.org, "namespace": eb.namespace}
     await client.insert("segments", [{**r, **moved} for r in only_a])
     with pytest.raises(cs.SealBroken):
-        await shard_segments.text_at(b, "team", later)
-    assert await shard_segments.text_at(a, "team", later) == {
+        await shard_segments.text_at(b, "team", later, columns=shown)
+    assert await shard_segments.text_at(a, "team", later, columns=shown) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
 

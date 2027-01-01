@@ -66,6 +66,12 @@ async def test_ask_credits_its_citations_as_used_cited(monkeypatch: pytest.Monke
         ns_keys: dict[str, list[str]],
         *,
         event_type: str,
+        scope: Any,
+        read_agent: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        session_ids: list[str],
+        run_id: str | None,
         agent: str = "",
         label: Any = None,
         ch: Any = None,
@@ -74,7 +80,15 @@ async def test_ask_credits_its_citations_as_used_cited(monkeypatch: pytest.Monke
         return 1
 
     monkeypatch.setattr(usage, "record_usage_for_keys", fake)
-    inp = SimpleNamespace(org="o", namespace="ns", agent="bot", reinforce=True)
+    inp = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        agent="bot",
+        reinforce=True,
+        user_id=None,
+        session_id=None,
+        run_id=None,
+    )
     res = SimpleNamespace(
         abstain=False,
         source="synthesized",

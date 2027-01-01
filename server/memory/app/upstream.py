@@ -120,10 +120,9 @@ class RowRef(NamedTuple):
     def under_target(self) -> RowRef:
         """The row under its namespace's target, as the upstream rule and the marks of a
         replaced decision read it. A labelled row is stored in its target's derived shadow:
-        a read of the target reads a key under both names, judges each version by the
-        request's label scope and each name's list of an identity apart, while a scope whose
-        target is the shadow holds none of its label sets and reads every row of it. The
-        row's edges are stored under the target."""
+        a read of the target reads a key under both names and judges each version by the
+        request's label scope and each name's list of an identity apart. The row's edges are
+        stored under the target."""
         return self._replace(namespace=naming.target_of(self.namespace))
 
 

@@ -416,6 +416,32 @@ describe("MemoryInspector lifecycle actions", () => {
       .map((i) => i.textContent);
     expect(items).not.toContain("Share with every agent here");
     expect(items).toContain("Stop sharing");
+    cleanup();
+
+    await open("admin", { ...LIVE, memory_type: "profile" });
+    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent here" })).toBeNull();
+  });
+
+  it("keeps Share listed with its reason for a memory whose text its expiry removes", async () => {
+    const due = "2099-01-01T00:00:00Z";
+    const share = async () => within(await menu()).getByRole("menuitem", { name: "Share with every agent here" });
+    await open("admin", { ...LIVE, expires_at: due, on_expire: "anonymize" });
+    const held = await share();
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).toHaveAccessibleDescription("A memory whose text is removed when it expires cannot be shared.");
+    await userEvent.click(held);
+    expect(lc.shareMemory).not.toHaveBeenCalled();
+    cleanup();
+
+    // The action with no expiry, and an expiry that removes the memory, leave Share available.
+    for (const detail of [
+      { ...LIVE, on_expire: "anonymize" },
+      { ...LIVE, expires_at: due, on_expire: "tombstone" },
+    ]) {
+      await open("admin", detail);
+      expect(await share()).not.toHaveAttribute("aria-disabled");
+      cleanup();
+    }
   });
 
   it("says an outcome was not recorded", async () => {

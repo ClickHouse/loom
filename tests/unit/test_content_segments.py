@@ -2,9 +2,9 @@
 (docs/architecture/content-shards.md#segments): for every chunker path the segments join
 back to the document's text, start at offset 0 with no gap and no overlap, and rebuild each
 window the chunkers cut, with its context, byte for byte; each carries its chunk's
-hidden-text mark; a row seals its text with its heading path and speakers, so it opens
-alone, and opens only at its own place; a read knows from the rows' chunk count whether it
-holds a whole version."""
+hidden-text mark; a row seals its text with its heading path, level and index, its noise
+label and its speakers, so it opens alone, and opens only at its own place; a read knows
+from the rows' chunk count whether it holds a whole version."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ import pytest
 from loom_extractor import extract
 from server.knowledge.app import window_settings, writes
 from server.knowledge.app.ingest_run import render_text
+from server.knowledge.domain import chunking, hidden_text
 from server.knowledge.domain import content_seal as cs
-from server.knowledge.domain import hidden_text
 from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -261,6 +261,54 @@ def test_every_segment_holds_its_own_heading_path_and_speakers_and_opens_alone(
         assert (alone.path, alone.speakers) == (c.section_path, c.speakers)
 
 
+REPEATED = (
+    "## Setup\n\nInstall the package and set the token first.\n\n"
+    "## Usage\n\nCall the client with the token and read the answer.\n\n"
+    "## Setup\n\nA second setup section under the same title.\n"
+)
+
+
+def test_a_segment_keeps_its_headings_level_and_index_so_the_outline_is_mains() -> None:
+    """Main's outline takes a section's level from the heading and keeps sibling headings of
+    one title apart by their index (`chunking.outline`): each segment seals both, and the
+    chunks rebuilt from the opened segments outline as the chunker's chunks do, three
+    sections at level 2 here. Its noise label rides the payload too, left out when false."""
+    chunks = chunk_document(REPEATED, spec=window_spec(200, 0.82))
+    found = sg.of_chunks(REPEATED, chunks, noise=[i == 1 for i in range(len(chunks))])
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    opened = sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert opened == found
+    rebuilt = [
+        Chunk(s.chunk, sg.window_text(opened, i), s.path, s.depth, s.section_idx)
+        for i, s in enumerate(opened)
+    ]
+    expected = chunking.outline(chunks)
+    assert chunking.outline(rebuilt) == expected
+    sections = [(e["path"], e["depth"]) for e in expected]
+    assert sections == [(["Setup"], 2), (["Usage"], 2), (["Setup"], 2)]
+    assert [s.noise for s in opened] == [i == 1 for i in range(len(chunks))]
+    payloads = _payloads(rows, key)
+    assert ["noise" in p for p in payloads] == [s.noise for s in found]
+    assert all(p["depth"] == 2 for p in payloads)
+
+
+def test_an_extracted_blocks_level_is_its_paths_length_and_its_index_0() -> None:
+    """A block's chunk row records its path's length as its level and no index
+    (`StructuralChunk.meta`), so its segment holds the same."""
+    a = extract(_text("prose.md").encode(), "guide.md")
+    artifact = parse_artifact(a.to_json(), fmt=a.format, max_bytes=1 << 24)
+    rendered = render_text(artifact)
+    shape = SHAPES["prose.md"]
+    spec = window_settings.window_spec(rendered.content, shape, TokenEmbedder(limit=64))
+    chunks = structural.chunk_artifact(artifact, spec=spec)
+    found = sg.of_blocks(rendered.content, chunks)
+    assert any(c.section_path for c in chunks)
+    for c, s in zip(chunks, found, strict=True):
+        meta = c.meta
+        assert (s.depth, s.section_idx) == (meta.get("section_depth", 0), 0)
+
+
 @pytest.mark.parametrize("name", ["prose.md", "thread.md", "meeting.md"])
 def test_the_drain_rebuilds_each_chunks_embedding_input_from_the_rows_its_window_reaches(
     name: str, monkeypatch: pytest.MonkeyPatch
@@ -434,17 +482,27 @@ def _naming(pattern: re.Pattern[str]) -> set[str]:
     }
 
 
-def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
-    """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads (`shard_segments`). They, the content writer and the shard reads use
-    `domain.segments`, all under the Postgres authority alone: the writer seals a write's
-    segments and joins their text for its index and embeddings, its batch takes only the
-    `Segment` type, a search's page, get and grep open the segments they read, the
-    embedding drain opens the segments of the versions it embeds, and the cutover copy
-    cuts and seals the segments of the documents it copies from main."""
-    assert _naming(_READS) == set()
+def test_only_the_content_writer_imports_the_segments_and_the_shard_reads_their_reads() -> None:
+    """ClickHouse-only and Loom Lite send no new statement: the server modules that import
+    the segment reads (`shard_segments`) are the source documents' shard twin
+    (`shard_documents`), the heads' twin of a list refresh's read, which opens a head's
+    sealed metadata (`shard_heads`), and the knowledge writes' batches, whose restore reads
+    the segments it indexes again (`content_documents`), none of which an op or worker
+    reaches until the content tier's cutover. They, the content writer and the shard reads
+    use `domain.segments`, all under the Postgres authority alone: a knowledge write cuts a
+    new version's segments, the writer seals them and joins their text for its index and
+    embeddings, its batch takes only the `Segment` type, a search's page, get, outline and
+    grep open the segments they read, the embedding drain opens the segments of the
+    versions it embeds, and the cutover copy cuts and seals the segments of the documents it
+    copies from main."""
+    assert _naming(_READS) == {
+        "server/knowledge/app/content_documents.py",
+        "server/knowledge/store/shard_documents.py",
+        "server/knowledge/store/shard_heads.py",
+    }
     assert _naming(_SEGMENTS) == {
         "server/knowledge/app/content_cutover.py",
+        "server/knowledge/app/content_documents.py",
         "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
         "server/knowledge/app/embed_drain.py",

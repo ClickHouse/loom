@@ -51,7 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import eager_gather, gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -1084,6 +1084,72 @@ def _cache_sql_scans() -> None:
 
 _cache_sql_scans()
 
+# clickhouse-connect 1.14 packs each BFloat16 value of an insert in Python, two struct calls
+# a value (`BFloat16._write_column_binary`): about 1 s of CPU per 1,000 vectors of 3,072.
+# `_numpy_bfloat16` writes the same bytes with numpy. Once the driver encodes the column
+# without a Python loop, delete through the `_encode_bfloat16_with_numpy()` call, with
+# test_ch_bfloat16_writes.py and the two round trips that import its rows and assert the
+# wrapper: test_ch_bfloat16_insert_live_ch.py and the BFloat16 case in test_chdb.py.
+_BFLOAT16_DRIVERS = ("1.14.0",)
+
+
+def _bfloat16_bytes(column: Sequence[Any]) -> bytes | None:
+    """The BFloat16 bytes of a column of finite floats: each value's Float32 cut to its
+    upper 16 bits. None for any other column (not all numbers, long doubles, or not finite
+    as Float32), which the driver's writer stores or refuses."""
+    import numpy as np  # the first insert of a BFloat16 column loads it
+
+    try:
+        values = np.array(column)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if values.dtype.kind != "f" or values.ndim != 1:
+        return None
+    # A long double would be cut to Float32 in one rounding here, and through a double in
+    # two by the driver.
+    if values.itemsize > 8:
+        return None
+    # A value past Float32's range casts to an infinity and a signalling NaN to a quiet
+    # NaN. Both fail `isfinite` and go to the driver, so neither cast may warn.
+    with np.errstate(over="ignore", invalid="ignore"):
+        single = values.astype("<f4")
+    if not np.isfinite(single).all():
+        return None
+    return (single.view("<u4") >> 16).astype("<u2").tobytes()
+
+
+def _numpy_bfloat16(write: Callable[..., None]) -> Callable[..., None]:
+    """The driver's BFloat16 column writer `write`, with `_bfloat16_bytes` writing a column
+    of finite floats in its place: the bytes `write` would send. Any other column (nullable,
+    empty, or one `_bfloat16_bytes` refuses) goes to `write`, which stores or refuses it as
+    the driver does."""
+
+    @functools.wraps(write)
+    def write_column_binary(self: Any, column: Sequence[Any], dest: bytearray, ctx: Any) -> None:
+        encoded = _bfloat16_bytes(column) if len(column) and not self.nullable else None
+        if encoded is None:
+            write(self, column, dest, ctx)
+        else:
+            dest += encoded
+
+    return write_column_binary
+
+
+def _encode_bfloat16_with_numpy() -> None:
+    """Put `_numpy_bfloat16` in place of the driver's BFloat16 column writer on the driver
+    release it was checked against (`_BFLOAT16_DRIVERS`); another release is left alone. A
+    second call wraps the driver's own writer again, never the wrapper."""
+    if _DRIVER_RELEASE not in _BFLOAT16_DRIVERS:
+        return
+    from clickhouse_connect.datatypes.numeric import BFloat16
+
+    own = BFloat16._write_column_binary
+    own = getattr(own, "__wrapped__", own)
+    BFloat16._write_column_binary = _numpy_bfloat16(own)  # type: ignore[method-assign]
+
+
+_encode_bfloat16_with_numpy()
+
 
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
@@ -1649,6 +1715,23 @@ def statement_settings(
             use_query_condition_cache=0,
         )
     return _with_request_query_id(out)
+
+
+_ON_CLUSTER: Final = re.compile(r"\bON\s+CLUSTER\b", re.IGNORECASE)
+
+
+def _cluster_ddl_settings(sql: str, extra: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`extra` for a statement `execute` sends: an ON CLUSTER statement runs under the
+    output mode 'none' unless its caller names one, and its answer is read whole."""
+    if not _ON_CLUSTER.search(sql):
+        return extra
+    # 'none' so that a profile's null-status or never-throw mode cannot turn a replica that
+    # did not finish into a success, since `execute` drops the rows; `wait_end_of_query` so
+    # that a mode that sends rows, a caller's own, gets its error as the response status
+    # rather than mid-body, which the client takes for a dropped connection
+    # (`is_transient_network_error`) and sends again. ClickHouse ignores the mode outside
+    # distributed DDL.
+    return {"distributed_ddl_output_mode": "none", **(extra or {}), "wait_end_of_query": 1}
 
 
 def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
@@ -2253,22 +2336,23 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for old in retired:
-                try:
-                    await old.close()
-                except Exception:  # noqa: BLE001 — closing is best effort
-                    pass
-                except BaseException:
-                    # A retired close waits for its statement, so a cut can land here: it
-                    # leaves no driver open. Forcing a driver that closed does nothing.
-                    for driver in retired:
+            try:
+                for old in retired:
+                    try:
+                        await old.close()
+                    except Exception:  # noqa: BLE001 — closing is best effort
+                        pass
+                if self._client is not None:
+                    await self._client.close()
+            except BaseException:
+                # A close waits for its statement, so a cut can land in any of them, and
+                # the current close can fail: no driver is left open. Forcing a closed
+                # driver does nothing.
+                for driver in [*retired, self._client]:
+                    if driver is not None:
                         driver._force_close()
-                    if self._client is not None:
-                        self._client._force_close()
-                        self._client = None
-                    raise
-            if self._client is not None:
-                await self._client.close()
+                raise
+            finally:
                 self._client = None
         finally:
             for kept, transport in enumerate(idle):
@@ -2787,7 +2871,9 @@ class CHClient:
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
         (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
-        inactive replicas returns: every active replica applied it.
+        inactive replicas returns: every active replica applied it. An ON CLUSTER statement
+        fails once, with the DDL's error, under the output mode 'none' unless its caller
+        names one (`_cluster_ddl_settings`).
 
         The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
@@ -2803,7 +2889,7 @@ class CHClient:
         governance_journal.observe_statement(sql, self.journal_database)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
-        extra: dict[str, Any] | None = dict(settings) if settings else None
+        extra = _cluster_ddl_settings(sql, dict(settings) if settings else None)
         if inserts:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
@@ -3629,16 +3715,11 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client this process reached, all at once: a close that
-    fails or hangs leaves none of the others open, and a cut cancels each close still
-    running, which closes its drivers' connections without waiting for them. The first
-    failure is raised once every close ended."""
+    """Close every content shard client this process reached, all at once (`eager_gather`).
+    A close that is cut closes its drivers' connections without waiting for them."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
-    for result in ended:
-        if isinstance(result, BaseException):
-            raise result
+    await eager_gather([c.disconnect() for c in clients])
 
 
 def describe_cache_clear() -> None:

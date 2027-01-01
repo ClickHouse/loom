@@ -17,6 +17,7 @@ import {
   SOURCE_COUNTS_WITHHELD,
   STORE_WORDS,
   storeHeldLines,
+  SYNC_COUNTS_WITHHELD_BADGE,
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
@@ -992,7 +993,7 @@ describe("SourcesList", () => {
       "notes",
       "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then.",
     );
-    expect(toast).toHaveBeenLastCalledWith("Retired notes. Nothing is stored for this source.", "ok");
+    expect(toast).toHaveBeenLastCalledWith("Retired notes. No copy you can read is stored for this source.", "ok");
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
   });
 
@@ -1453,6 +1454,30 @@ describe("SourcesList", () => {
       "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
     );
     expect(screen.getByRole("button", { name: "served-notes" }).closest("li")).not.toHaveTextContent("Copies removed");
+  });
+
+  // Fails when a row prints a turn's counts the server withheld, or a mirrored
+  // assignment's, which it sends to no reader: their zeros are no count.
+  it("draws no counts line for an assigned source whose counts are withheld, nor for a mirrored one", async () => {
+    const zeros = { ...ASSIGNED_NOTES.sync, status: "ok", documents_seen: 0, changed: 0, unconverted: 0 };
+    const withheld = { ...zeros, unconverted_reasons: {}, objects_audio: 0, objects_document: 0 };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED_NOTES, access: "namespace", counts_withheld: true, sync: withheld },
+        { ...ASSIGNED_HANDBOOK, access: "mirrored", sync: withheld },
+        { ...ASSIGNED_NOTES, name: "wiki", access: "namespace", sync: { ...zeros, documents_seen: 4, changed: 4 } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
+    expect(within(notes).getByText(SYNC_COUNTS_WITHHELD_BADGE)).toBeInTheDocument();
+    expect(notes).not.toHaveTextContent("documents listed");
+    expect(notes).not.toHaveTextContent("Objects:");
+    const handbook = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(handbook).not.toHaveTextContent("documents listed");
+    const wiki = screen.getByRole("button", { name: "wiki" }).closest("li")!;
+    expect(within(wiki).getByText("4 documents listed · 4 written")).toBeInTheDocument();
   });
 
   const ASSIGNED = {

@@ -4150,8 +4150,10 @@ class KnowledgeSettings(BaseModel):
     # a pass rewrites a shard's masked rows out of its parts
     # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
     # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-    # 720 hours. Read at each look.
-    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in
+    # the 30-day TTL of the masking runs' keys that the daily step reads once an interval:
+    # a shard whose step one pass missed loses none. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=336)
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
     content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
@@ -4687,8 +4689,8 @@ class KnowledgeSettings(BaseModel):
     # 0: no limit.
     content_org_max_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-    # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own
-    # bytes pass it. 0: no limit.
+    # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+    # hour and the write's own bytes pass it. 0: no limit.
     content_org_max_written_bytes_per_hour: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write
@@ -4715,10 +4717,11 @@ class KnowledgeSettings(BaseModel):
     # Statements a content restore runs at once across its namespaces, and term ranges a
     # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
     # one slot, and during its term_df recount each of its term ranges holds one instead. At
-    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
-    # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
-    # its recount takes about 5 hours and slows the shard's other writes
-    # (docs/architecture/content-shards.md#restore).
+    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore
+    # brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled
+    # Postgres connection at a time. The restore's times assume writer replicas of 2 × 32
+    # vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the
+    # shard's other writes (docs/architecture/content-shards.md#restore).
     knowledge_content_recount_now_concurrency: int = Field(default=8, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
@@ -6362,14 +6365,17 @@ class MemorySettings(BaseModel):
     # Daily sweep: re-label live rows written `sensitivity = ''` by a path that
     # skipped the detector, as a new version per row; `high` rows' embeddings
     # are tombstoned, never ALTER UPDATE. Covers the trailing window; the
-    # backlog is `loom sensitivity-sweep --apply`.
+    # backlog is `loom sensitivity-sweep --apply`. A pass also retires the
+    # embedding rows and chunks under live `high` rows, whatever the window;
+    # off turns that off too.
     sensitivity_sweep_enabled: bool = True
     # Seconds between sensitivity sweep passes.
     sensitivity_sweep_interval_seconds: int = 86400
     # Days back the sensitivity sweep re-labels rows created in.
     sensitivity_sweep_window_days: int = 2
-    # Rows one sensitivity sweep pass re-labels, and the keys per page it reads
-    # (at least 1).
+    # Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys
+    # of live `high` rows one pass retires embedding rows and chunks for; also the page
+    # size of that retire in `loom sensitivity-sweep --apply` (at least 1).
     sensitivity_sweep_max_rows_per_pass: int = Field(default=500, ge=1)
     # Pages one sensitivity sweep pass reads at most, each of
     # `sensitivity_sweep_max_rows_per_pass` keys (1 to 1000).
@@ -10210,6 +10216,11 @@ class StorageSettings(BaseModel):
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
     # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
     # a search of such a namespace with more waits for the publication of those not parked.
+    # Under a read scope narrowed to a user or a session only that user's or session's
+    # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+    # markers on self-managed replicas, in the namespace, whoever's, the search waits until
+    # fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries
+    # it names writes_parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

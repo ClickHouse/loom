@@ -1317,6 +1317,175 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
             await conn.close()
 
 
+async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The redacted operand sweep starts its walk once this answers no revision. Fails when a
+    # settled delivery, one owing no memory row, one parked with its payload cleared, one
+    # whose row carries no stamp or the stamp of an `anonymize` expiry, a folded profile
+    # version, a row of a version drawn later than the time asked about, one stamped later
+    # or a delivery that points at no journal row holds the walk back, or when a stamped one
+    # that is leased, parked out of attempts (an operator's retry sends it), of another org,
+    # stored with no reason or of an org no claim takes does not, when the answer names
+    # another org or namespace than the revision's, or when the read follows a delivery into
+    # a journal partition other than the one its commit time names.
+    import asyncpg
+
+    from server.core import hourly_partitions
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.store import pg_journal
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            sent: list[str] = []
+
+            async def fetchrow(sql: str, *args: Any) -> Any:
+                sent.append(sql)
+                return await conn.fetchrow(sql, *args)
+
+            monkeypatch.setattr(pg, "fetchrow", fetchrow)
+
+            async def text_at(when: str) -> str:
+                """A redaction's time as a row stores it, `when` on the database's clock."""
+                stored: str = await conn.fetchval(
+                    f"SELECT to_char(({when}) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')"
+                )
+                return stored
+
+            # An hour before the database's now: at least half an hour ago, less than two.
+            stamp = {"redacted_at": await text_at("now() - interval '1 hour'")}
+            half_hour, two_hours = 1800.0, 7200.0
+
+            async def owe(
+                seq: int,
+                targets: int,
+                lease: str,
+                error: str = "",
+                *,
+                stored: dict[str, Any] | None = None,
+                org: str = ORG,
+                agent: str = "a",
+                version: int | None = None,
+            ) -> None:
+                """Revision `seq` of `org`, its journal row holding `stored` (a redaction's
+                stamp when None) at `version` (its seq when None, a version written long
+                ago), and its delivery owing `targets`."""
+                held = {**stamp, "redaction_reason": "pii|admin"} if stored is None else stored
+                await conn.execute(
+                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                    "VALUES ($1, 'a', $2, now(), '-', $3, '-', 'k', gen_random_uuid(), $4, "
+                    "'x', 'a', 'derived', '', $5::jsonb)",
+                    org,
+                    seq,
+                    agent,
+                    seq if version is None else version,
+                    json.dumps({"row": held, "audit": {}}),
+                )
+                await conn.execute(
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    f"lease_until, fenced_until, last_error) VALUES ($1, 'a', $2, $3, {lease}, "
+                    "now(), $4)",
+                    org,
+                    seq,
+                    targets,
+                    error,
+                )
+                await _point_at_journal(conn)
+
+            async def settle(seq: int, org: str = ORG) -> None:
+                await conn.execute(
+                    "UPDATE loom.memory_deliveries SET targets = 0, lease_until = now() "
+                    "WHERE (org, namespace, seq) = ($1, 'a', $2)",
+                    org,
+                    seq,
+                )
+
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
+            row, doc = pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC
+            refused = "ClickHouseError code 241"
+            expired = {**stamp, "redaction_reason": f"{ANONYMIZED_REASON}:30d"}
+            folded = {
+                **stamp,
+                "redaction_reason": "pii|admin",
+                "memory_type": "profile",
+                "source_trace": "profile.fold:6f1f8a52-0000-4000-8000-000000000001",
+            }
+            # A version drawn from the clock now, as a write draws one.
+            written_now: int = await conn.fetchval(
+                "SELECT (extract(epoch FROM now()) * 1000000000)::bigint"
+            )
+            assert await pg_memory.redacted_owed(half_hour) is None
+            await owe(1, 0, "now()")
+            await owe(2, doc, leased)
+            await owe(3, row, parked, pg_memory.PAYLOAD_CLEARED)
+            await owe(4, row, leased, stored={})
+            await owe(5, row, leased, stored=expired)
+            await owe(6, row, parked, refused, stored=expired)
+            await owe(9, row, leased, stored=folded, agent="-")
+            # A row written now that stores a stamp an hour old.
+            await owe(10, row, leased, version=written_now)
+            # A delivery that points at no journal row.
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                f"lease_until, fenced_until, committed_at) VALUES ($1, 'a', 12, $2, {leased}, "
+                "now(), now())",
+                ORG,
+                row,
+            )
+            assert await pg_memory.redacted_owed(half_hour) is None
+
+            # Leased: stamped at least half an hour ago, and less than two hours ago.
+            await owe(7, row | doc, leased)
+            assert await pg_memory.redacted_owed(half_hour) == (ORG, "a")
+            assert await pg_memory.redacted_owed(two_hours) is None
+            # Each delivery the read follows is a probe of the journal partition its commit
+            # time names: no other partition is read.
+            explained = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) {sent[-1]}", half_hour)
+            plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"]
+            read = _journal_partitions(plan, ran=True)
+            committed = {
+                hourly_partitions.partition_name(pg_journal.TABLE, r["committed_at"])
+                for r in await conn.fetch("SELECT committed_at FROM loom.memory_deliveries")
+            }
+            assert read and read <= committed, explained
+            await settle(7)
+            assert await pg_memory.redacted_owed(half_hour) is None
+
+            # Parked out of attempts, in another org.
+            await owe(1, row, parked, refused, org=OTHER)
+            assert await pg_memory.redacted_owed(half_hour) == (OTHER, "a")
+            await settle(1, OTHER)
+
+            # A redacted row that stores no reason.
+            await owe(8, row, leased, stored=stamp)
+            assert await pg_memory.redacted_owed(half_hour) == (ORG, "a")
+            await settle(8)
+            assert await pg_memory.redacted_owed(half_hour) is None
+
+            # The row written now counts for an ask that reaches its version.
+            assert await pg_memory.redacted_owed(0.0) == (ORG, "a")
+            await settle(10)
+            assert await pg_memory.redacted_owed(0.0) is None
+
+            # Stamped by a clock twenty seconds ahead of the database's: counted only by an
+            # ask that reaches that far ahead.
+            ahead = {"redacted_at": await text_at("now() + interval '20 seconds'")}
+            await owe(11, row, leased, stored={**ahead, "redaction_reason": "pii|admin"})
+            assert await pg_memory.redacted_owed(0.0) is None
+            assert await pg_memory.redacted_owed(-60.0) == (ORG, "a")
+            await settle(11)
+
+            # Of an org no claim takes.
+            await owe(1, row, leased, org="gone")
+            await conn.execute(
+                "INSERT INTO loom.orgs (org, state, change_seq) VALUES ('gone', 'deleted', 1)"
+            )
+            assert await pg_memory.redacted_owed(half_hour) == ("gone", "a")
+        finally:
+            await conn.close()
+
+
 async def test_an_index_of_that_name_with_another_predicate_refuses_the_boot() -> None:
     import asyncpg
 
@@ -1382,12 +1551,14 @@ def _through(plan: Any, table: str, index: str) -> bool:
     return bool(scans) and all(s.endswith(f" {index}") or s == "Bitmap Heap Scan" for s in scans)
 
 
-def _journal_partitions(plan: Any) -> set[str]:
-    """The partitions of memory_journal a plan reads."""
+def _journal_partitions(plan: Any, *, ran: bool = False) -> set[str]:
+    """The partitions of memory_journal a plan reads; with `ran`, those an analyzed plan
+    read at least once."""
     name = plan.get("Relation Name", "")
-    found = {name} if name.removeprefix("memory_journal_").isdigit() else set()
+    named = name.removeprefix("memory_journal_").isdigit()
+    found = {name} if named and (not ran or plan["Actual Loops"]) else set()
     for child in plan.get("Plans", []):
-        found |= _journal_partitions(child)
+        found |= _journal_partitions(child, ran=ran)
     return found
 
 
@@ -1756,6 +1927,224 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await conn.execute(f"PREPARE gap AS {sql}")
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}")
             assert not _reads_the_gap_through_its_indexes(_delivery_scans(plan[0]["Plan"]))
+        finally:
+            await conn.close()
+
+
+def _kept(rows: list[Any]) -> dict[str, list[tuple[int | None, str, bool]]]:
+    """The deliveries and markers a statement of the read scope's gap kept, by namespace:
+    each one's seq, kind and whether it is the row past the bound."""
+    kept: dict[str, list[tuple[int | None, str, bool]]] = {}
+    for r in rows:
+        if r["seq"] is not None or r["marker"] is not None:
+            kind = "delivery" if r["marker"] is None else "marker"
+            kept.setdefault(r["namespace"], []).append((r["seq"], kind, r["past"]))
+    return {n: sorted(found, key=lambda k: (k[1], k[0] or 0)) for n, found in kept.items()}
+
+
+async def test_a_search_under_a_read_scope_reads_the_gap_of_its_callers_revisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search's gap under a narrowed read scope (`pg_memory.gap`'s `read`), on
+    self-managed replicas. "r1" holds an owed, a parked and a marked revision of the
+    caller's user "u" in session "s", the same of another user "v", and an owed one of "u"
+    in session "s2"; "r5" a direct write's marker and one of "v"; "r6" an owed delivery
+    whose journal row is absent. "r2" holds 1,001 owed deliveries of "v" before one of "u",
+    "r3" 1,001 parked ones of "v", "r4" 1,001 markers of "v" below one of "u", and "r7"
+    1,001 markers of "v" alone. Fails when Postgres refuses the read scope's statement,
+    when it keeps a revision of another user (under `own_session`, of another session) or
+    leaves out one of the caller's, the delivery with no journal row or the direct write's
+    marker, when a namespace holding more than `UNPUBLISHED_MAX` of a kind is overlaid
+    rather than past the cap, parked or confirmed, or when markers past the bound are
+    confirmed short of the newest."""
+    import asyncpg
+
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.domain.sealed_memory import seal_row
+    from server.memory.store.rows import MemoryRow, build_memory_version_row
+
+    most = pg_memory.UNPUBLISHED_MAX
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            await pg.init_connection(conn)
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
+            doc, row = pg_memory.SEARCH_DOC, pg_memory.MEMORY_ROW
+
+            async def revision(
+                namespace: str, seq: int, user: str, session: str, lease: str | None = None
+            ) -> datetime:
+                """Revision `seq` of `namespace`, a row of `user` in `session` sealed under
+                its memory's content key, with its delivery owed or parked under `lease`:
+                its commit time."""
+                memory_id = str(uuid.uuid4())
+                head = MemoryRow(
+                    memory_id=memory_id,
+                    org=ORG,
+                    namespace=namespace,
+                    agent="a",
+                    user_id=user,
+                    session_id=session,
+                    memory_key=f"k{seq}",
+                    memory_type="semantic",
+                    value=f"value {seq}",
+                    confidence=1.0,
+                    version=seq,
+                    pinned=False,
+                    created_at=datetime(2026, 1, 1),
+                    expires_at=None,
+                )
+                encoded = pg_memory.encode_row(build_memory_version_row(head))
+                ref = (ORG, namespace, uuid.UUID(memory_id))
+                sealed = seal_row(encoded, (await content_keys.keys_for(conn, [ref]))[ref])
+                async with conn.transaction():
+                    committed_at: datetime = await conn.fetchval(
+                        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                        "VALUES ($1, $2, $3, now(), $4, 'a', $5, $6, $7::uuid, $3, 'x', 'a', "
+                        "'derived', '', jsonb_build_object('row', $8::jsonb, 'audit', "
+                        "'{}'::jsonb)) RETURNING committed_at",
+                        ORG,
+                        namespace,
+                        seq,
+                        user,
+                        session,
+                        f"k{seq}",
+                        memory_id,
+                        sealed,
+                    )
+                    if lease is not None:
+                        await conn.execute(
+                            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                            "lease_until, fenced_until, committed_at) "
+                            f"VALUES ($1, $2, $3, $4, {lease}, now(), $5)",
+                            ORG,
+                            namespace,
+                            seq,
+                            doc | row,
+                            committed_at,
+                        )
+                return committed_at
+
+            async def marker(namespace: str, seq: int | None, user: str) -> int:
+                """A search document's marker of revision `seq`, or a direct write's."""
+                return int(
+                    await conn.fetchval(
+                        "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, "
+                        "version, user_id, seq, committed_at) SELECT $1, $2, "
+                        "'memory_embeddings', '[]', 1, $3, $4, (SELECT committed_at FROM "
+                        "loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $4) "
+                        "RETURNING id",
+                        ORG,
+                        namespace,
+                        user,
+                        seq,
+                    )
+                )
+
+            async def theirs(namespace: str, lease: str | None) -> None:
+                """1,001 revisions of "v", each owed or parked under `lease`, or marked."""
+                journal = (
+                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                    "SELECT $1, $2, s, now(), 'v', 'a', '-', 'k' || s, gen_random_uuid(), s, "
+                    """'x', 'a', 'derived', '', '{"row": {}, "audit": {}}' """
+                    "FROM generate_series(1, $3::bigint) s "
+                    "RETURNING org, namespace, seq, committed_at"
+                )
+                if lease is None:
+                    then = (
+                        "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, "
+                        "version, user_id, seq, committed_at) SELECT org, namespace, "
+                        "'memory_embeddings', '[]', 1, 'v', seq, committed_at FROM journal"
+                    )
+                else:
+                    then = (
+                        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                        "lease_until, fenced_until, committed_at) SELECT org, namespace, seq, "
+                        f"{doc | row}, {lease}, now(), committed_at FROM journal"
+                    )
+                await conn.execute(f"WITH journal AS ({journal}) {then}", ORG, namespace, most + 1)
+
+            await revision("r1", 1, "u", "s", leased)
+            await revision("r1", 2, "v", "-", leased)
+            await revision("r1", 3, "u", "s", parked)
+            await revision("r1", 4, "v", "-", parked)
+            await revision("r1", 5, "u", "s")
+            await revision("r1", 6, "v", "-")
+            await revision("r1", 8, "u", "s2", leased)
+            mine = await marker("r1", 5, "u")
+            await marker("r1", 6, "v")
+            direct = await marker("r5", None, "-")
+            await revision("r5", 1, "v", "-")
+            await marker("r5", 1, "v")
+            await theirs("r2", leased)
+            await revision("r2", most + 2, "u", "s", leased)
+            await theirs("r3", parked)
+            await theirs("r4", None)
+            await revision("r4", most + 2, "u", "s")
+            newest = await marker("r4", most + 2, "u")
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                f"lease_until, fenced_until, committed_at) VALUES ($1, 'r6', 1, {doc | row}, "
+                f"{leased}, now(), now())",
+                ORG,
+            )
+            await theirs("r7", None)
+            newest_of_theirs = await conn.fetchval(
+                "SELECT max(id) FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = 'r7'",
+                ORG,
+            )
+            await conn.execute(
+                "INSERT INTO loom.scope_generations (org, scope, generation) "
+                "SELECT $1, 'r' || i, 5000 FROM generate_series(1, 7) i",
+                ORG,
+            )
+            await conn.execute("ANALYZE loom.memory_deliveries")
+            await conn.execute("ANALYZE loom.memory_unconfirmed")
+            sent: list[tuple[str, list[Any]]] = []
+
+            async def fetch(sql: str, *args: Any) -> list[Any]:
+                rows = await conn.fetch(sql, *args)
+                sent.append((sql, rows))
+                return rows
+
+            monkeypatch.setattr(pg, "fetch", fetch)
+            managed = unconfirmed.Listing("c", False, {})
+            namespaces = ["r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+            own_user = ReadFilters("own_user", "u", None)
+            own_session = ReadFilters("own_session", "u", "s")
+            for read, seqs in ((own_user, [1, 3, 5, 8]), (own_session, [1, 3, 5])):
+                sent.clear()
+                gap = await pg_memory.gap(ORG, namespaces, 10, managed, read=read)
+                [again] = [rows for sql, rows in sent if "AS past" in sql]
+                kept = _kept(again)
+                assert kept["r1"] == [(s, "delivery", False) for s in seqs if s != 5] + [
+                    (5, "marker", False)
+                ], read
+                assert kept["r2"] == [(most + 1, "delivery", True)], read
+                assert [(kind, past) for _, kind, past in kept["r3"]] == [("delivery", True)]
+                # The caller's marker, and the row past the newest `UNPUBLISHED_MAX`.
+                assert (most + 2, "marker", False) in kept["r4"], read
+                assert sorted(past for _, _, past in kept["r4"]) == [False, True], read
+                assert kept["r5"] == [(None, "marker", False)], read
+                assert kept["r6"] == [(1, "delivery", False)], read
+                assert [(kind, past) for _, kind, past in kept["r7"]] == [("marker", True)]
+                # The caller's marked revision fits the cap beside its deliveries and is
+                # overlaid; past the bound a namespace is over the cap, parked, or
+                # confirmed, as is one holding a direct write's marker.
+                assert [g.seq for g in gap.rows["r1"]] == seqs, read
+                assert {g.row["user_id"] for g in gap.rows["r1"]} == {"u"}
+                assert (gap.over, gap.parked) == ({"r2": 5000}, ["r3"]), read
+                assert gap.unread == {"r4", "r5", "r7"}, read
+                assert (gap.markers["r1"], gap.markers["r5"]) == (mine, direct), read
+                # Past the bound the markers are confirmed up to the newest, whoever's.
+                assert (gap.markers["r4"], gap.markers["r7"]) == (newest, newest_of_theirs)
+                # A delivery with no journal row counts as the caller's and has no gap row.
+                assert "r6" not in gap.rows, read
+            # The whole namespace's gap overlays every revision of "r1", and its newest
+            # marker is another user's.
+            whole = await pg_memory.gap(ORG, ["r1"], 10, managed, read=WHOLE_NAMESPACE)
+            assert [g.seq for g in whole.rows["r1"]] == [1, 2, 3, 4, 5, 6, 8]
+            assert whole.markers["r1"] > mine
         finally:
             await conn.close()
 

@@ -914,10 +914,10 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
     preview.copies = {
-        "undecided": 0,
         "pending": 0,
         "shared": 0,
         "shared_ids": frozenset(),
+        "labelled": {},
         "stopped": 0,
         "stopped_rows": [],
         "stopped_labels": [],

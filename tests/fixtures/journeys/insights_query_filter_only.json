@@ -14,7 +14,7 @@
     ],
     "row_count": 1,
     "truncated": false,
-    "sql_digest": "sha256:69552b73ebac6de35d12705eea499958a4256fcbb45ce2d707c83168a6365de5/79",
+    "sql_digest": "sha256:036c53927125eab7/78",
     "doc_sets": [
       {
         "name": "billing",
@@ -26,11 +26,20 @@
         "resolve_ms": 5
       }
     ],
-    "statement": "-- docs_billing: documents tagged billing\nSELECT count() AS n FROM docs_billing",
+    "statement": "-- doc_set billing: {\"tags\":[\"billing\"]}\nSELECT count() AS n FROM docs_billing",
     "coverage": {
       "complete": true,
-      "legs": [],
-      "summary": "Every matching document was read."
+      "legs": [
+        {
+          "leg": "knowledge",
+          "state": "searched",
+          "hits": 42
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched documents."
     }
   }
 }

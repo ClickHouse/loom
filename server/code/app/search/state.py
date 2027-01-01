@@ -197,8 +197,15 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # Use the same symbol IDs for the call path as for the fan-in prior.
+    ranked_symbols: dict[str, list[str]] = dc_field(default_factory=dict)
+    # A unique method can be called through a local variable rather than
+    # its declaring type. None records a collision in the same name lookup.
+    java_methods: dict[str, tuple[str, str] | None] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Only the subject check can ignore a verified example's input.
+    group_question: str = ""
     # These hits explain the same call, but their bodies are optional.
     supporting_ids: tuple[str, ...] = ()
     named_method_id: str = ""
