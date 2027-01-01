@@ -26,6 +26,7 @@ import asyncio
 import functools
 import hashlib
 import hmac
+import itertools
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1069,7 +1070,9 @@ async def _served_marks(org: str, repo_id: str, names: list[str]) -> list[str]:
     (`document_marks.served_mark_namespaces`), judged apart from the request
     (`namespace_labels.judged_apart`): nothing of them is served but the decision, so the
     scopes built over them note nothing on the request or the run's record, and a later
-    read that serves a row of one of them builds its scope again."""
+    read that serves a row of one of them builds its scope again. The block is private
+    work, whose statements the request's figures do not count; `_readable_namespaces`
+    holds them back before its first page."""
     with namespace_labels.judged_apart():
         return await document_marks.served_mark_namespaces(org, names, repo_id)
 
@@ -1123,14 +1126,16 @@ async def _readable_namespaces(
     """The namespaces the caller reads among the pages `page_after` reads (each after the
     last namespace of the one before), with `served`, those of them it keeps, at most
     REPO_NAMESPACES_MAX; a cut list is noted under `op` with `repo_id`. `served` judges a
-    page's readable candidates in slices no longer than the cap has room for, plus the
-    one that shows it is passed, so one judgement binds at most REPO_NAMESPACES_MAX + 1
-    targets. Namespaces Loom finds itself: one whose check could not be verified is left
-    out too and noted (`identity: mark_namespaces_unverified`), naming no namespace, and
-    the answer is whole without it. The pages read the org's marks of every namespace,
-    those the caller does not read and those of a document their labels hide included, so
-    the request holds its store figures back before the first page
-    (`request_work.withhold_store_parts`), whatever the pages find."""
+    page's readable candidates in slices of REPO_NAMESPACES_MAX + 1, the cap and the one
+    that shows it is passed, and stops once past the cap, so one judgement binds at most
+    that many targets and a page sends at most one judgement per slice of them. Namespaces
+    Loom finds itself: one whose check could not be verified is left out too and noted
+    (`identity: mark_namespaces_unverified`), naming no namespace, and the answer is
+    whole without it. The pages read the org's marks of every namespace, those the caller
+    does not read and those of a document their labels hide included, so the request
+    holds its store figures back before the first page
+    (`request_work.withhold_store_parts`), whatever the pages find; `served` runs as
+    private work (`_served_marks`)."""
     request_work.withhold_store_parts()
     readable = _namespace_reader(org)
     found: list[str] = []
@@ -1140,10 +1145,11 @@ async def _readable_namespaces(
         kept = await readable(page)
         if served is None:
             found += kept
-        while served is not None and kept and len(found) <= REPO_NAMESPACES_MAX:
-            room = REPO_NAMESPACES_MAX + 1 - len(found)
-            found += await served(kept[:room])
-            kept = kept[room:]
+        else:
+            for piece in itertools.batched(kept, REPO_NAMESPACES_MAX + 1):
+                found += await served(list(piece))
+                if len(found) > REPO_NAMESPACES_MAX:
+                    break
         if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
             break
         after = page[-1]

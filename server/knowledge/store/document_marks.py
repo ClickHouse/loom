@@ -761,11 +761,12 @@ async def served_mark_namespaces(
     a row carrying a removal the caller does not hold, or any removal where the removals
     could not be read, and every row under a read of shadows alone), so only those
     candidates are judged, under their own scope; the rest are kept with no read, and
-    where none is judged no statement is sent. The request's store figures are decided by
-    the scope and the org first (`request_work.decided_scope`)."""
+    where none is judged no statement is sent. Its caller holds the request's store
+    figures back before its first page of candidates and runs this judgement apart from
+    the request, as private work (`marks_read._served_marks`)."""
     if not namespaces:
         return []
-    scope = await request_work.decided_scope(org, namespaces)
+    scope = await label_scope.scope(org, namespaces)
     judged = [ns for ns in namespaces if scope.leaves_out(ns)]
     unjudged = set(namespaces) - set(judged)
     if not judged:

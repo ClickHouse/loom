@@ -203,13 +203,13 @@ async def test_a_repo_list_reads_on_past_a_page_of_candidates_it_serves_nothing_
     assert served.calls == [hidden, open_]
 
 
-async def test_a_repo_list_judges_no_more_candidates_than_the_cap_has_room_for(
+async def test_a_repo_list_judges_slices_of_the_cap_plus_one_until_past_the_cap(
     pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One judgement binds at most the cap plus one candidates, the one that shows the cap
     is passed, and the list stops judging once it is: fails when a page of 1,000 is
-    judged whole, a slice is longer than the room left, or a slice is judged past the
-    cap."""
+    judged whole, a slice is longer or shorter than that while candidates remain, or a
+    slice is judged past the cap."""
     monkeypatch.setattr(document_marks, "NAMESPACES_PAGE", 1_000)
     names = _names(450)
     pages.namespaces = names
@@ -218,8 +218,26 @@ async def test_a_repo_list_judges_no_more_candidates_than_the_cap_has_room_for(
     with degradations.scoped():
         assert await _listed() == names[150 : 150 + CAP]
         assert degradations.current() == ["knowledge.list: repo_namespaces_capped (r1)"]
-    assert [len(call) for call in served.calls] == [CAP + 1, 150]
-    assert served.calls == [names[: CAP + 1], names[CAP + 1 : CAP + 151]]
+    assert served.calls == [names[: CAP + 1], names[CAP + 1 : 2 * (CAP + 1)]]
+    assert pages.afters == [""]
+
+
+async def test_a_repo_list_near_the_cap_judges_hidden_candidates_a_slice_at_a_time(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the cap's worth of served candidates sorted before 300 hidden ones, the hidden
+    ones are judged in slices of the cap plus one, as the first ones were: fails when a
+    slice shrinks to the room left under the cap, which would send one judgement per
+    hidden candidate."""
+    monkeypatch.setattr(document_marks, "NAMESPACES_PAGE", 1_000)
+    names = _names(CAP + 300)
+    pages.namespaces = names
+    served.hidden = frozenset(names[CAP:])
+    monkeypatch.setattr(_Gate, "readable", frozenset(names))
+    with degradations.scoped():
+        assert await _listed() == names[:CAP]
+        assert degradations.current() == []
+    assert [len(call) for call in served.calls] == [CAP + 1, CAP + 1, 98]
     assert pages.afters == [""]
 
 

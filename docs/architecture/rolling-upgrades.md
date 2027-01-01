@@ -36895,8 +36895,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       serve, N-1 can report figures that tell a namespace whose only document is hidden
       from one that holds no document, and the figures of a `repo` list or of inspect's
       repository totals there count the org's open marks of namespaces the caller does
-      not read. Under a scope that leaves out rows of a candidate's own name, N sends one
-      more statement for each slice of at most 201 such candidates a `repo` list reads,
+      not read. Under a scope that leaves out rows of a candidate's own name, a `repo`
+      list on N sends one more statement for each slice of 201 readable candidates of a
+      page, or the page's rest, that holds such a candidate, until it passes its cap,
       and where the caller reads more than 200 candidates N-1 can list, cut or note as
       `repo_namespaces_capped` a namespace whose only marks in the repository are on
       documents hidden from the caller, where N lists only namespaces with a mark the

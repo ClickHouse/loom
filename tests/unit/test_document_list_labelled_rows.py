@@ -4,9 +4,10 @@ rows (`property_equals`, `stale`, the stale_since page, `protected`, a `repo` li
 namespaces) keeps each document the caller's label scope admits under either name, as the
 list by time serves it, and none it hides; a list row under a protected prefix of its
 target says so; a page read at its addresses serves no row the scope hides; and an
-upsert's duplicate chunk count counts the chunks the caller reads and no other. The statements run on clickhouse-local against the
-real tables, under a loader that answers as the real one does: a scope of a target reads
-its shadow's readable set, and a scope that names a shadow as its target reads it plain."""
+upsert's duplicate chunk count counts the chunks the caller reads and no other. The
+statements run on clickhouse-local against the real tables, under a loader that answers
+as the real one does: a scope of a target reads its shadow's readable set, and a scope
+that names a shadow as its target reads it plain."""
 
 from __future__ import annotations
 
