@@ -42,10 +42,8 @@ async def abort(entry: Entry, *, left_s: Callable[[], float] | None = None) -> N
     deletion past its stop wait too: a move run is not a writer that wait counts, and one
     that stopped unheard may still have a write to the target under way that it never
     announced, such as its flip's `placement` row. StillSending, with nothing taken, when
-    the time `left_s` gives is shorter than the takes may run in all
-    (`content_writer.operation_wait_bound_s`). They try for a lease TTL and a take's wait,
-    long enough for the rows of a run that stopped to go stale and be waited out, and a run
-    that stops as the tries end is taken then and waited for a take's wait more."""
+    the time `left_s` gives is shorter than the takes may run
+    (`content_writer.operation_wait_bound_s`)."""
     wait_s = content_writer.operation_wait_bound_s()
     if left_s is not None and left_s() < wait_s:
         raise StillSending(f"the abort's lease takes may wait {wait_s:.0f}s for the move's run")

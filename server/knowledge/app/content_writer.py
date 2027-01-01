@@ -173,9 +173,11 @@ def operation_take_bound_s() -> float:
 
 
 def operation_wait_bound_s() -> float:
-    """How long `take_for_operation` can run in all: its tries (`operation_take_bound_s`),
-    then the wait a take owes (`take_wait_s`), which a take made as the tries end, of a row
-    whose live holder stopped just before, only starts then."""
+    """How long `take_for_operation` can run for holders that hand nothing over, such as a
+    move run: the bound a move abort's admission reads. Its tries
+    (`operation_take_bound_s`), long enough for a stopped holder's row to go stale and be
+    waited out, then the wait a take owes (`take_wait_s`), which a take made as the tries
+    end, of a row whose live holder stopped just before, only starts then."""
     return operation_take_bound_s() + take_wait_s(None)
 
 
@@ -630,12 +632,21 @@ async def take_for_operation(
     raise WriterStarting(_ttl())
 
 
-async def hand_back(org: str, namespace: str, bucket: int) -> None:
-    """An operation's lease of bucket `bucket` released: the next write takes it, under a
-    new epoch."""
-    lease = _writers.operations.pop((org, namespace, bucket), None)
-    if lease is not None:
-        await leases.release_writer_row(lease)
+async def hand_back(org: str, namespace: str, buckets: Iterable[int]) -> None:
+    """An operation's leases of `buckets` released: the next write takes each, under a new
+    epoch. Every lease stops being renewed before the first release: a cancel among the
+    releases leaves the rest to expire, not renewed for as long as the process lives. A
+    release that fails is logged, and its row expires."""
+    held = [_writers.operations.pop((org, namespace, b), None) for b in buckets]
+    for lease in held:
+        if lease is None:
+            continue
+        try:
+            await leases.release_writer_row(lease)
+        except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+            log.warning(
+                "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
+            )
 
 
 @contextlib.asynccontextmanager
@@ -663,13 +674,7 @@ async def operation_leases(
         _raise_first(found)
         yield [f for f in found if isinstance(f, leases.RowLease)]
     finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning(
-                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
-                )
+        await hand_back(org, namespace, taken)
 
 
 async def write_as_operation(

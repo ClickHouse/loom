@@ -105,6 +105,9 @@ class _World:
         # The namespaces whose stop of their move never ends, as a lease take's wait longer
         # than the pass.
         self.slow: set[str] = set()
+        # The namespaces whose stop of their move raises a TimeoutError of its own, as a
+        # client's.
+        self.timing_out: set[str] = set()
         # The shards whose writer service fails, and how.
         self.down: dict[int, Exception] = {}
         # The dedicated warehouse services, by endpoint, whose connect fails, and how.
@@ -146,6 +149,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.stop_moves.append((entry.namespace, kw))
         if entry.namespace in w.slow:
             await asyncio.Event().wait()
+        if entry.namespace in w.timing_out:
+            raise TimeoutError("the client's read timed out")
         if entry.state == "moving":
             w.calls.append(("abort", entry.namespace, [r.shard for r in entry.target]))
             entry = dataclasses.replace(entry, state="active", target=())
@@ -806,6 +811,16 @@ async def test_a_leading_move_end_longer_than_the_pass_fails_the_step(world: _Wo
             await odc.key_step(record, _ample, abort_left_s=lambda: 0.05, leads=_lead())
     assert [c for c in world.calls if c[0] in ("leases", "set_state")] == []
     assert record.cursor is None
+
+
+async def test_a_leading_move_ends_own_timeout_is_not_taken_for_the_pass_cut(
+    world: _World,
+) -> None:
+    """Fails when a TimeoutError the lead's stop raises itself, as a client's, before the
+    pass's time runs out, comes out as PassTooShort, whose message blames the pass."""
+    world.timing_out = {"ops"}
+    with pytest.raises(TimeoutError):
+        await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_lead())
 
 
 async def test_a_leading_move_end_cut_at_every_pass_turns_the_deletion_stuck(

@@ -58,8 +58,8 @@ _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 class PassTooShort(Exception):
-    """The move abort or drop of the namespace that leads a pass's key step ran past the
-    pass's time left: the step fails, which counts a round."""
+    """The move's abort or drop of the namespace that leads a pass's key step did not end in
+    the pass's time left (`_stop_move`)."""
 
 
 async def key_step(
@@ -80,9 +80,7 @@ async def key_step(
     It does the same at a namespace whose move's abort or drop has a wait longer than the
     time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. It asks `leads`
     at each namespace it reaches, which is True for the first one its pass's step reaches:
-    that namespace's abort or drop is not refused for its wait, since a later pass would
-    reach it no earlier, so a refusal could hold it at every pass. It is cut where the time
-    `abort_left_s` gives runs out instead, which fails the step (PassTooShort). True once
+    that namespace's abort or drop is cut at that time instead (`_stop_move`). True once
     moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
@@ -123,11 +121,9 @@ async def _stop(
     """No write of `entry`'s namespace lands from here and no read serves it.
 
     1. As a namespace erasure does, a move found unflipped is aborted, so no run flips it
-       after, and what an aborted move copied turns `dropping` on its target
-       (`_stop_move`). An abort whose lease takes may run longer than the time
-       `abort_left_s` gives, or a drop whose wait for the move's last announced write is
-       longer, raises StillSending, and a later pass does it; where the namespace `leads`
-       the pass, it runs until that time is out and raises PassTooShort then.
+       after, and what an aborted move copied turns `dropping` on its target, bounded by the
+       time `abort_left_s` gives, and cut at it where the namespace `leads` the pass
+       (`_stop_move`).
     2. Under every writer lease of the namespace, its `placement` row turns `dropping` one
        generation up and is read back, on each shard that holds its rows or keeps a flipped
        move's source copy. These leases come with no take wait: the org's stop wait has
@@ -188,10 +184,9 @@ async def _stop_move(entry: Entry, left_s: Callable[[], float], *, leads: bool) 
         if not cut.expired():
             raise
         raise PassTooShort(
-            f"the move of content namespace {quoted_name(entry.namespace)} did not end in the "
-            f"pass's {left:.0f}s left: a move abort's lease takes may wait "
-            f"{content_writer.operation_wait_bound_s():.0f}s (content_writer_lease_ttl_seconds, "
-            "ch_timeout_write_s)"
+            f"the move's abort or drop of content namespace {quoted_name(entry.namespace)} did "
+            f"not end in the pass's {left:.0f}s left (content_writer_lease_ttl_seconds and "
+            "ch_timeout_write_s lengthen it)"
         ) from None
 
 

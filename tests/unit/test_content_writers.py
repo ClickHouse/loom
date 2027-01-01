@@ -2613,7 +2613,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
     _through(monkeypatch, _as_holder(operation))
     with pytest.raises(cw.WriterStarting):
         await writer_client.forward(operation.pod_address, "acme", "team", 0, [_write()], sync=True)
-    await cw.hand_back("acme", "team", 0)
+    await cw.hand_back("acme", "team", [0])
     assert released == [lease.name] and operation.operations == {}
 
 
@@ -3374,7 +3374,7 @@ async def test_an_operation_that_waited_out_every_writer_waits_for_none_of_its_t
         return True
 
     monkeypatch.setattr(leases, "release_writer_row", release_row)
-    await cw.hand_back("acme", "team", 0)
+    await cw.hand_back("acme", "team", [0])
     assert released == [lease.name] and writers.operations == {}
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
@@ -3407,6 +3407,41 @@ async def test_an_operation_cancelled_again_while_it_lets_its_row_go_stops_its_r
     assert writers.operations == {} and not cw.operation_holds("acme", "team", 0)
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
+
+
+async def test_an_operation_cancelled_among_its_hand_backs_renews_none_of_its_leases(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers
+) -> None:
+    """Fails when an operation cancelled inside its first hand-back, by a cut at its
+    deadline, keeps the other buckets' leases in `operations`: they stay renewed while the
+    process lives, and its next operation of the namespace finds them held."""
+
+    async def take_for_operation(
+        org: str, ns: str, bucket: int, *, entry: Any = None, waited: bool = False
+    ) -> leases.RowLease:
+        lease = leases.RowLease(f"w:{bucket}", ttl_s=60, holder=writers.holder)
+        writers.operations[(org, ns, bucket)] = lease
+        return lease
+
+    releasing = asyncio.Event()
+
+    async def release_row(_lease: leases.RowLease) -> bool:
+        releasing.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def operate() -> None:
+        async with cw.operation_leases("acme", "team", range(4)):
+            pass
+
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    running = asyncio.create_task(operate())
+    await asyncio.wait_for(releasing.wait(), 1)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert writers.operations == {}
 
 
 async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
@@ -4223,8 +4258,8 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
             raise content_directory.ShardRefused("changed")
         return Directory(**{**found.__dict__, "writer_buckets": count})
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        steps.append(("release", bucket))
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        steps.extend(("release", b) for b in buckets)
 
     monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
     monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
@@ -4324,8 +4359,8 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     async def shard(_b: Any) -> Any:
         return "shard"
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        steps.append(f"release:{bucket}")
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        steps.extend(f"release:{b}" for b in buckets)
 
     monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
     monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
