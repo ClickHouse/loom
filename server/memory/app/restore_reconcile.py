@@ -10,10 +10,11 @@ after it less the margin; every head too when the journal may lack some of those
 (`covers`). Then each redaction made after the point is run again (`replay_redaction`),
 which scrubs what ClickHouse restored and the caches and precedents quoting it. After a
 Postgres restore each redaction ClickHouse records after the point is run again on the
-restored copy, and each removal entry a ClickHouse row carries that the restored summary
-lacks is stored again (`record_carried_removals`). After either, once every erasure and
-redaction ran again, the shared copies' projection is made to follow their heads
-(`shared_follow_heads`).
+restored copy, that of a version an `anonymize` expiry stamped only where a redaction
+scrubbed it and with no reason and no actor, and each removal entry a ClickHouse row
+carries that the restored summary lacks is stored again (`record_carried_removals`). After
+either, once every erasure and redaction ran again, the shared copies' projection is made
+to follow their heads (`shared_follow_heads`).
 """
 
 from __future__ import annotations
@@ -24,11 +25,15 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import mode_steps, naming, pg
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store import label_sets, pg_journal, pg_memory, pg_shared, restore_backlog
 from server.memory.store import redaction as redaction_store
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
+
+# What `memory.redact` stores for a call that names no reason and no actor.
+_NO_REASON = "|"
 
 
 async def covers(after: datetime) -> bool:
@@ -54,7 +59,8 @@ async def republish(after: datetime, ch: Any) -> restore_backlog.Republished:
 
 async def redactions_lost_by(restored: Restored, after: datetime) -> list[dict[str, Any]]:
     """The redactions a restore of `restored` to `after` may have lost, from the other
-    store: (org, memory_id, version, redaction_reason), oldest first."""
+    store: (org, memory_id, version, redaction_reason), oldest first. ClickHouse lists a
+    version an `anonymize` expiry stamped only where a redaction scrubbed it."""
     if restored == "clickhouse":
         return await pg_memory.redacted_since(after)
     return await redaction_store.redacted_since(after)
@@ -78,7 +84,9 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     typed records that state the redacted text, as when they were made: each judged every
     record of the decision by its own texts and keeps the others as written. Their reasons
     are ones `memory.redact` refuses from a caller; a caller's redaction stored with one by
-    an earlier build, whose `memory.redact` took them, is replayed by that rule too."""
+    an earlier build, whose `memory.redact` took them, is replayed by that rule too. An
+    entry whose stored reason starts with the marker of an `anonymize` expiry is run again
+    with no reason and no actor: each row the expiry stamped keeps its reason."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
     from server.memory.app.curation import purge_operands, redact_version, redaction_removal
@@ -87,6 +95,10 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
     blob = str(entry.get("redaction_reason") or "")
+    if blob.startswith(ANONYMIZED_REASON):
+        # An expiry's stamp names no call: the rows it stamped keep it, and a row this
+        # call scrubs that no expiry stamped stores no reason and no actor.
+        blob = _NO_REASON
     reason, _, by = blob.rpartition("|")
     target = await memory_repo.find_history_target(org, memory_id, version)
     if target is None:

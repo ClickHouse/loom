@@ -39,6 +39,7 @@ from server.erasure.store.ledger import leave_to_reconcile as _leave_to_reconcil
 from server.erasure.store.ledger import live_rows as _live_rows
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.erasure.store.pg_ledger import past_recovery as _past_recovery
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import (
     latch_boot,
     legal_holds_boot,
@@ -53,11 +54,26 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_documents
 from server.memory.app import code_link_cursors, offload_restore
 from server.memory.app import restore_reconcile as memory_reconcile
-from server.memory.store import restore_backlog
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.store import past_time, restore_backlog
+from server.memory.store import redaction as redaction_store
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit._document_people_conn import HEADS, OWED, DocumentPeopleConn
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_redact_anonymized_version import (
+    _EXPIRY_REASONS,
+    _FIRST_AT,
+    _FIRST_REASON,
+    _MID,
+    _PROFILE,
+    _deleted_after_expiry,
+    _profile,
+    _ready,
+    _redact_versions,
+    _StatefulLocalCH,
+)
+from tests.unit.test_redact_anonymized_version import _held as _versions_held
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
@@ -1800,6 +1816,167 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     with pytest.raises(RuntimeError, match="the delete of the facts failed"):
         asyncio.run(restore_reconcile.replay_redaction(entry, "postgres"))
     assert [e[0] for e in events if isinstance(e, tuple)] == ["read"]
+
+
+@pytest.mark.parametrize(
+    "stamped",
+    [
+        ANONYMIZED_REASON,
+        f"{ANONYMIZED_REASON}|retention",
+        f"{ANONYMIZED_REASON}|a|b",
+        f"{ANONYMIZED_REASON}|{'r' * 200}",
+    ],
+    ids=["bare", "with-reason", "two-bars", "long-reason"],
+)
+def test_a_replayed_redaction_of_a_version_an_expiry_stamped_names_no_reason_and_no_actor(
+    monkeypatch: pytest.MonkeyPatch, stamped: str
+) -> None:
+    """An entry whose stored reason starts with the marker of an `anonymize` expiry is run
+    again as `memory.redact` stores a call that names no reason and no actor:
+    `redact_version` is handed neither and is not stated only, and the scrub of a restored
+    head binds `|`. Any other entry is run again with what it stores: the text before its
+    last bar as the reason and the text after it as the actor, a word the marker starts
+    with and a reason that holds the marker after its start included, the reason of a
+    stated-only scrub as stated only, and the stored text whole on a restored head."""
+    from types import SimpleNamespace
+
+    import server.memory.store as memory_repo
+    from server.core import governance_journal
+    from server.memory.app import curation, restore_reconcile
+    from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
+
+    target = SimpleNamespace(
+        namespace="a",
+        agent="a1",
+        user_id="u1",
+        session_id="s1",
+        memory_key="k",
+        source_trace="",
+        content_sha256="h" * 64,
+    )
+    handed: list[tuple[str, str, bool]] = []
+    bound: list[str] = []
+
+    async def find(*_: Any) -> Any:
+        return target
+
+    async def redact_version(
+        *_: Any, reason: str, redacted_by: str, stated_only: bool, **__: Any
+    ) -> Any:
+        handed.append((reason, redacted_by, stated_only))
+        # The first replay of an entry is of a version below the head, which it redacts;
+        # the second is of a restored head, which it refuses.
+        return SimpleNamespace(redacted=len(handed) == 1)
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def redact_versions(*_: Any, reason_blob: str, **__: Any) -> list[int]:
+        bound.append(reason_blob)
+        return []
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(curation, "redact_version", redact_version)
+    monkeypatch.setattr(governance_journal, "record", nothing)
+    monkeypatch.setattr(memory_repo, "profile_keys_built_from", nothing)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", nothing)
+    monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
+
+    def replayed(stored: str) -> tuple[tuple[str, str, bool], str]:
+        """What the replay of an entry that stores `stored` hands `redact_version` (the
+        reason, the actor, stated only), once for a version below the head and once for
+        a restored head it refuses, and the reason the scrub of that head binds."""
+        entry = {"org": "org-a", "memory_id": "m1", "version": 7, "redaction_reason": stored}
+        del handed[:], bound[:]
+        for _ in range(2):
+            assert asyncio.run(restore_reconcile.replay_redaction(entry, "postgres")) == "redacted"
+        below, at_head = handed
+        assert below == at_head
+        (blob,) = bound
+        return below, blob
+
+    assert replayed(stamped) == (("", "", False), "|")
+    assert replayed("leak|ci") == (("leak", "ci", False), "leak|ci")
+    assert replayed("|ci") == (("", "ci", False), "|ci")
+    assert replayed("expired|ci") == (("expired", "ci", False), "expired|ci")
+    later = f"leak {ANONYMIZED_REASON}|ci"
+    assert replayed(later) == ((f"leak {ANONYMIZED_REASON}", "ci", False), later)
+    erasure = f"{ERASURE_SCRUB_REASON}|ci"
+    assert replayed(erasure) == ((ERASURE_SCRUB_REASON, "ci", True), erasure)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@_EXPIRY_REASONS
+async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_where_a_redaction_scrubbed_it(
+    stamped: str,
+) -> None:
+    """`redaction.redacted_since` over a key that holds the version an `anonymize` expiry
+    wrote, the tombstone a delete wrote over it, which carries the expiry's stamp, and a
+    later copy a redaction scrubbed: it lists the copy alone. Once a redaction scrubbed
+    the expiry's version and the tombstone it lists them after the copy, in the order of
+    their redaction, each with the reason the expiry stamped. A version of another memory
+    whose reason holds no marker is listed whatever its value holds."""
+    # A version of another memory, redacted before the copy: its reason holds no marker
+    # and its value is not the redacted one.
+    other = "22222222-2222-4222-8222-222222222222"
+    unmarked = (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, value, memory_id, content_sha256, version, redacted_at, "
+        "redaction_reason) VALUES ('o', 'n', 'a', '-', '-', 'other', 'semantic', '\"kept\"', "
+        f"'{other}', '{'c' * 64}', 1, toDateTime({_FIRST_AT - 60}), 'expired|ci')"
+    )
+    ch = _StatefulLocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_versions"),
+        *_deleted_after_expiry(stamped, rejected=True),
+        unmarked,
+    )
+    after = datetime(2023, 11, 1)
+
+    async def listed() -> list[tuple[str, str, int, str]]:
+        rows = await redaction_store.redacted_since(after, ch=ch)
+        return [(r["org"], r["memory_id"], int(r["version"]), r["redaction_reason"]) for r in rows]
+
+    kept = ("o", other, 1, "expired|ci")
+    copy = ("o", _MID, 4, _FIRST_REASON)
+    assert await listed() == [kept, copy]
+
+    assert await _redact_versions(ch, 2, head=None) == [3, 4]
+
+    assert await listed() == [kept, copy, ("o", _MID, 2, stamped), ("o", _MID, 3, stamped)]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_replayed_redaction_of_an_expirys_version_keeps_each_stamp_and_stores_no_reason_on_other_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of the redaction of a version an `anonymize` expiry stamped, through
+    `memory.redact`'s own scrub, answers `redacted`. The version then holds the redacted
+    value and the reason the expiry stamped, whole. The profile version built from the
+    memory, which no expiry stamped, holds the redacted value and `|`, no reason and no
+    actor, and its key has no version an expiry anonymized."""
+    from server.memory.app import curation
+
+    stamped = f"{ANONYMIZED_REASON}|retention"
+    ch = await _ready(monkeypatch, stamped)
+    ch.setup += _profile(4)
+
+    async def announce(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation.webhooks, "announce", announce)
+    entry = {"org": "o", "memory_id": _MID, "version": 2, "redaction_reason": stamped}
+    assert await memory_reconcile.replay_redaction(entry, "postgres") == "redacted"
+
+    held = await _versions_held(ch, "memory_versions")
+    assert (held[2]["value"], held[2]["redaction_reason"]) == (
+        redaction_store.REDACTED_VALUE,
+        stamped,
+    )
+    assert (held[4]["value"], held[4]["redaction_reason"]) == (redaction_store.REDACTED_VALUE, "|")
+    profile = ("-", "-", "-", _PROFILE)
+    bounds = await past_time._bounds(ch, "o", "n", [profile], 4, WHOLE_NAMESPACE)
+    assert bounds[profile]["n"].anonymized_through is None
 
 
 def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:

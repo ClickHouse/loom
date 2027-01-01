@@ -46,13 +46,8 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldUpdateInput,
 )
 from server.knowledge.app import legal_holds, source_governance
-from server.knowledge.domain.legal_holds import (
-    NO_COUNTS,
-    AuditCounts,
-    Target,
-    target_key,
-    would_run_sha256,
-)
+from server.knowledge.domain.legal_holds import Target, target_key, would_run_sha256
+from server.knowledge.domain.served_counts import NO_COUNTS, AuditCounts
 from server.knowledge.store import legal_holds as store
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, HoldsWorld, _counted
 from tests.unit.legal_holds_fake import world as world  # the fixture
