@@ -292,8 +292,9 @@ def _keeps_beside(batch: Batch, memory_key: str, cause: str) -> bool:
     (`Batch.beside`) as it is: a person or a process stands behind it (`_beside_reason`)
     and the cause is not a provider's terms. A delete then tombstones the head alone
     (`retire_for_privacy`) and purges the namespace's name alone (`act_deletes`), as the
-    expiry does (`decision_rederive._expire_key`), and a version plan leaves the row
-    (`_take_beside`)."""
+    expiry does (`decision_rederive._expire_key`), once the row's history there lost the
+    delete's texts (`_redact_kept_whole`), and a version plan leaves the row, whose
+    history loses the plan's (`_take_beside`)."""
     return cause not in TERMS_CAUSES and bool(_beside_reason(batch, memory_key))
 
 
@@ -471,7 +472,7 @@ async def _settle_apart_leased(batch: Batch, memory_key: str, verdict: Verdict) 
         if await decision_purge.mutations_behind():
             batch.counts["purge_deferred"] += 1
             return False
-        if await _redact_kept_there(batch, memory_key, plan, planned.versions, head, behind=False):
+        if await _redact_kept_there(batch, memory_key, head, planned.versions, plan, behind=False):
             return False  # the row's history waits, and the plan's purge with it
         await decision_purge.purge_versions(batch.org, key, plan)
     batch.counts["versions_purged"] += len(plan.purged)
@@ -806,19 +807,21 @@ async def _take_beside(
     behind: when it states a text the plan takes, it is tombstoned first, since a redaction
     refuses a live head's version, with the cascade's retire trace (`cascade_trace`), under
     which it stays a row no verdict judges, counted `retired` with a `retired` audit
-    subject, and its tombstone's version joins the redaction. Answers whether that purge or
-    redaction waits (the mutation tables behind, `behind`, or something left there, a
-    version whose write had not reached ClickHouse's history included), for which the plan's
-    purge and edges wait too (`_apply`'s `hold`), so the key is selected again until nothing
-    is left there. A redaction refused as the row's live head, which only a head written
-    there since the read can be, ends the wait, the shadow's version left, counted
-    `other_name_refused`, logged and noted a failure of the pass (`_redact_there`)."""
+    subject. The version of a row there that states such a text, its tombstone's once it is
+    retired, joins the redaction on every pass, as read under the key's other name, not from
+    ClickHouse's history, which may not hold it yet. Answers whether that purge or redaction
+    waits (the mutation tables behind, `behind`, or something left there, a version not yet
+    in ClickHouse's history included), for which the plan's purge and edges wait too
+    (`_apply`'s `hold`), so the key is selected again until nothing is left there. A
+    redaction refused as the row's live head, which only a head written there since the read
+    can be, ends the wait, the shadow's version left, counted `other_name_refused`, logged
+    and noted a failure of the pass (`_redact_there`)."""
     beside = batch.beside.get(memory_key)
     takes = plan.cause in PRIVACY_CAUSES and bool(plan.purged or plan.rederived or plan.scrub)
     if _keeps_beside(batch, memory_key, plan.cause):
         if not takes or beside is None:
             return False
-        return await _redact_kept_there(batch, memory_key, plan, versions, beside, behind=behind)
+        return await _redact_kept_there(batch, memory_key, beside, versions, plan, behind=behind)
     served = beside is not None and decision_lineage.served(beside)
     if not takes and (beside is None or served):
         return False
@@ -834,10 +837,16 @@ async def _take_beside(
             await _tombstone(row, cascade_privacy_trace(plan.cause))
             batch.taken.add(memory_key)
         else:
-            if row.tombstoned_at is None and states:
-                version = await _retire_there(batch, memory_key, row, plan)
+            if states:
+                # Named on every pass: a version ClickHouse's history does not hold yet,
+                # which its read misses, counts as left (`redact_other_name`).
+                version = int(row.version)
+                if row.tombstoned_at is None:
+                    version = await _retire_there(batch, memory_key, row, plan)
                 found = {**found, version: row_content_sha256(row)}
-            return await _redact_there(batch, memory_key, plan, goes, stays, found, behind=behind)
+            return await _redact_there(
+                batch, memory_key, plan.scrub, goes, stays, found, behind=behind
+            )
     if behind:
         return True
     due = due_by(batch, [memory_key], now)
@@ -855,32 +864,46 @@ def _texts(plan: VersionPlan, versions: Sequence[VersionRead]) -> tuple[set[str]
     return goes, stays
 
 
+def _own_forms(row: MemoryRow, versions: Sequence[VersionRead]) -> set[str]:
+    """The content hashes of the text `row` states, in each stage form of a version that
+    states it (`VersionRead.statement_hashes`): a person stands behind those words in
+    either form. Its own hash alone for a text no version states."""
+    sha = row_content_sha256(row)
+    return {sha, *(h for v in versions if sha in v.statement_hashes for h in v.statement_hashes)}
+
+
 async def _redact_kept_there(
     batch: Batch,
     memory_key: str,
-    plan: VersionPlan,
-    versions: Sequence[VersionRead],
     row: MemoryRow,
+    versions: Sequence[VersionRead],
+    plan: VersionPlan | None,
     *,
     behind: bool,
 ) -> bool:
-    """A privacy plan's redaction of the history of a row a person or a process keeps
+    """A privacy removal's redaction of the history of a row a person or a process keeps
     under the key's other name (the served row beside the head, or the head stored
-    apart): the memory versions there that state a text the plan takes go, and the row's
-    own text is kept with the texts of the versions that stay, so its live version is
-    never among them. Answers whether the redaction waits (`_redact_there`)."""
-    goes, stays = _texts(plan, versions)
-    keeping = stays | {row_content_sha256(row)}
+    apart): the memory versions there that state a text `plan` takes go, and the row's
+    own text in each stage form (`_own_forms`) is kept with the texts of the versions that
+    stay, so its live version is never among them. `plan` None: a delete takes the whole
+    decision, so every form of every version is taken, and the text of every memory
+    version that held one. Answers whether the redaction waits (`_redact_there`)."""
+    if plan is None:
+        goes, stays = {h for v in versions for h in v.statement_hashes}, set[str]()
+        scrubbed: Collection[int] = sorted({n for v in versions for n in v.memory_versions})
+    else:
+        (goes, stays), scrubbed = _texts(plan, versions), plan.scrub
+    keeping = stays | _own_forms(row, versions)
     found = await decision_purge.stating_under_other_name(
-        batch.org, batch.key(memory_key), goes, scrubbed=plan.scrub, keeping=keeping
+        batch.org, batch.key(memory_key), goes, scrubbed=scrubbed, keeping=keeping
     )
-    return await _redact_there(batch, memory_key, plan, goes, keeping, found, behind=behind)
+    return await _redact_there(batch, memory_key, scrubbed, goes, keeping, found, behind=behind)
 
 
 async def _redact_there(
     batch: Batch,
     memory_key: str,
-    plan: VersionPlan,
+    scrubbed: Collection[int],
     goes: Collection[str],
     keeping: Collection[str],
     found: Mapping[int, str],
@@ -888,7 +911,8 @@ async def _redact_there(
     behind: bool,
 ) -> bool:
     """The redaction of the memory versions `found` under the key's other name
-    (`decision_purge.redact_other_name`), unless the mutation tables are behind. Answers
+    (`decision_purge.redact_other_name`, over the texts `goes` and the memory versions
+    `scrubbed`, less `keeping`), unless the mutation tables are behind. Answers
     whether it waits: behind with a version found, or a version left there after it,
     one whose write had not reached ClickHouse's history included. A version refused as
     the row's live head, which only a head written there since the read can be, ends the
@@ -896,7 +920,7 @@ async def _redact_there(
     if behind:
         return bool(found)
     out = await decision_purge.redact_other_name(
-        batch.org, batch.key(memory_key), goes, found=found, scrubbed=plan.scrub, keeping=keeping
+        batch.org, batch.key(memory_key), goes, found=found, scrubbed=scrubbed, keeping=keeping
     )
     if out.refused:
         batch.counts["other_name_refused"] += out.refused
@@ -1673,11 +1697,12 @@ async def act_deletes(
 ) -> list[str]:
     """Phase 2: purge the keys, one call per cause, the keys whose row beside the head a
     person or a process stands behind (`_keeps_beside`) in a call of their own, which
-    purges the namespace's name alone; audit the confirmed ones. For a provider's terms
+    purges the namespace's name alone once that row's history there lost the texts the
+    delete takes (`_redact_kept_whole`); audit the confirmed ones. For a provider's terms
     the rows derived from the keys go first (`purge_derived_of`), and a key whose derived
     rows are not all confirmed gone waits for the next pass. Answers the keys still
-    holding edges that are not deleted (unconfirmed: a mutation still running), or every
-    key of a call that failed."""
+    holding edges that are not deleted (unconfirmed: a mutation still running, or a
+    redaction under the other name waiting), or every key of a call that failed."""
     by_cause: dict[tuple[str, bool], list[str]] = defaultdict(list)
     for memory_key, verdict in ready:
         both = not _keeps_beside(batch, memory_key, verdict.cause)
@@ -1702,8 +1727,12 @@ async def act_deletes(
                 continue
             pending += [k for k in memory_keys if k not in done]
             memory_keys = [k for k in memory_keys if k in done]
-            if not memory_keys:
-                continue
+        if not both:
+            waiting = [k for k in memory_keys if not await _redact_kept_whole(batch, k)]
+            pending += waiting
+            memory_keys = [k for k in memory_keys if k not in waiting]
+        if not memory_keys:
+            continue
         keys = [batch.key(k) for k in memory_keys]
         try:
             # The lineage link erase and the holders' sets the purge sends are the cascade's.
@@ -1734,6 +1763,36 @@ async def act_deletes(
                 batch.counts["deleted"] += 1
                 batch.audit(k, "deleted", f"source_removed:{cause}", cause, batch.first_gone(k))
     return pending
+
+
+async def _redact_kept_whole(batch: Batch, memory_key: str) -> bool:
+    """The redaction, before a delete purges the namespace's name alone, of the history
+    of the row beside the head a person or a process keeps (`_keeps_beside`): the delete
+    takes the whole decision, so every version's text leaves that row's history there,
+    and the row's own text stays (`_redact_kept_there`). Answers whether the purge may
+    run: False while a version is left there, or when the read or the redaction failed,
+    so the key keeps its mark and a later pass redacts and purges it."""
+    row = batch.beside.get(memory_key)
+    if row is None:
+        return True
+    try:
+        with own_write_reads():
+            read = await decision_versions_read.versions(
+                batch.org,
+                batch.namespace,
+                [memory_key],
+                with_proposals=True,
+                with_edges=False,
+                writer=EXTRACTOR_WRITER,
+            )
+        versions = read.get(batch.key(memory_key), [])
+        return not await _redact_kept_there(batch, memory_key, row, versions, None, behind=False)
+    except Exception as e:  # noqa: BLE001 — one key's failure must not stop the batch's purge
+        log.warning(
+            "decision_cascade: redaction of %s under the other name failed: %s", memory_key, e
+        )
+        pass_context.note_failure(e, "redact_other_name")
+        return False
 
 
 __all__ = [

@@ -353,8 +353,8 @@ _UNREAD_MUTATIONS = Counter(
         # `loom.memory_embeddings`, which its one caller passes.
         ("server/memory/store/lifecycle.py", "_tombstone_where", "UPDATE"): 1,
         # The caches that quoted a key (`loom.llm_response_cache`,
-        # `loom.memory_ask_precedents`), which memory.redact deletes and the decision
-        # cascade's purge under a key's other name alone deletes too
+        # `loom.memory_ask_precedents`), which memory.redact deletes, the precedents alone
+        # also the decision cascade's purge under a key's other name alone
         # (`decision_purge._drop_cited`), and a deleted procedure's run ledger
         # (`loom.procedure_runs`), each the table its caller passes.
         ("server/memory/store/redaction.py", "delete_by_key", "DELETE"): 1,
