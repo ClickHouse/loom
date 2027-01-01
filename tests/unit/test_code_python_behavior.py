@@ -416,6 +416,10 @@ async def test_two_implementations_of_the_public_function_in_one_package_keep_th
         "different_helper",
         "moved_helper",
         "replaced_helper",
+        "package_write",
+        "entry_write",
+        "module_write",
+        "replaced_api",
     ],
 )
 async def test_a_sibling_package_must_bind_the_public_function(
@@ -447,6 +451,17 @@ async def test_a_sibling_package_must_bind_the_public_function(
         sources[_BUILDER] = b"\n" + sources[_BUILDER]
     if case == "replaced_helper":
         sources[_BUILDER] += f"{helpers[0].unit_id} = other\n".encode()
+    writes = {
+        "package_write": "src/record/__init__.py",
+        "entry_write": entry,
+        "module_write": module,
+    }
+    if case in writes:
+        sources[writes[case]] += (
+            f"from record import build\nbuild.{helpers[-1].unit_id} = other\n".encode()
+        )
+    if case == "replaced_api":
+        sources[_BUILDER] += b"from . import api\napi.field = other\n"
     if case == "other":
         sources[entry] = b"from other import field, NO_VALUE\n"
     if case == "unrelated":

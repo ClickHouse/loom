@@ -92,7 +92,7 @@ def _namespace_access(node: ast.AST) -> bool:
 
 
 def _changes_export(
-    tree: ast.Module, owner: str, method: str, *, bindings: list[ast.AST] | None = None
+    tree: ast.Module, names: set[str], *, bindings: list[ast.AST] | None = None
 ) -> bool:
     scope = _import_scope(
         bindings if bindings is not None else py_member_reads._binding_nodes(tree)
@@ -102,7 +102,6 @@ def _changes_export(
     # A qualified write can replace the export through an alias. Decline
     # either name without guessing the receiver. For free functions a
     # setter in an unrelated function need not change the module.
-    names = {owner, method}
     for node in scope if bindings is not None else ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
@@ -122,12 +121,12 @@ def _changes_export(
     return False
 
 
-def _explicit_module(path: str, source: str, name: str, method: str) -> str | None:
+def _explicit_module(path: str, source: str, name: str, names: set[str]) -> str | None:
     spec, member = py_member_reads.call_bindings(path, source).imports.get(name, ("", ""))
     if member != name or spec.startswith(".."):
         return None
     tree = ast.parse(source)
-    if _changes_export(tree, name, method):
+    if _changes_export(tree, names):
         return None
     # The binding table includes conditional imports. Require a direct one.
     direct = [
@@ -161,7 +160,7 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
         any(isinstance(n, ast.Return) for n in statements)
         or method not in definitions
         or scope.lookup(method).is_declared_global()
-        or _changes_export(tree, owner, method)
+        or _changes_export(tree, {owner, method})
     ):
         return []
     return cls.body
@@ -175,6 +174,7 @@ def _definition(
     *,
     allow_prefix: bool = False,
     companions: tuple[CodeUnit, ...] = (),
+    related: frozenset[str] = frozenset(),
 ) -> bool:
     # The defining module can be much larger than the package initializer. Check
     # the extent and bindings on one tree without resolving its outgoing calls.
@@ -192,12 +192,14 @@ def _definition(
         return False
     children = py_member_reads._child_scopes(module)
     definitions = py_member_reads._definitions(statements, module, children)
-    body = _class_body(tree, module, name, method) if method and name in definitions else tree.body
+    if name not in definitions:
+        return False
+    if not method and _changes_export(tree, {name, *related}, bindings=statements):
+        return False
+    body = _class_body(tree, module, name, method) if method else tree.body
     for unit in (row, *companions):
         target = name if unit is row else unit.symbol.partition("::")[2]
         if target not in definitions:
-            return False
-        if not method and _changes_export(tree, target, method, bindings=statements):
             return False
         if not any(
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -215,13 +217,21 @@ def _definition(
 
 
 def imported_function(
-    entry: str, name: str, texts: dict[str, str], modules: set[str], method: str = ""
+    entry: str,
+    name: str,
+    texts: dict[str, str],
+    modules: set[str],
+    method: str = "",
+    *,
+    related: frozenset[str] = frozenset(),
 ) -> str | None:
     """Follow at most two package initializers to a module on this page."""
     present = set(texts) | modules
     visited = set()
     for _ in range(2):
-        if entry not in texts or not (spec := _explicit_module(entry, texts[entry], name, method)):
+        if entry not in texts or not (
+            spec := _explicit_module(entry, texts[entry], name, {name, method, *related})
+        ):
             return None
         if first_present_candidate(entry, join_spec(spec, name), present):
             return None
@@ -316,7 +326,7 @@ def _plan(
 
 
 def _matches_source(
-    units: list[CodeUnit], text: str, loc: int, method: str, allow_prefix: bool
+    units: list[CodeUnit], text: str, loc: int, method: str, related: frozenset[str]
 ) -> bool:
     lines = text.split("\n")
     for unit in units:
@@ -330,8 +340,9 @@ def _matches_source(
         text,
         units[0].symbol.split("::")[1],
         method,
-        allow_prefix=allow_prefix,
+        allow_prefix=bool(related),
         companions=tuple(units[1:]),
+        related=related,
     )
 
 
@@ -345,8 +356,12 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
     ):
         return None
     paths = plan.packages | plan.modules.keys()
+    related: frozenset[str] = frozenset()
     if plan.related:
-        paths.add(plan.related[1][0].path)
+        marker, helpers = plan.related
+        paths.add(helpers[0].path)
+        # A package or its public module can replace a helper through an alias.
+        related = frozenset({plan.name, marker, *(u.symbol.partition("::")[2] for u in helpers)})
     files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
     if files.keys() != paths or any(
         not row.get("indexed_commit") or row.get("index_error") != "" or not row.get("blob_sha")
@@ -363,7 +378,13 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
                 return None
             texts[path] = data.decode()
         target = await asyncio.to_thread(
-            imported_function, plan.entry, plan.name, texts, set(plan.modules), plan.method
+            imported_function,
+            plan.entry,
+            plan.name,
+            texts,
+            set(plan.modules),
+            plan.method,
+            related=related,
         )
         if not target or (paths & plan.shadows) - {target}:
             return None
@@ -375,7 +396,9 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
             source = helpers[0].path
             if (
                 marker
-                and await asyncio.to_thread(imported_function, plan.entry, marker, texts, {source})
+                and await asyncio.to_thread(
+                    imported_function, plan.entry, marker, texts, {source}, related=related
+                )
                 != source
             ):
                 return None
@@ -390,7 +413,7 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
                 body.decode(),
                 files[path]["loc"],
                 plan.method,
-                plan.related is not None,
+                related,
             ):
                 return None
     return plan.modules[target].symbol
