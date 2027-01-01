@@ -44,6 +44,14 @@ LEVELS = 1024
 REFERENCE_LENGTH = 200
 # The values of a posting's document key, the first 8 bytes of the 16-byte key.
 _KEY_SPACE = 1 << 64
+# A shard's candidate statement at its widest, both legs over 240 namespaces at 128 cut
+# ranges, holds the server's default parse limits while its words read whole, each a
+# condition, and `PAIR_READ_WORDS` times its pair reads come to at most `STATEMENT_WORDS`,
+# two words short of the most ClickHouse 26.9 holds
+# (docs/architecture/content-shards.md#the-lexical-leg).
+# not a setting: the statement's syntax sets them, and the widest tests pin them
+STATEMENT_WORDS = 64
+PAIR_READ_WORDS = 4
 # The largest values the posting columns hold.
 _TERM_COUNT_MAX = (1 << 16) - 1  # not a setting: the column is UInt16
 
@@ -507,8 +515,8 @@ def plan(
     namespace whose statistics hold no postings of the term, written since its slices' last
     refresh or in none of them, the term is read to that many postings on each shard. A
     namespace where a term's read is cut shares that budget with the `query_pairs` it reads,
-    at most `max_pair_reads` reads in a shard's statement (`_paired`,
-    docs/architecture/content-shards.md#the-lexical-leg)."""
+    at most `max_pair_reads` reads in a shard's statement and fewer when its words leave
+    less room (`_paired`, docs/architecture/content-shards.md#the-lexical-leg)."""
     terms = list(dict.fromkeys(terms))
     drawn = [t for t in terms if scope.chunks <= 0 or chunks_of(scope, t) <= cap * scope.chunks]
     targets = {
@@ -524,7 +532,10 @@ def plan(
     # The pairs whose rarer word is rarest first, then whose commoner word is, in query
     # order between equals.
     ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: dfs[p.term])
-    taken = _paired(scope, word_reads, len(ranked), max_pair_reads)
+    # Any word the plan reads can be a condition of its own in a shard's statement, so the
+    # pair reads take the room the words leave.
+    room = max(STATEMENT_WORDS - len(drawn), 0) // PAIR_READ_WORDS
+    taken = _paired(scope, word_reads, len(ranked), min(max_pair_reads, room))
     for ns, k in taken.items():
         targets[ns] *= len(drawn) / (len(drawn) + k)
     reads = [
@@ -647,8 +658,10 @@ __all__ = [
     "CORPUS_TERM",
     "LAST_TERM",
     "LEVELS",
+    "PAIR_READ_WORDS",
     "POSTING_TABLES",
     "REFERENCE_LENGTH",
+    "STATEMENT_WORDS",
     "Chunk",
     "Crossings",
     "Hit",

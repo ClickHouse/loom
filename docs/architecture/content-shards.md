@@ -627,11 +627,16 @@ one with the most counted chunks, each all the query's pairs before the next tak
 a namespace whose terms are all read whole reads none. A shard's statement holds at most
 `knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
 fullest of its shards has room for, those whose rarer term is rarest first, then those whose
-commoner term is; at 0 the plan reads none. A statement of both legs, five query terms and a
-glossary definition's four other names, eight words read whole, over 240 namespaces at 128
-cut ranges, each pair read bounded to the keys its shard owns of a namespace spread over
-shards, holds the server's default parse limits with 14 pair reads, and with ten more words
-read whole at 12; the setting allows 12 and reads 6 by default.
+commoner term is; at 0 the plan reads none. A pair read adds as much syntax to the statement
+as four terms read whole, each a condition of its own. A statement of both legs over 240
+namespaces at 128 cut ranges, each pair read bounded to the keys its shard owns of a
+namespace spread over shards, holds the server's default parse limits while its terms read
+whole and four times its pair reads come to at most 66, measured on ClickHouse 26.9. So the
+plan counts each term it reads, the query's and a glossary definition's names', as one read
+whole, and reads at most a quarter of what the terms leave of 64 in pairs
+(`content_postings.STATEMENT_WORDS`): a definition of many names takes pair reads away,
+never the statement's answer. The setting allows 12, which five query terms beside a
+definition's eight name words keep, and reads 6 by default.
 
 The pairs read within the words' budget. With u terms under the cap and p pairs read in a
 namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,

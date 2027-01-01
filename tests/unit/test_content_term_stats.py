@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -547,7 +547,7 @@ def _pair_plan(
     terms: Sequence[int],
     pairs: Sequence[postings.QueryPair],
     shares: dict[int, float] | None = None,
-    max_pair_reads: int = 64,
+    max_pair_reads: int = 12,
 ) -> Any:
     return postings.plan(
         scope,
@@ -660,7 +660,28 @@ def test_the_pair_reads_go_to_the_most_cut_namespaces_first_within_the_setting()
     assert cut == {1: 2000 * 3 // 6, 2: 2000, 3: 2000 * 3 // 4}
     # However many namespaces are cut, the shard's statement holds no more than the setting.
     many = _namespaces_scope(dict.fromkeys(range(1, 41), 3))
-    assert len(_pair_plan(many, [ALPHA, BETA, GAMMA], THREE).pair_reads) == 64
+    assert len(_pair_plan(many, [ALPHA, BETA, GAMMA], THREE).pair_reads) == 12
+
+
+def test_the_words_the_plan_reads_leave_the_pair_reads_their_room() -> None:
+    # Any word read can be a condition of its own in a shard's statement, and a pair read
+    # weighs as PAIR_READ_WORDS of them: each word past the room the setting's pair reads
+    # leave takes a pair read away, and a word past the cap takes none.
+    cut = _namespaces_scope(dict.fromkeys(range(1, 41), 3))
+    # "common" is in a fifth of the scope's chunks, past the cap.
+    common = postings.term_id("common")
+    scope = replace(cut, terms={**cut.terms, common: {1: _held(20_000, 10)}})
+    spare = [postings.term_id(f"spare{i}") for i in range(postings.STATEMENT_WORDS)]
+
+    def pair_reads(words: int, *more: int) -> int:
+        terms = [ALPHA, BETA, GAMMA, *spare[: words - 3], *more]
+        return len(_pair_plan(scope, terms, THREE).pair_reads)
+
+    fits = postings.STATEMENT_WORDS - 12 * postings.PAIR_READ_WORDS
+    assert pair_reads(fits) == pair_reads(fits, common) == 12
+    assert pair_reads(fits + 1) == 11
+    one = postings.STATEMENT_WORDS - postings.PAIR_READ_WORDS
+    assert pair_reads(one) == 1 and pair_reads(one + 1) == 0
 
 
 def test_a_namespace_short_of_room_for_every_pair_reads_the_rarest_first() -> None:

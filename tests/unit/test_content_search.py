@@ -4,8 +4,10 @@ the lexical leg's readable postings within each term's read scored by BM25, each
 `placement` row and the bitmaps' counts; a read cut at a level scans its own range; past the
 setting's ranges a term's cut reads share ranges, split where they read the fewest levels
 past their own, with the same hits and scores and more rows read; a statement of both legs
-over hundreds of namespaces, every list cut or limited and a copy source withheld in each,
-runs under the server's default parse limits at the setting's default and its cap;
+over hundreds of namespaces, a copy source withheld in each, runs under the server's default
+parse limits at the setting's default and its cap, the query's words cut or limited in most
+namespaces and read whole in one, and a definition's names' words read whole in every one,
+as many as the plan leaves room for beside the pair-reads setting's cap or one pair read;
 completion reads `chunk_terms` by the big-endian posting key and scores every query term;
 the page reads each candidate's newest head, refuses what is not live, not readable, outside
 the label scope, withheld, hidden (but for a passage its head shows) or not shared, reads
@@ -23,8 +25,7 @@ statement a shard, a moved namespace's retry, a follow-up's moved or restoring n
 left out, a restricted reader at the planner's widening, and each namespace widened by the
 caller's share of it in a plan made off the event loop.
 A query's pair reads are one branch of `pair_postings`, each row weighed by what the shard
-read of its pair, and completion scores with the words' IDFs alone. The widest statement
-holds a definition's names and the setting's cap of pair reads too.
+read of its pair, and completion scores with the words' IDFs alone.
 tests/integration/test_content_search_pg.py runs a search on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ import contextlib
 import os
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -694,8 +695,16 @@ def pair_reads_cap() -> int:
 WIDEST = 240
 # The words of the widest query.
 WIDEST_WORDS = ("alpha", "beta", "gamma", "delta", "epsilon")
-# The other names of the definition the widest query names: four, of eight words.
+# The other names of the definition the widest query names, whose words are read whole.
 WIDEST_NAMES = ("Quillfeather", "inkwell archive", "ledger vault keeper", "scribe hall")
+
+
+def widest_bounds() -> list[tuple[int, int]]:
+    """The cut ranges and pair reads the widest statement is built at: the pair-reads
+    setting's cap at the cut-ranges setting's default and at its cap, and one pair read at
+    its cap."""
+    default, cap = cut_ranges_bounds()
+    return [(default, pair_reads_cap()), (cap, pair_reads_cap()), (cap, 1)]
 
 
 def widest_scope(caller: frozenset[bytes], ns_ids: Sequence[int]) -> AccessScope:
@@ -709,31 +718,55 @@ def widest_reads(
     ns_ids: Sequence[int], query: np.ndarray
 ) -> tuple[list[Slice], dict[str, vector_codes.LegQuery], list[TermRead], dict[int, float]]:
     """Both legs of a search over `ns_ids`, as wide as a statement of five query terms gets:
-    each namespace a slice probing 8 lists, four of the terms cut at a key in each, and the
-    fifth, another in each namespace, held by none of its statistics, read to a limit."""
+    each namespace a slice probing 8 lists; the first reads the five terms whole, a range
+    each, and every other cuts four of them at a key and reads the fifth, another in each
+    namespace, held by none of its statistics, to a limit."""
     terms = [postings.term_id(w) for w in WIDEST_WORDS]
-    reads = [
+    reads = [TermRead(ns_ids[0], t) for t in terms]
+    reads += [
         TermRead(ns, t, limit=1600) if i == ns % 5 else TermRead(ns, t, ns % 700, 1 << 62)
-        for ns in ns_ids
+        for ns in ns_ids[1:]
         for i, t in enumerate(terms)
     ]
     slices = [Slice(ns, "m", 8) for ns in ns_ids]
     return slices, {"m": vector_codes.leg_query(query)}, reads, dict.fromkeys(terms, 1.0)
 
 
-def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
+def widest_names(pair_reads: int) -> list[str]:
+    """`WIDEST_NAMES` and as many one-word names more as the plan leaves room for beside
+    the query's words and `pair_reads` pair reads (`content_postings.plan`)."""
+    words = {t for name in WIDEST_NAMES for t in content_glossary.name_terms(name)}
+    room = postings.STATEMENT_WORDS - postings.PAIR_READ_WORDS * pair_reads
+    more = room - len(WIDEST_WORDS) - len(words)
+    return [*WIDEST_NAMES, *(f"spare{i}" for i in range(more))]
+
+
+def widest_glossary(
+    ns_ids: Sequence[int], names: Sequence[str]
+) -> tuple[content_glossary.Synonyms, list[TermRead]]:
+    """The glossary leg of a definition the widest query names as "alpha beta", which looks
+    for `names`, and the reads of the names' words: each read whole in every namespace of
+    `ns_ids`, a range each, as a rare name's words are."""
+    query = " ".join(WIDEST_WORDS)
+    leg = content_glossary.synonyms(query, ["alpha beta", *names], ["alpha beta"], list(names))
+    assert leg is not None
+    return leg, [TermRead(ns, t) for ns in ns_ids for t in leg.terms() if t not in leg.plain]
+
+
+def widest_pairs(ns_ids: Sequence[int], words: Collection[int]) -> dict[str, Any]:
     """The pair reads of the widest query's four pairs the plan sends shard 1's statement of
-    `ns_ids`, each namespace spread over shards 1 and 2 and cutting every word, at the
-    pair-reads setting's cap: as many as the cap, each namespace all four pairs while they
-    fit, and each scan bounded to the keys shard 1 owns of its namespace (`owned`)."""
+    `ns_ids`, beside the query's words and `words`, at the pair-reads setting's cap: each
+    namespace spread over shards 1 and 2 and cutting every query word, each all four pairs
+    while the setting and the words leave room, and each scan bounded to the keys shard 1
+    owns of its namespace (`owned`)."""
     terms = [postings.term_id(w) for w in WIDEST_WORDS]
     slices = {(ns, shard): 500 for ns in ns_ids for shard in (1, 2)}
     deep = TermStats(1000, ((0, 0, 1 << 40),))
     held = {t: dict.fromkeys(ns_ids, deep) for t in terms}
     scope = ScopeStats(1000 * len(ns_ids), 10_000 * len(ns_ids), held, tuple(ns_ids), slices)
     plan = postings.plan(
-        scope, terms, {}, budget=16_384, margin=2.0, cap=1.0, widen_below=0.3, widen_max=8.0,
-        query_pairs=content_bm25.query_pairs(" ".join(WIDEST_WORDS)),
+        scope, [*terms, *words], {}, budget=16_384, margin=2.0, cap=1.0, widen_below=0.3,
+        widen_max=8.0, query_pairs=content_bm25.query_pairs(" ".join(WIDEST_WORDS)),
         max_pair_reads=pair_reads_cap(),
     )  # fmt: skip
     return {
@@ -745,43 +778,34 @@ def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
     }
 
 
-def widest_glossary(ns_ids: Sequence[int]) -> tuple[content_glossary.Synonyms, list[TermRead]]:
-    """The glossary leg of a definition the widest query names as "alpha beta", which looks
-    for `WIDEST_NAMES`, and the reads of the names' words: each read whole in every
-    namespace of `ns_ids`, a range each, as a rare name's words are."""
-    query = " ".join(WIDEST_WORDS)
-    leg = content_glossary.synonyms(
-        query, ["alpha beta", *WIDEST_NAMES], ["alpha beta"], list(WIDEST_NAMES)
-    )
-    assert leg is not None
-    words = set(content_bm25.query_terms(query))
-    return leg, [TermRead(ns, t) for ns in ns_ids for t in leg.terms() if t not in words]
-
-
 @needs_ch
-@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+@pytest.mark.parametrize(("ranges", "pair_reads"), widest_bounds())
 async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_the_defaults(
-    shard: SearchShard, monkeypatch: pytest.MonkeyPatch, ranges: int
+    shard: SearchShard, monkeypatch: pytest.MonkeyPatch, ranges: int, pair_reads: int
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
     ns_ids = list(range(NS, NS + WIDEST))
     scope = widest_scope(frozenset({ANA}), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, np.ones(DIM, dtype=np.float32))
-    pairs = widest_pairs(ns_ids)
-    leg, named = widest_glossary(ns_ids)
+    names = widest_names(pair_reads)
+    leg, named = widest_glossary(ns_ids, names)
+    pairs = widest_pairs(ns_ids, {r.term for r in named})
     sql, params, run_with = store.candidate_sql(
         ORG, ns_ids, slices, queries, scope, [*reads, *named], idfs, 10.0,
         keep=10, lexical=1600, coarse=8, synonyms=leg, room=5, **pairs,
     )  # fmt: skip
-    # Five cut reads a namespace in the setting's ranges, at the default and at its cap, a
-    # limited one in a branch, the vector leg, a withheld source in every bitmap, the
-    # glossary leg's four names, their eight words read whole, and the most pair reads the
-    # plan sends the statement, the setting's cap, each bounded to the keys the shard owns.
-    # The server's default parse limits: 256 KiB of text and 50,000 elements of syntax tree.
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    # Four cut reads in each namespace but the first in the setting's ranges, at the default
+    # and at its cap, a limited one in a branch, the vector leg, a withheld source in every
+    # bitmap, and every word the plan reads also read whole, a condition each: the query's
+    # in the first namespace and the definition's names' in every one. Beside them the pair
+    # reads the plan sends, each bounded to the keys the shard owns: the setting's cap, or
+    # one, with as many words as the plan leaves room for. The server's default parse
+    # limits: 256 KiB of text and 50,000 elements of syntax tree.
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST - 1
     whole = [k for k in params if k.startswith("xt")]
-    assert len(params["x_sought"]) == len(WIDEST_NAMES) and len(whole) == 8
-    assert len(pairs["pair_reads"]) == pair_reads_cap()
+    assert len(whole) == postings.STATEMENT_WORDS - postings.PAIR_READ_WORDS * pair_reads
+    assert len(params["x_sought"]) == len(names)
+    assert len(pairs["pair_reads"]) == pair_reads
     assert all(f"x_own_lo{r.ns_id - NS}" in params for r in pairs["pair_reads"])
     assert all(f"rw{i}" in params for i in range(WIDEST))
     assert run_with == {}
