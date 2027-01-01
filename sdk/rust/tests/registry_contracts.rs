@@ -4482,6 +4482,11 @@ fn memory_change_requests() {
         "memory.change_requests:total"
     );
     assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.change_requests:truncated"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.change_requests:next_cursor"

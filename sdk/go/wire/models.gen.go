@@ -1842,6 +1842,7 @@ type ChangeRequestsOutput struct {
 	Audience    Optional[string]     `json:"audience,omitempty"`
 	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
 	Total       *int64               `json:"total,omitempty"`
+	Truncated   *bool                `json:"truncated,omitempty"`
 	NextCursor  *string              `json:"next_cursor,omitempty"`
 }
 

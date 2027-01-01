@@ -526,7 +526,7 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
         put.extend(rows)
 
     _stored_heads(monkeypatch, lambda: [_head(pinned=sequential_reads_active())])
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(store, "put", keep)
     monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: later.append(coro))
     waiting, _ = await app._open_changes("o", "n")
@@ -551,18 +551,18 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
     async def head(*_: Any) -> MemoryRow:
         return _head()
 
-    async def open_pages(_org: str, _ns: str, heads: dict[str, Any], **__: Any) -> Any:
+    async def open_changes(*_: Any, **__: Any) -> list[domain.Group]:
         counts.append(sequential_reads_active())
-        heads[_MID] = [_head()]
-        yield list(waiting)
+        return list(waiting)
 
     async def keep(rows: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
 
+    _stored_heads(monkeypatch, lambda: [_head()])
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
     monkeypatch.setattr(app, "_head", head)
-    monkeypatch.setattr(app, "_open_pages", open_pages)
+    monkeypatch.setattr(store, "open_changes", open_changes)
     monkeypatch.setattr(store, "put", keep)
 
     async def ask(value: str) -> bool:
@@ -615,14 +615,15 @@ async def test_the_limit_counts_only_the_changes_its_caller_is_shown(
     monkeypatch.setattr(store, "put", keep)
     asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
     _reads_set(monkeypatch, 7)
-    assert sum(len(c.groups) for c in await app._cards("o", "n")) == domain.MAX_OPEN
+    listed, _ = await app._cards("o", "n")
+    assert sum(len(c.groups) for c in listed) == domain.MAX_OPEN
     with request_work.bind(request_work.RequestWork()):
         with pytest.raises(ChangeRequestLimitError):
             await app.suggest(asks)
         # The count serves no memory of the queue, so it notes none for the audit rows.
         assert (request_work.row_labels(), request_work.touched_labelled()) == ({}, False)
     _reads_set(monkeypatch, 8)
-    assert await app._cards("o", "n") == []
+    assert await app._cards("o", "n") == ([], False)
     assert (await app.suggest(asks)).recorded
     assert [r["fingerprint"] for r in put] == [domain.fingerprint("text", _NEW)]
 
@@ -633,16 +634,19 @@ def _queue(
     heads: dict[str, list[MemoryRow]],
     counts: list[ReadFilters] | None = None,
 ) -> None:
-    """The open changes as one page of `waiting`, with `heads`, whoever reads them; each
-    read notes the caller's read scope in `counts`."""
+    """The open changes as `waiting`, whoever reads them, and the heads of their memories
+    as `heads`; each read of the changes notes the read scope it was sent in `counts`."""
 
-    async def open_pages(_org: str, _ns: str, read: dict[str, Any], **__: Any) -> Any:
+    async def open_changes(_org: str, _ns: str, *, read: ReadFilters, **__: Any) -> Any:
         if counts is not None:
-            counts.append(app.request_scope())
-        read.update(heads)
-        yield list(waiting)
+            counts.append(read)
+        return list(waiting)
 
-    monkeypatch.setattr(app, "_open_pages", open_pages)
+    async def settling(_org: str, _ns: str, ids: Any, **__: Any) -> dict[str, list[MemoryRow]]:
+        return {m: heads[m] for m in ids if m in heads}
+
+    monkeypatch.setattr(store, "open_changes", open_changes)
+    monkeypatch.setattr(app.reads, "settling_heads_by_ids", settling)
 
 
 def _bound_to(monkeypatch: pytest.MonkeyPatch, read: ReadFilters) -> None:
@@ -651,30 +655,33 @@ def _bound_to(monkeypatch: pytest.MonkeyPatch, read: ReadFilters) -> None:
 
 
 @pytest.mark.usefixtures("asked")
-async def test_the_limit_reads_no_page_past_the_one_that_reaches_it(
+async def test_the_limit_judges_no_batch_past_the_one_that_reaches_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the limit reads the rest of the queue once it has counted `MAX_OPEN`
-    changes the caller is shown, or reads the pages under another read scope than the
-    caller's: a change of a memory it may not read counts none, and the page after the one
-    that reaches the limit is never read."""
+    """Fails when the limit reads the open changes more than once, under another read
+    scope than the caller's, or reads the heads of the rest of the queue once it has counted
+    `MAX_OPEN` changes the caller is shown: a change of a memory it may not read counts
+    none, and no heads are read for the batch after the one that reaches the limit."""
     theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a14"
     mine = _head(user_id="u1")
     hidden = _head(memory_id=theirs, user_id="u1", namespace=shadow_of("n"), label_set_id=7)
-    _stored_heads(monkeypatch, lambda: [mine, hidden])
     _reads_set(monkeypatch, 8)
     read = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     _bound_to(monkeypatch, read)
-    shown = (100, 150, 400)  # of each page of `store.PAGE`, the rest of the hidden memory
-    pages = [
-        [_group(_MID if n < count else theirs, f"p{p}-{n}", _AT) for n in range(store.PAGE)]
-        for p, count in enumerate(shown)
+    shown = (100, 150, 400)  # of each batch of `_BATCH`, the rest of the hidden memory
+    waiting = [
+        _group(_MID if n < count else theirs, f"p{b}-{n}", _AT)
+        for b, count in enumerate(shown)
+        for n in range(app._BATCH)
     ]
     asked: list[ReadFilters] = []
+    _queue(monkeypatch, waiting, {_MID: [mine], theirs: [hidden]}, asked)
+    batches: list[int] = []
+    settled = app._settled
 
-    async def page(*_: Any, read: ReadFilters, **__: Any) -> list[domain.Group]:
-        asked.append(read)
-        return pages[len(asked) - 1] if len(asked) <= len(pages) else []
+    async def judged(org: str, ns: str, groups: Any, heads: Any) -> set[domain.Group]:
+        batches.append(len(groups))
+        return await settled(org, ns, groups, heads)
 
     async def passes(*_: Any, **__: Any) -> None:
         return None
@@ -682,15 +689,15 @@ async def test_the_limit_reads_no_page_past_the_one_that_reaches_it(
     async def head(*_: Any) -> MemoryRow:
         return mine
 
-    monkeypatch.setattr(store, "open_page", page)
-    monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: coro.close())
+    monkeypatch.setattr(app, "_settled", judged)
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
     monkeypatch.setattr(app, "_head", head)
     asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
     with pytest.raises(ChangeRequestLimitError):
         await app.suggest(asks)
-    assert asked == [read, read]
+    assert asked == [read]
+    assert batches == [app._BATCH, app._BATCH]
 
 
 @pytest.mark.usefixtures("asked")
@@ -790,6 +797,78 @@ async def test_a_decision_drops_the_count_kept_for_every_caller_of_the_namespace
     assert app._TOTALS.keys_where(lambda key: True) == [("o", "other", (7,), None, None)]
 
 
+@pytest.mark.usefixtures("asked")
+async def test_a_count_a_decision_dropped_while_it_was_counted_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count at the limit that began before a decision dropped the namespace's
+    counts is kept after it: the next request would be refused for up to `_TOTAL_TTL_S` on
+    a count the decision made wrong, where it counts again."""
+    waiting = [_group(_MID, f"f{n}", _AT) for n in range(domain.MAX_OPEN)]
+    counts: list[ReadFilters] = []
+    _queue(monkeypatch, waiting, {_MID: [_head()]}, counts)
+    settled = app._settled
+
+    async def decided_meanwhile(org: str, ns: str, groups: Any, heads: Any) -> set[domain.Group]:
+        app._TOTALS.pop_where(lambda key, _: key[:2] == ("o", "n"))  # as `decide` does
+        return await settled(org, ns, groups, heads)
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def head(*_: Any) -> MemoryRow:
+        return _head()
+
+    monkeypatch.setattr(app, "_settled", decided_meanwhile)
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
+    monkeypatch.setattr(app, "_head", head)
+    asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
+    for _ in range(2):
+        with pytest.raises(ChangeRequestLimitError):
+            await app.suggest(asks)
+    assert len(counts) == 2 and app._TOTALS.keys_where(lambda key: True) == []
+
+
+async def test_the_list_and_the_worklist_hold_the_first_cards_and_say_more_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the list or the worklist holds more than `LISTED_MAX` cards, judges the
+    batches after the one that finds a card past them, or lists a card without a change of
+    its memory that a later batch holds: `truncated` and `capped` say more wait, and the
+    total counts the cards held."""
+    monkeypatch.setattr(app, "LISTED_MAX", 3)
+    monkeypatch.setattr(app, "_BATCH", 2)
+    mids = [f"8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7b0{n}" for n in range(6)]
+    hours = [_AT + timedelta(hours=h) for h in range(8)]
+    # Newest first: one change of each of five memories, then a batch of an older change
+    # of the first and a change of a sixth.
+    waiting = [_group(mids[n], f"f{n}", hours[7 - n]) for n in range(5)]
+    waiting += [_group(mids[0], "f-older", hours[1]), _group(mids[5], "f5", hours[0])]
+    heads = {m: [_head(memory_id=m, memory_key=f"k{n}")] for n, m in enumerate(mids)}
+    _queue(monkeypatch, waiting, heads)
+    judged: list[list[str]] = []
+    settled = app._settled
+
+    async def counted(org: str, ns: str, groups: Any, held: Any) -> set[domain.Group]:
+        judged.append([g.fingerprint for g in groups])
+        return await settled(org, ns, groups, held)
+
+    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, domain.Asked]:
+        return {pair: _texts(json.dumps(_NEW)) for pair in shown}
+
+    monkeypatch.setattr(app, "_settled", counted)
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(app, "_decides", lambda: False)
+    listed = await app.list_cards(ChangeRequestsInput(org="o", namespace="n"))
+    assert [c.memory_id for c in listed.cards] == mids[:3]
+    assert (listed.total, listed.truncated, listed.next_cursor) == (3, True, "")
+    assert [s.fingerprint for s in listed.cards[0].suggestions] == ["f0", "f-older"]
+    assert judged == [["f0", "f1"], ["f2", "f3"], ["f-older"]]
+    total, capped, entries = await app.waiting_for_worklist("o", "n", 2, None)  # type: ignore[arg-type]
+    assert (total, capped, [e.ref for e in entries]) == (3, True, mids[:2])
+
+
 @pytest.mark.parametrize(
     "changed",
     [
@@ -836,7 +915,7 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
         return {pair: _texts(json.dumps(_NEW), "it moved") for pair in shown}
 
     _stored_heads(monkeypatch, lambda: list(heads.values()))
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(app, "_decides", lambda: False)
     op = OPERATIONS_BY_NAME["memory.change_requests"]
@@ -1207,7 +1286,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
     monkeypatch.setattr(store, "put", keep)
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(app, "create_deferred_task", close)
     asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
     assert (await app.suggest(asks)).recorded
@@ -1224,7 +1303,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     # list closes nothing that waits for every other caller, and shows no card of it.
     waiting, _ = await app._open_changes("o", "n")
     assert ([g.memory_id for g in waiting], closes) == ([_MID], [])
-    assert await app._cards("o", "n") == []
+    assert await app._cards("o", "n") == ([], False)
 
 
 def _reads_set(monkeypatch: pytest.MonkeyPatch, label_set: int) -> None:
@@ -1288,7 +1367,7 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
     async def keep(rows: Any) -> None:
         put.extend(rows)
 
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(store, "put", keep)
     monkeypatch.setattr(app, "create_deferred_task", close)
@@ -1298,7 +1377,7 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
     monkeypatch.setattr("server.memory.app.update.revise_fetched_row", revise)
     waiting, _ = await app._open_changes("o", "n")
     assert (waiting, closes) == ([text, unpin], [])
-    (card,) = await app._cards("o", "n")
+    (card,), _ = await app._cards("o", "n")
     assert (card.head.namespace, card.head.version, card.head.value) == ("n", _VERSION, _HELD)
     said = await app.decide(_decide("accept"))
     assert (said.decided, said.state) == (True, "accepted")
@@ -1327,7 +1406,7 @@ async def test_a_card_shows_the_newest_shared_head_its_caller_reads_and_notes_it
     async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, domain.Asked]:
         return {pair: _texts(json.dumps("another text")) for pair in shown}
 
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(app, "_decides", lambda: False)
     with request_work.bind(request_work.RequestWork()):
@@ -1359,7 +1438,7 @@ async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
     async def keep(rows: Any) -> None:
         put.extend(rows)
 
-    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "open_changes", page)
     monkeypatch.setattr(store, "put", keep)
     monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: later.append(coro))
     waiting, _ = await app._open_changes("o", "n")
@@ -1392,8 +1471,11 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def keep(rows: Any) -> None:
         return None
 
+    async def none_open(*_: Any, **__: Any) -> list[domain.Group]:
+        return []
+
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
-    _queue(monkeypatch, [], {})
+    monkeypatch.setattr(store, "open_changes", none_open)
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
     monkeypatch.setattr(store, "put", keep)

@@ -157,8 +157,10 @@ class ChangeRequestCard(BaseModel):
 
 class ChangeRequestsOutput(AudienceEcho):
     cards: list[ChangeRequestCard] = Field(default_factory=list)
-    # The cards waiting whose memory the caller may read.
+    # The cards waiting whose memory the caller may read, up to 1,000.
     total: int = 0
+    # True when more than 1,000 cards wait: the list holds the newest 1,000.
+    truncated: bool = False
     # Send it as `cursor` to read the next page; "" when the list ended.
     next_cursor: str = ""
 

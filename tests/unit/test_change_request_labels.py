@@ -16,10 +16,11 @@ the labels."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -28,9 +29,15 @@ from typing import Any
 
 import pytest
 
+from server.auth import context as auth_context
 from server.auth import namespace_labels
 from server.core import instances, label_scope, naming, request_work
-from server.core.errors import LabelTooWideError, OverloadedError, ValidationError
+from server.core.errors import (
+    ChangeRequestLimitError,
+    LabelTooWideError,
+    OverloadedError,
+    ValidationError,
+)
 from server.erasure.store import predicates, steps_labels, steps_memory
 from server.erasure.store.census import _CENSUS
 from server.identity.domain.read_scope import ReadFilters
@@ -135,16 +142,103 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -
     return ch
 
 
-def _scope(monkeypatch: pytest.MonkeyPatch, *, reads_asked: bool) -> None:
-    """The request's label scope: the label sets of the harness (`SETS`), and with
-    `reads_asked` the set of what the asker read too."""
+@dataclasses.dataclass
+class _Shadow:
+    """The label sets of the target's shadow: `stored`, the live ones, which a read by id
+    finds (`live_sets_by_id`, each read's ids in `by_id`); `copy`, this process's copy of
+    them (`shadow_sets`), which a write that stores a set drops, so the next read loads
+    `stored`; `reads`, those whose entries the caller's labels read. `down` fails a read by
+    id; `past_bound` leaves a scope that takes the set of what the asker read past a bound
+    on its items (`items_past_bound`)."""
+
+    stored: set[int]
+    copy: set[int]
+    reads: set[int]
+    by_id: list[list[int]] = dataclasses.field(default_factory=list)
+    down: bool = False
+    past_bound: bool = False
+
+
+def _cited() -> Mapping[str, tuple[namespace_labels.ShadowSet, ...]]:
+    """The label sets a citation read by id, by shadow (`namespace_labels.citing`)."""
+    return namespace_labels._cited_sets.get()
+
+
+def _shadow(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: set[int],
+    copy: set[int],
+    reads: set[int],
+    memo: bool = False,
+) -> _Shadow:
+    """The request's label scope over the shadow's sets as `_Shadow` holds them: those of
+    this process's copy and those a citation read by id (`namespace_labels._with_cited`)
+    that the caller reads. With `memo`, each request keeps the scopes it built
+    (`namespace_labels.scope_memo`), as the server's loader does, so a read after a set was
+    stored takes the scope built before unless it builds apart from the request."""
+    sets = _Shadow(set(stored), set(copy), set(reads))
+    record_entries = labels._record_entries
+
+    async def recording(org: str, target: str, label: LabelSet, **kw: Any) -> None:
+        await record_entries(org, target, label, **kw)
+        if label.label_set_id and label.label_set_id not in sets.stored:
+            sets.stored.add(label.label_set_id)
+            sets.copy = set(sets.stored)
+
+    def loaded(ids: set[int]) -> namespace_labels.ShadowSets:
+        return namespace_labels.ShadowSets(
+            tuple(namespace_labels.ShadowSet(i, ()) for i in sorted(ids))
+        )
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, namespace_labels.ShadowSets]:
+        return {s: loaded(sets.copy) for s in shadows}
+
+    async def live_sets_by_id(org: str, shadow: str, ids: Any) -> Any:
+        sets.by_id.append(sorted(ids))
+        if sets.down:
+            raise ConnectionError("replica down")
+        return loaded(set(ids) & sets.stored).sets
+
+    def build(targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        held = namespace_labels._with_cited({SHADOW: loaded(sets.copy)})[SHADOW].ids
+        shadows = {SHADOW: tuple(i for i in sorted(held) if i in sets.reads)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=shadows,
+            kept={SHADOW: KEPT_SETS},
+            items_past_bound=sets.past_bound and ASKED_SET in held,
+        )
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        shadows = {SHADOW: (*SETS, *((ASKED_SET,) if reads_asked else ()))}
-        request_work.note_admitted(shadows, {})
-        return label_scope.LabelScope(targets=targets, shadows=shadows, kept={SHADOW: KEPT_SETS})
+        if not memo:
+            return build(targets)
+        auth = auth_context.current_auth()
+        bound = namespace_labels.scope_memo.get()
+        if bound is None or bound[0] is not auth:
+            bound = (auth, {})
+            namespace_labels.scope_memo.set(bound)
+        # Keyed as the server's memo keys a scope, and by the sets a citation read by id.
+        cited = {s: tuple(c.label_set_id for c in v) for s, v in _cited().items()}
+        key = (namespace_labels.scope_key(org, targets), tuple(sorted(cited.items())))
+        if key not in bound[1]:
+            bound[1][key] = build(targets)
+        return bound[1][key]
 
+    monkeypatch.setattr(labels, "_record_entries", recording)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "live_sets_by_id", live_sets_by_id)
     monkeypatch.setattr(label_scope, "_loader", loader)
+    return sets
+
+
+def _scope(monkeypatch: pytest.MonkeyPatch, *, reads_asked: bool) -> None:
+    """The request's label scope: the label sets of the harness (`SETS`), and with
+    `reads_asked` the set of what the asker read too, each stored and in this process's
+    copy."""
+    every = {*SETS, ASKED_SET}
+    _shadow(monkeypatch, stored=every, copy=every, reads=every if reads_asked else set(SETS))
 
 
 async def _pinned(store: MemoryStore) -> str:
@@ -317,6 +411,115 @@ async def test_an_ask_of_what_its_asker_no_longer_reads_is_refused(
     assert len(await _rows(table, "requester")) == 1
 
 
+async def _asked_alone(memory_id: str) -> Any:
+    """`_suggest` as a request of its own, whose label scopes it builds for itself."""
+
+    async def request() -> Any:
+        namespace_labels.scope_memo.set(None)
+        return await _suggest(memory_id)
+
+    return await asyncio.create_task(request())
+
+
+async def test_an_ask_whose_label_set_the_request_stored_is_filed(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an ask is judged by the label scope its request built before it stored
+    the set of what its asker read (`_asker_label`): that scope lacks the set, so the first
+    ask of every new set would be refused `unheld` though its asker reads the set. The
+    write that stores the set drops this process's copy, so the scope built apart for the
+    check reads it, with no read by id."""
+    sets = _shadow(
+        monkeypatch, stored=set(SETS), copy=set(SETS), reads={*SETS, ASKED_SET}, memo=True
+    )
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    assert (await _asked_alone(memory_id)).recorded
+    assert ASKED_SET in sets.stored and sets.by_id == []
+    assert [r["label_set_id"] for r in await _rows(table, "label_set_id")] == [ASKED_SET]
+
+
+async def test_an_ask_whose_label_set_another_replica_stored_is_read_by_its_id(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an ask whose label set another replica stored since this process loaded
+    its copy of the shadow's sets is refused `unheld`: the set was live, so this process's
+    write of it stored nothing and dropped no copy. The check reads the set by its id and
+    judges it as a loaded one."""
+    sets = _shadow(
+        monkeypatch, stored={*SETS, ASKED_SET}, copy=set(SETS), reads={*SETS, ASKED_SET}, memo=True
+    )
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    assert (await _asked_alone(memory_id)).recorded
+    assert sets.copy == set(SETS) and sets.by_id == [[ASKED_SET]]
+    assert len(await _rows(table, "requester")) == 1
+
+
+@pytest.mark.parametrize("left_out", ["unread", "past_bound"])
+async def test_an_ask_whose_label_state_the_check_could_not_judge_is_refused_as_unavailable(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    """Fails when an ask whose label set the check could not judge is filed, or refused
+    `unheld`, which tells its asker that its labels lost what its run read: the read of the
+    set by its id failed (`unread`), or the set was left out past a bound on its items
+    (`past_bound`). Both answer 503 `label_state_unavailable` with nothing stored; once the
+    set is read, the same ask is filed."""
+    sets = _shadow(
+        monkeypatch, stored={*SETS, ASKED_SET}, copy=set(SETS), reads={*SETS, ASKED_SET}, memo=True
+    )
+    sets.down, sets.past_bound = left_out == "unread", left_out == "past_bound"
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    refusal = (
+        namespace_labels.LabelSetsPastBound
+        if left_out == "past_bound"
+        else namespace_labels.LabelStateUnavailable
+    )
+    with pytest.raises(refusal) as refused:
+        await _asked_alone(memory_id)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (503, "label_state_unavailable")
+    assert "nothing was filed" in detail["message"]
+    assert await _rows(table, "requester") == []
+    sets.down = sets.past_bound = False
+    assert (await _asked_alone(memory_id)).recorded
+
+
+async def test_the_limit_counts_no_change_its_caller_is_not_shown(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller whose labels do not read what the askers of `MAX_OPEN` open
+    changes read is refused at the limit: its list shows none of them, so the refusal would
+    tell it that changes it cannot list wait. A caller who reads them is refused."""
+    memory_id = await _pinned(store)
+    await table.execute(
+        """
+        INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint,
+          requester, memory_key, agent, user_id, session_id, action, suggested_value, reason,
+          base_version, base_sha256, asked_by, asked_agent, asked_session, asked_at, state,
+          decided_by, decided_at, version, input_namespaces, label_set_id, reach_removed,
+          label_recorded)
+        SELECT {org:String}, {ns:String}, {mid:UUID}, lower(hex(SHA256(toString(number)))),
+          concat('r', toString(number)), {key:String}, 'a', '-', '-', 'text', {value:String},
+          '', {version:UInt64}, '', 'process:sa:helper', 'bot', '',
+          toDateTime64('2026-12-01 09:00:00', 3) + number, 'open', '', NULL, 1,
+          [{read:String}], {set:UInt64}, [], 1
+        FROM numbers({n:UInt32})
+        """,
+        {"org": ORG, "ns": NS, "mid": memory_id, "key": OLD, "value": json.dumps(REWRITTEN),
+         "version": _version(store), "read": READ_S, "set": ASKED_SET, "n": domain.MAX_OPEN},
+    )  # fmt: skip
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    assert (listed.cards, listed.total) == ([], 0)
+    assert (await _suggest(memory_id, "Deploys freeze on Thursday.")).recorded
+    _scope(monkeypatch, reads_asked=True)
+    with pytest.raises(ChangeRequestLimitError):
+        await _suggest(memory_id, "Deploys freeze on Monday.")
+
+
 @pytest.mark.parametrize(
     ("read", "shown"),
     [
@@ -329,26 +532,31 @@ async def test_an_ask_of_what_its_asker_no_longer_reads_is_refused(
     ],
     ids=["namespace", "own_user", "own_session"],
 )
-async def test_the_open_page_holds_the_changes_of_the_callers_read_scope(
+async def test_the_open_read_holds_the_changes_of_the_callers_read_scope(
     table: KeptCH, read: ReadFilters, shown: list[str]
 ) -> None:
-    """Fails when the open page of a caller bound to one user or session holds a change
+    """Fails when the open changes of a caller bound to one user or session hold a change
     asked of another's memory, which it would read and drop, when a caller of the whole
-    namespace is kept to the session its body names, or when a rejected change is open."""
+    namespace is kept to the session its body names, or when a rejected change is open: one
+    rejected under its own identity, or under the identity of another copy of its memory,
+    which the decision row carries."""
     ids = {name: str(uuid.uuid5(uuid.NAMESPACE_URL, name)) for name in
-           ("m-u1-s1", "m-u1-s2", "m-u2-s1", "m-decided")}  # fmt: skip
+           ("m-u1-s1", "m-u1-s2", "m-u2-s1", "m-decided", "m-copy")}  # fmt: skip
+    decided_as = {"m-decided": ("u1", "s2"), "m-copy": ("u2", "s1")}
     rows = []
     for name, mid in ids.items():
-        _, user, session = name.split("-") if name != "m-decided" else ("m", "u1", "s2")
+        _, user, session = name.split("-") if name not in decided_as else ("m", "u1", "s2")
         ask = {**_asked_by_an_older_build(mid, 1), "user_id": user, "session_id": session}
         rows.append(ask)
-        if name == "m-decided":
-            rows.append({**ask, "requester": "", "state": "rejected",
-                         "decided_at": datetime(2026, 12, 2, 9, 0), "decided_by": "human:p"})  # fmt: skip
+        if name in decided_as:
+            user, session = decided_as[name]
+            rows.append({**ask, "requester": "", "state": "rejected", "user_id": user,
+                         "session_id": session, "decided_at": datetime(2026, 12, 2, 9, 0),
+                         "decided_by": "human:p"})  # fmt: skip
     await table.insert("loom.memory_change_requests", rows)
-    page = await change_store.open_page(ORG, NS, read=read)
+    found = await change_store.open_changes(ORG, NS, read=read)
     names = {mid: name for name, mid in ids.items()}
-    assert sorted(names[g.memory_id] for g in page) == shown
+    assert sorted(names[g.memory_id] for g in found) == shown
 
 
 async def test_a_change_asked_by_a_build_that_records_no_label_is_not_accepted(

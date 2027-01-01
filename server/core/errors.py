@@ -3027,7 +3027,11 @@ class BackendUnavailableError(LoomServerError):
     tell whether the caller reads that set, so nothing was written, whatever pinned
     memories the set holds. An update or a restore of a row whose label carries items
     answers it so too where the request's check of the item sets could not be verified and
-    neither read nor refused that row's set.
+    neither read nor refused that row's set. `memory.suggest_change` answers it so where
+    it could not tell whether the caller reads the label of what its run read: that
+    label's set, read by its id when this replica's copy of the shadow's sets lacks it,
+    its grants or its items could not be read, or its items are past one check's bound.
+    Nothing was filed.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is

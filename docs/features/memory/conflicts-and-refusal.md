@@ -624,12 +624,23 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   of it. Requests sent at the same moment can pass the limit together.
 - **The limit is per view.** A caller is shown the changes of the memories its label sets,
   user and session read, so the limit holds 200 open changes for each such view, not for
-  the namespace. A namespace whose readers read different label sets, or whose tokens are
-  kept to one user or one session, holds up to 200 for each, and a writer kept to one
-  session holds up to 200 for each session it writes in. A caller kept to a user or a
-  session reads only the changes of its memories. A caller of the whole namespace reads
-  every open change of it for a list or the worklist, so that read grows with the
-  namespace's queue; the limit stops reading once it has counted 200.
+  the namespace. Views grow with label sets, users and sessions, as any write does: a
+  namespace whose readers read different label sets, or whose tokens are kept to one user
+  or one session, holds up to 200 for each, and a writer kept to one session holds up to
+  200 for each session it writes in. An agent's own ask counts toward its own limit only
+  while every ask of that change is one it is shown.
+- **What a read of the queue costs.** The list, the worklist and the limit group the open
+  changes of the caller's slice of the queue in one statement: a caller kept to a user or
+  a session groups only the changes asked of its memories, with every decision on them,
+  and a caller of the whole namespace groups the namespace's. That statement reads the
+  namespace's change rows whoever calls, and answers at most the 5,000 last asked. The
+  heads of their memories are then read 400 changes at a time: the limit stops once it
+  has counted 200 shown changes, and the list and the worklist once they hold 1,000
+  cards, with the older changes of those memories. A caller shown fewer than 200 changes
+  reads the heads of the whole answer on each request. Changes past the 5,000 last asked
+  in the caller's slice, those the caller is not shown included, are neither listed nor
+  counted: which of its own fall past them depends on changes it cannot see, and the
+  limit does not count those of its own that do. The cut says nothing in the answer.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -640,7 +651,9 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   `reason: "rollout_incomplete"`). A label the agent's own labels no longer read, as after
   a grant removed since its run read, is refused, 422 `label_too_wide` with cause
   `unheld`: its own list would not show the request, and its limit would not count it. 503
-  `label_state_unavailable` answers where its labels could not be read.
+  `label_state_unavailable` answers, with nothing filed, where the label's set, a grant it
+  names or its items could not be read, or its items are past one check's bound: resend
+  it.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.
@@ -653,10 +666,12 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 first: the text now, each change asked for with its reason, and who changed the memory
 since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
 neither listed nor counted, and neither is a change an agent asked after reading what the
-caller may not read: a change is shown only to a reader every ask's label admits. The text
-of a memory whose sensitivity is `high` is withheld
+caller may not read: a change is shown only to a reader every ask's label admits. The list
+holds the 1,000 cards asked about last, and `truncated` says more wait; `total` counts the
+cards it holds. The text of a memory whose sensitivity is `high` is withheld
 (`current.withheld`), with the text and the reason of each request on it; read the memory
-with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`,
+`capped` past 1,000. The
 dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
 for**, where a person accepts or rejects each
 ([the Review queue](../dashboard.md#the-review-queue)).

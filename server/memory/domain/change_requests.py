@@ -37,6 +37,9 @@ MAX_REASON: Final = 1_000
 MAX_NEXT_VALUE: Final = 16_000
 # not a setting: the suggestions one card lists, newest first
 CARD_SUGGESTIONS: Final = 20
+# not a setting: the cards one read of the list or the worklist holds, newest first; past it
+# the answer says more wait (`truncated`)
+LISTED_MAX: Final = 1_000
 # not a setting: the hex digits that tell one asker and session from another
 _REQUESTER_HEX: Final = 32
 # The `requester` of the decision row.

@@ -1834,14 +1834,16 @@ _REF_ROWS = rows_by_substring(
 
 
 async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import change_requests
 
-    # one memory's open changes, or a page of the namespace's below the one before
-    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    # the namespace's open changes, then one memory's, or those of one user's session
+    await change_requests.open_changes(ORG, NS, ch=ch)
     if c["scoped"]:
-        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+        await change_requests.open_changes(ORG, NS, memory_id=_REF_MID, ch=ch)
     else:
-        await change_requests.open_page(ORG, NS, after=first, ch=ch)
+        read = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        await change_requests.open_changes(ORG, NS, read=read, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
     # the labelled asks a decision move records the labels of

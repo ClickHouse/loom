@@ -109436,6 +109436,8 @@ pub struct ChangeRequestsOutput {
     pub cards: Vec<ChangeRequestCard>,
     #[serde(default = "default_change_requests_output_total")]
     pub total: Integer,
+    #[serde(default = "default_change_requests_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_change_requests_output_next_cursor")]
     pub next_cursor: String,
 }
