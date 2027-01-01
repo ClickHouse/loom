@@ -1503,17 +1503,17 @@ reads of where the namespace's history starts: over its chunks
 (`knowledge.store.past_time.retained_from`), which a document read at a past time and
 `namespace.history_coverage` report, and over its skill acts, which
 `namespace.history_coverage` reads at an instant and for a period (`skills.first_acts`).
-Each decides by the same rule before its first statement, whatever it finds: a scope whose
-condition reads a label column holds the figures back, and the plain filter holds them back
-where the org may hold a labelled row. The namespaces a decision part's bare key is hinted
-in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing back:
-its statement counts, and the rows and bytes it reads grow with the active decision records
-at the key that the caller's labels admit in namespaces the caller does not read. By the
-same sort as above, a read under the plain filter at a key in a granule at the edge of its
-namespace's rows reads the rows there of a neighbouring namespace (`team-eu` beside `team`),
-which the caller may not reach. In an org that may hold a labelled row the org check holds
-the read's figures back anyway; in an org that holds none, nothing holds them back for those
-rows.
+Each decides by the same rule before its first statement, whatever it finds: a
+scope whose condition reads a label column holds the figures back, and the plain
+filter holds them back where the org may hold a labelled row. The namespaces
+a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's labels
+admit in namespaces the caller does not read. By the same sort as above, a read under the
+plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
+of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
+org that may hold a labelled row the org check holds the read's figures back anyway; in an
+org that holds none, nothing holds them back for those rows.
 
 The scans of `memory.list`, of the counts of a namespace's rows, of `namespace.worklist` and of
 `memory.search`, which have no key or id to find, read by the names alone too: the label condition
