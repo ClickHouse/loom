@@ -782,7 +782,8 @@ async def _purge_derived_rows(org: str) -> str:
     assert await _prints_left(org, [derived_print]) == {}
     assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == {}
-    assert await _derived_left(org, ns, ["note:kept"])
+    # The other row itself: a suggestion about it is counted at its key too.
+    assert "loom.memory" in await _derived_left(org, ns, ["note:kept"])
     return ns
 
 
@@ -860,8 +861,13 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     await _link(org, ns, DERIVED_KEYS, decision)
     derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
-    beside = {"loom.learnings_queue", "loom.memory_user_corrections", "loom.procedure_runs"}
-    assert beside <= set(await _derived_left(org, ns, DERIVED_KEYS))
+    beside = {
+        "loom.learnings_queue": 2,
+        "loom.memory_user_corrections": 1,
+        "loom.procedure_runs": 3,
+    }
+    stored = await _derived_left(org, ns, DERIVED_KEYS)
+    assert {table: stored.get(table) for table in beside} == beside
     assert await _prints_left(org, [derived_print]) == {
         "loom.memory_suggestions": 1,
         "loom.memory_suggestion_rejections": 1,
@@ -920,7 +926,8 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     assert await _prints_left(org, [derived_print]) == {}
     assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await _ids_left(org, ns, decision, [decision_id]) == {}
-    assert await _derived_left(org, ns, ["note:kept"])
+    # The other row itself: a suggestion about it is counted at its key too.
+    assert "loom.memory" in await _derived_left(org, ns, ["note:kept"])
     return ns
 
 
