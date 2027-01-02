@@ -381,10 +381,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:experiment_keys_of_user",
             "server.memory.store.reads:fact_ids_by_keys",
             "server.memory.store.reads:key_heads_across_sessions",
-            "server.memory.store.reads:pending_heads_by_keys",
             "server.memory.store.reads:served_key_rows",
             "server.memory.store.reads:versions_above",
-            "server.memory.store.reads:whole_rows",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
             "server.memory.store.record_rewrites:stored",
@@ -1683,6 +1681,12 @@ PLAIN_SCOPE: dict[str, str] = {
         "once, and stays open while both names hold one; the list, the filing and the "
         "decision each take the newest shared head their caller reads (`readable`) and note "
         "it, and no kept version is returned"
+    ),
+    "server.memory.store.reads:pending_heads_by_keys": (
+        "with `every_row` alone: the owner's proposal rules, the team publication and the "
+        "expiry of captures decide for the namespace whatever the request's caller reads, "
+        "and `run.grade` names only the decisions whose row its grader reads; a person's "
+        "decision reads the pending rows its label scope admits"
     ),
     "server.memory.store.reads:kind_heads_for_write": (
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "

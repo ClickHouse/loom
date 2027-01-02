@@ -117,11 +117,11 @@ async def candidates(
         if not keys:
             return {}
         current = await memory.pending_heads_by_keys(
-            org, namespace, keys, cap=cap, unambiguous_only=True, ch=ch
+            org, namespace, keys, cap=cap, unambiguous_only=True, every_row=True, ch=ch
         )
         if len(current) > cap:
             return {}
-        whole = await memory.whole_rows(org, namespace, current, ch=ch)
+        whole = await memory.whole_rows(org, namespace, current, every_row=True, ch=ch)
         supported = await _supported(org, namespace, list(whole.values()), ch)
 
     valid = {
@@ -172,7 +172,13 @@ async def publication(
             # A different text under the same key is invisible to the hash lookup.
             ids = {r.memory_key: str(r.memory_id) for r in rows}
             current = await memory.pending_heads_by_keys(
-                org, namespace, sorted(ids), cap=len(ids), unambiguous_only=True, ch=ch
+                org,
+                namespace,
+                sorted(ids),
+                cap=len(ids),
+                unambiguous_only=True,
+                every_row=True,
+                ch=ch,
             )
             if {h["memory_key"]: str(h["memory_id"]) for h in current} != ids:
                 yield None
