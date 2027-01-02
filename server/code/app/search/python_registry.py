@@ -200,7 +200,14 @@ def _select(
     index = candidates[0]
     hit = ranked[index]
     fn = _method(hit)
-    if not fn or is_generated_file(hit.path):
+    if (
+        not fn
+        or is_generated_file(hit.path)
+        or any(
+            isinstance(d, ast.Name) and d.id in {"classmethod", "staticmethod", "property"}
+            for d in fn.decorator_list
+        )
+    ):
         return ()
     prefix = fn.name.removesuffix(name)
     scope, _, _ = hit.symbol.rpartition("::")
@@ -257,7 +264,9 @@ def _select(
     return selected
 
 
-def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[str] | None:
+def _entry_calls(
+    pool: list[CodeUnit], package: str, entries: set[str]
+) -> tuple[CodeUnit, set[str]] | None:
     """The expression and its input must both reach the package entry point's result."""
     functions = [
         u
@@ -284,6 +293,10 @@ def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[s
             pass
         case _:
             return None
+    # A forwarded method on an external object or a string formatter
+    # can use both arguments without evaluating the expression.
+    if isinstance(result.func, ast.Attribute) and not isinstance(result.func.value, ast.Call):
+        return None
     inputs = {
         arg.id
         for node in ast.walk(result)
@@ -293,7 +306,7 @@ def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[s
     }
     if not all(arg.arg in inputs for arg in fn.args.args[:2]):
         return None
-    return {
+    return functions[0], {
         node.func.id if isinstance(node.func, ast.Name) else node.func.attr
         for node in ast.walk(result)
         if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute))
@@ -362,14 +375,19 @@ def place_python_registry(
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
     if len(entries) != 1:
         return ranked
-    calls = _entry_calls(ranked, package, entries)
-    if calls is None:
+    if not (entry := _entry_calls(ranked, package, entries)):
         return ranked
-    # Do not displace an existing explanation of what the entry point does.
-    if any(
-        u.kind == "function" and bare_name(unnumbered(u.symbol)) in calls - entries for u in pool
-    ):
-        return ranked
+    public, calls = entry
+    # An entry point and an already leading method can share a name.
+    # Keep that prefix intact. A later callee, even with the same name,
+    # could lose its body to the registry.
+    leading = True
+    for i, unit in enumerate(pool):
+        leaf = bare_name(unnumbered(unit.symbol))
+        if i and (leaf not in entries or _package(unit) != package):
+            leading = False
+        if unit is not public and unit.kind == "function" and leaf in calls and not leading:
+            return ranked
     reserved = tuple(
         i for i, u in enumerate(pool) if bare_name(unnumbered(u.symbol)) in mentioned | calls
     )

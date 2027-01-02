@@ -250,6 +250,7 @@ def test_public_synchronous_method_selector(selector: str) -> None:
         "expr",
         "str((expr, data))",
         "expr.format_map(data)",
+        "'{}: {}'.format(expr, data)",
     ],
 )
 def test_preserve_the_function_that_processes_the_string_argument(result: str) -> None:
@@ -342,6 +343,14 @@ def test_the_entry_point_and_builder_can_have_a_docstring(first: str) -> None:
         assert [unit.unit_id for unit in placed[:4]] == [rows[i].unit_id for i in (0, 7, 8, 5)]
 
 
+def test_a_class_method_does_not_match_a_plain_function_selector() -> None:
+    rows = _rows()
+    rows[5].body = _BUILD.replace("methods(cls)", "inspect.getmembers(cls, inspect.isfunction)")
+    rows[7].body = _METHOD.replace("@allows('sequence')", "@classmethod")
+    rows[6].body = _CLASS.replace("@allows('sequence')", "@classmethod")
+    assert place_python_registry(_state(), rows, _QUERY, []) is rows
+
+
 def test_another_package_function_cannot_stand_in_for_the_named_entry_point() -> None:
     rows = _rows()
     rows[2].symbol = "filters.runtime::Viewer::format"
@@ -350,6 +359,62 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
     query = "I use filters.apply. What does filters.format('bottom(rows)', data) return?"
     assert place_python_registry(state, rows, query, []) is rows
     assert not state.body_group
+
+
+@pytest.mark.parametrize(("slot", "cap"), [(4, 400), (5, 500)])
+@pytest.mark.parametrize("receiver", ["engine", "engine()"])
+async def test_a_method_with_the_entry_points_name_keeps_its_source(
+    slot: int, cap: int, receiver: str
+) -> None:
+    rows = _rows()
+    rows[0].body = f"def apply(expr, rows): return {receiver}.apply(expr, rows)\n"
+    rows.insert(
+        slot,
+        rows[4].model_copy(
+            update={
+                "unit_id": "engine",
+                "symbol": "filters.runtime::Engine::apply",
+                "body": "    def apply(self, expr, rows): return display(expr, rows)\n",
+                "start_line": 33,
+                "end_line": 33,
+            }
+        ),
+    )
+    for rank, u in enumerate(rows, 1):
+        u.score = 1 / rank
+        u.vector_rank = rank
+    state = _state()
+    query = "What does filters.apply('bottom(rows)', data) return?"
+    repo = cast(Any, Mock(spec_set=[]))
+    ranked = await _order_window(
+        repo,
+        "o",
+        "ns",
+        state,
+        rows,
+        query=query,
+        top_k=slot + 1,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        state,
+        ranked,
+        top_k=slot + 1,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert not state.body_group
+    assert state.result.units[slot].body == rows[slot].body
 
 
 @pytest.mark.parametrize("name", ["run", "top"])
