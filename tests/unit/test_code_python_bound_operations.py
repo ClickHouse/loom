@@ -240,6 +240,34 @@ def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize("path", ["src/queue.py", "lib/queue/__init__.py"])
+def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
+    rows, st = _bus(), _state()
+    for row in rows:
+        if row.path == "src/queue.py":
+            row.path = "src/queue/legacy.py"
+            row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy::")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    alternative = CodeUnit(
+        unit_id="other-package",
+        path=path,
+        start_line=1,
+        end_line=1,
+        body="from current import Bus\n",
+        via="both",
+    )
+    assert place_python_operations(st, rows, _PAIR, [alternative]) is rows
+    assert not st.body_group
+
+
+def test_a_named_input_in_the_last_slot_keeps_the_full_prefix() -> None:
+    rows, st = _index(), _named("other1")
+    rows[:5] = [*rows[1:5], rows[0]]
+    assert rows[4].symbol.endswith("::parse")
+    assert place_python_operations(st, rows, _INDEX, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize(
     "source",

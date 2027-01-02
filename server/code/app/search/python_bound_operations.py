@@ -189,16 +189,16 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     ):
         return None
     if prefix:
-        folder, _, file = outline.path.rpartition("/")
         # A second package boundary needs another export resolution.
-        if "." in prefix or file == "__init__.py":
+        if "." in prefix or outline.path.endswith("/__init__.py"):
             return None
-        units = ranked + hidden
-        # An import in the package can select a different implementation.
-        if source == prefix or any(u.path == folder + "/__init__.py" for u in units):
-            related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
-            if not _exported(outline, units, prefix, name, related):
-                return None
+        # A missing initializer can leave just the class and its named
+        # methods. A competing module always makes the binding ambiguous.
+        related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
+        if not _exported(
+            outline, ranked + hidden, prefix, name, related, allow_missing_initializer=True
+        ):
+            return None
     return idx
 
 
@@ -331,6 +331,7 @@ def _members(
 def place_bound_operations(
     st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
 ) -> list[CodeUnit]:
+    from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import group_subject
 
     budget = st.result.budget
@@ -363,14 +364,26 @@ def place_bound_operations(
     ):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    # Preserve the positions of namesakes too, but an input string alone
+    # does not make a namesake an explicitly requested operation.
     names = set(re.findall(r"\b\w+\b", query))
     keep.update(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
-        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in names)
+        if i not in selected and bare_name(unnumbered(u.symbol)) in names
     )
+    explicit = called_names(example.subject)
+    explicit.update(re.findall(r"`(?:\w+\.)*(\w+)`", example.subject))
+    direct = {
+        i
+        for i, u in enumerate(ranked[:_FIRST_PAGE])
+        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in explicit)
+    }
+    keep.update(direct)
     keep.update(i for i in selected if i < _FIRST_PAGE)
-    fixed = idx + 1 if idx < _FIRST_PAGE else 1
+    # A more expensive card ahead of the last named slot can push its
+    # source beyond the budget even when that slot stays in place.
+    fixed = 1 + max((i for i in direct | {idx} if i < _FIRST_PAGE), default=0)
     placed = _place(
         st, ranked, example.subject, hidden, selected, fixed=fixed, reserved=tuple(keep)
     )
