@@ -53,6 +53,8 @@ class _World:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.heads: dict[tuple, Any] = {}
+        # The identities of each head read, in order.
+        self.head_reads: list[list[tuple]] = []
         # The heads a read inside the fence finds, when a write landed before it.
         self.heads_in_fence: dict[tuple, Any] | None = None
         # The heads Postgres holds once the delete's transaction locks them, where a write
@@ -164,6 +166,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def heads(keys: list, **kw: Any) -> dict:
         # The read under the keys' other name, for the keys the namespace holds no head of.
         note("heads:other" if any(is_shadow(k[1]) for k in keys) else "heads")
+        w.head_reads.append(list(keys))
         assert kw == {"sequential": True, "include_tombstoned": True}
         if w.inside and w.fence_heads_raise is not None:
             raise w.fence_heads_raise
@@ -794,7 +797,7 @@ async def test_an_erasure_purge_deletes_nothing_of_a_key_written_in_the_shadow_s
     the derived shadow stands at a version the judgement never read, as a person's edit
     there leaves it: the purge there keeps the edit, and the key has lost the records the
     next judgement judges it by. The head there is checked before the prune and again
-    inside the fence, as the namespace's is, and HeadsMoved names the key."""
+    inside the fence, in the one read of the namespace's, and HeadsMoved names the key."""
     here = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
     there = (ORG, shadow_of("team"), EXTRACTOR_AGENT, "-", "-", "decision:a")
     world.heads = {
@@ -809,8 +812,11 @@ async def test_an_erasure_purge_deletes_nothing_of_a_key_written_in_the_shadow_s
         )
     assert moved.value.keys == ("decision:a",)
     assert world.prunes == [] and world.fences == []
+    # The heads each id held, then the judged heads under both names.
+    assert world.head_reads == [[here], [here, there]]
     # A write there lands while the group waits for its fence.
     world.log.clear()
+    world.head_reads.clear()
     world.heads_in_fence = {
         **world.heads,
         there: _head("m-a", namespace=shadow_of("team"), version=9),
@@ -820,6 +826,7 @@ async def test_an_erasure_purge_deletes_nothing_of_a_key_written_in_the_shadow_s
             ORG, keys, **args, held_at={"decision:a": 5}, held_there={"decision:a": 8}
         )
     assert "heads:other@fence" in world.log
+    assert world.head_reads == [[here], [here, there], [here, there]]
     assert not [step for step in world.log if step.startswith(("pg@", "rows@", "heads_delete"))]
 
 

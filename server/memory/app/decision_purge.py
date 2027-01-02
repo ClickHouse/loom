@@ -1204,7 +1204,17 @@ async def _purge_group(
     to, which must hold every change request of their ids written since the key's stamp in
     `asks_since` before the ClickHouse deletes run (`_asks_held`)."""
     identities = [(org, namespace, *identity, k) for k in group]
-    judged = [(identities, held_at), ([other_name(i) for i in identities], held_there)]
+    # Each judged head, under either name, with the version its caller read; None where
+    # it read none.
+    judged = {
+        i: versions.get(store.key_of(i))
+        for idents, versions in (
+            (identities, held_at),
+            ([other_name(i) for i in identities], held_there),
+        )
+        if versions is not None
+        for i in idents
+    }
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
     with decision_reads():
@@ -1233,7 +1243,7 @@ async def _purge_group(
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends, taken
-        await _judged_unmoved(judged)
+        await _unmoved(judged)
         if labels:
             await _record_labels(org, identities, uncertain)
         # A write since the prune, which the fence now holds back, may add a name.
@@ -1241,19 +1251,13 @@ async def _purge_group(
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
             # The fence holds back no Postgres write: the judged heads are checked again
             # in the transaction that deletes, under their locks.
-            judged_at = {
-                i: versions.get(store.key_of(i))
-                for idents, versions in judged
-                if versions is not None
-                for i in idents
-            }
             await pg_memory.delete_pg_memory_keys(
                 org,
                 [(namespace, i) for k in group for i in ids.get(k, ())],
                 rows=rows,
                 saga=saga,
-                judged=sorted(judged_at),
-                check=lambda at: _moved_from(at, judged_at),
+                judged=sorted(judged),
+                check=lambda at: _moved_from(at, judged),
             )
             taken = True
             sends = await _record_heads_and_sends(
@@ -1301,7 +1305,7 @@ async def _purge_group(
 
     await _projections_landed(org, namespace)
     # Before the prune too: a group whose heads moved keeps the names they hold.
-    await _judged_unmoved(judged)
+    await _unmoved(judged)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
     try:
@@ -1584,32 +1588,21 @@ async def _held_ids(
     return ids, records
 
 
-async def _judged_unmoved(
-    judged: Sequence[tuple[Sequence[IdentityKey], Mapping[str, int] | None]],
-) -> None:
-    """`_unmoved` of each list of identities its caller judged at the head versions it
-    names (the namespace's name at `held_at`, the other name at `held_there`), none for a
-    list that names no versions."""
-    for idents, versions in judged:
-        if versions is not None:
-            await _unmoved(idents, versions)
-
-
-async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
-    """HeadsMoved naming the keys of `identities` whose head stands at another version
-    than `held_at` names; a key with no head left passes, its rows going already. Read
-    before the names' prune, and again inside the fence, which holds the keys' ClickHouse
-    writes back, so no such write lands between that read and the deletes; under
-    Postgres the transaction that deletes checks them again (`_moved_from`)."""
+async def _unmoved(judged: Mapping[IdentityKey, int | None]) -> None:
+    """HeadsMoved naming the keys whose head, under the name each identity of `judged`
+    names, stands at another version than the one it maps to; a key with no head left
+    passes, its rows going already. One row read of the heads under both names, before
+    the names' prune, and again inside the fence, which holds the keys' ClickHouse writes
+    back, so no such write lands between that read and the deletes; under Postgres the
+    transaction that deletes checks them again (`_moved_from`). Nothing is read for a
+    caller that judged no head."""
+    if not judged:
+        return
     with decision_reads():
         heads = await memory_rows_by_identity_keys(
-            identities, sequential=True, include_tombstoned=True
+            list(judged), sequential=True, include_tombstoned=True
         )
-    key = store.key_of
-    _moved_from(
-        {i: int(row.version) for i, row in heads.items()},
-        {i: held_at.get(key(i)) for i in identities},
-    )
+    _moved_from({i: int(row.version) for i, row in heads.items()}, judged)
 
 
 def _moved_from(

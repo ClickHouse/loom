@@ -4129,7 +4129,7 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
                 pass_context.check_stop()
                 uris = [uri for _kind, _ns, uri, _value in items]
                 await _shadow_page(run, ns, uris, completed_ns)
-        counts = await _settle_shadow(run)
+        counts = await _settle_shadow(run, completed_ns)
         if counts is None:
             return False
         await audit.emit_strict(
@@ -4147,30 +4147,30 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
 async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_ns: int) -> None:
     """The decisions mined from `uris` of `ns` whose served row is stored in the derived
     shadow, or that a label's removal moved back under the namespace's name since the
-    erasure was requested (`speaker_decisions.moved_back`: the saga may have read the
-    page before the move), each judged by what the erasure recorded of the person's
-    words in its erased sources (`speaker_outside.judge_cited`, as a decision of the
-    preview record): the keyed runs of those words there, and the whole quotes of its
-    edges said there under a label the request removes, as `_below_the_head` judges a
-    turn below a head. Each in the reach is recorded as found and judged as
-    `speaker.decisions` judges a found one (`_judge_page`), one a person wrote since the
-    erasure completed (`completed_ns`, the writer's clock) kept with only its versions
-    from before the completion scrubbed: a version in the shadow's history, or for one
-    moved back in the namespace's, or the authority's head there above it, that neither
-    the extractor nor a worker wrote, or a record version no memory version states
-    written since (`speaker_decisions.recorded_since`: a record written with no row).
-    Such a one none of whose record versions stood by the completion (no record version
-    at all, or only ones written since) is judged whole over its texts and, when they
-    quote the person, kept whole (`_keep_whole`). Each is then recorded as
-    `SHADOW_JUDGED` with its verdict and the head versions read before the judgement,
-    which its purge checks and which replace any verdict recorded before, a `moved` one
-    too; no `decision` item is recorded, so only the verdict purges a key. One outside
-    it that quotes or names the person is recorded for a later confirmation, and as
-    `SHADOW_JUDGED` with no verdict. One edge read, one row read (two for the decisions
-    stored apart), one read of the rows under the other name of those served under the
-    namespace's name, two head reads, one history read (two with a key moved back), one
-    version read without edges, then their sources' runs and the judgement's reads:
-    decision statements, whose answer the erasure purges."""
+    erasure was requested (`speaker_decisions.moved_back`: the saga may have read the page
+    before the move), each judged by what the erasure recorded of the person's words in its
+    erased sources (`speaker_outside.judge_cited`, as a decision of the preview record): the
+    keyed runs of those words there, and the whole quotes of its edges said there under a
+    label the request removes, as `_below_the_head` judges a turn below a head. Each in the
+    reach is recorded as found and judged as `speaker.decisions` judges a found one
+    (`_judge_page`), one a person wrote since the erasure completed (`completed_ns`, the
+    writer's clock) kept with only its versions from before the completion scrubbed: a
+    version in the shadow's history, or for one moved back in the namespace's, or the
+    authority's head there above it, that neither the extractor nor a worker wrote, or a
+    record version written since that neither a memory version, nor mining's placement, nor
+    a head it read states (`speaker_decisions.recorded_since`: a record written with no
+    row). Such a one none of whose record versions stood by the completion (no record
+    version at all, or only ones written since) is judged whole over its texts and, when
+    they quote the person, kept whole (`_keep_whole`). Each is then recorded as
+    `SHADOW_JUDGED` with its verdict and the head versions read before the judgement, which
+    its purge checks and which replace any verdict recorded before, a `moved` one too; no
+    `decision` item is recorded, so only the verdict purges a key. One outside it that
+    quotes or names the person is recorded for a later confirmation, and as `SHADOW_JUDGED`
+    with no verdict. One edge read, one row read (two for the decisions stored apart), one
+    read of the rows under the other name of those served under the namespace's name, two
+    head reads, one history read (two with a key moved back), one version read with its
+    edges, then their sources' runs and the judgement's reads: decision statements, whose
+    answer the erasure purges."""
     with decision_reads():
         by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
         for e in await speaker_decisions.served_edges(run.org, ns, uris):
@@ -4188,7 +4188,7 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
         written = await speaker_decisions.written_since(run.org, apart, completed_ns)
         if back:
             written |= await speaker_decisions.written_since(run.org, back, completed_ns, here=True)
-        written |= await speaker_decisions.recorded_since(run.org, apart, completed_ns)
+        written |= await speaker_decisions.recorded_since(run.org, apart, completed_ns, heads)
         # The authority's head also holds a person's write ClickHouse's history lacks yet.
         written |= {
             k
@@ -4320,19 +4320,20 @@ def _said_quotes(
     return sm.quote_hashes(run.org, said)
 
 
-async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
+async def _settle_shadow(run: SpeakerRun, completed_ns: int) -> dict[str, int] | None:
     """The keys judged as `SHADOW_JUDGED` settled as `speaker.decisions` settles its own,
     SHADOW_BATCH at a time, by each key's latest verdict: one to purge purged with every
     version and copy under both names over the head versions its judgement read
-    (`speaker_decisions.purge_held`), so a key written since is left and recorded as
-    moved; then each kept one's recorded changes written, and a purged one's people clear
-    once its purge is confirmed (`_keep`), each confirmed purge recorded so that no later
-    judgement purges the key again; then the cached answers of their namespaces dropped.
-    Answers the counts of the keys purged, kept and recorded outside the reach, or None
-    while a purge waits (its heads are gone, so only the record finds the key again) or a
-    key was written since its judgement: the next walk judges such a key again from its
-    current row, and its `moved` stands, counted kept, only for a key that walk no longer
-    finds."""
+    (`speaker_decisions.purge_held`), so a key written since is left and recorded as moved,
+    as is one holding a record written with no row above the completion (`completed_ns`,
+    `speaker_decisions.recorded_since`), read before the purge and again before each wait;
+    then each kept one's recorded changes written, and a purged one's people clear once its
+    purge is confirmed (`_keep`), each confirmed purge recorded so that no later judgement
+    purges the key again; then the cached answers of their namespaces dropped. Answers the
+    counts of the keys purged, kept and recorded outside the reach, or None while a purge
+    waits (its heads are gone, so only the record finds the key again) or a key was written
+    since its judgement: the next walk judges such a key again from its current row, and its
+    `moved` stands, counted kept, only for a key that walk no longer finds."""
     pkeys = await run.person_keys()
     counts = Counter({"decisions_purged": 0, "decisions_kept": 0, "decisions_outside": 0})
     left = False
@@ -4347,7 +4348,7 @@ async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
             judged = {key_of(key): loads(value) for _k, of, key, value in rows if of}
             for of, page in sorted(speaker_decisions.by_namespace(judged).items()):
                 verdicts = {k: judged[k] for k in page}
-                settled = await _settle_page(run, of, verdicts, pkeys, changed)
+                settled = await _settle_page(run, of, verdicts, pkeys, changed, completed_ns)
                 left |= settled is None
                 counts.update(settled or {})
     finally:
@@ -4364,6 +4365,7 @@ async def _settle_page(
     verdicts: Mapping[MemoryKey, dict[str, Any]],
     pkeys: frozenset[str],
     changed: set[str],
+    completed_ns: int,
 ) -> Counter[str] | None:
     """One namespace's page of `_settle_shadow`: its counts, or None while a key of it
     waits. A key an earlier judgement's purge confirmed (`purged`) is counted purged and
@@ -4385,10 +4387,14 @@ async def _settle_page(
     waiting: list[MemoryKey] = []
     moved: list[MemoryKey] = []
     if gone:
-        held = {k: (mine[k].get("at"), mine[k].get("there")) for k in gone}
+        # A record written at a key with no row since its judgement read it moves no head.
+        record_only = await speaker_decisions.recorded_since(run.org, gone, completed_ns)
+        todo = [k for k in gone if k not in record_only]
+        held = {k: (mine[k].get("at"), mine[k].get("there")) for k in todo}
         waiting, moved = await speaker_decisions.purge_held(
-            run.org, gone, held, erasure_id=run.erasure_id
+            run.org, todo, held, erasure_id=run.erasure_id, since=completed_ns
         )
+        moved += sorted(record_only)
     for k in mine:
         if k in waiting or k in moved or (value := kept.get(key_text(k))) is None:
             continue

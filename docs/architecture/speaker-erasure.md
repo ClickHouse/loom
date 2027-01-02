@@ -1008,15 +1008,21 @@ the completion, or for one moved back in the namespace's too, that neither the e
 nor a worker wrote (`speaker_decisions.written_since`), or the same of its head there, or
 for one moved back of either head, as read from the memory authority
 (`speaker_decisions.headed_by_a_person`), which under the Postgres authority holds a
-person's write whose delivery to ClickHouse has not landed. It is also a record version no
-memory version states, written above the completion (`speaker_decisions.recorded_since`):
-`memory.record.write` writes a decision's record with no row, on any writer's token and
-at any identity, the extractor's too, and moves neither a head nor the history. Such a
-decision is kept whatever it quotes, and of its earlier versions that quote the person
-only those from before the completion are scrubbed: whose scrubbed memory versions all
-precede it, or, for a version no memory version states (a record written with no row, or
-one whose memory versions a retention window took), whose record was written by then. One
-none of whose record versions stood by the completion by that rule has no version to judge
+person's write whose delivery to ClickHouse has not landed. It is also a record version
+written above the completion that no memory version states
+(`speaker_decisions.recorded_since`): `memory.record.write` writes a decision's record
+with no row, on any writer's token and at any identity, the extractor's too, and moves
+neither a head nor the history. Not one that mining placed: a version a document said
+before the decision's current one is a record with no row, and the edge of that document
+names it (`PLACED_STANCE`). Nor one whose text either head holds as read from the memory
+authority: under the Postgres authority a record reaches ClickHouse before the delivery of
+its row does. A record a person writes with exactly the text of an earlier version is read
+as that version, whose memory version states it. Such a decision is kept whatever it
+quotes, and of its earlier versions that quote the person only those from before the
+completion are scrubbed: whose scrubbed memory versions all precede it, or, for a version
+no memory version states (a record written with no row, or one whose memory versions a
+retention window took), whose record was written by then. One none of whose record
+versions stood by the completion by that rule (a proposal is none) has no version to judge
 that way: an earlier build wrote it without records, or a purge took its records under the
 namespace's name before the person's write in the shadow landed, and a record version
 written since says nothing of what it held then. It is judged over its row's record and
@@ -1049,9 +1055,12 @@ anything (`pg_memory.delete_pg_memory_keys`' `judged`), and the group's record s
 only the records its reads found (`pg_records.purge_writer_heads`' `only_read`): a record
 a write committed since stays from that call, and the key unconfirmed with it, and a
 decision write that brought it moved the head the next call checks. A record written at
-the key with no row between the judgement's read and the purge moves no head, so the purge
-takes it with the key, in ClickHouse in the call that reads it and under Postgres in the
-next. A write under
+the key with no row moves no head, so the settlement reads the records of the keys to
+purge again right before the purge, and again before each wait, and records a key holding
+one written since the completion as moved. One written after that read and before the
+purge's own read of the key's records is taken with the key: in ClickHouse up to the
+deletes of the call that reads it, under Postgres only up to that read, a later one
+staying from that call, whose key the read before the wait records as moved. A write under
 the other name that lands after that group's deletes and before the purge there keeps its
 rows there; the purge leaves the key unconfirmed, and a read of the heads there of the
 keys left, before the purge waits to call again, records it as moved. The next walk judges

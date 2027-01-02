@@ -12,23 +12,24 @@ erasure's preview record listed, the runs it recorded of the person's words in t
 the edges citing them.
 
 A defect these fail on: a recovery pass that leaves such a decision, or one a label's
-removal moved back under the namespace's name since the request, or writes no audit row
-of what it did; a judgement that purges one a person wrote or restored since the erasure
-completed, under either name, a record written with no row included, or scrubs a version
-they wrote, or leaves the quotes of one whose records it cannot judge by, or takes a
-record from before the completion that no memory version states for one written since;
-one that leaves one only a tag, a label or the extractor wrote since, or keeps its
-earlier quoting versions unscrubbed; one that purges a key written again between two
-judgements, or records a purge a replay of the step would run after a keep; one that
-purges one that quotes another person, another writer's, or one the erasure judged under
-the namespace's name; one that marks the erasure
-while a purge waits, or loses the key whose purge a run left unconfirmed; one that purges
-a decision outside the erasure's reach rather than record it; one that judges an erasure
-again once it is marked; a walk that misses a mirror's pages or a quote shorter than a run;
-a pass that one erasure's failure stops, or that judges under Postgres an erasure its
-ledger does not hold completed; a listing that answers an erasure marked, unfinished,
-superseded, of another scope, past its days or outside the ids it is handed, or that puts
-one whose judgement began before one no judgement began.
+removal moved back under the namespace's name since the request (within the writers' clock
+margin), or writes no audit row of what it did; a judgement that purges one a person wrote
+or restored since the erasure completed, under either name, a record written with no row
+included, or scrubs a version they wrote, or leaves the quotes of one whose records it
+cannot judge by, or takes a record from before the completion that no memory version
+states for one written since; one that leaves one only a tag, a label or the extractor
+wrote since, a version mining placed since included, or keeps its earlier quoting versions
+unscrubbed; one that purges a key written again between two judgements, or a key a record
+was written at with no row between its judgement and its purge, or records a purge a
+replay of the step would run after a keep; one that purges one that quotes another person,
+another writer's, or one the erasure judged under the namespace's name; one that marks the
+erasure while a purge waits, or loses the key whose purge a run left unconfirmed; one that
+purges a decision outside the erasure's reach rather than record it; one that judges an
+erasure again once it is marked; a walk that misses a mirror's pages or a quote shorter
+than a run; a pass that one erasure's failure stops, or that judges under Postgres an
+erasure its ledger does not hold completed; a listing that answers an erasure marked,
+unfinished, superseded, of another scope, past its days or outside the ids it is handed,
+or that puts one whose judgement began before one no judgement began.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from server.erasure.store import pg_ledger, speaker_items
 from server.erasure.workers import recovery
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.decision_verdicts import Judged
+from server.memory.domain.decision_versions import EdgeRead
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources
 from server.observability import audit
@@ -598,18 +600,18 @@ async def test_a_decision_moved_back_that_a_person_wrote_under_the_namespaces_na
 async def test_a_record_a_person_wrote_with_no_row_since_the_completion_keeps_the_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Ben wrote d1's record again with its quoting text, at the extractor's identity and
-    with no row, after the completion: no head moved and no history holds his write, and
-    no memory version states his record. Fails when the judgement reads a person's writes
-    in the memory history and heads alone: d1, whose current version quotes Ana, would be
-    purged with Ben's record. It is kept, and of its versions only the one from before
-    the completion is scrubbed, not Ben's."""
+    """Ben wrote d1's record again, restating its quote of Ana in a text of his own, at
+    the extractor's identity and with no row, after the completion: no head moved and no
+    history holds his write, and no memory version states his record. Fails when the
+    judgement reads a person's writes in the memory history and heads alone: d1, whose
+    current version quotes Ana, would be purged with Ben's record. It is kept, and of its
+    versions only the one from before the completion is scrubbed, not Ben's."""
     w = _world(monkeypatch)
     f = _mined(w, "d1", 1, sw.SHIP)
     since = datetime.fromtimestamp(COMPLETED_S + 60, UTC)
     w.decision_versions[f.key] = [
         sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
-        sw.version("r1", sw.SHIP, current=True, written_at=since),
+        sw.version("r1", f"{sw.SHIP}, as Ana said", current=True, written_at=since),
     ]
     assert await _judge(w)
     assert _purged(w) == [] and _marked(w)
@@ -619,6 +621,95 @@ async def test_a_record_a_person_wrote_with_no_row_since_the_completion_keeps_th
     ]
     assert _verdict(w, f)["purge"] is False
     assert _counts(w) == [(0, 1, 0)]
+
+
+async def test_a_version_mining_placed_since_the_completion_leaves_the_decision_the_extractors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document mined since the completion placed a change said before d1's current
+    version: a version in d1's history, a record with no row written after the
+    completion, which that document's edge names. Fails when the judgement takes it for
+    a record a person wrote with no row: d1, moved back under the namespace's name since
+    the request, would be kept with its current version quoting Ana. It is purged over
+    the heads read."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, stored=sw.NS)
+    w.moved_back[f.key] = COMPLETED_NS + 3
+    w.decision_heads[f.key] = (COMPLETED_NS + 3, COMPLETED_NS + 3)
+    placed = datetime.fromtimestamp(COMPLETED_S + 60, UTC)
+    history = sw.version("h1", "Hold the export until the audit", written_at=placed)
+    w.decision_versions[f.key] = [
+        dataclasses.replace(history, edges=(_placed_edge("h1"),)),
+        sw.version("r1", sw.SHIP, current=True, memory_versions=(BEFORE_NS,)),
+    ]
+    assert await _judge(w)
+    assert _purged(w) == [f.key] and _marked(w)
+    assert _verdict(w, f)["purge"] is True and w.kept_changes == []
+    assert _counts(w) == [(1, 0, 0)]
+
+
+def _placed_edge(record_id: str) -> EdgeRead:
+    """The edge of a document whose change mining placed as the version `record_id`."""
+    return EdgeRead(
+        doc_namespace=sw.NS,
+        source_uri="zoom://acme/meetings/review",
+        origin="meeting",
+        state="live",
+        scope="",
+        stance="changes",
+        said_at=None,
+        speaker="",
+        speaker_keys=(),
+        quotes=(),
+        record_ids=(record_id,),
+    )
+
+
+async def test_a_record_written_with_no_row_after_the_judgements_read_keeps_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ben wrote d1's record at the extractor's identity with no row after the judgement
+    read its records and before its purge: no head moved, so a purge over the heads read
+    would take it. Fails when the settlement purges d1 without reading its records again:
+    d1 is recorded as moved and the erasure left unmarked, and the next judgement keeps it
+    as Ben's, scrubbing only its version from before the completion."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, current=True, memory_versions=(BEFORE_NS,))
+    ]
+    since = datetime.fromtimestamp(COMPLETED_S + 60, UTC)
+    w.settle_records[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+        sw.version("r1", f"{sw.SHIP}, as Ana said", current=True, written_at=since),
+    ]
+    assert not await _judge(w)
+    assert _purged(w) == [] and not _marked(w)
+    assert _verdict(w, f)["moved"] is True and _counts(w) == []
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert w.kept_changes == [
+        ("restamp", f.key, (["r0"], [])),
+        ("scrub", f.key, {"r0": [BEFORE_NS]}),
+    ]
+    assert _counts(w) == [(0, 1, 0)]
+
+
+async def test_a_decision_moved_back_within_the_clock_margin_of_the_request_is_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """d1's move back under the namespace's name is stamped 30 seconds before the request
+    by a writer whose clock runs behind the ledger's. Fails when the move back is bounded
+    by the request itself, with no margin for the writers' clocks: d1, quoting Ana, is
+    judged and purged."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, stored=sw.NS)
+    moved = REQUESTED_NS - 30 * 10**9
+    w.moved_back[f.key] = moved
+    w.decision_heads[f.key] = (moved, moved)
+    assert await _judge(w)
+    assert _purged(w) == [f.key] and _marked(w)
+    assert _counts(w) == [(1, 0, 0)]
 
 
 async def test_a_version_no_memory_version_states_is_judged_by_when_its_record_was_written(

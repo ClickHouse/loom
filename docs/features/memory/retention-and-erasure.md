@@ -229,10 +229,11 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   quotes of the person's words are emptied, the person's keys go from its records and
   people tags, and every version of it up to the completion is redacted. One that quotes
   someone else stays. A decision whose row is written while the worker judges it keeps its
-  rows, and the next judgement judges it again as it then stands; a record written at it
-  with no row in that time is purged with it. The worker
-  files an `erasure.shadow_judged` audit row with the erasure's id and how many decisions
-  it purged, kept and recorded outside the erasure's reach. The judgement reads only the
+  rows, and the next judgement judges it again as it then stands, as does one whose record
+  the person wrote alone before the worker reads its records a last time, right before the
+  purge; a record written alone after that last read is purged with it. The worker files
+  an `erasure.shadow_judged` audit row with the erasure's id and how many decisions it
+  purged, kept and recorded outside the erasure's reach. The judgement reads only the
   documents and mirror copies the erasure's preview recorded, so it reaches nothing of an
   erasure whose records have expired (about 90 days after its request) or whose org
   `loom instance absorb` moved under another name before the judgement. A decision whose

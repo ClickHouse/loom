@@ -3908,7 +3908,7 @@ def _purging_left(
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         out.purges.append({**kw, "keys": keys, "held": sorted(out.leases)})
         # The fence `decision_purge._purge_group` runs before its deletes.
-        await decision_purge._unmoved([(org, *k) for k in keys], kw["held_at"])
+        await decision_purge._unmoved({(org, *k): kw["held_at"].get(k[4]) for k in keys})
         out.deleted.extend(k[-1] for k in keys)
         return list(keys) if confirmed else []
 

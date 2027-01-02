@@ -39807,7 +39807,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the move), by the runs of the person's words the preview recorded, keeps one a person
       wrote since the completion (by the history of the shadow, or also of the namespace
       for one moved back, or by its heads as the memory authority holds them, or by a
-      record no memory version states written since, `speaker_decisions.recorded_since`)
+      record written since that neither a memory version, nor an edge of mining's
+      placement, nor either head states, `speaker_decisions.recorded_since`)
       with only its quoting versions from before the completion scrubbed, a version no
       memory version states dated by its record's write, or, when none of its record
       versions stood by the completion, judged over its record and edges and kept with the
@@ -39821,8 +39822,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the Postgres authority, again under their locks in the transaction that deletes
       (`pg_memory.delete_pg_memory_keys`' `judged`), its record step taking only the
       records it read (`pg_records.purge_writer_heads`' `only_read`), so a key whose row is
-      written since keeps its rows and the next walk judges it again, while a record
-      written there with no row in that time is purged with the key, records each
+      written since keeps its rows and the next walk judges it again, as does one holding
+      a record written with no row that a read of its records right before the purge, or
+      before a wait, finds, while one written after that read is purged with the key,
+      records each
       confirmed purge so that no later judgement purges the key again, records one
       outside it in `loom.speaker_outside_rows`, and, once every purge is confirmed,
       writes the `erasure.shadow_judged` audit row with its counts, served where the saga's

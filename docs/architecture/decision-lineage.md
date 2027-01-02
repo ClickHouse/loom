@@ -2002,11 +2002,12 @@ erasure's cause what the erasure would have purged over the head versions it jud
 a person wrote or restored since the erasure completed stays, a record written with no row
 included: of its earlier versions only those that quote the person and were written before
 the completion are scrubbed, or, when none of its record versions dates from before the
-completion, the quotes of the person's words on its edges are emptied, the person's keys go
-from its records and people tags, and every memory version of it up to the completion is
-redacted. A key whose row is written between the judgement's read and its purge keeps its
-rows, and the next judgement judges it again from its current row; a record written there
-with no row in that time is purged with the key
+completion, the quotes of the person's words on its edges are emptied, the person's keys
+go from its records and people tags, and every memory version of it up to the completion
+is redacted. A key whose row is written between the judgement's read and its purge keeps
+its rows, and the next judgement judges it again from its current row, as does one holding
+a record written with no row that a read of its records right before the purge, or before
+a wait, finds; a record written with no row after that read is purged with the key
 ([speaker erasure](speaker-erasure.md#decisions-version-by-version);
 [rolling upgrades](rolling-upgrades.md), rule 1470).
 

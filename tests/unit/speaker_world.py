@@ -432,6 +432,9 @@ class World:
     # no row at that time, which no memory version states
     settle_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
     late_writes: dict[MemoryKey, tuple[int, str, str]] = field(default_factory=dict)
+    # key -> its record versions once a record written at the key with no row landed, after
+    # a judgement's read of them (`recorded_since`) answered and before the purge
+    settle_records: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
     # key -> the version of the move's tombstone under its other name a label's removal
     # left when it moved the decision back under its namespace's name
     moved_back: dict[MemoryKey, int] = field(default_factory=dict)
@@ -1136,6 +1139,7 @@ class World:
             erasure_id: str,
             held_at: Mapping[str, int] | None = None,
             held_there: Mapping[str, int] | None = None,
+            since: int | None = None,
         ) -> tuple[list[MemoryKey], list[MemoryKey]]:
             w.calls.append("purge_decisions")
             for k, (there, actor) in sorted(w.settle_writes.items()):
@@ -1143,8 +1147,8 @@ class World:
                     write(k, there, actor)
                     del w.settle_writes[k]
             # The namespace's group checks both names before it deletes anything.
-            if since := sorted(k[4] for k in keys if moved(k, (held_at, held_there))):
-                raise decision_purge.HeadsMoved(since)
+            if written_since := sorted(k[4] for k in keys if moved(k, (held_at, held_there))):
+                raise decision_purge.HeadsMoved(written_since)
             w.purged_keys.append(list(keys))
             # A write under the other name after that group's deletes: its rows and records
             # under the namespace's name are gone, and the key keeps its row there,
@@ -1174,9 +1178,17 @@ class World:
             left = sorted(set(keys) & (w.unconfirmed | late))
             if held_there is None:
                 return left, []
-            # The read of the heads there before the wait.
-            since_there = [k for k in left if moved(k, (None, held_there))]
-            return [k for k in left if k not in since_there], since_there
+            # The read of the heads there before the wait, and of the records left.
+            written = [
+                k
+                for k in left
+                if moved(k, (None, held_there))
+                or (
+                    since is not None
+                    and speaker_decisions.recorded_after(w.decision_versions.get(k, []), since)
+                )
+            ]
+            return [k for k in left if k not in written], written
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             left, _moved = await purge_over(org, keys, erasure_id=erasure_id)
@@ -1233,14 +1245,23 @@ class World:
             return {k for k in keys if w.moved_back.get(k, 0) > since}
 
         async def recorded_since(
-            org: str, keys: Collection[MemoryKey], since: int
+            org: str,
+            keys: Collection[MemoryKey],
+            since: int,
+            heads: Mapping[MemoryKey, Any] | None = None,
         ) -> set[MemoryKey]:
-            return {
+            found = {
                 k
                 for k in keys
                 if speaker_decisions.purgeable(k)
-                and speaker_decisions.recorded_after(w.decision_versions.get(k, []), since)
+                and speaker_decisions.recorded_after(
+                    w.decision_versions.get(k, []), since, (heads or {}).get(k, (None, None))
+                )
             }
+            # A record written once this read answered.
+            for k in sorted(set(keys) & set(w.settle_records)):
+                w.decision_versions[k] = w.settle_records.pop(k)
+            return found
 
         def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
