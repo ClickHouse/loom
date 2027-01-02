@@ -33,6 +33,7 @@ from server.code.app.symbol.trace import (
 )
 from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_python_path
+from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.python_names import import_forms
 from server.code.domain.search_scope import SearchScope
@@ -772,21 +773,40 @@ def _held_definitions(rows: list[dict[str, Any]], ranked: list[CodeUnit]) -> lis
     return held
 
 
+def _copied_dependency(path: str) -> bool:
+    """Code the repository ships and does not own.
+
+    A `vendor` or `third_party` segment, and a `packages` directory nested under
+    another directory, which is where a distribution bundles dependencies. A
+    top-level `packages` directory is a workspace of the repository's own packages.
+    """
+    if is_vendored(path):
+        return True
+    parts = [part for part in path.split("/") if part]
+    return any(part == "packages" and index > 0 for index, part in enumerate(parts[:-1]))
+
+
 def _place_definitions(
     ranked: list[CodeUnit], held: list[CodeUnit], rows: list[dict[str, Any]]
 ) -> list[CodeUnit]:
-    """Serve a definition the text spells directly after the first unit of `ranked`,
-    at its score: those the ranking holds in its order, then `held`. A definition
-    says what the query names, not what it asks about, so it is level with the best
-    answer and never above it; one that is already first stays first. A traceback
-    frame stays where the other legs ranked it. It is where the fault showed, often
-    the crash site in a vendored dependency, and tying it to the winner would put
-    that site next. Run last in the ranking: the priors, the outcome boost, the
-    reranker and the personal tie-break each order units by a score gap, and would
-    move a definition placed before them past the first unit. So they order the
-    ranking as they do without the leg, and a held definition is not read by them."""
-    # A row with no role is a name: the placement tests build rows that way.
-    named = {str(row["chunk_id"]) for row in rows if row.get("_role") != "frame"}
+    """Serve a definition the text spells, and a traceback frame in the repository's
+    own code, directly after the first unit of `ranked`, at its score: those the
+    ranking holds in its order, then `held`. A definition says what the query names,
+    not what it asks about, so it is level with the best answer and never above it;
+    one that is already first stays first. A frame under a copied dependency stays
+    where the other legs ranked it. That is the crash site, and tying it to the
+    winner would put that site next. Run last in the ranking: the priors, the
+    outcome boost, the reranker and the personal tie-break each order units by a
+    score gap, and would move a definition placed before them past the first unit.
+    So they order the ranking as they do without the leg, and a held definition is
+    not read by them."""
+    # A row with no role is a name. A frame in the repository's own code is
+    # placed with the names; one in a copied dependency is not.
+    named = {
+        str(row["chunk_id"])
+        for row in rows
+        if row.get("_role") != "frame" or not _copied_dependency(str(row.get("path") or ""))
+    }
     if not named or not ranked:
         return ranked
     top, rest = ranked[0], ranked[1:]
