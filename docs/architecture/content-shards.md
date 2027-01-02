@@ -3254,7 +3254,8 @@ then. Either names the org's usage only where the answering process has read it,
 refusing writer may be another process's. One that adds no document and no bytes (a
 deletion, a metadata change, a new version past the documents limit alone) is admitted
 whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
-no room for the other entries of its batch.
+no room for the other entries of its batch, and neither is a speaker erasure's rewrite
+([documents on content shards](speaker-erasure.md#documents-on-content-shards)).
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the

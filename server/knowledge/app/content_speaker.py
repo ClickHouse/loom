@@ -5,11 +5,12 @@ ClickHouse-only and Loom Lite never import this module.
 
 The speaker saga decides; this module reads and writes. It finds the documents whose turn
 maps, at any version, carry one of the person's speaker keys, by the HMACs a shard keeps of
-them under the org's speaker key (`shard_keys`, `found_pages`); loads each with the newest
-head row of every stored version and its head's text and turn map (`load`); writes a head's
-rewrite as the document's next version through the content writer (`rewrite`); and ends the
-versions that held the person's words with `erased` heads (`end`), which the masking pass
-takes with their rows. A document an active legal hold names is found by `held`.
+them under the org's speaker key (`shard_keys`, `found`); loads each with the newest head
+row of every stored version and its head's text, turn map and permission list (`load`);
+writes a head's rewrite as the document's next version through the content writer
+(`rewrite`); and ends the versions that held the person's words with `erased` heads (`end`),
+which the masking pass takes with their rows. A document an active legal hold names is
+found by `held`.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from typing import Any
 from server.core import content_directory, pg
 from server.core.content_directory import Entry
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, NamespaceRestoring
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
 from server.core.listed_names import quoted_name
 from server.knowledge.app import (
     content_documents,
@@ -40,12 +41,14 @@ from server.knowledge.app.speaker_documents import LoadedDoc, PlannedRewrite
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal, convert, segments
+from server.knowledge.domain.access_groups import GROUP_ZERO, Group, copy_list
 from server.knowledge.domain.chunking import turn_spans
 from server.knowledge.domain.content_batch import StoredHead
 from server.knowledge.domain.content_seal import SpeakerKey, doc_address
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
+from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import (
     discussion_turns,
     shard_holds,
@@ -57,8 +60,6 @@ from server.knowledge.store import (
 from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.knowledge.store.pg_documents import HeadMoved, decode_row
 
-# A document page a speaker step reads at once: documents held in memory.
-PAGE = 20  # not a setting: as the saga's cell pages
 # Documents one key read finds on a shard.
 FOUND_PAGE = 1_000  # not a setting: as the saga's reads past the preview
 
@@ -91,17 +92,21 @@ _HEAD_FIELDS = (
 )
 
 
-async def _speaker_key(org: str) -> SpeakerKey | None:
+async def speaker_key(org: str) -> SpeakerKey | None:
+    """`org`'s speaker key; None when it has none, made with its first namespace placement,
+    so no shard holds a turn of it."""
     async with pg.connection() as conn:
         return await source_keys.speaker_key(conn, org)
 
 
-async def shard_keys(org: str, keys: Collection[str]) -> list[str] | None:
-    """The HMACs content shards keep of the speaker keys `keys` under `org`'s speaker key,
-    sorted; None when the org has no speaker key, made with its first namespace placement,
-    so no shard holds a turn of it."""
-    key = await _speaker_key(org)
-    return None if key is None else sorted(set(content_seal.speaker_hmacs(key, keys)))
+async def shard_keys(org: str, keys: Collection[str]) -> dict[str, str] | None:
+    """Each of the speaker keys `keys` -> the HMAC content shards keep of it under `org`'s
+    speaker key; None when the org has no speaker key."""
+    key = await speaker_key(org)
+    if key is None:
+        return None
+    ordered = sorted(set(keys))
+    return dict(zip(ordered, content_seal.speaker_hmacs(key, ordered), strict=True))
 
 
 async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
@@ -118,26 +123,25 @@ async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
     return [e for e in entries if e.state != "dropping"]
 
 
-async def found_pages(
+async def found(
     entry: Entry, keys: Sequence[str], *, skip: Collection[str] = ()
 ) -> AsyncIterator[list[str]]:
     """The addresses of `entry`'s documents with a turn map, at any version, that carries
-    one of `keys`, but those of `skip`, PAGE at a time: on each shard of the namespace the
-    documents it owns, FOUND_PAGE a key read, in key order."""
+    one of `keys`, but those of `skip`, a key read at a time: on each shard of the namespace
+    the documents it owns, FOUND_PAGE a read, in key order."""
     for shard_id in entry.shard_ids():
         c = await content_directory.writer_client(shard_id)
         owned = content_directory.owned_keys([entry], shard_id)
-        after = shard_speaker.START
+        after = None
         while True:
-            found = await shard_speaker.naming(
+            named = await shard_speaker.naming(
                 c, entry.org_id, entry.ns_id, keys, FOUND_PAGE, after=after, owned=owned
             )
-            uris = [uri for _key, uri in found if uri not in skip]
-            for at in range(0, len(uris), PAGE):
-                yield uris[at : at + PAGE]
-            if len(found) < FOUND_PAGE:
+            if uris := [uri for _key, uri in named if uri not in skip]:
+                yield uris
+            if len(named) < FOUND_PAGE:
                 break
-            after = found[-1][0]
+            after = named[-1][0]
 
 
 @dataclass(frozen=True)
@@ -164,9 +168,9 @@ class ShardDocument:
 async def load(entry: Entry, uris: Sequence[str]) -> dict[str, ShardDocument]:
     """Each of `uris` on `entry`'s shards: the newest head row of every version, read on the
     writer service of the document's shard, and the head's text, sealed metadata and turn
-    map. BackendUnavailableError when a live head's text does not read whole, as a search
-    replica behind the writer answers, and the step runs again; a deleted head whose text no
-    longer opens loads with no turn map."""
+    map, and a live head's permission list. BackendUnavailableError when a live head's text
+    does not read whole, as a search replica behind the writer answers, and the step runs
+    again; a deleted head whose text no longer opens loads with no turn map."""
     keys = {doc_address(u): u for u in uris}
     by_shard: dict[int, list[bytes]] = defaultdict(list)
     for key in keys:
@@ -188,22 +192,50 @@ async def load(entry: Entry, uris: Sequence[str]) -> dict[str, ShardDocument]:
         )
     read = {u: (doc_address(u), v) for u, (v, _) in at.items() if u in versions}
     maps = await _turn_maps(entry, read, versions)
+    lists = await _access_lists(
+        entry, {u: h for u, h in current.items() if h and h.state == "live"}
+    )
     out: dict[str, ShardDocument] = {}
     for key, uri in keys.items():
         head = current[uri]
         loaded = None
         if head is not None and uri in versions:
-            row = _document_row(entry, uri, head, versions[uri])
+            row = _document_row(entry, uri, head, versions[uri], lists.get(uri, ""))
             loaded = speaker_documents.loaded_doc(row, maps.get(uri))
         out[uri] = ShardDocument(uri, tuple(by_doc.get(key, ())), head, loaded)
     return out
 
 
+async def _access_lists(entry: Entry, heads: Mapping[str, StoredHead]) -> dict[str, str]:
+    """The permission list of each of `heads` whose group holds one, a mirror's copy, as
+    main stores it (`access_groups.copy_list`): its group's stored list with the time its
+    source read it, the head's `access_checked_at`. A namespace-wide group holds none."""
+    by_shard: dict[int, set[bytes]] = defaultdict(set)
+    for h in heads.values():
+        if (gid := bytes(h.row["access_group"])) != GROUP_ZERO:
+            by_shard[entry.shard_of(h.doc_key)].add(gid)
+    groups: dict[bytes, Group] = {}
+    for shard_id, gids in sorted(by_shard.items()):
+        c = await content_directory.writer_client(shard_id)
+        groups |= await group_store.stored_groups(c, entry.org_id, entry.ns_id, gids)
+    out: dict[str, str] = {}
+    for uri, h in heads.items():
+        gid = bytes(h.row["access_group"])
+        if gid == GROUP_ZERO:
+            continue
+        group = groups.get(gid)
+        if group is None:
+            raise RuntimeError("a stored version's access group is not on its shard")
+        if group.access_json:
+            out[uri] = copy_list(group.access_json, str(h.row["access_checked_at"]))
+    return out
+
+
 def _document_row(
-    entry: Entry, uri: str, head: StoredHead, version: shard_segments.Version
+    entry: Entry, uri: str, head: StoredHead, version: shard_segments.Version, access_json: str
 ) -> DocumentRow:
     """The document row main would hold of `head`'s version: its sealed metadata, its head
-    columns and its text."""
+    columns, its text and its permission list `access_json`."""
     fields = {c: head.row[c] for c in _HEAD_FIELDS if c in head.row}
     return DocumentRow.model_validate(
         {
@@ -219,6 +251,7 @@ def _document_row(
             "content_sha256": head.content_sha256,
             "version": head.content_version,
             "superseded_at": None,
+            "access_json": access_json,
         }
     )
 
@@ -295,14 +328,17 @@ async def held(entry: Entry, docs: Collection[ShardDocument]) -> set[str]:
     return found
 
 
-async def rewrite(entry: Entry, d: LoadedDoc, planned: PlannedRewrite) -> bool:
-    """`planned`, the rewrite of the head `d` loaded, written through the content writer as
-    the document's next version over that head, with the rewrite's turn map and quoted
-    sections, as a source owns it when one does (`SOURCE_METADATA_OWNERS`), else as the
-    speaker erasure. The rows a write derives from a document's text other than its turn map
-    are not carried: the old version's hold the person's words. False, having written
-    nothing, when the head moved since it was loaded. BackendUnavailableError for a refusal:
-    the step runs again."""
+async def rewrite(entry: Entry, key: SpeakerKey, d: LoadedDoc, planned: PlannedRewrite) -> bool:
+    """`planned`, the rewrite of the live head `d` loaded, written through the content writer
+    as the document's next version over that head, under its permission list, with the
+    rewrite's turn map (its speaker keys as HMACs under `key`, the org's speaker key) and
+    quoted sections, as a source owns it when one does (`SOURCE_METADATA_OWNERS`), else as
+    the speaker erasure. The org's quotas never refuse it. The rows a write derives from a
+    document's text other than its turn map are not carried: the old version's hold the
+    person's words. False, having written nothing, when the head moved, or was deleted,
+    ended or taken back, since it was loaded. MoveHoldsWriters while a move holds the
+    writers, HoldsUnreadableError when the writer cannot read the holds, and
+    BackendUnavailableError for any other refusal: the step runs again."""
     r = planned.rewrite
     actor = d.row.actor if d.row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR
     row = dict(
@@ -318,18 +354,13 @@ async def rewrite(entry: Entry, d: LoadedDoc, planned: PlannedRewrite) -> bool:
             actor=actor,
             source_class=d.row.source_class or "asserted",
             change_note="",
+            access_json=d.row.access_json,
         )
     )
     if r.unfurled is not None:
         row["unfurl_json"] = r.unfurled.json(row_sha256=str(row["content_sha256"]))
     shape = replace(window_settings.stored_shape(row), turns=turn_spans(r.turn_map))
     chunks = await writes.plan_text(r.text, shape=shape, unfurled=r.unfurled)
-    key = await _speaker_key(entry.org)
-    if key is None:
-        # Made with the org's first placement, before any document of it reaches a shard.
-        raise BackendUnavailableError(
-            "the org holds content documents and no speaker key: the erasure runs again"
-        )
     owner = DocumentRow.model_validate(row)
     turns = {**discussion_turns.turn_row(owner, r.turn_map, version=time.time_ns())}
     turns["doc_id"] = uuid.UUID(owner.doc_id)
@@ -338,23 +369,27 @@ async def rewrite(entry: Entry, d: LoadedDoc, planned: PlannedRewrite) -> bool:
         "discussion_turns", turns, lambda keys: content_seal.speaker_hmacs(key, keys)
     )
     try:
-        refused = await content_documents.commit(
-            [row],
-            over={uri: d.row.version},
-            texts={uri: content_documents.Text(chunks=chunks)},
-            carried={uri: {"discussion_turns": [carried]}},
-        )
+        async with content_erasure.writers_moved(entry):
+            refused = await content_documents.commit(
+                [row],
+                over={uri: d.row.version},
+                texts={uri: content_documents.Text(chunks=chunks)},
+                carried={uri: {"discussion_turns": [carried]}},
+                rewrite=True,
+            )
     except HeadMoved:
         return False
     error = refused.get(uri)
+    if error is None:
+        return True
     if isinstance(error, HeadMoved):
         return False
-    if error is not None:
-        raise BackendUnavailableError(
-            "a content writer refused a speaker erasure's rewrite: the erasure runs again",
-            retry_after_s=5,
-        ) from error
-    return True
+    if isinstance(error, HoldsUnreadableError):
+        raise error
+    raise BackendUnavailableError(
+        "a content writer refused a speaker erasure's rewrite: the erasure runs again",
+        retry_after_s=5,
+    ) from error
 
 
 async def end(
@@ -384,27 +419,14 @@ async def end(
     )
 
 
-async def left(entry: Entry, keys: Sequence[str]) -> int:
-    """The turn rows of `entry` on its shards that carry one of `keys` in a version no
-    erasure ended: what a speaker erasure leaves."""
-    n = 0
-    for shard_id in entry.shard_ids():
-        c = await content_directory.writer_client(shard_id)
-        owned = content_directory.owned_keys([entry], shard_id)
-        n += await shard_speaker.left(c, entry.org_id, entry.ns_id, keys, owned=owned)
-    return n
-
-
 __all__ = [
-    "FOUND_PAGE",
-    "PAGE",
     "ShardDocument",
     "end",
-    "found_pages",
+    "found",
     "held",
-    "left",
     "load",
     "placed",
     "rewrite",
     "shard_keys",
+    "speaker_key",
 ]

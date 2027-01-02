@@ -366,6 +366,64 @@ async def test_a_turn_with_no_document_row_sends_its_sync_entries_alone(
     assert len(sent) == 1
 
 
+async def test_a_rewrite_goes_only_over_a_live_head_and_no_quota_refuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure's rewrite is written over the live head its writer read, quota
+    exempt; a document with no head, or a deleted one, since that read is moved, with
+    nothing sent. Another write keeps to the quotas and may write over no head."""
+    sent: list[Entry] = []
+    heads: dict[str, StoredHead | None] = {}
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def stored_heads(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
+        return {doc_address(u): [h] for u in uris if (h := heads.get(u)) is not None}
+
+    async def sources(_org: str, _namespace: str) -> cc.Sources:
+        return cc.Sources()
+
+    async def submit(_entry: Directory, entries: list[Entry]) -> list[Refusal | None]:
+        sent.extend(entries)
+        return [None] * len(entries)
+
+    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "_stored", stored_heads)
+    monkeypatch.setattr(content_documents.cutover_store, "sources", sources)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    row = dict(
+        build_document_row(
+            prior=None,
+            org="acme",
+            namespace="team",
+            source_uri="doc://a",
+            content=TEXT,
+            revision=3,
+            version=10,
+        )
+    )
+    texts = {"doc://a": Text(chunks=[Chunk(idx=0, text=TEXT, context="")])}
+
+    def stored(state: str) -> StoredHead:
+        return StoredHead(doc_address("doc://a"), 5, 9, state, 2, "", (), (), {})
+
+    for head in (None, stored("deleted")):
+        heads["doc://a"] = head
+        with pytest.raises(HeadMoved):
+            await content_documents.commit([row], over={"doc://a": 5}, texts=texts, rewrite=True)
+    assert sent == []
+    heads["doc://a"] = stored("live")
+    assert (
+        await content_documents.commit([row], over={"doc://a": 5}, texts=texts, rewrite=True) == {}
+    )
+    [written] = sent
+    assert (written.op, written.over, written.quota_exempt) == (Op.WRITE, Read(5, 9), True)
+    heads["doc://a"] = None
+    assert await content_documents.commit([row], over={}, texts=texts) == {}
+    assert (sent[-1].over, sent[-1].quota_exempt) == (None, False)
+
+
 def test_a_rows_times_are_kept_to_the_second_as_mains_head_keeps_them() -> None:
     """Fails when a shard head keeps the microseconds of a time main's head stores to the
     second (`pg_documents.encode_row`), which the cutover copies."""

@@ -1,11 +1,10 @@
 """The shard statements of a speaker erasure on content namespaces
 (docs/architecture/content-shards.md#erasure): the documents whose turn maps carry one of a
-person's keyed speaker keys, the turn map of each version asked, and the turn rows a speaker
-erasure leaves. A shard's `discussion_turns.speaker_keys` holds each speaker key as an HMAC
-under the org's speaker key (`content_seal.speaker_hmacs`), so the keys bound here are those
-HMACs. Each statement goes through the shard's writer client, which sends it under the
-decision settings and sequential consistency. ClickHouse-only and Loom Lite never call this
-module.
+person's keyed speaker keys, and the turn map of each version asked. A shard's
+`discussion_turns.speaker_keys` holds each speaker key as an HMAC under the org's speaker
+key (`content_seal.speaker_hmacs`), so the keys bound here are those HMACs. Each statement
+goes through the shard's writer client, which sends it under the decision settings and
+sequential consistency. ClickHouse-only and Loom Lite never call this module.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 
 # Before every document's key.
-START: Final = bytes(16)
+_START: Final = bytes(16)
 
 _NAMES: Final = "hasAny(speaker_keys, {keys:Array(String)})"
 
@@ -44,11 +43,12 @@ async def naming(
     keys: Sequence[str],
     limit: int,
     *,
-    after: bytes = START,
+    after: bytes | None = None,
     owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> list[tuple[bytes, str]]:
     """Up to `limit` documents of `ns_id` on the shard behind `c` with a turn row that
-    carries one of `keys`, in key order past `after`, of those the shard owns when `owned`
+    carries one of `keys`, in key order past `after` (None: from the first), of those the
+    shard owns when `owned`
     names the namespace (`vector_codes.owned_term`): (doc_key, source_uri) each. An erased
     version's rows count until the masking pass deletes them; the caller reads the heads."""
     if not keys:
@@ -57,7 +57,7 @@ async def naming(
         "org_id": org_id,
         "ns_id": ns_id,
         "keys": sorted(set(keys)),
-        "after": after,
+        "after": _START if after is None else after,
         "limit": limit,
     }
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
@@ -67,7 +67,7 @@ async def naming(
 
 # The columns a turn map is read back from (`discussion_turns.turn_map_of`), each sealed one
 # under its `_enc` name.
-TURN_COLUMNS: Final = (
+_TURN_COLUMNS: Final = (
     "kind",
     "item_type",
     "item_time",
@@ -94,7 +94,7 @@ TURN_COLUMNS: Final = (
     "low_confidence",
 )
 _TURNS: Final = f"""/* content:speaker_turns */
-SELECT hex(doc_key) AS doc_key_hex, content_version, revision, {", ".join(TURN_COLUMNS)}
+SELECT hex(doc_key) AS doc_key_hex, content_version, revision, {", ".join(_TURN_COLUMNS)}
 FROM discussion_turns FINAL
 WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
   AND (doc_key, content_version) IN {{versions:Array(Tuple(FixedString(16), UInt64))}}"""
@@ -114,40 +114,4 @@ async def turn_rows(
     return found
 
 
-def _left_sql(mine: str) -> str:
-    """The turn rows of the namespace that carry one of the keys, of the documents the shard
-    owns where `mine` keeps them, whose version's newest head is not `erased` or
-    `withdrawn`: those the masking pass does not take."""
-    return f"""/* content:speaker_left */
-SELECT count() AS n FROM discussion_turns
-WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {_NAMES}{mine}
-  AND (doc_key, content_version) NOT IN (
-      SELECT doc_key, content_version FROM heads
-      WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
-        AND (doc_key, content_version) IN (
-            SELECT doc_key, content_version FROM discussion_turns
-            WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {_NAMES})
-      GROUP BY doc_key, content_version
-      HAVING argMax(state, head_version) IN ('erased', 'withdrawn'))"""
-
-
-async def left(
-    c: ch.ContentShardClient,
-    org_id: int,
-    ns_id: int,
-    keys: Sequence[str],
-    *,
-    owned: Mapping[int, tuple[int, int]] | None = None,
-) -> int:
-    """How many turn rows of `ns_id` on the shard behind `c` carry one of `keys` in a
-    version no erasure ended, of the documents the shard owns when `owned` names the
-    namespace."""
-    if not keys:
-        return 0
-    params: dict[str, Any] = {"org_id": org_id, "ns_id": ns_id, "keys": sorted(set(keys))}
-    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
-    row = await c.query_one(_left_sql(mine), params)
-    return int(row["n"]) if row else 0
-
-
-__all__ = ["START", "TURN_COLUMNS", "left", "naming", "turn_rows"]
+__all__ = ["naming", "turn_rows"]
