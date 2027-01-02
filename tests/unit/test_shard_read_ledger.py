@@ -72,6 +72,11 @@ LEG: Final = (
     "a step of main's lexical leg: a shard's search ranks that leg in its own statements"
     " (`content_search.search`)"
 )
+EXACT_KEYS: Final = (
+    "a step of main's exact-key leg, which the shard tier does not have yet: a shard keeps no"
+    " chunk's exact lookup keys, and the leg's own change (content-shard-exact-key-leg) adds"
+    " them and its ranking"
+)
 UNROUTED: Final = (
     "a read of an op the content tier's switch does not route to the shards, which it does"
     " for knowledge.get, list, grep, search and outline and the knowledge writes: it gets"
@@ -213,7 +218,7 @@ LEDGER: Final = {
     "document_marks.served_event_namespaces": UNROUTED,
     "document_marks.served_mark_namespaces": UNSERVED,
     "document_marks.served_open_rows": NESTED,
-    "document_marks.served_open_term": NESTED,
+    "document_marks.served_open_term": "shard_reads.served_open_term",
     "document_marks.stale_page": "shard_reads.list_stale_sql",
     "document_parses.cross_links": "shard_parses.cross_links",
     "document_parses.currency": PASS,
@@ -267,8 +272,8 @@ LEDGER: Final = {
     "label_removals.count_carriers": PASS,
     "label_removals.distinct_carried": PASS,
     "label_sets.carried_removals": WRITE,
-    "lexical.keys_ranked": LEG,
-    "lexical.keys_tie_group": LEG,
+    "lexical.keys_ranked": EXACT_KEYS,
+    "lexical.keys_tie_group": EXACT_KEYS,
     "lexical.nearest": LEG,
     "lexical.nearest_sql": LEG,
     "lexical.ranked": LEG,
@@ -305,7 +310,9 @@ LEDGER: Final = {
     "store_loom.rewrite": UNROUTED,
     "term_freq.rebuild": MODULE_REASONS["server/cli/"],
 }
-REASONS: Final = frozenset({WRITE, PASS, LEG, UNROUTED, NESTED, UNSERVED, *MODULE_REASONS.values()})
+REASONS: Final = frozenset(
+    {WRITE, PASS, LEG, EXACT_KEYS, UNROUTED, NESTED, UNSERVED, *MODULE_REASONS.values()}
+)
 
 # The twin modules, each public read of which twins a covered read or one of `OTHER_TWINS`.
 TWIN_MODULES: Final = (

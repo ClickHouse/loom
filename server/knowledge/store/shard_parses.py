@@ -526,6 +526,12 @@ def _sections(value: Sequence[Any]) -> list[SectionCol]:
     return [SectionCol(**_named(s, SectionCol._fields)) for s in value]
 
 
+def _fm_links(value: Sequence[Any]) -> list[tuple[str, str]]:
+    """A record's sealed frontmatter links as main reads them, (kind, address) each."""
+    named = [_named(link, ("kind", "address")) for link in value]
+    return [(str(link["kind"]), str(link["address"])) for link in named]
+
+
 # A record's columns as `ParseRow` holds them, a sealed one by its stored name.
 _RECORD_COLUMNS = tuple(
     f"{c}_enc" if c in SEALED_COLUMNS[_TABLE] else c for c in ParseRow.__annotations__
@@ -556,8 +562,7 @@ async def records(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Pa
     for r in found:
         row = dict(r.row)
         row["sections"] = _sections(row["sections"])
-        links = [_named(link, ("kind", "address")) for link in row["fm_links"]]
-        row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in links]
+        row["fm_links"] = _fm_links(row["fm_links"])
         named = [_named(link, LINK_FIELDS) for link in row["md_links"]]
         row["md_links"] = [tuple(link[k] for k in LINK_FIELDS) for link in named]
         out[str(row["source_uri"])] = cast(ParseRow, row)
@@ -605,8 +610,7 @@ async def section_index(
             sections=_sections(r.row["sections"]),
         )
         if links:
-            named = [_named(link, ("kind", "address")) for link in r.row["fm_links"]]
-            row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in named]
+            row["fm_links"] = _fm_links(r.row["fm_links"])
             row["link_warnings"] = str(r.row["link_warnings"])
         out[r.entry.namespace, str(r.row["source_uri"])] = row
     return out

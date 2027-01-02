@@ -21,10 +21,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import pytest
 
-from server.core import ch, content_directory, past_time
+from server.core import ch, content_directory, naming, past_time
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import (
@@ -33,6 +34,7 @@ from server.core.errors import (
     ErasureRunningError,
     NamespaceRestoring,
 )
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import list_tag_filter
 from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
@@ -1425,8 +1427,8 @@ async def test_a_stale_list_with_a_property_reads_on_past_the_least_last_place_o
 ) -> None:
     """With a filter of the documents only listed documents take a place, as main's
     documents term keeps them; a round the property thins ends at the last place of a full
-    shard, its rows sorted first, past which the next round reads; `repo` and `cause`
-    narrow the marks."""
+    shard, its rows sorted first, past which the next round reads; `cause` narrows the
+    marks."""
     fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
     monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 3)
 
@@ -1451,19 +1453,176 @@ async def test_a_stale_list_with_a_property_reads_on_past_the_least_last_place_o
         limit=2,
         order="stale_since",
         property_equals={"team": "a"},
-        repo_id="r1",
         cause="code",
     )
     assert [d.source_uri for d in page.documents] == ["doc://1", "doc://7"]
     assert page.after == _bound(7, 7)
     sql, params = fakes.sent[0][1], fakes.sent[0][2]
-    assert "h.state IN ('live', 'deleted')" not in sql
-    assert (params["repo"], params["cause"]) == ("r1", "code")
-    assert "has(repo_ids, {repo:String})" in sql
-    # No filter of the documents: a deleted or unlisted head takes its place.
+    assert "h.state IN ('live', 'deleted')" not in sql and "h.landed = 0" not in sql
+    assert params["cause"] == "code"
+    # No filter of the documents: a deleted or unlisted head, or an address with no
+    # document, takes its place.
     fakes.answer = None
     await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="stale_since")
     assert "h.state IN ('live', 'deleted')" in fakes.sent[-1][1]
+    assert "h.landed = 0" in fakes.sent[-1][1]
+
+
+async def test_a_stale_list_places_only_listed_documents_under_a_withhold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A withhold in the namespace narrows the places to listed documents, as main's
+    documents term then keeps them; a label condition that is not plain keeps a deleted
+    document's place but none of an address with no document; a derived shadow's open rows
+    count only where the scope admits their episodes."""
+    shadow = naming.shadow_of("docs")
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1), _entry(shadow, NS + 1, 1)])
+    held = HeadTerms(tags=frozenset({"source:wiki"}))
+
+    async def withheld(org: str, asked: Any, principals: Any, **kw: Any) -> AccessScope:
+        return AccessScope(principals, {ns: held for ns in asked.values()}, frozenset())
+
+    monkeypatch.setattr(access_scope, "shard_scope", withheld)
+    await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="stale_since")
+    sql = fakes.sent[-1][1]
+    assert "h.state IN ('live', 'deleted')" not in sql and "h.landed = 0" not in sql
+    monkeypatch.undo()
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1), _entry(shadow, NS + 1, 1)])
+    labels = LabelScope(targets=("docs",), shadows={shadow: (5,)})
+    await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=2, order="stale_since", labels=labels
+    )
+    sql = fakes.sent[-1][1]
+    assert "h.state IN ('live', 'deleted')" in sql and "h.landed = 0" not in sql
+    assert "document_marks FINAL" not in sql
+    await app.list_page(
+        "acme", shadow, frozenset({ANA}), limit=2, order="stale_since", labels=labels
+    )
+    sql, params = fakes.sent[-1][1], fakes.sent[-1][2]
+    assert "document_marks FINAL" in sql and "withheld = 0" in sql
+    assert params["so_sh"] == [shadow]
+
+
+class MarkShard(SearchShard):
+    TABLES = (*SearchShard.TABLES, "document_open_marks", "document_marks")
+
+
+def _open(doc: int, day: int, *, ns: int = NS, name: str = "docs", **columns: Any) -> Any:
+    """An open mark of `doc` in section `s1`, opened on `day`."""
+    at = datetime(2026, 1, 1) + timedelta(days=day)
+    return {
+        "org_id": ORG,
+        "ns_id": ns,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "org": "acme",
+        "namespace": name,
+        "source_uri": f"doc://{doc}",
+        "section_key": "s1",
+        "cause": "code",
+        "mark_id": UUID(int=doc),
+        "worst_state": "changed",
+        "opened_at": at,
+        "changed_at": at,
+        "version": 1,
+        **columns,
+    }
+
+
+def _episode(doc: int, *, label: int, withheld: int = 0, ns: int = NS, name: str = "docs") -> Any:
+    """The episode of `doc`'s open mark, under label set `label`."""
+    row = {k: v for k, v in _open(doc, 0, ns=ns, name=name).items() if k != "opened_at"}
+    return {
+        **row,
+        "open": 1,
+        "opened_at": datetime(2026, 1, 1),
+        "label_set_id": label,
+        "withheld": withheld,
+    }
+
+
+async def _places(
+    shard: MarkShard, keep: ListFilter | None = None, ns: int = NS, **kw: Any
+) -> list[tuple[int, int]]:
+    """Each place of a stale page of `ns` for ana, (document, listed), in the list's order."""
+    sql, params = store.list_stale_sql(
+        ORG,
+        [ns],
+        AccessScope(frozenset({ANA}), {ns: HeadTerms()}, frozenset({ns})),
+        HeadCheck(),
+        keep or ListFilter(),
+        after=None,
+        limit=10,
+        **kw,
+    )
+    client: Any = shard
+    rows = (await store.run(client, sql, params, {})).rows
+    return [(_number(r), int(r["listed"])) for r in rows]
+
+
+@needs_ch
+async def test_a_stale_place_is_a_live_or_deleted_head_or_an_address_with_no_document(
+    tmp_path: Path,
+) -> None:
+    """Doc 1 live, 2 deleted, 3 erased, 4 taken back, 5 with no head, 6 live in a group ana
+    is not in: with `unfound`, the live and deleted heads and the addresses with no document
+    take places, the erased and the unreadable ones none; only the live head is listed.
+    Without `unfound`, the addresses with no document take none; with `listed_only`, only
+    the listed head takes one."""
+    shard = MarkShard(tmp_path)
+    _members(shard)
+    shard.insert(
+        "heads",
+        [
+            _version(1, 101),
+            _version(2, 102, state="deleted"),
+            _version(3, 103, state="erased"),
+            _version(4, 104, state="taken_back"),
+            _version(6, 106, group=G_BOB),
+        ],
+    )
+    shard.insert("document_open_marks", [_open(d, 7 - d) for d in range(1, 7)])
+    unfound = await _places(shard, unfound=True)
+    assert unfound == [(5, 0), (4, 0), (2, 0), (1, 1)]
+    assert await _places(shard) == [(2, 0), (1, 1)]
+    assert await _places(shard, listed_only=True) == [(1, 1)]
+    # A prefix keeps an address with no document only under it.
+    assert await _places(shard, ListFilter(prefixes=("doc://5",)), unfound=True) == [(5, 0)]
+
+
+@needs_ch
+async def test_a_shadows_open_mark_takes_a_place_only_where_the_scope_admits_its_episode(
+    tmp_path: Path,
+) -> None:
+    """At a derived shadow's address, doc 1's episode is under the set the scope reads, doc
+    2's under another and doc 3's withheld: only doc 1 takes a place, and a scope that reads
+    no set of the shadow places none. Without `shadow`, every open row counts."""
+    shadow = naming.shadow_of("docs")
+    shard = MarkShard(tmp_path)
+    _members(shard)
+    shard.insert("placement", [{**PLACED, "ns_id": NS + 1}])
+    shard.insert(
+        "heads",
+        [{**_version(d, 100 + d), "ns_id": NS + 1, "namespace": shadow} for d in (1, 2, 3)],
+    )
+    shard.insert(
+        "access_members",
+        [{**MEMBER, "ns_id": NS + 1, "access_group": G_ANA, "principal": ANA}],
+    )
+    shard.insert("document_open_marks", [_open(d, d, ns=NS + 1, name=shadow) for d in (1, 2, 3)])
+    shard.insert(
+        "document_marks",
+        [
+            _episode(1, label=5, ns=NS + 1, name=shadow),
+            _episode(2, label=6, ns=NS + 1, name=shadow),
+            _episode(3, label=5, withheld=1, ns=NS + 1, name=shadow),
+        ],
+    )
+    reader = LabelScope(targets=("docs",), shadows={shadow: (5,)})
+    assert await _places(shard, ns=NS + 1, shadow=(shadow, reader)) == [(1, 1)]
+    none = LabelScope(targets=("docs",))
+    assert await _places(shard, ns=NS + 1, shadow=(shadow, none)) == []
+    assert await _places(shard, ns=NS + 1) == [(1, 1), (2, 1), (3, 1)]
 
 
 async def test_a_list_with_a_property_reads_on_until_its_page_holds_the_limit(

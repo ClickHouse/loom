@@ -4,27 +4,31 @@ and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#the-twins-of-mains-other-reads): each test writes one
 fixture through main's Postgres-mode tables, copies it to its shard with `cutover_org`,
 erases one writer's documents there, and finds the twin's answer equal to main's for the
-same call with the erased documents left out. The turn maps and topics, the parse records
-of a page and of the write path, the edges by document and by target, the open marks, the
-facet values and derivation records, the masking values, the witness candidates, an
-outline's anchor rows and a page's tracking sections, the list rows' properties and warning
-counts and the `stale_since` list's pages answer as main's."""
+same call with the erased documents left out. The turn maps and topics, the parse records of
+a page and of the write path, the edges by document and by target, the open marks (a derived
+shadow's by their episodes' labels), the facet values and derivation records, the masking
+values, the witness candidates (under a native withhold too), an outline's anchor rows and a
+page's tracking sections, the list rows' properties and warning counts and the `stale_since`
+list's pages (under a native withhold too) answer as main's."""
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.core import ch
+from server.core import ch, label_scope
 from server.core.datetimes import to_naive_utc
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.core.tag_sql import exact_tag_filter
-from server.knowledge.app import anchor_views, content_cutover, content_erasure
+from server.knowledge.app import anchor_views, content_cutover, content_erasure, copy_freshness
 from server.knowledge.app import shard_reads as shard_list
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import document_links as link_rules
 from server.knowledge.domain.access_groups import principals
 from server.knowledge.domain.anchor_rows import ANCHOR_COLS, KEY, anchor_row
@@ -427,6 +431,76 @@ async def test_the_open_marks_answer_as_mains(shards: Shards) -> None:
         }
 
 
+def _episode(mark: dict[str, Any], **columns: Any) -> dict[str, Any]:
+    """The open episode of the open row `mark`, as `loom.document_marks` keeps it."""
+    kept = (
+        "org namespace source_uri section_key cause mark_id agent user_id section_path "
+        "repo_ids code_namespaces worst_state demotes sorts_last first_commit latest_commit "
+        "latest_commit_author section_sha256 parts opened_at changed_at version"
+    ).split()
+    return {**{c: mark[c] for c in kept}, "open": 1, "label_set_id": 0, "withheld": 0, **columns}
+
+
+def _reader(shadow: str, sets: tuple[int, ...]) -> label_scope.Loader:
+    """The label scope of a reader of `sets` in `shadow`, and of its target."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: sets} if sets else {})
+
+    return load
+
+
+async def test_a_shadows_open_marks_are_served_as_mains_by_their_episodes_label(
+    shards: Shards,
+) -> None:
+    """At a derived shadow's address an open mark is read only where the reader's label
+    condition admits its episode and the episode is not withheld, as main reads it: a reader
+    of set 5 reads the mark whose episode carries 5, not set 6's nor a withheld one; a
+    reader of no set reads none of them; a target's open mark is read by both."""
+    org = unique_org("twin-shadow-marks")
+    f = await cut._populate(org)
+    v = f.v + 100
+    shadow = shadow_of(NS)
+    await _doc(org, "m://a", v, tags=["kb"])
+    await _doc(org, "m://s", v + 10, tags=["kb"], ns=shadow)
+    marks = [
+        _mark(org, "m://a", "s1", "code"),
+        _mark(org, "m://s", "s1", "code", namespace=shadow),
+        _mark(org, "m://s", "s2", "decision", namespace=shadow),
+        _mark(org, "m://s", "s3", "source", namespace=shadow),
+    ]
+    cell = ch.get_client()
+    await cell.insert("document_open_marks", marks)
+    await cell.insert(
+        "document_marks",
+        [
+            _episode(marks[0]),
+            _episode(marks[1], label_set_id=5),
+            _episode(marks[2], label_set_id=6),
+            _episode(marks[3], label_set_id=5, withheld=1),
+        ],
+    )
+    docs = [(NS, "m://a"), (shadow, "m://s")]
+
+    async def answers(reads: Any) -> dict[tuple[int, ...], Any]:
+        out = {}
+        for sets in ((5,), ()):
+            with label_scope.judged_as(_reader(shadow, sets)):
+                found = await reads.open_reads(org, docs)
+            out[sets] = {k: sorted(v, key=repr) for k, v in found.items()}
+        return out
+
+    with cut._person(org):
+        main = await answers(document_marks)
+    assert {
+        sets: {k: [r.mark.section_key for r in v] for k, v in by_doc.items()}
+        for sets, by_doc in main.items()
+    } == {(5,): {(NS, "m://a"): ["s1"], (shadow, "m://s"): ["s1"]}, (): {(NS, "m://a"): ["s1"]}}
+    assert await content_cutover.cutover_org(org) == sorted([NS, shadow, f.mirror])
+    with cut._person(org):
+        assert await answers(shard_marks) == main
+
+
 def _facet(org: str, uri: str, field: str, value: str, value_type: str, **columns: Any) -> Any:
     return {
         "org": org,
@@ -522,15 +596,19 @@ async def test_the_facets_records_and_masking_values_answer_as_mains(shards: Sha
 
 
 async def test_the_witness_candidates_answer_as_mains(shards: Shards) -> None:
-    """Each filter a candidate read takes, alone and combined, in key order and pages."""
+    """Each filter a candidate read takes, alone and combined, with no withhold, a native
+    source's and one where the withhold cards were not read: the twin's pages, of one
+    candidate and of ten, hold main's candidates."""
     org = unique_org("twin-witness")
     f = await cut._populate(org)
     v = f.v + 100
+    wiki = source_tag("wiki")
     await _doc(org, "w://a", v, tags=["kb", "plan"], metadata={"date": "2026-03-01"})
     await _doc(org, "w://b", v + 10, tags=["kb"], metadata={"source_kind": "meeting"})
     await _doc(org, "w://c", v + 20, tags=["other"])
     await _doc(org, "w://gone", v + 30, tags=["kb"], deleted=True)
     await _doc(org, "w://eve", v + 40, tags=["kb"], user_id=EVE)
+    await _doc(org, "w://wiki", v + 50, tags=["kb", wiki])
     since = DateRange(since=datetime(2026, 1, 1, tzinfo=UTC))
     filters = [
         CandidateFilter((NS,), uri_prefixes=("w://",)),
@@ -546,24 +624,51 @@ async def test_the_witness_candidates_answer_as_mains(shards: Shards) -> None:
         CandidateFilter((NS,), uri_prefixes=("w://",), created=since, created_kinds=("meeting",)),
         CandidateFilter((NS,), source_tags=("kb",), uri_prefixes=("w://a", "w://b")),
     ]
+    withholds = [
+        Withheld(),
+        Withheld(org=org, tagged=frozenset({(NS, wiki)})),
+        Withheld(org=org, unread_native=frozenset({NS})),
+    ]
 
-    async def answers(reads: Any) -> list[Any]:
+    async def mains() -> list[list[dict[str, Any]]]:
         out = []
-        for c in filters:
-            out.append(await reads.witness_candidates(org, c, after=("", ""), n=10))
-            out.append(await reads.witness_candidates(org, c, after=(NS, "w://a"), n=1))
+        for held in withholds:
+            exclude = held.ahead_of_legs().sql
+            for c in filters:
+                rows = await item_links.witness_candidates(
+                    org, c, after=("", ""), n=100, exclude=exclude
+                )
+                out.append([dict(r) for r in rows])
+        return out
+
+    async def twins(n: int) -> list[list[dict[str, Any]]]:
+        out = []
+        for held in withholds:
+            for c in filters:
+                rows: list[dict[str, Any]] = []
+                after = None
+                while True:
+                    page = await shard_items.witness_candidates(
+                        org, c, after=after, n=n, withheld=held.ahead_of_legs().head_terms
+                    )
+                    rows += page.rows
+                    if page.after is None:
+                        break
+                    after = page.after
+                out.append(sorted(rows, key=lambda r: (r["namespace"], r["source_uri"])))
         return out
 
     with cut._person(org):
-        main = await answers(item_links)
-    assert [r["source_uri"] for r in main[0]] == ["w://a", "w://b", "w://c", "w://eve"]
+        main = await mains()
+    every = ["w://a", "w://b", "w://c", "w://eve", "w://wiki"]
+    assert [r["source_uri"] for r in main[0]] == every
+    assert [r["source_uri"] for r in main[len(filters)]] == every[:-1]
+    assert [r["source_uri"] for r in main[2 * len(filters)]] == every[:-1]
     expected = [[r for r in rows if r["source_uri"] != "w://eve"] for rows in main]
     await _copy_and_erase(org, f.mirror)
     with cut._person(org):
-        found = await answers(shard_items)
-    assert [[dict(r) for r in rows] for rows in found] == [
-        [dict(r) for r in rows] for rows in expected
-    ]
+        assert await twins(1) == expected
+        assert await twins(10) == expected
 
 
 async def test_the_list_rows_carry_mains_properties_and_warning_counts(shards: Shards) -> None:
@@ -720,6 +825,21 @@ async def _stale_pages(org: str) -> list[tuple[list[str], Any]]:
             return pages
 
 
+async def _twin_stale_pages(org: str) -> list[tuple[list[str], Any]]:
+    """The twin's `stale_since` list of `NS` a page of two at a time, as `_stale_pages`
+    reads main's: each page's addresses and the keyset the next starts past."""
+    pages: list[tuple[list[str], Any]] = []
+    after = None
+    while True:
+        page = await shard_list.list_page(
+            org, NS, principals(), limit=2, order="stale_since", after=after
+        )
+        after = page.after
+        pages.append(([d.source_uri for d in page.documents], after))
+        if after is None:
+            return pages
+
+
 def _naive(bound: Any) -> Any:
     """A keyset with its time naive in UTC, as main's cursor reads it back."""
     if bound is None:
@@ -767,17 +887,60 @@ async def test_a_stale_list_pages_as_mains_beside_a_deleted_marked_document(
         "document_open_marks", [mark("s://eve", "s1", "code", user_id=EVE)]
     )
     await _copy_and_erase(org, f.mirror)
-    found: list[tuple[list[str], Any]] = []
-    after = None
     with cut._person(org):
-        while True:
-            page = await shard_list.list_page(
-                org, NS, principals(), limit=2, order="stale_since", after=after
-            )
-            after = page.after
-            found.append(([d.source_uri for d in page.documents], after))
-            if after is None:
-                break
+        found = await _twin_stale_pages(org)
     assert [(uris, _naive(bound)) for uris, bound in found] == [
         (uris, _naive(bound)) for uris, bound in main
+    ]
+
+
+async def test_a_stale_list_under_a_withhold_places_only_listed_documents_as_mains(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no withhold a deleted marked document keeps its place with no row; under a
+    native source's withhold only a listed document takes a place, as main's documents term
+    keeps them: neither the deleted document nor the withheld one does."""
+    org = unique_org("twin-stale-held")
+    f = await cut._populate(org)
+    v = f.v + 100
+    wiki = source_tag("wiki")
+    await _doc(org, "s://a", v, tags=["kb"])
+    await _doc(org, "s://b", v + 10, tags=["kb"])
+    await _doc(org, "s://c", v + 20, tags=["kb"], deleted=True)
+    await _doc(org, "s://w", v + 30, tags=["kb", wiki])
+    await _doc(org, "s://eve", v + 40, tags=["kb"], user_id=EVE)
+    day = datetime(2026, 11, 2, 9, 30)
+    await ch.get_client().insert(
+        "document_open_marks",
+        [
+            _mark(org, uri, "s1", "code", parts="[]", opened_at=day.replace(hour=hour))
+            for uri, hour in (("s://a", 1), ("s://c", 2), ("s://w", 3), ("s://b", 4))
+        ],
+    )
+    held = Withheld(org=org, tagged=frozenset({(NS, wiki)}))
+
+    async def withheld(org: str, namespaces: Any) -> Withheld:
+        return held
+
+    async def both(pages: Callable[[str], Awaitable[list[Any]]]) -> tuple[list[Any], list[Any]]:
+        with cut._person(org):
+            plain = await pages(org)
+            with monkeypatch.context() as m:
+                m.setattr(copy_freshness, "withheld", withheld)
+                under = await pages(org)
+        return plain, under
+
+    main = await both(_stale_pages)
+    assert [[uris for uris, _ in found] for found in main] == [
+        [["s://a"], ["s://w", "s://b"]],
+        [["s://a", "s://b"]],
+    ]
+    assert main[0][0][1] is not None and main[0][0][1][3] == "s://c"
+    await ch.get_client().insert(
+        "document_open_marks", [_mark(org, "s://eve", "s1", "code", parts="[]", user_id=EVE)]
+    )
+    await _copy_and_erase(org, f.mirror)
+    found = await both(_twin_stale_pages)
+    assert [[(uris, _naive(bound)) for uris, bound in pages] for pages in found] == [
+        [(uris, _naive(bound)) for uris, bound in pages] for pages in main
     ]

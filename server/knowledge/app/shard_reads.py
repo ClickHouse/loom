@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from server.core import ch, ch_errors, content_directory, pg
+from server.core import ch, ch_errors, content_directory, label_scope, naming, pg
 from server.core.content_directory import Entry, Resolution
 from server.core.datetimes import utc_now
 from server.core.label_scope import LabelScope
@@ -32,7 +32,7 @@ from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_postings, content_seal, grep_match, segments
 from server.knowledge.domain import shard_reads as domain
-from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms, MirroredCopy
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey, doc_address
 from server.knowledge.domain.date_range import date_range
@@ -757,9 +757,8 @@ async def _stale_round(
     *,
     after: StaleBound | None,
     size: int,
-    repo_id: str,
     cause: str,
-    listed_only: bool,
+    places: _StalePlaces,
 ) -> _Round:
     """A stale list's places past `after`, the oldest open mark first, each shard sending up
     to `size` (`store.list_stale_sql`). The statement's rows come in no order, so each
@@ -775,9 +774,10 @@ async def _stale_round(
             keep,
             after=after,
             limit=size,
-            repo_id=repo_id,
             cause=cause,
-            listed_only=listed_only,
+            listed_only=places.listed_only,
+            unfound=places.unfound,
+            shadow=places.shadow,
             owned=content_directory.owned_keys(held, shard),
         )
         return await _listed_on(shard, held, sql, params, store.keyed())
@@ -790,6 +790,41 @@ async def _stale_round(
         windows.append(Window(rows, last, len(rows) >= size))
     rows, cut = domain.merged(windows, _stale_bound)
     return read, rows, cut
+
+
+@dataclass(frozen=True)
+class _StalePlaces:
+    """Which marked documents take a stale list's places, as main's page decides
+    (`list_living.Selection.documents_term`, `document_marks.stale_page`): only listed ones
+    under a filter of the documents or a withhold of the namespace (`listed_only`);
+    otherwise a marked address with no document too, under the plain label condition
+    (`unfound`); and at a derived shadow's address those whose episodes the list's label
+    scope admits (`shadow`)."""
+
+    listed_only: bool
+    unfound: bool
+    shadow: tuple[str, LabelScope] | None
+
+
+async def _stale_places(
+    org: str,
+    namespace: str,
+    terms: HeadTerms,
+    keep: ListFilter,
+    *,
+    properties: bool,
+    labels: LabelScope | None,
+) -> _StalePlaces:
+    """The places of a stale list of `namespace`, whose withhold is `terms`. With no label
+    scope given, a shadow's episodes are judged by the request's over its target, as main's
+    page judges them."""
+    listed_only = keep.narrows or properties or terms != HeadTerms()
+    shadow = None
+    if naming.is_shadow(namespace):
+        judged = labels or await label_scope.scope(org, [naming.target_of(namespace)])
+        shadow = (namespace, judged)
+    plain = labels is None or labels.plain
+    return _StalePlaces(listed_only, not listed_only and plain, shadow)
 
 
 def _listed_on(
@@ -825,14 +860,13 @@ async def list_page(
     strict: bool = False,
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
-    repo_id: str = "",
     cause: str = "",
 ) -> ContentListing:
     """A page of `namespace`'s documents as a caller of `principals` reads them, filtered as
     main's list filters them, in one of `LIST_ORDERS`
-    (docs/architecture/content-shards.md#filters-and-orders); `repo_id` and `cause` are
-    the `stale_since` order's filters of the open marks. `until` before `since` raises
-    `DateRangeEmptyError`, another order ValueError."""
+    (docs/architecture/content-shards.md#filters-and-orders); `cause` is the `stale_since`
+    order's filter of the open marks. `until` before `since` raises `DateRangeEmptyError`,
+    another order ValueError."""
     if order not in LIST_ORDERS:
         raise ValueError(f"a content list serves no {order!r} order")
     dated = date_range(since, until)  # refuses an `until` before `since`
@@ -858,9 +892,15 @@ async def list_page(
     # A stale page reads one place past the page, which says whether a cursor follows, as
     # main's does.
     wanted = limit + 1 if stale else limit
+    places = None
+    if stale:
+        terms = scope.terms[resolution.placed[namespace].ns_id]
+        places = await _stale_places(
+            org, namespace, terms, keep, properties=bool(property_equals), labels=labels
+        )
 
     async def read_round(place: bytes | ListPlace | StaleBound | None) -> _Round:
-        if stale:
+        if places is not None:
             return await _stale_round(
                 org,
                 resolution,
@@ -869,9 +909,8 @@ async def list_page(
                 keep,
                 after=place if isinstance(place, tuple) else None,
                 size=max(size, wanted),
-                repo_id=repo_id,
                 cause=cause,
-                listed_only=keep.narrows or bool(property_equals),
+                places=places,
             )
         if order == "key":
             key = place if isinstance(place, bytes) else None

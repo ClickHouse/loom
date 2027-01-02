@@ -846,13 +846,13 @@ async def repo_namespaces_page(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The namespaces after `after`, in order, that may hold an open mark in `repo_id`, or
-    a decision mark of one of its documents (`repo_term`, as the stale list filters), at
+    a decision mark of one of its documents (`_repo_term`, as the stale list filters), at
     most `limit`: read without FINAL, so a namespace whose mark closed since may be among
     them (a read under FINAL checks again)."""
     params: dict[str, Any] = {"org": org, "after": after, "n": int(limit)}
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {OPEN} WHERE org = {{org:String}}"
-        f"{repo_term(params, repo_id)} AND tombstoned_at IS NULL"
+        f"{_repo_term(params, repo_id)} AND tombstoned_at IS NULL"
         " AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
         params,
     )
@@ -875,7 +875,7 @@ async def served_mark_namespaces(
     (`marks_read._served_marks`)."""
 
     def marks(scope: label_scope.LabelScope, params: dict[str, Any], names: list[str]) -> str:
-        return _served_open_set(scope, params, repo_term(params, repo_id), names=names)
+        return _served_open_set(scope, params, _repo_term(params, repo_id), names=names)
 
     return await _served_names(org, namespaces, marks, ch)
 
@@ -1103,7 +1103,7 @@ async def history_reads(
     ]
 
 
-def repo_term(params: dict[str, Any], repo_id: str, *, prefix: str = "") -> str:
+def _repo_term(params: dict[str, Any], repo_id: str, *, prefix: str = "") -> str:
     """' AND …' for a repository filter, which a read under FINAL evaluates on each key's
     newest version (a section open in two repositories is under both): a mark with an
     open part in the repository, or a decision mark of one of the repository's own
@@ -1201,7 +1201,7 @@ async def stale_page(
         "lim": int(limit),
     }
     prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
-    marked = repo_term(params, repo_id) + cause_term(params, cause) + prefixes
+    marked = _repo_term(params, repo_id) + cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
@@ -1266,7 +1266,7 @@ def open_documents_term(
 
     def term(params: dict[str, Any]) -> str:
         params["om_org"], params["om_ns"] = org, names
-        narrowed = repo_term(params, repo_id, prefix="om_")
+        narrowed = _repo_term(params, repo_id, prefix="om_")
         narrowed += cause_term(params, cause, prefix="om_")
         narrowed += served_open_rows(scope, shadows, params, prefix="om_so", org="om_org")
         return (

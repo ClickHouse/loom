@@ -5,20 +5,27 @@ records, read beside each document's newest landed head (`shard_tables`). No op,
 boot step or CLI command calls them until the content tier's switch routes those reads
 here.
 
-A head carries no mirror's access keys, so a candidate read over mirrors does not narrow
-by the reader's keys (`CandidateFilter.access_keys`): it keeps more candidates, which the
-reader's check decides, as a filter the candidates answer more widely does.
+A head carries no mirror's access keys, so a candidate read over mirrors does not narrow by
+the reader's keys (`CandidateFilter.access_keys`): it keeps more candidates, which the
+reader's check decides, as a filter the candidates answer more widely does. The candidates
+page by the shard's key, not main's address order, and judge a withhold on each head's own
+address and tags (`Withheld.head_terms`), so no statement reads a cell table. A page reads a
+bounded window of head rows on each shard, so it can hold fewer candidates than its size and
+still name the next.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from server.core import label_scope, request_work
-from server.knowledge.store import shard_tables
+from server.core import content_directory, label_scope, request_work
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms
+from server.knowledge.domain.shard_reads import Window, merged
+from server.knowledge.store import access_groups, shard_tables
 from server.knowledge.store.item_links import CandidateFilter, Derivation, candidate_terms
-from server.knowledge.store.shard_reads import newest_heads
+from server.knowledge.store.shard_reads import newest_heads, past_key
 
 _RECORDS = "item_derivations"
 # The candidate columns a reader's check reads.
@@ -32,48 +39,95 @@ _CANDIDATE = (
 )
 
 
+@dataclass(frozen=True)
+class CandidatePage:
+    """A page of candidates in the shards' key order, and the key (ns_id, doc_key) the next
+    page starts past: None once every shard's heads are read."""
+
+    rows: list[dict[str, Any]]
+    after: tuple[int, bytes] | None
+
+
+def _key(row: Mapping[str, Any]) -> tuple[int, bytes]:
+    return int(row["ns_id"]), bytes.fromhex(str(row["doc_key_hex"]))
+
+
 async def witness_candidates(
     org: str,
     f: CandidateFilter,
     *,
-    after: tuple[str, str],
+    after: tuple[int, bytes] | None,
     n: int,
-    exclude: Callable[[dict[str, Any]], str] | None = None,
-) -> list[dict[str, Any]]:
-    """`item_links.witness_candidates`: the next `n` live documents of `f` in (namespace,
-    source_uri) order after `after`, with the columns a reader's check reads, under the
-    request's label scope over `f.namespaces`, less the copies `exclude` leaves out. Each
-    shard answers its first `n`; the answer is the first `n` of theirs. The request's
-    store figures are held back by its scope (`request_work.decided_scope`)."""
+    withheld: Callable[[str], HeadTerms] | None = None,
+) -> CandidatePage:
+    """`item_links.witness_candidates`: the live documents of `f` among the next `n` head
+    rows of each shard past the shard key `after` (ns_id, doc_key), in key order, at most
+    `n`, with the columns a reader's check reads, under the request's label scope over
+    `f.namespaces`, less what `withheld` leaves out of each namespace read (the head terms
+    of the withhold ahead of the legs, `Withheld.ahead_of_legs().head_terms`). Each shard
+    reads its next `n` head rows in key order, which stops at the `n`th, then the newest
+    head of each document they name, so a page reads at most `n` head rows and those
+    documents' other versions on each shard. A page can hold fewer than `n` candidates, or
+    none, and still name the key the next starts past: a reader reads until a page names
+    none, where main's reader stops at a short page. Main pages by address; each caller
+    reads every page or refuses, so all pages hold main's candidates. The request's store
+    figures are held back by its scope (`request_work.decided_scope`)."""
     if not f.namespaces:
-        return []
-    params: dict[str, Any] = {"w_ns": after[0], "w_uri": after[1], "n": int(n)}
+        return CandidatePage([], None)
+    params: dict[str, Any] = {"n": int(n)}
     label = await request_work.decided_scope(org, f.namespaces)
+    names = label_scope.read_names(label)
+    resolution = await content_directory.resolve(org, names)
     where = [
         "state = 'live'",
         label_scope.namespaces_sql(label, params, prefix="wl"),
-        "(namespace, source_uri) > ({w_ns:String}, {w_uri:String})",
         # A head holds the creation time and source kind plain, and no mirror's keys.
         *candidate_terms(
             f, params, created="created_at", source_kind="toString(source_kind)", access_keys=False
         ),
     ]
-    if exclude is not None and (withheld := exclude(params)):
-        where.append(withheld)
-    columns = ", ".join(_CANDIDATE)
+    if withheld is not None:
+        terms = {e.ns_id: withheld(name) for name, e in resolution.placed.items()}
+        if held := access_groups.withheld_sql(params, AccessScope(frozenset(), terms)):
+            where.append(held)
+    past = past_key(params, "doc_key", after, inclusive=False)
+    window = (
+        "(SELECT groupArray((ns_id, doc_key)) FROM (SELECT ns_id, doc_key FROM heads "
+        f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{past}{{owned}} "
+        "ORDER BY org_id, ns_id, doc_key LIMIT {n:UInt32})) AS _w"
+    )
+    named = " AND (ns_id, doc_key) IN (SELECT x.1, x.2 FROM (SELECT arrayJoin(_w) AS x))"
+    # Every row carries the shard's window: the head rows it read and the last one's key.
+    edges = (
+        "SELECT arrayJoin({ns:Array(UInt64)}) AS ns_id, length(_w) AS scanned, "
+        "_w[-1].1 AS edge_ns, hex(_w[-1].2) AS edge_key"
+    )
+    columns = ", ".join(f"w.{c} AS {c}" for c in _CANDIDATE)
     sql = (
-        f"WITH {newest_heads('{owned}', extra=('input_namespaces',))} "
-        f"SELECT 1 AS found, ns_id, {columns} FROM h WHERE {' AND '.join(where)} "
-        "ORDER BY namespace, source_uri LIMIT {n:UInt32}"
+        f"WITH {window}, {newest_heads(named, extra=('input_namespaces',))} "
+        "SELECT 1 AS found, e.ns_id AS ns_id, e.scanned AS scanned, e.edge_ns AS edge_ns, "
+        "e.edge_key AS edge_key, w.passed AS passed, hex(w.doc_key) AS doc_key_hex, "
+        f"{columns} FROM ({edges}) AS e LEFT JOIN (SELECT *, 1 AS passed FROM h "
+        f"WHERE {' AND '.join(where)}) AS w ON w.ns_id = e.ns_id"
     )
     found = await shard_tables.read(
-        org, label_scope.read_names(label), f"{shard_tables.HEADS} {sql}", params
+        org, names, f"{shard_tables.HEADS} {sql}", params, resolution=resolution
     )
-    rows = sorted(
-        ({c: r[c] for c in _CANDIDATE} for r in found.all_rows()),
-        key=lambda r: (str(r["namespace"]), str(r["source_uri"])),
-    )
-    return rows[:n]
+    windows = [_window(rows, n) for rows in found.answers.values()]
+    rows, cut = merged(windows, _key)
+    if len(rows) > n:
+        rows, cut = rows[:n], _key(rows[n - 1])
+    return CandidatePage([{c: r[c] for c in _CANDIDATE} for r in rows], cut)
+
+
+def _window(
+    rows: Sequence[Mapping[str, Any]], n: int
+) -> Window[tuple[int, bytes], Mapping[str, Any]]:
+    """A shard's candidate window: its passing rows, the key of the last head row it read,
+    and whether it read all `n` it could."""
+    scanned = int(rows[0]["scanned"]) if rows else 0
+    last = (int(rows[0]["edge_ns"]), bytes.fromhex(str(rows[0]["edge_key"]))) if scanned else None
+    return Window([r for r in rows if int(r["passed"])], last, scanned >= n)
 
 
 async def _records(org: str, namespace: str, prefix: str, columns: tuple[str, ...]) -> list[Any]:
@@ -120,4 +174,4 @@ async def derivation_totals(
     return len(kept), sum(kept)
 
 
-__all__ = ["derivation_totals", "derivations_by_prefix", "witness_candidates"]
+__all__ = ["CandidatePage", "derivation_totals", "derivations_by_prefix", "witness_candidates"]

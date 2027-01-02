@@ -4,12 +4,12 @@ open marks of some documents, read by key beside each document's newest landed h
 (`shard_tables`). No op, worker, boot step or CLI command calls them until the content
 tier's switch routes those reads here.
 
-A shard's copy of an episode carries neither its version's label nor `withheld`
-(docs/architecture/content-shards.md#the-tables), so it cannot judge a derived shadow's
-open row as main does (`document_marks.served_open_rows`). `open_reads`, which serves a
-reader, leaves every open row at a shadow's address out; a target's rows are served whole,
-as main serves them. `open_of_documents`, which serves a write's plan, reads every row, as
-main's does.
+A shard's copy of an episode carries the label of the document version it describes and
+`withheld`, as main's does (docs/architecture/content-shards.md#the-tables), so a read that
+serves a reader keeps a derived shadow's open row only when the reader's label condition
+admits its episode (`shard_reads.served_open_term`), and a target's rows whole, as main's
+`document_marks.served_open_rows` does. `open_of_documents`, which serves a write's plan,
+reads every row, as main's does.
 """
 
 from __future__ import annotations
@@ -18,10 +18,12 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import naming, request_work
+from server.core import label_scope, naming, request_work
+from server.core.label_scope import LabelScope
 from server.knowledge.domain.marks import Mark
 from server.knowledge.store import shard_tables
 from server.knowledge.store.document_marks import OpenRead, mark_of
+from server.knowledge.store.shard_reads import served_open_term
 from server.knowledge.store.shard_tables import Joined
 
 _TABLE = "document_open_marks"
@@ -53,11 +55,19 @@ _COLUMNS = (
 )
 
 
-async def _open_rows(org: str, docs: Sequence[tuple[str, str]]) -> list[Joined]:
+async def _open_rows(
+    org: str, docs: Sequence[tuple[str, str]], scope: LabelScope | None = None
+) -> list[Joined]:
     """The open rows of `docs`, read by key, of documents whose newest landed head is live
-    or deleted, as main reads them whatever their document's state."""
+    or deleted, as main reads them whatever their document's state; with `scope`, a derived
+    shadow's only where `scope` admits its episode."""
     params: dict[str, Any] = {}
     rows, head = shard_tables.at_keys(params, docs)
+    matched = ""
+    if scope is not None:
+        shadows = sorted({ns for ns, _ in docs if naming.is_shadow(ns)})
+        if term := served_open_term(params, scope, shadows, within=rows, rows="t"):
+            matched = f" AND {term}"
     return await shard_tables.joined(
         org,
         sorted({ns for ns, _ in docs}),
@@ -65,6 +75,7 @@ async def _open_rows(org: str, docs: Sequence[tuple[str, str]]) -> list[Joined]:
         _COLUMNS,
         where=" AND tombstoned_at IS NULL" + rows,
         head_where=head,
+        matched=matched,
         params=params,
         deleted=True,
     )
@@ -86,18 +97,23 @@ async def open_reads(
     org: str, docs: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], list[OpenRead]]:
     """`document_marks.open_reads`: (namespace, source_uri) -> the open marks of each of
-    `docs` with their stored flags, read by key; a target's rows whole, and no row at a
-    derived shadow's address, whose episode a shard cannot judge. The request's store
-    figures are held back as main's read holds them back
+    `docs` the request may read, with their stored flags, read by key: a derived shadow's
+    open row only when the request's label condition admits its episode
+    (`served_open_term`), a target's whole. The request's store figures are held back as
+    main's read holds them back: by the scope and the org with a shadow among `docs`
+    (`request_work.withhold_store_parts_under`), else where the org may hold a labelled row
     (`request_work.withhold_store_parts_in`)."""
-    if not docs:
-        return {}
-    await request_work.withhold_store_parts_in(org)
-    wanted = sorted({d for d in docs if not naming.is_shadow(d[0])})
+    wanted = sorted(set(docs))
     if not wanted:
         return {}
+    scope = None
+    if shadows := sorted({ns for ns, _ in wanted if naming.is_shadow(ns)}):
+        scope = await label_scope.scope(org, [naming.target_of(ns) for ns in shadows])
+        await request_work.withhold_store_parts_under(org, scope)
+    else:
+        await request_work.withhold_store_parts_in(org)
     out: dict[tuple[str, str], list[OpenRead]] = defaultdict(list)
-    for r in await _open_rows(org, wanted):
+    for r in await _open_rows(org, wanted, scope):
         read = OpenRead(
             _mark(r), str(r.row["worst_state"]), bool(r.row["demotes"]), bool(r.row["sorts_last"])
         )

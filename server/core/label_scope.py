@@ -3134,6 +3134,11 @@ _CONTENT_THROUGH_HEAD = (
     "a content shard's rows of a document, served only through a join with the document's "
     "head (`CONTENT_HEAD_TABLES`), which carries the label"
 )
+_CONTENT_EPISODES = (
+    "a content shard's mark episodes, served only through a join with the document's head "
+    "(`CONTENT_HEAD_TABLES`), a derived shadow's only where the reader's label condition "
+    "admits the label columns each carries, those of the version it describes"
+)
 _CONTENT_NO_DOCUMENT = (
     "a content shard's derived rows of no document (term counts, list centres, access "
     "bitmaps), which a read uses only to rank or withhold the heads it checks"
@@ -3480,7 +3485,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "content.document_facet_items",
                 "content.document_links",
                 "content.document_link_targets",
-                "content.document_marks",
                 "content.document_mark_events",
                 "content.document_open_marks",
                 "content.item_derivations",
@@ -3493,6 +3497,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _CONTENT_THROUGH_HEAD,
         ),
+        "content.document_marks": _CONTENT_EPISODES,
         **dict.fromkeys(
             (
                 "content.term_df",

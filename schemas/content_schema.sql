@@ -634,7 +634,10 @@ CREATE TABLE document_marks
     `closed_by` String DEFAULT '',
     `closed_channel` LowCardinality(String) DEFAULT '',
     `version` UInt64,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `withheld` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, cause, mark_id)
