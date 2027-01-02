@@ -471,7 +471,10 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     from server.memory.api.models_crud import MemoryRestoreInput
     from server.memory.app import restore
     from server.memory.store.rows import _hydrate
+    from tests.unit.claims_fake import fake_key_locks
 
+    # The retry's repair of the search row takes the key's write lock.
+    fake_key_locks(monkeypatch)
     source = _row()
     restored = store.build_memory_version_row(source, version=200)
     rows = []

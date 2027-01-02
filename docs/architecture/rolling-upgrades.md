@@ -39681,6 +39681,102 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_org_deletion.py` and `tests/unit/test_cell_move_remove.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1468. **A document's restore that finds a decision's row served tells a person's restore
+      from another document's, and the revive finishes a document restore's row** (no
+      migration, no setting, no wire field). N's `knowledge.restore` makes its
+      `memory.restore` once more when the commit is sent back (`HeadChangedError`), and
+      N's `memory.restore` of a live row brings back an undelete's search row only under
+      the key's write lock, answering a document's restore that the row was found live.
+      N's document restore finishes a row found served when another own edge is `live` or
+      stamped, N's revive finishes one whose stamp it read, and N's strict clear of a stamp
+      clears an edge rewritten since at its new version. A call N-1 serves answers as
+      before while both builds serve. N-1's document restore can still finish over a
+      person's restore in these races, which leaves the row the person restored answering
+      to its documents: R9 purges it under a privacy mark, and R10 retires it once every
+      document is gone again. N-1's revive can leave a row no person restored reading as
+      one until the next pass, and N-1's restore of one document counts in none a row
+      another document's restore brought back after its read, with its edge `retired` until
+      R11. N's repair waits for an undelete N-1 makes too, since both builds take the same
+      key lock. A rollback needs no step: N stores no value N-1 does not.
+      `tests/unit/test_decision_person_restore.py`,
+      `tests/unit/test_decision_lineage_app.py` and
+      `tests/unit/test_decision_cascade_legs.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1469. **A narrowing's purge of a key where a decision move's copy stands beside other
+      decisions' leftovers deletes no change request filed on the copy** (no migration, no
+      setting, no wire field). This rule and **A decision move's purge deletes no change
+      request the other store lacks** ship in the same release, so N-1 has neither: it
+      stores no move stamp and checks no change request before a purge or a removal. On N
+      that purge (`decision_moves.purge_left`) runs its ClickHouse deletes only while the
+      collection, where the decision stays, holds at a version as new every change request
+      of the decision's memory ids written since the stamp that move stored, but a `closed`
+      decision. One filed on the copy is copied there first, each labelled ask's label
+      recorded there; the requests of the other decisions' ids go with the key. A carry out
+      of the mirror draws its stamp as the move's carries do and raises the stamp's raise
+      for the mirror to it, which the checks of the mirror's requests count from. Such a
+      carry, like a removal's, carries nothing back where the collection's key holds a
+      redacted version, at any time, or where that read fails: it raises the stamp's raise
+      for the mirror above every version, so the key goes with every request on it, an ask
+      filed on the copy since the stamp included, which is lost, and so do the decision's
+      other keys in the mirror. A failed read's raise is stored too, so a key left `busy`
+      for a later run carries none either. The narrowing reads the stamp once before it
+      clears any key of the decision, passes it to each such purge and to its removal of the
+      decision's own copy at another key (`decision_moves.remove_moved`), which carries with
+      it and leaves it stored, and deletes it, as the carries raised it, only once every key
+      is clear, so a key left `busy` finds it at a later run. With no key to clear it
+      neither reads nor deletes the stamp, so a move going on at the copy an earlier move
+      landed keeps it. Each checks and carries the requests of every memory id of the
+      decision, whichever its key holds, so the raise one key's carry makes stands for each
+      id a later key counts from it. With no stamp stored, as for a copy an N-1 move made, N
+      checks every request of those ids and copies none, and leaves the key `busy` while the
+      collection lacks one. N-1 deletes every request of the key's ids with the key and
+      reads no stamp. So while N-1 serves, a request filed on such a copy still goes when an
+      N-1 process runs the purge; N leaves `busy` a key N-1 purges when no stamp is stored
+      and the collection lacks a request of the decision's ids; and a stamp N stored whose
+      copy an N-1 call purged stays in the control state until a later move of the decision
+      on N stores its own or N deletes the org. The removal of a copy whose source another
+      writer deleted since (`_finish_gone`) checks and carries no request on either build:
+      no store holds the decision any more, and its requests go with its last copy. The
+      copied requests are rows of `loom.memory_change_requests` as a move's copy writes
+      them, which N-1 reads as its own, and a rollback needs no step.
+      `tests/unit/test_decision_moves.py`, `tests/unit/test_decision_narrowing.py` and
+      `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1470. **A list of memory at a past time names its keys from the versions a read by key
+      reads, another person's kept version left out** (no migration, no setting, no wire
+      field; `past_time.scope_reduction`, `past_time.heads_behind`). For a caller who
+      reads a set of the derived shadow, N's statement that names a page's keys, and the
+      grouping that finds the keys a page leaves out for a hidden version in the
+      statement that reads a page's heads, leave out the rows of the kept sets the
+      caller does not read before they group (`label_scope.unkept_and`), as a read by
+      key and a search at a past time do. N-1 judged whether the version that decides at
+      the record time is one the caller may read over every version under the name, that
+      kept version too, and under a tag filter that names a people tag whether a key is
+      `high` over them too. So on N-1, where a version the caller may read decides below
+      another person's kept version, the key is left off a page, and counted in a gap
+      only where the head a read by key serves today answers `pending` or
+      `not_retained`; and under such a filter a key whose only `high` version under a
+      name is another person's kept version is left off a page and counted in no gap. N
+      names and judges such a key, or counts it in a gap, as a namespace without that
+      version does. While both builds serve, one list's pages can list and count such a
+      key differently, and a cursor holds a key position both builds read alike. For a
+      shadow whose sets were loaded whole, N's naming statement reads the same rows and
+      bytes and holds about 7% less memory, and the heads statement reads the same rows
+      and bytes and holds about 35% less memory (measured in the change); for a capped
+      shadow under the ClickHouse authority, N's naming statement also reads that
+      shadow's `loom.label_sets` rows. N's naming statement binds the term's parameters,
+      which the heads statement bound already: for a shadow whose sets were loaded
+      whole, or a capped one under the Postgres memory authority, the shadow's name and
+      the kept sets the caller does not read (`uk_shadow`, `uk_sets`, with more
+      parameters past one form field of sets); for a capped shadow under the ClickHouse
+      authority, `uk_shadow`, `uk_org`, `uk_p`, `uk_k`, `uk_i` and the admit rule's
+      parameters, with a subquery of `loom.label_sets FINAL`. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_search_hidden_versions.py`
+      and `tests/unit/test_past_time_kept_versions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 1468. **The entity suggestion pass reads only the items every reader of the namespace
       reads** (no migration, no setting, no wire field, no stored form;
       `item_links.MENTION_FORMS_SINCE`, `item_links.CO_MENTIONS`). N's pass reads the
