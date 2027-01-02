@@ -172,11 +172,21 @@ class _TestScope(NamedTuple):
                         not (target := _patch_target(node, 1, "attribute")) or target in targets
                     ):
                         return True
+                # Other patch helpers can replace a whole namespace. Reading
+                # the helper into an alias can hide the eventual call site.
+                case ast.Attribute(value=ast.Name(id=fn) | ast.Attribute(attr=fn), attr=method) if (
+                    fn in self.patches and method not in {"object", "multiple"}
+                ):
+                    return True
         return any(node not in setters and namespace_access(node) for node in self.nodes)
 
 
-def _test_scope(parts: list[CodeUnit], package: str) -> _TestScope | None:
+def _test_scope(parts: list[CodeUnit], package: str, test: CodeUnit) -> _TestScope | None:
     """Parse each visible test chunk once for both the call and its supporting method."""
+    previous = max(
+        (u.end_line for u in parts if u.symbol and u.end_line < test.start_line),
+        default=0,
+    )
     bindings: set[str] = set()
     nodes: list[ast.AST] = []
     for unit in parts:
@@ -199,7 +209,10 @@ def _test_scope(parts: list[CodeUnit], package: str) -> _TestScope | None:
             bindings.update(re.findall(r"\w+", unit.body))
             continue
         if not module and source.startswith("@"):
-            # A decorator expression can be indexed separately from its function.
+            # Apply the same undecorated-test requirement as plain_function
+            # when the decorator is indexed separately from its declaration.
+            if previous < unit.end_line < test.start_line:
+                return None
             module = _module(source[1:], unit.path)
         if not module:
             return None
@@ -218,6 +231,11 @@ def _test_scope(parts: list[CodeUnit], package: str) -> _TestScope | None:
         patches.update(aliases)
         if len(patches) > _MAX_NAMES:
             return None
+    # A module mark or a wrapper applied to the test can change whether its
+    # assertion is expected to pass.
+    marked = {"pytestmark", bare_name(test.symbol)}
+    if any(isinstance(node, ast.Name) and node.id in marked for node in nodes):
+        return None
     return _TestScope(bindings, nodes, patches)
 
 
@@ -533,8 +551,8 @@ def select_input_example(
     parts = [u for u in rows if u.path == test.path]
     if (
         sum(len(u.body) for u in parts) > _FIRST_PAGE * MAX_BODY_CHARS
-        or not (scope := _test_scope(parts, package))
-        or scope.changes({package, name, "dict"})
+        or not (scope := _test_scope(parts, package, test))
+        or scope.changes({package, name, "dict", "pytestmark"})
     ):
         return None
     selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts, scope))

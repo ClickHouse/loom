@@ -848,3 +848,72 @@ async def test_an_equivalent_literal_in_another_test_blocks_selection(
         rows.append(other)
     assert await place_related(st, rows, _QUERY, [other] if hidden else []) is rows
     assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("@pytest.mark.xfail(reason='known bug', strict=True)", ""),
+        ("@pytest.mark.skip(reason='the feature is not available')\n", ""),
+        ("@expectedFailure  # This assertion is known to fail", ""),
+        ("pytestmark = pytest.mark.xfail(reason='known bug')\n", ""),
+        ("pytestmark = [pytest.mark.xfail(reason='known bug')]\n", ""),
+        ("", "test_choice_order.pytestmark = [pytest.mark.xfail(reason='known bug')]"),
+        ("", "test_choice_order = pytest.mark.xfail(reason='known bug')(test_choice_order)"),
+        ("", "pytest.mark.xfail(reason='known bug')(test_choice_order)"),
+    ],
+)
+async def test_a_visible_mark_or_wrapper_disqualifies_the_assertion(
+    before: str, after: str
+) -> None:
+    rows, st = _rows()
+    source = f"import tools\nimport pytest\nfrom unittest import expectedFailure\n\n{before}\n{_EXAMPLE}\n{after}\n"
+    _extracted_module(rows, rows[-1], source)
+    assert any((before or after).strip() in u.body and u.kind == "other" for u in rows)
+    result = await _two_results(rows, st)
+    assert "test_choice_order" not in [u.unit_id for u in result[:2]]
+    assert not st.body_group
+
+
+async def test_a_mark_on_a_different_test_leaves_the_example_eligible() -> None:
+    rows, st = _rows()
+    source = f"""import tools
+import pytest
+
+@pytest.mark.xfail(reason='known bug', strict=True)
+def test_another():
+    assert other()
+
+{_EXAMPLE}"""
+    _extracted_module(rows, rows[-1], source)
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "patch.dict('tools.__dict__', decode=alternative.decode)",
+        "patch.dict('tools.__dict__', {'decode': alternative.decode})",
+        "patch.dict(in_dict='tools.__dict__', values={'decode': alternative.decode})",
+        "patch.dict('tools.__dict__', clear=True)",
+        "patch.dict('sys.modules', tools=alternative)",
+        "replace = patch.dict\n    replace('tools.__dict__', decode=alternative.decode)",
+        "patch.dict(tools.__dict__, {'decode': alternative.decode})",
+    ],
+)
+async def test_a_namespace_patch_can_replace_the_public_function(call: str) -> None:
+    rows, st = _rows()
+    source = f"""import tools
+import alternative
+from unittest.mock import patch
+
+def setup_module():
+    {call}.start()
+
+{_EXAMPLE}"""
+    _extracted_module(rows, rows[-1], source)
+    assert any(call in u.body and u.symbol.endswith("::setup_module") for u in rows)
+    result = await _two_results(rows, st)
+    assert "test_choice_order" not in [u.unit_id for u in result[:2]]
+    assert not st.body_group
