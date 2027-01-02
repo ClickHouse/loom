@@ -40237,7 +40237,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_entity_pairs_served_items.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1482. **What a coding session was served, the per-namespace figures no caller is known for
+1484. **What a coding session was served, the per-namespace figures no caller is known for
       and an org's row of `fleet.cost` follow only rows the caller may read** (no migration,
       no setting, no wire field; `session_memory.judged_counts`, `session_memory.servings`,
       `session_memory.served_past_cap`, `session_receipt._receipt`,
