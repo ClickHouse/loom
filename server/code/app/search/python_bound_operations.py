@@ -7,6 +7,7 @@ import re
 from typing import NamedTuple
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
+from server.code.app.search import public_import
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation, is_generated_file
 from server.code.app.search.python_bindings import (
@@ -26,10 +27,11 @@ from server.code.app.search.receiver_methods import (
     _outline_source,
     _unchanged,
 )
-from server.code.app.search.related_methods import _place
+from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, _without_repeated_context
+from server.code.store.index import CodeRepo
 
 
 class _Example(NamedTuple):
@@ -188,18 +190,50 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
         or not _names_owner([outline, *ranked], hidden, module, name, name)
     ):
         return None
-    if prefix:
-        # A second package boundary needs another export resolution.
-        if "." in prefix or outline.path.endswith("/__init__.py"):
-            return None
-        # A missing initializer can leave just the class and its named
-        # methods. A competing module always makes the binding ambiguous.
-        related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
-        if not _exported(
-            outline, ranked + hidden, prefix, name, related, allow_missing_initializer=True
-        ):
-            return None
+    # A second package boundary needs another export resolution.
+    if prefix and ("." in prefix or outline.path.endswith("/__init__.py")):
+        return None
     return idx
+
+
+async def _verified_owner(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    rows: list[CodeUnit],
+    outline: CodeUnit,
+    example: _Example,
+    selected: tuple[int, ...],
+) -> bool:
+    package, _, name = example.owner.rpartition(".")
+    if not package:
+        return True
+    related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
+    entry = outline.path.rpartition("/")[0] + "/__init__.py"
+    if _exported(outline, rows, package, name, related):
+        return True
+    # A class in a submodule is evidence only if the package exports it.
+    # An absent initializer can be checked at the same indexed head as
+    # the method bodies. A conflicting visible import remains decisive.
+    if any(u.path == entry for u in rows) or entry.removeprefix("src/") != f"{package}/__init__.py":
+        return False
+    units = [_without_repeated_context(rows[i]) for i in selected]
+    method = bare_name(units[0].symbol)
+    plan = public_import._plan((package, f"{name}.{method}"), [units[0]])
+    if not plan or plan.packages != {entry}:
+        return False
+
+    def match(texts: dict[str, str]) -> str | None:
+        source = texts[outline.path]
+        if public_import._matches_lines(units, source, source.count("\n") + 1) and _exported(
+            outline, rows, package, name, related, initializer=texts[entry]
+        ):
+            return outline.symbol
+        return None
+
+    check = public_import.RankedSources(plan.packages, set(plan.modules), plan.shadows, match)
+    return await public_import._ranked_export(repo, org, ns, st, check) == outline.symbol
 
 
 def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
@@ -328,12 +362,26 @@ def _members(
     return selected, {i for i in keep if i < _FIRST_PAGE}
 
 
-def place_bound_operations(
-    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+async def place_bound_operations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    hidden: list[CodeUnit],
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import group_subject
 
+    if (
+        not ranked
+        or not ranked[0].path.endswith(".py")
+        or "`" not in query
+        or ("=" not in query and "@" not in query)
+    ):
+        return ranked
+    query = " ".join(query.split())
     budget = st.result.budget
     if (
         not query.endswith("?")
@@ -345,6 +393,7 @@ def place_bound_operations(
         or st.supporting_ids
         or any(row.get("ambiguous_scope") for row in st.definition_rows)
         or (budget is not None and not budget.allows(1))
+        or not _eligible(st, ranked, query, fixed=_FIRST_PAGE)
     ):
         return ranked
     try:
@@ -362,6 +411,10 @@ def place_bound_operations(
     if not group_subject(
         example.subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
     ):
+        return ranked
+    if not await _verified_owner(
+        repo, org, ns, st, ranked + hidden, ranked[idx], example, selected
+    ) or (budget is not None and not budget.left_ms()):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
     # Preserve the positions of namesakes too, but an input string alone

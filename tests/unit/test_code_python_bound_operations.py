@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from server.code.app.search.related_methods import place_python_operations
+from server.code.app.search import public_import
+from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
@@ -27,6 +28,12 @@ _PAIR = (
     "I make `bus = queue.Bus(['A', 'B'])`. What does `bus.accepts('a')` return? "
     "Which `.value` strings come from `bus.complete('b')`?"
 )
+
+
+async def _place(
+    st: _SearchState, rows: list[CodeUnit], query: str, hidden: list[CodeUnit]
+) -> list[CodeUnit]:
+    return await place_bound_operations(Mock(spec_set=[]), "o", "ns", st, rows, query, hidden)
 
 
 def _named(name: str) -> _SearchState:
@@ -172,22 +179,22 @@ async def test_one_binding_supplies_the_missing_bodies_without_moving_named_resu
         _DECORATOR + " What does `another.accepts('bad')` return?",
     ],
 )
-def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str) -> None:
+async def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str) -> None:
     rows, st = (_index(), _named("other1")) if "table" in query else (_bus(), _named("Bus"))
-    assert place_python_operations(st, rows, query, []) is rows
+    assert await _place(st, rows, query, []) is rows
     assert not st.body_group and not st.direct_sources
 
 
 @pytest.mark.parametrize(
     "setup", ["super().__init__()", "Base.__init__(self)", "self.install()", "self.values = values"]
 )
-def test_only_local_initialization_can_supply_both_named_operations(setup: str) -> None:
+async def test_only_local_initialization_can_supply_both_named_operations(setup: str) -> None:
     rows = _bus()
     rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
     rows[-2].body = rows[-2].body.replace("self.values = values", setup)
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     st = _state()
-    ranked = place_python_operations(st, rows, _PAIR, [])
+    ranked = await _place(st, rows, _PAIR, [])
     if setup == "self.values = values":
         assert ranked[2].unit_id == "Bus.accepts"
     else:
@@ -196,39 +203,39 @@ def test_only_local_initialization_can_supply_both_named_operations(setup: str) 
 
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize("hook", ["__getattribute__", "__new__", "__init_subclass__"])
-def test_a_base_dispatch_override_keeps_the_ordinary_order(hook: str, hidden: bool) -> None:
+async def test_a_base_dispatch_override_keeps_the_ordinary_order(hook: str, hidden: bool) -> None:
     rows, st = _bus(), _state()
     rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     base = _type("Base", 100, (hook, "(self, key): return lookup(key)"))
     if not hidden:
         rows.extend(base)
-    assert place_python_operations(st, rows, _PAIR, base if hidden else []) is rows
+    assert await _place(st, rows, _PAIR, base if hidden else []) is rows
     assert not st.body_group
 
 
-def test_a_visible_ancestor_can_intercept_the_call() -> None:
+async def test_a_visible_ancestor_can_intercept_the_call() -> None:
     rows, st = _bus(), _state()
     rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     rows.extend(_type("Base", 100, ("run", "(self): pass"), base="Ancestor"))
     rows.extend(_type("Ancestor", 130, ("__getattribute__", "(self, name): return lookup(name)")))
-    assert place_python_operations(st, rows, _PAIR, []) is rows
+    assert await _place(st, rows, _PAIR, []) is rows
     assert not st.body_group
 
 
-def test_a_visible_inherited_helper_can_assign_the_second_method() -> None:
+async def test_a_visible_inherited_helper_can_assign_the_second_method() -> None:
     rows, st = _bus(), _state()
     rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
     rows[-3].body = rows[-3].body.replace("return self.check", "self.setup(); return self.check")
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     rows.extend(_type("Base", 100, ("setup", "(self): self.complete = self.values.index")))
-    assert place_python_operations(st, rows, _PAIR, []) is rows
+    assert await _place(st, rows, _PAIR, []) is rows
     assert not st.body_group
 
 
 @pytest.mark.parametrize("qualifier", ["queue", "queue.legacy"])
-def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> None:
+async def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> None:
     rows, st = _bus(), _state()
     for row in rows:
         if row.path == "src/queue.py":
@@ -236,12 +243,62 @@ def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> None:
             row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy.__init__::")
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     query = _PAIR.replace("queue.Bus", qualifier + ".Bus")
-    assert place_python_operations(st, rows, query, []) is rows
+    assert await _place(st, rows, query, []) is rows
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    ("source", "same", "verified"),
+    [
+        (None, True, False),
+        ("", True, False),
+        ("from .current import Bus\n", True, False),
+        ("from .legacy import Bus\n", False, False),
+        ("from .legacy import Bus as Bus\n", True, True),
+    ],
+)
+async def test_a_missing_initializer_requires_the_package_export_and_matching_methods(
+    monkeypatch: pytest.MonkeyPatch, source: str | None, same: bool, verified: bool
+) -> None:
+    rows, st = _bus(), _state()
+    path = "src/queue/legacy.py"
+    lines = ["\n"] * 40
+    for row in rows:
+        if row.path == "src/queue.py":
+            row.path = path
+            row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy::")
+            if row.kind == "function":
+                lines[row.start_line - 1 : row.end_line] = row.body.splitlines(keepends=True)[
+                    -(row.end_line - row.start_line + 1) :
+                ]
+            else:
+                lines[row.start_line - 1] = "class Bus:\n"
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    entry = "src/queue/__init__.py"
+    checked = []
+
+    async def resolve(
+        _repo: Any, org: str, ns: str, state: _SearchState, plan: public_import.RankedSources
+    ) -> str | None:
+        assert (org, ns) == ("o", "ns") and state is st
+        assert plan.packages == {entry} and plan.modules == {path}
+        assert {"queue.py", "src/queue.py", "src/queue/Bus.py"} <= plan.shadows
+        checked.append(True)
+        if source is None:
+            return None
+        return plan.match({entry: source, path: "".join(lines) if same else "class Bus: pass\n"})
+
+    monkeypatch.setattr(public_import, "_ranked_export", resolve)
+    result = await _place(st, rows, _PAIR, [])
+    assert checked == [True]
+    if verified:
+        assert result[2].unit_id == "Bus.accepts"
+    else:
+        assert result is rows and not st.body_group
+
+
 @pytest.mark.parametrize("path", ["src/queue.py", "lib/queue/__init__.py"])
-def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
+async def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
     rows, st = _bus(), _state()
     for row in rows:
         if row.path == "src/queue.py":
@@ -256,15 +313,15 @@ def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
         body="from current import Bus\n",
         via="both",
     )
-    assert place_python_operations(st, rows, _PAIR, [alternative]) is rows
+    assert await _place(st, rows, _PAIR, [alternative]) is rows
     assert not st.body_group
 
 
-def test_a_named_input_in_the_last_slot_keeps_the_full_prefix() -> None:
+async def test_a_named_input_in_the_last_slot_keeps_the_full_prefix() -> None:
     rows, st = _index(), _named("other1")
     rows[:5] = [*rows[1:5], rows[0]]
     assert rows[4].symbol.endswith("::parse")
-    assert place_python_operations(st, rows, _INDEX, []) is rows
+    assert await _place(st, rows, _INDEX, []) is rows
     assert not st.body_group
 
 
@@ -277,7 +334,7 @@ def test_a_named_input_in_the_last_slot_keeps_the_full_prefix() -> None:
         "from .legacy import Bus\nBus.__getattribute__ = lookup\n",
     ],
 )
-def test_the_package_can_export_a_different_class(hidden: bool, source: str) -> None:
+async def test_the_package_can_export_a_different_class(hidden: bool, source: str) -> None:
     rows, st = _bus(), _state()
     for row in rows:
         if row.path == "src/queue.py":
@@ -294,18 +351,18 @@ def test_the_package_can_export_a_different_class(hidden: bool, source: str) -> 
     )
     if not hidden:
         rows.insert(4, init)
-    assert place_python_operations(st, rows, _PAIR, [init] if hidden else []) is rows
+    assert await _place(st, rows, _PAIR, [init] if hidden else []) is rows
     assert not st.body_group
 
 
 @pytest.mark.parametrize("i", [2, 5, 9])
 @pytest.mark.parametrize("hidden", [True, False])
-def test_competing_source_cannot_identify_a_binding(i: int, hidden: bool) -> None:
+async def test_competing_source_cannot_identify_a_binding(i: int, hidden: bool) -> None:
     rows, st = _index(), _named("other1")
     other = rows[i].model_copy(update={"unit_id": "duplicate"})
     if not hidden:
         rows.append(other)
-    assert place_python_operations(st, rows, _INDEX, [other] if hidden else []) is rows
+    assert await _place(st, rows, _INDEX, [other] if hidden else []) is rows
     assert not st.body_group
 
 
@@ -313,7 +370,7 @@ def test_competing_source_cannot_identify_a_binding(i: int, hidden: bool) -> Non
     "part",
     ["owner", "factory", "header", "hook", "duplicate", "write", "prefix", "outside", "partial"],
 )
-def test_conflicting_declarations_keep_the_order(part: str) -> None:
+async def test_conflicting_declarations_keep_the_order(part: str) -> None:
     rows, st = _bus(), _named("Bus")
     hidden: list[CodeUnit] = []
     if part in {"owner", "factory"}:
@@ -344,24 +401,24 @@ def test_conflicting_declarations_keep_the_order(part: str) -> None:
         rows[-3].end_line = rows[1].end_line + 1
     else:
         rows[-3].elided = True
-    assert place_python_operations(st, rows, _DECORATOR, hidden) is rows
+    assert await _place(st, rows, _DECORATOR, hidden) is rows
     assert not st.body_group and not st.direct_sources
 
 
 @pytest.mark.parametrize("available", [True, False])
-def test_an_expired_budget_leaves_the_page_untouched(available: bool) -> None:
+async def test_an_expired_budget_leaves_the_page_untouched(available: bool) -> None:
     st, rows = _state(), _index()
     st.result.budget = Mock(
         partial=False, allows=Mock(return_value=available), left_ms=Mock(return_value=0)
     )
-    assert place_python_operations(st, rows, _INDEX, []) is rows
+    assert await _place(st, rows, _INDEX, []) is rows
     assert not st.body_group and not st.direct_sources
 
 
 async def test_a_short_page_keeps_the_earlier_source() -> None:
     rows, st = _index(), _named("other1")
     rows[0].body = "def parse(data): return " + repr("x" * 700) + "\n"
-    ranked = place_python_operations(st, rows, _INDEX, [])
+    ranked = await _place(st, rows, _INDEX, [])
     assert ranked is not rows
     cards, _ = budget_units(rows[:5], 0, bodies="none")
     cap = sum(map(estimate_unit_tokens, [rows[0], *cards[1:]]))
@@ -385,11 +442,11 @@ async def test_a_short_page_keeps_the_earlier_source() -> None:
     assert [u.unit_id for u in st.result.units[:3]] == [u.unit_id for u in rows[:3]]
 
 
-def test_a_read_already_on_the_page_keeps_its_slot() -> None:
+async def test_a_read_already_on_the_page_keeps_its_slot() -> None:
     st, rows = _state(), _index()
     rows[3], rows[-1] = rows[-1], rows[3]
     query = "With `values = Table([1, 2], source=data)`, what does `values[2]` return?"
-    ranked = place_python_operations(st, rows, query, [])
+    ranked = await _place(st, rows, query, [])
     assert ranked[:4] == rows[:4]
     assert st.body_group == ("Table.__getitem__", "Table.__init__")
     assert ranked[4].unit_id == "Table.__init__"
