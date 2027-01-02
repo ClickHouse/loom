@@ -749,3 +749,24 @@ def test_lint_commands_keep_shell_directory_and_make_options(tmp_path: Path) -> 
         ("npm run root", 4),
         ("make -j4 -C web gone", 6),
     ]
+
+
+def test_lint_commands_npm_defaults_and_last_make_target(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "AGENTS.md": "`npm run env` `npm run restart` `npm run start` "
+            "`pnpm run env` `yarn run restart` `npm --prefix web run start` `make gone`",
+            "package.json": "{}",
+            "server.js": "",
+            "web/package.json": "{}",
+            "Makefile": "CC=gcc\n# No rules left\n",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg))
+    assert [f.ref.value for f in report.files[0].stale] == [
+        "pnpm run env",
+        "yarn run restart",
+        "npm --prefix web run start",
+        "make gone",
+    ]

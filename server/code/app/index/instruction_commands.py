@@ -34,7 +34,7 @@ class Command:
     fenced: bool
     directory: str
     names: tuple[str, ...]
-    make: bool
+    tool: str
     shorthand: bool = False
 
 
@@ -80,7 +80,7 @@ def _command(code: str, words: list[str], line: int, fenced: bool, base: str) ->
             if not _NAME.fullmatch(arg):
                 return None
             names.append(arg)
-        return Command(code, line, fenced, base, tuple(names), True) if names else None
+        return Command(code, line, fenced, base, tuple(names), tool) if names else None
     explicit = args[:1] == ["run"]
     if explicit:
         args.pop(0)
@@ -88,7 +88,7 @@ def _command(code: str, words: list[str], line: int, fenced: bool, base: str) ->
         return None
     if not explicit and (tool == "npm" or args[0] in _BUILTINS):
         return None
-    return Command(code, line, fenced, base, (args[0],), False, not explicit)
+    return Command(code, line, fenced, base, (args[0],), tool, not explicit)
 
 
 def commands(path: str, text: str) -> Iterator[Command]:
@@ -178,7 +178,7 @@ class CommandChecks:
     def _nearest(self, cmd: Command) -> str | None:
         directory = cmd.directory
         while True:
-            for name in _MAKEFILES if cmd.make else ("package.json",):
+            for name in _MAKEFILES if cmd.tool == "make" else ("package.json",):
                 path = posixpath.join(directory, name)
                 if path in self.tree:
                     return path
@@ -239,7 +239,7 @@ class CommandChecks:
                 targets.update(lhs.split())
                 if lhs.strip() == ".PHONY":
                     targets.update(rhs.split())
-        return targets or None
+        return targets
 
     def _has_parent_package(self, path: str) -> bool:
         directory = posixpath.dirname(path)
@@ -254,7 +254,7 @@ class CommandChecks:
         path = self._nearest(cmd)
         if not path:
             return None
-        if not cmd.make:
+        if cmd.tool != "make":
             if path not in self.packages:
                 text = await self._read(path)
                 self.packages[path] = _scripts(text) if text else None
@@ -262,7 +262,17 @@ class CommandChecks:
             if package is None:
                 return None
             scripts, binaries = package
-            if cmd.names[0] in scripts:
+            name = cmd.names[0]
+            if name in scripts:
+                return False
+            # npm supplies these scripts even when the manifest omits them.
+            if cmd.tool == "npm" and (
+                name in {"env", "restart"}
+                or (
+                    name == "start"
+                    and posixpath.join(posixpath.dirname(path), "server.js") in self.tree
+                )
+            ):
                 return False
             if cmd.shorthand and (binaries or self._has_parent_package(path)):
                 return None
