@@ -232,8 +232,18 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     scope leaves out when the scope counts (`per_item_scope.counting`), the per-item rows
     its label scopes leave out among it (`per_item_scope.counting_rows`), so a query whose
     only match is such a row answers as one that matches nothing."""
+    from server.core.read_envelope import coverage_withhold
+    from server.memory.app.memory_readers import reset_withheld, stamp_coverage, withheld_now
+
+    reset_withheld()
     with per_item_scope.counting_rows(), per_item_scope.counting():
-        return await _search_op(input)
+        out = await _search_op(input)
+    held = withheld_now()
+    if held and out.coverage is not None:
+        coverage_withhold(out.coverage, "readers", held)
+    elif held:
+        out.coverage = stamp_coverage(None, held)
+    return out
 
 
 async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
@@ -379,17 +389,21 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     # other searches join counts on none when it starts through `ch.shared_work`,
     # `ch.shared_context` or `detached_task`, unless it puts the account back as the
     # recall-credit closer read does.
+    from server.memory.app.memory_readers import hold_search
+
     with scan_slots.counting(input.org):
         if not (input._merged_into_parent and naming.is_mirror_name(input.namespace)):
-            return await _memory_search(input)
-        # The ranking checks decisions before the caller's access list filters them.
-        # Its warnings can identify a match even when the caller gets no rows.
-        with degradations.scoped():
-            ranked = await _memory_search(input)
-            complete = degradations.keepable()
-        if not complete:
-            degradations.unkeepable()
-        return ranked
+            found = await _memory_search(input)
+        else:
+            # The ranking checks decisions before the caller's access list filters them.
+            # Its warnings can identify a match even when the caller gets no rows.
+            with degradations.scoped():
+                ranked = await _memory_search(input)
+                complete = degradations.keepable()
+            if not complete:
+                degradations.unkeepable()
+            found = ranked
+        return await hold_search(input, found)
 
 
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:

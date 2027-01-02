@@ -4268,7 +4268,9 @@ that numbered one revision, the second refused; a chunk that recorded no revisio
 by the version alone while `chunks_revision` is the head's revision, and served otherwise. A
 head `loom authority migrate` copied records no chunks, so it serves every chunk of its
 revision until its next write that inserts chunks; that state lasts, and every build serves
-it so ([authority migration](authority-migration.md#document-heads)).
+it so ([authority migration](authority-migration.md#document-heads)). A mirrored copy's
+reads judge its chunks by the same rule, of the head's revision alone
+(`serving.serves_copy`, [the mirror](document-sources.md#the-mirror)).
 
 `knowledge.search` checks each page of candidates in one Postgres read
 (`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A page

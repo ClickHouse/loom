@@ -40947,8 +40947,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1500. **An erasure's audit rows around its ledger rows** (migration
-      `565_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+1500. **A mirrored copy whose head records no chunks for its revision serves every live
+      chunk of that revision** (no migration, no setting, no stored form, no wire field;
+      `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`).
+      Under the Postgres authority a head `loom authority migrate` copied, or one a
+      reconcile moved onto ClickHouse's row (`pg_documents.follow_clickhouse`), records no
+      chunks, and one whose revision an older build numbered records those of an earlier
+      revision. For such a head, N's reads of a mirrored copy's chunks (`knowledge.search`
+      and the reads through it, a parked search page, `knowledge.outline`,
+      `knowledge.synthesize`, `memory.stack`, the `acl_stale` and left-out counts) serve
+      every live chunk of the head's revision, as the ClickHouse authority serves a copy's
+      chunks; N-1 serves none of them. Among them N serves, under the head's list, the
+      chunks a refused write of the head's revision left live, which hold the text and
+      list that write fetched, until the source's next write that inserts chunks, as the
+      ClickHouse authority serves them: only writes that take no source claim number one
+      revision twice. Both builds serve a head that records its
+      revision's chunks alike, the recorded version's alone, serve no chunk of another
+      revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
+      reads no chunk, alike. While both serve, the same search can find a migrated copy's
+      passages or not, and the same outline can list its sections or none, by the replica
+      that answers it; a parked page cut by N and read by N-1 answers those hits as changed
+      since the page. Both builds read the same rows and the change writes nothing, so a
+      rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1501. **An erasure's audit rows around its ledger rows** (migration
+      `566_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
       N-1's): N writes a session saga's `erasure.started` audit row before its
       `in_progress` row and fails the request when the write fails, another before the
       steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -40981,14 +41005,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request. N-1 writes both after those rows and passes a failed write, so a session
       erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
       export neither carries nor names it. N-1 here is a build from migration
-      `205_session_erasure.sql`, which brought the session scope, to 564: a deployment
+      `205_session_erasure.sql`, which brought the session scope, to 565: a deployment
       upgraded from 1.4 by the full stop ran none before N. Every build before N writes
       any other saga's receipt after its completed row and passes a failed write, so an
       erasure it completed whose request is older than the export's ledger may have no
       receipt once the ledger's TTL drops its row, and the export does not name it. The
       export's file holds erasures from the last beat of a process of any build before N
       in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-      first process applied migration 565 when that is later, or from when the last `loom`
+      first process applied migration 566 when that is later, or from when the last `loom`
       command of a build before N stopped when that is later, which beats into no row and
       which the export refuses to go without (`--older-commands-stopped`) once a process
       of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -41021,7 +41045,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
       check N's side, and the mixed-version gate does not check this rule.
 
-1501. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+1502. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
       no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
       `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
       them with `tombstoned` and `version`, the tombstone's version as decimal text. Both

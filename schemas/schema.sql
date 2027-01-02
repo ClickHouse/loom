@@ -5896,6 +5896,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     `seq` Nullable(Int64) DEFAULT NULL,
+    `readers` Array(String) DEFAULT [],
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -6344,6 +6345,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `warm_days` UInt16 DEFAULT 0,
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
+    `readers` Array(String) DEFAULT [],
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -7184,6 +7186,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     `seq` Nullable(Int64) DEFAULT NULL,
+    `readers` Array(String) DEFAULT [],
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -12044,7 +12047,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `verified_via` LowCardinality(String),
     `confirmed_at` Nullable(DateTime),
     `capture_demote_days` Nullable(UInt32),
-    `seq` Nullable(Int64)
+    `seq` Nullable(Int64),
+    `readers` Array(String)
 )
 AS SELECT
     org,
@@ -12124,7 +12128,8 @@ AS SELECT
     verified_via,
     confirmed_at,
     capture_demote_days,
-    seq
+    seq,
+    readers
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv
