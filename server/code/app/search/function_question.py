@@ -362,7 +362,7 @@ _TEST_READING = re.compile(
 _OTHER_TARGET = re.compile(
     r"\b(?:files?|paths?|callers?|tests?|definitions?|declarations?|signatures?|"
     r"examples?|implementations?|docs?|documentation|usages?|invocations?|uses of|"
-    r"occurrences?|snippets?|want|need|would like|prefer|requests?|calls? to|"
+    r"occurrences?|snippets?|call[ -]?sites?|want|need|would like|prefer|requests?|calls? to|"
     r"search|locate|list all|show|provide|include|omit|skip|without|no code|"
     r"places?|look(?:ing)? for|grep|(?:who|what|which|that) (?:calls?|uses?|invokes?)|"
     r"(?:can|could|will|would) you|please|"
@@ -379,10 +379,12 @@ def _observation_only(prose: str, parts: list[str]) -> bool:
     # or abbreviated request should retain the original search mode.
     if any(
         not re.match(
-            r"(?:I|we|it|my|our|the|a|an|in|on|for|with|given|when|if|after|before)\b",
+            r"(?:(?:I|we) (?:run|use|set|call|invoke|create|pass|start|have|load|define)|"
+            r"it|my|our|the|a|an|in|on|for|with|given|when|if|after|before)\b",
             part,
             re.I,
         )
+        or re.search(r"(?<!\.)\bfind\b(?! (?:takes|accepts|is)\b)", part, re.I)
         for part in parts[:-1]
     ):
         return False
