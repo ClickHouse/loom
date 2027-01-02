@@ -805,6 +805,37 @@ async def test_a_conditional_assignment_can_precede_a_worker_exit(
         assert worker.body.rstrip().endswith("if (value === null) return -1;")
 
 
+@pytest.mark.parametrize("cap", [513, 518])
+async def test_a_complete_worker_can_cost_less_than_numbered_lines(cap: int) -> None:
+    rows = _rows(large=True)
+    worker = rows[9] = _rows()[9]
+    worker.start_line = 1203
+    _replace(worker, "    /* middle */\n", "")
+    _conditional_exit(worker, "// skip\n    if (!mode.lower) return child;")
+    guards = "".join(f"if (value === {n}) return {n};\n    " for n in range(4))
+    _replace(worker, "let child", guards + "let child")
+    _replace(worker, "    ", "  ")
+    query = _QUERY.replace("fold: true", "fold: false")
+    st = _state()
+    ranked = await _order(st, rows, query)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[1] == ranked[1]
+    assert st.result.tokens_returned == sum(map(estimate_unit_tokens, st.result.units)) <= cap
+    assert st.result.pool == ranked
+
+
 async def test_a_result_buffer_for_recursion_leaves_the_scalar_answer_visible() -> None:
     rows = _rows(large=True)
     _replace(

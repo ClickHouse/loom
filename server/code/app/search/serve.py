@@ -290,9 +290,11 @@ def _extend_worker(st: _SearchState, ranked: list[CodeUnit], budget: int) -> Non
         if not isinstance(window, WorkerWindow) or unit.granularity not in {"window", "preview"}:
             continue
         if unit.body and (extended := _excerpt(ranked[i], window.through_exit)):
-            cost = estimate_unit_tokens(extended) - estimate_unit_tokens(unit)
+            # A line number on every statement can cost more than the omitted lines.
+            source = min((ranked[i], extended), key=estimate_unit_tokens)
+            cost = estimate_unit_tokens(source) - estimate_unit_tokens(unit)
             if result.tokens_returned + cost <= budget:
-                result.units[i] = extended
+                result.units[i] = source
                 result.tokens_returned += cost
         return
 
