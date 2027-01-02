@@ -160,6 +160,12 @@ def _slice_destination(method: _Function, branch: Any, field: str, owners: set[s
             destination = _text(function, "operand")
     if dereferenced and dereferenced.get(field) != dereferenced.get(destination):
         return ""
+    # A local can be a different field of the row, even if it receives
+    # the slice just built. Require a parameter or the checked field.
+    if not owner and destination not in {
+        _text(param, "name") for param in _parts(method.node, "parameters")
+    }:
+        return ""
     return destination if destination.isidentifier() else ""
 
 
@@ -191,6 +197,54 @@ def _slice_assignments(block: Any, field: str, value: str) -> bool:
     return True
 
 
+def _passes_outer_value(method: _Function, block: Any, field: str, destination: str) -> bool:
+    """A call inside an initializer can mutate a parameter or a bound pointer."""
+    names = {
+        _text(n)
+        for param in _parts(method.node, "parameters")
+        for n in param.children_by_field_name("name")
+    }
+    steps = _body(method.node)
+    result = _text(_field(method.node, "result"))
+    returned = _text(_one(steps[-1])) if steps and steps[-1].type == "return_statement" else ""
+    collector = ""
+    for step, left in _writes(method.node):
+        if step.start_byte >= block.start_byte:
+            break
+        if step.parent.end_byte >= block.end_byte:
+            names.add(_text(left))
+            name, expr = _binding(step)
+            if returned and _text(left) == returned:
+                # A separately allocated result can collect a conversion
+                # error without changing the target or its other fields.
+                collector = name if name == returned and _text(expr) == result + "{}" else ""
+    # The caller already checks all uses of the destination. The field
+    # describes the tested type used to allocate the collection.
+    names.difference_update((destination, field.partition(".")[0]))
+    for node in named_descendants(block):
+        if node.type != "call_expression":
+            continue
+        receiver = _text(_field(node, "function"), "operand")
+        if receiver in names:
+            arg = _one(node, "arguments")
+            if (
+                receiver != collector
+                or node.parent.type != "expression_statement"
+                or not arg
+                or arg.type != "composite_literal"
+                or _text(arg, "type") != result
+            ):
+                return True
+        for arg in _parts(node, "arguments"):
+            while arg.type in {"selector_expression", "parenthesized_expression"}:
+                arg = _field(arg, "operand") or _one(arg)
+                if not arg:
+                    return True
+            if _text(arg) in names:
+                return True
+    return False
+
+
 def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) -> set[int]:
     """Keep the tested slice's allocation and final write, or decline the gap."""
     last = steps[-1]
@@ -213,6 +267,9 @@ def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) ->
     receiver = _field(_field(call, "function"), "operand")
     for node in named_descendants(block):
         if node.type == "identifier" and _text(node) == destination and node != receiver:
+            return set()
+        # A call in an initializer can fill a field through its address.
+        if node.type == "unary_expression" and _text(node, "operator") == "&":
             return set()
         if node.type in {
             "inc_statement",
@@ -263,7 +320,11 @@ def _slice_gap(
                 return []
     else:
         destination = _slice_destination(method, branch, field, owners or set())
-        if not destination or not (kept := _slice_writes(block, steps, field, destination)):
+        if (
+            not destination
+            or not (kept := _slice_writes(block, steps, field, destination))
+            or _passes_outer_value(method, block, field, destination)
+        ):
             return []
         return [unit.start_line + i for i in range(start, end) if i not in kept]
     return [unit.start_line + i for i in range(start, end)]

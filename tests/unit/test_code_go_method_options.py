@@ -321,6 +321,8 @@ async def test_a_slice_input_can_still_write_a_scalar_destination(write: str) ->
         'name := row.FieldByName("Name"); name.Elem().Set(item)',
         "row.Count++",
         "row.Count--",
+        "if _, err := fmt.Sscan(raw, &row.Name); err != nil { return }",
+        "alias := &row.Name; ignored := scan(raw, alias)",
         "r.store(row, items)",
         "r.fill(target, items)",
         "alias := target; fill(alias)",
@@ -365,6 +367,7 @@ async def test_only_the_tested_slice_can_replace_the_destination(change: str) ->
         ("MakeSlice(t,", "MakeSlice(other,"),
         ("target.Set(items)", "other.Set(items)"),
         ("t := target.Type()", "t := src.Type()"),
+        ("read(target any) {", "read(row reflect.Value) {\n    target := row.FieldByName(name)"),
         ("t = t.Elem()", "t = src.Type()"),
         ("target = target.Elem()", "target = other"),
         ("target = target.Elem()", ""),
@@ -396,6 +399,54 @@ async def test_a_slice_type_stays_with_its_dereferenced_value(
         assert got[0].granularity == "preview"
         assert "target = target.Elem()" in got[0].body
         assert "target.Set(items)" in got[0].body
+
+
+@pytest.mark.parametrize("value", ["row", "(row)", "row.Item", "alias"])
+async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, row *Record) {\n"
+        "    alias := row\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        f"        if err := json.Unmarshal(raw, {value}); err != nil {{ return }}\n"
+        + "        items = reflect.Append(items, next())\n" * 50
+        + "        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "json.Unmarshal" in got[0].body
+
+
+@pytest.mark.parametrize("local", [True, False])
+async def test_a_returned_error_collection_is_distinct_from_a_row_alias(local: bool) -> None:
+    page = _page()
+    result = "Problems{}" if local else "row.Problems"
+    data = (
+        "func (r *Reader) trimSpaces(target reflect.Value, row *Record) Problems {\n"
+        f"    issues := {result}\n"
+        "    t := target.Type()\n"
+        "    if row.trim {\n"
+        "    if t.Kind() == reflect.Struct {\n"
+        "        r.trimStruct(target)\n"
+        "    } else if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        '        if bad { issues.add(Problems{"item": err}) }\n'
+        + "        items = reflect.Append(items, next())\n" * 70
+        + "        target.Set(items)\n    }\n    }\n    return issues\n}\n"
+    )
+    page[3] = _unit("Reader::trimSpaces", data, 190)
+    page[4] = _unit("Ignored", "func Ignored() {}\n", 400)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    if local:
+        assert got[3].granularity == "preview"
+        assert "target.Set(items)" in got[3].body
+    else:
+        assert got == budget_units(page, budget)[0]
 
 
 async def test_counting_input_values_can_prevent_a_scalar_default() -> None:
