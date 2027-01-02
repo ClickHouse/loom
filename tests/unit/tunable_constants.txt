@@ -394,7 +394,6 @@ server/memory/domain/grounding.py::_MAX_QUOTE_CHARS
 server/memory/domain/namespace_shapes.py::COORDINATION_MAX_WORDS
 server/memory/domain/okf_bundle.py::MAX_DESCRIPTION
 server/memory/domain/okf_bundle.py::MAX_LINKS_PER_CONCEPT
-server/memory/domain/passage_trim.py::_DEFAULT_BUDGET_TOKENS
 server/memory/domain/procedure_graph.py::MAX_ATTR
 server/memory/domain/procedure_graph.py::MAX_PATH
 server/memory/domain/procedure_graph.py::SPRT_MAX_RUNS
