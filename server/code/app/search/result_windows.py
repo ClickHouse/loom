@@ -8,8 +8,6 @@ from typing import NamedTuple
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
-type _Range = tuple[int, int] | frozenset[int]
-
 
 class RustLines(frozenset[int]):
     """Numbered statements with no literal spanning two source lines."""
@@ -22,10 +20,11 @@ class RustLines(frozenset[int]):
 
 
 class FieldWindow(NamedTuple):
-    """A struct declaration verified to contain consecutive physical fields."""
+    """Consecutive fields and the function verified to read them."""
 
     start: int
     end: int
+    reader: str
 
 
 class BuilderWindow(NamedTuple):
@@ -36,6 +35,7 @@ class BuilderWindow(NamedTuple):
     end: int
 
 
+type _Range = tuple[int, int] | FieldWindow | frozenset[int]
 type ResultWindow = _Range | BuilderWindow
 
 
@@ -75,7 +75,7 @@ def _excerpt(unit: CodeUnit, window: _Range) -> CodeUnit | None:
                 "next": f"code.symbol name={unit.symbol}",
             }
         )
-    start, end = window
+    start, end = window[:2]
     if not unit.start_line <= start <= end <= unit.end_line:
         return None
     return unit.model_copy(
@@ -90,6 +90,19 @@ def _excerpt(unit: CodeUnit, window: _Range) -> CodeUnit | None:
     )
 
 
+def field_group(page: list[CodeUnit], windows: Mapping[str, ResultWindow]) -> bool:
+    """The factory, its fields and their reader make a useful page on their own."""
+    return (
+        len(page) == 3
+        and page[0].unit_id in windows
+        and any(
+            isinstance(window := windows.get(page[i].unit_id), FieldWindow)
+            and window.reader == page[j].unit_id
+            for i, j in ((1, 2), (2, 1))
+        )
+    )
+
+
 def fit_result_windows(
     page: list[CodeUnit],
     windows: Mapping[str, ResultWindow],
@@ -99,10 +112,12 @@ def fit_result_windows(
     """Try the supplied ranges in order, keeping later bodies whole whenever they fit."""
     positions = {u.unit_id: i for i, u in enumerate(page)}
     # An option declaration can sit beyond the page containing its reader.
+    # A complete field group can also precede the iterator.
+    fields = field_group(page, windows)
     windows = {
         key: window
         for key, window in windows.items()
-        if key in positions or not isinstance(window, FieldWindow)
+        if key in positions or not (fields or isinstance(window, FieldWindow))
     }
     if not windows.keys() <= positions.keys():
         return None

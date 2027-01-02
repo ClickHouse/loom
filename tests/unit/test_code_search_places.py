@@ -437,6 +437,9 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         'With a file of empty lines, what does `read_lines("logs").unwrap()` yield?',
         'With a path to an empty directory, what does `read("sample").unwrap()` yield?',
         'No source files exist in this directory. What does `read("sample").unwrap()` yield?',
+        'No files contain Rust code. What values does `read("sample").unwrap()` yield? '
+        "Show the code.",
+        'No paths point to source. What values does `read("sample").unwrap()` yield?',
         'With an absolute path, what values does `read("/tmp/a").unwrap()` yield? Show the code.',
         'With a file, what values does `read("sample").unwrap()` yield?',
         'No code was generated. What does `read("sample").unwrap()` yield?',

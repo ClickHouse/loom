@@ -43,7 +43,9 @@ _COORDINATE_CLAUSE = re.compile(
     rf"{_COORDINATE} (?:only|please)\b|"
     r"(?:with |including )?(?:file *: *line\b|"
     r"(?:(?:file )?(?:paths?|names?|files?) and )?line numbers?(?=$|[.,;?!]))|"
-    r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
+    r"(?:no|without|omit|skip|exclude|avoid|do not|don't) "
+    r"(?:(?:include|including|show|showing|provide|providing|give|giving|paste|pasting) )?"
+    r"(?:(?:any|the|actual|full|example|source|implementation) ){0,3}"
     r"(?:code|snippets?|sources?|implementation)(?=$|[.,;?!]| please\b))",
     re.I,
 )
@@ -212,7 +214,7 @@ def iterator_request(query: str) -> _Request | None:
     )
 
 
-def _fields(unit: CodeUnit, names: frozenset[str]) -> FieldWindow | None:
+def _fields(unit: CodeUnit, names: frozenset[str], reader: str) -> FieldWindow | None:
     lines = retained_source_lines(
         dict(start_line=unit.start_line, end_line=unit.end_line, content=unit.body)
     )
@@ -228,7 +230,7 @@ def _fields(unit: CodeUnit, names: frozenset[str]) -> FieldWindow | None:
     first = found[0]
     while first and lines[first - 1].lstrip().startswith("///"):
         first -= 1
-    return FieldWindow(unit.start_line + first, unit.start_line + found[-1])
+    return FieldWindow(unit.start_line + first, unit.start_line + found[-1], reader)
 
 
 def place_iterator(
@@ -267,7 +269,7 @@ def place_iterator(
                     and u.kind == "class_skeleton"
                     and u.path == ranked[0].path
                     and name.rpartition("::")[0] == ranked[0].symbol.rpartition("::")[0]
-                    and (span := _fields(u, request.options))
+                    and (span := _fields(u, request.options, ids[1]))
                 ):
                     windows[u.unit_id] = span
             if name.endswith(f"::{request.option_type}::{request.constructor}"):

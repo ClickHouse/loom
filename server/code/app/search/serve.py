@@ -13,7 +13,7 @@ from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
-from server.code.app.search.result_windows import fit_result_windows
+from server.code.app.search.result_windows import field_group, fit_result_windows
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
@@ -100,6 +100,8 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
         page = ranked[:top_k]
         positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
         if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            if field_group(page, st.result_windows):
+                return tuple(range(len(page)))
             return ()
         return positions
     return ()

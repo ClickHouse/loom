@@ -330,6 +330,37 @@ async def test_a_later_yield_in_a_sibling_branch_keeps_its_source(k: int, cap: i
         assert "return Some(Ok(item.to_ascii_uppercase()))" in method.body
 
 
+async def test_the_option_and_its_reader_fit_before_the_iterator_on_a_short_page() -> None:
+    rows, st = _hits(), _state()
+    order = await _order(st, rows, _CONFIGURED, k=3)
+    builder, fields, helper = order[:3]
+    assert helper.symbol.endswith("::refill")
+    field = _line("    pub keep_empty: bool,")
+    expected = [
+        _window(builder, _line("    Ok(Rows {"), builder.end_line),
+        _window(fields, field, field),
+        helper,
+    ]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert cap < sum(map(estimate_unit_tokens, order[:3]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=3,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_CONFIGURED,
+    )
+    assert st.result.tokens_returned <= cap
+    assert st.result.units == expected
+    assert st.result.pool == order and order[3].symbol.endswith("::next")
+
+
 async def test_a_second_yield_in_the_same_branch_keeps_its_source() -> None:
     source = _SOURCE.replace(
         "return Some(Ok(item));",
