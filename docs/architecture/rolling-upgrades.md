@@ -41149,7 +41149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1499. **A per-item source's re-derivation calls and its source worker's calls of its turn
+1507. **A per-item source's re-derivation calls and its source worker's calls of its turn
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
       migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
       on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
