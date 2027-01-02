@@ -231,10 +231,13 @@ async def test_a_source_location_request_keeps_the_original_order(query: str) ->
     assert not st.body_group and not st.result_windows
 
 
-async def test_the_initializer_that_selects_the_result_fits_before_the_shorter_return() -> None:
+@pytest.mark.parametrize("hint", ["", ": Vec<u8>"])
+async def test_the_initializer_that_selects_the_result_fits_before_the_shorter_return(
+    hint: str,
+) -> None:
     source = _SOURCE.replace(
         "let pending = bytes(text);",
-        'let pending = if text == "sample" { vec![42] } else { bytes(text) };',
+        "let pending" + hint + ' = if text == "sample" { vec![42] } else { bytes(text) };',
     )
     rows, st = _rows(source), _state()
     order = await _order(st, rows, _CONFIGURED, k=4)
@@ -256,6 +259,44 @@ async def test_the_initializer_that_selects_the_result_fits_before_the_shorter_r
     assert all(u.body and not u.elided for u in st.result.units)
     assert "vec![42]" in st.result.units[0].body
     assert st.result.units[0].start_line == _line("    let pending = bytes(text);")
+
+
+async def test_a_second_yield_in_the_same_branch_keeps_its_source() -> None:
+    source = _SOURCE.replace(
+        "return Some(Ok(item));",
+        "if item != 0 { return Some(Ok(item)); }\n            return Some(Ok(42));",
+    ).replace(
+        "    if policy.keep_empty",
+        "    // Check the final element first.\n"
+        "    if policy.reverse { items.reverse(); }\n"
+        "    if items.last() == Some(&0) { items.pop(); }\n"
+        "    if policy.keep_empty",
+    )
+    rows = _rows(source)
+    rows[2], rows[5] = rows[5], rows[2]
+    for i, unit in enumerate(rows, 1):
+        unit.vector_rank = i
+        unit.score = 1 / i
+    for plain in (False, True):
+        st = _state()
+        order = await _order(st, rows, _CONFIGURED, k=4, plain=plain)
+        await _serve_page(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            st,
+            order,
+            top_k=4,
+            bodies="auto",
+            token_budget=470,
+            track_path="",
+            embedder=None,
+            question=_CONFIGURED,
+        )
+        assert st.result.tokens_returned <= 470
+        method = next(u for u in st.result.units if u.symbol.endswith("::next"))
+        assert "if item != 0" in method.body
+        assert "return Some(Ok(42))" in method.body
 
 
 @pytest.mark.parametrize(

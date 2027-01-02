@@ -209,27 +209,50 @@ def _option_reader(
 
 
 def _prefix(method: CodeUnit, code: str, call: int) -> tuple[int, int] | None:
-    """Retain initialization and the first successful return when the full loop is too long."""
+    """Keep the whole branch that produces the first success, including nested guards."""
     start = code.index("{") + 1
     first = len(code) - len(code[start:].lstrip())
     done = re.search(r"\breturn\s+Some\s*\(\s*Ok\s*\([^;{}]*\)\s*\)\s*;\s*\}", code)
     if not done or done.start() < call:
         return None
+    # Only shorten a loop between its top-level branches. The first
+    # closing brace after a yield can belong to a guard inside one.
+    blocks: list[bool] = []
+    end = 0
+    for token in re.compile(r"\bloop\s*\{|[{}]").finditer(code, start):
+        if token[0] != "}":
+            blocks.append(token[0].startswith("loop"))
+        elif blocks:
+            blocks.pop()
+            if (
+                token.end() >= done.end()
+                and blocks
+                and blocks[-1]
+                and not re.match(r"\s*else\b", code[token.end() :])
+            ):
+                end = token.end()
+                break
+    if not end:
+        # Outside a loop every remaining branch can determine this call.
+        tail = re.search(r"\n[ \t]*None\s*\}\s*$", code)
+        if not tail or tail.start() < done.end():
+            return None
+        end = tail.start()
     return (
         method.start_line + code.count("\n", 0, first),
-        method.start_line + code.count("\n", 0, done.end()),
+        method.start_line + code.count("\n", 0, end),
     )
 
 
 def _setup(header: re.Match[str], result: re.Match[str], fields: dict[str, str]) -> int:
     """Include the first returned field's initializer, skipping any local functions."""
     depth = 0
-    for token in re.finditer(r"[{}]|\blet\s+(?:mut\s+)?(\w+)\s*=", header.string[: result.start()]):
+    for token in re.finditer(r"[{}]|\blet\s+([^;=]+)(?=[;=])", header.string[: result.start()]):
         if token[0] == "{":
             depth += 1
         elif token[0] == "}":
             depth -= 1
-        elif depth == 1 and token[1] in fields:
+        elif depth == 1 and fields.keys() & set(re.findall(r"\w+", token[1])):
             return token.start()
     return result.start()
 
