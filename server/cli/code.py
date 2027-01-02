@@ -483,10 +483,11 @@ def _add_lint_instructions_parser(
     copies `loom instructions sync` generated that drifted from their source."""
     p_lint = csub.add_parser(
         "lint-instructions",
-        help="Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, "
-        ".claude/**.md, skills) whose path or symbol references no longer "
-        "resolve at the clone's head, and copies `loom instructions sync` generated "
-        "that drifted from their source.",
+        help="Check paths, symbols, npm, Yarn and pnpm scripts, Make targets and synced "
+        "copies in agent instructions at the clone's head.",
+        description="Check scripts and Make targets in inline and fenced code against the "
+        "nearest package.json or Makefile. Commands are never run. Ambiguous commands "
+        "are skipped.",
     )
     _add_common(p_lint)
     p_lint.add_argument(
