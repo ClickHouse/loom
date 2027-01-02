@@ -209,6 +209,32 @@ def of_blocks(
     return split(content, windows, hidden=hidden)
 
 
+def remarked(
+    content: str,
+    stored: Sequence[Segment],
+    marks: Sequence[ChunkMark],
+    hidden: Sequence[HiddenSpan] = (),
+) -> list[Segment]:
+    """A version's segments `stored` cut again at their windows over `content`, its text,
+    each chunk with its mark of `marks` and the text's hidden passages `hidden`: a
+    hidden-text recheck's copy of the live version's chunks with their new marks
+    (`ingest_run._rechunk_or_reflag`)."""
+    windows = [
+        ChunkWindow(
+            s.window_start,
+            s.window_end,
+            s.path,
+            s.speakers,
+            m,
+            depth=s.depth,
+            section_idx=s.section_idx,
+            noise=s.noise,
+        )
+        for s, m in zip(stored, marks, strict=True)
+    ]
+    return split(content, windows, sorted({b for s in stored for b in s.blanks}), hidden)
+
+
 def join(segments: Sequence[Segment]) -> str:
     """The document's text: its segments' text in chunk order."""
     return "".join(s.text for s in segments)

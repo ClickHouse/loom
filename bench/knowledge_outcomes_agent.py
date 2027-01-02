@@ -12,6 +12,9 @@ As a command, which reads the request on standard input, takes its token from
 
 What it does with a request:
 
+* When the request names a `usage_file`, it writes its usage there first, no
+  call yet, as the contract asks of every command. It calls no model, so it
+  never writes it again.
 * One call of each operation in `endpoint.ops`, in order, with the task's
   `request` as `query`: `memory.search` on `endpoint.namespace` for
   `endpoint.agent` (else every agent), `knowledge.search` on the first of
@@ -179,10 +182,22 @@ async def _served(
     return sorted(items, key=lambda item: item.kind != "memory"), calls, stopped
 
 
+def _keep_usage(path: str) -> None:
+    """No call and no model in the usage file at `path`, written whole: a sibling file, then
+    a rename."""
+    usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
+    part = f"{path}.part"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump({"models": [], "usage": usage}, f)
+    os.replace(part, path)
+
+
 async def run_agent(request: Mapping[str, Any], post: Post, token: str) -> dict[str, Any]:
     """The reply to `request`: the task's reads through `post`, then the rule above."""
     if request.get("contract") != CONTRACT:
         raise ValueError(f"the request's contract is not {CONTRACT}")
+    if request.get("usage_file"):
+        _keep_usage(request["usage_file"])
     items, calls, stopped = await _served(request, post, token)
     stated = [
         (fold(label), value, item) for item in items for label, value in candidates(item.text)
@@ -242,7 +257,7 @@ def main() -> int:
     try:
         request = json.loads(sys.stdin.read())
         reply = asyncio.run(_answer(request, os.environ.get("LOOM_API_KEY", "")))
-    except (ValueError, httpx.HTTPError) as e:
+    except (ValueError, OSError, httpx.HTTPError) as e:
         # An error of the task, not an answer: the caller reads the exit status.
         print(f"{type(e).__name__}: {e}", file=sys.stderr)
         return 1

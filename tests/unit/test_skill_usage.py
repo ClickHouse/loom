@@ -590,6 +590,8 @@ async def test_skill_usage_statement_shape() -> None:
         "hashes": [A],
         "published": [at],
         "limit": 7,
+        # no caller: no labelled call is served
+        "ledger_labels": [],
     }
     # The ledger keeps the hash a read answered, never its text.
     selected = ledger.split(" FROM ", 1)[0]
@@ -662,6 +664,7 @@ def test_the_ledger_statement_counts_a_fetch_from_its_publish_on() -> None:
         "hashes": [A],
         "published": [at],
         "limit": 10,
+        "ledger_labels": [],
     }
     rows = run(setup, skill_fetches.FETCHES, params)
     assert [(r["session_id"], r["consumer"], r["transport"], int(r["fetches"])) for r in rows] == [
@@ -703,6 +706,7 @@ def test_a_later_page_of_a_fetch_is_no_fetch_of_its_own() -> None:
         "hashes": [A],
         "published": [NOW - timedelta(days=10)],
         "limit": 10,
+        "ledger_labels": [],
     }
     rows = run(setup, skill_fetches.FETCHES, params)
     assert {r["session_id"]: int(r["fetches"]) for r in rows} == {"s1": 1, "s2": 1}

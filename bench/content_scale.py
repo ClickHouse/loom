@@ -900,9 +900,10 @@ def drop(args: argparse.Namespace) -> int:
 
 def guard(args: argparse.Namespace) -> int:
     """The services a run kept, metered every minute against the cap it recorded, with the
-    spend of each `--spend-file`, and all dropped once the meter reaches it; one a drop
-    leaves standing is dropped again at the next reading. Exit 0 once a `drop` took every
-    one before the cap, 1 once they are gone past it."""
+    spend of each `--spend-file`, and all dropped once the meter reaches it, the dollars it
+    reached saved first (`reached`, which the answers stop on); one a drop leaves standing
+    is dropped again at the next reading. Exit 0 once a `drop` took every one before the
+    cap, 1 once they are gone past it."""
     from bench import content_scale_hosted as hosted
 
     out = Path(args.results)
@@ -925,6 +926,9 @@ def guard(args: argparse.Namespace) -> int:
             dollars = hosted.metered(results, hosted.spend_files(spend), time.time())
             if dollars >= cap["usd"]:
                 cap.setdefault("reached", round(dollars, 2))
+                # Saved before the drop, whose waits on Cloud leave the services kept: the
+                # answers read `reached` and stop on it.
+                saver(out)(results)
                 print(
                     f"stopped at the spend cap: {hosted.cap_reached(dollars, cap['usd'])}",
                     file=sys.stderr,

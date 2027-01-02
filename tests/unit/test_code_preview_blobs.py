@@ -241,6 +241,54 @@ async def test_preview_rechecks_the_mirror_and_ranked_extent_before_reusing_git(
     assert all(child.returncode is not None for _, _, child in mirror.children)
 
 
+@pytest.mark.parametrize("case", ["match", "bad_hash", "shadow", "scoped", "external"])
+async def test_ranked_module_verification_checks_the_file_before_using_a_reader(
+    mirror, monkeypatch, case
+):
+    from server.code.app.search import public_import
+    from tests.unit.test_code_related_methods import _state
+
+    cfg = SimpleNamespace(path_prefixes=("",))
+    monkeypatch.setattr(public_import, "repo_for_namespace", lambda *_: cfg)
+    monkeypatch.setattr(public_import, "present_dir", read.present_dir)
+    path = "src/a.py"
+    files = {path: mirror.files[path]}
+    mirror.repo.file_rows_for_paths.return_value = files
+    mirror.repo.get_state = AsyncMock(return_value=mirror.old)
+    st = _state()
+    source = public_import.RankedSources(
+        set(),
+        {path},
+        {"src/b.py"},
+        lambda texts: "original" if texts[path] == _FIRST.decode() else None,
+    )
+    events = []
+    write = asyncio.StreamWriter.write
+
+    def record(stream, data):
+        events.append(data)
+        return write(stream, data)
+
+    monkeypatch.setattr(asyncio.StreamWriter, "write", record)
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None and await reader
+        assert not events
+        st.result.preview_reader = reader
+        if case == "bad_hash":
+            files[path]["blob_sha"] = blob_sha(_NEXT)
+        elif case == "shadow":
+            files["src/b.py"] = mirror.files["src/b.py"]
+        elif case == "scoped":
+            cfg.path_prefixes = ("src/",)
+        elif case == "external":
+            cfg.indexer = "external"
+        result = await public_import._ranked_export(mirror.repo, "org", "ns", st, source)
+        assert result == ("original" if case == "match" else None)
+        assert st.result.preview_reader is None
+    assert len(events) == int(case in ("match", "bad_hash"))
+    assert len(mirror.children) == 1 and mirror.children[0][2].returncode is not None
+
+
 async def test_preview_uses_on_demand_reader_if_early_start_fails(mirror, monkeypatch):
     spawn = asyncio.create_subprocess_exec
     starts = 0

@@ -38,6 +38,7 @@ from server.identity.domain.policy_rules import (
     compile_breadth,
     compile_leaf,
 )
+from server.observability.store import event_reads
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -95,6 +96,10 @@ def _leaf_failure(leaf: Any, e: Exception, started: float, out: list[LeafResult]
 
 async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]) -> bool:
     started = time.perf_counter()
+    # A leaf's statement reads the ledger rows of its window, those that carry labels its
+    # caller is not served too (a breadth leaf through its marker subquery): the request's
+    # store figures are held back whatever the window holds.
+    event_reads.judging()
     if isinstance(leaf, BreadthWithin):
         compiled = compile_breadth(leaf, ctx)
         if compiled is None:
@@ -144,15 +149,29 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
     if compiled.withheld and not _settled(leaf, compiled.kind, row.get("withheld"), value):
         out.append(LeafResult(op=leaf.op, holds=False, error=_PROTECTED_HISTORY))
         raise _ProtectedHistory(_PROTECTED_HISTORY)
+    shown = _shown_value(compiled.kind, row)
     out.append(
         LeafResult(
             op=leaf.op,
             holds=holds,
-            value=value,
+            value=value if shown is None else shown,
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
     )
     return holds
+
+
+def _shown_value(kind: str, row: dict[str, Any]) -> Any:
+    """The leaf's value over the rows that carry no labels (`CallContext.shown`), or None
+    when its statement reads no such value apart: the gate shows this value, while its
+    verdict counts every row."""
+    if kind == "not_since":
+        if "anchor_shown" not in row:
+            return None
+        return {"anchor_ts": _iso(row.get("anchor_shown")), "left_ts": _iso(row.get("left_shown"))}
+    if kind == "breadth_within" or "n_shown" not in row:
+        return None
+    return int(row.get("n_shown", 0) or 0)
 
 
 def _settled(leaf: Any, kind: str, withheld: Any, n: Any) -> bool:
