@@ -15,7 +15,13 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, pg, pg_groups, write_deadline
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import (
+    ALL_EVENTS,
+    LABELLED_EVENTS,
+    served_labelled_sql,
+    served_sql,
+    unlabelled_sql,
+)
 from server.core.naming import ANONYMOUS_IDS, FINAL_SKIPS_RESERVED
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
@@ -176,9 +182,9 @@ def select_dims(dims: Iterable[str]) -> str:
     return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 
 
-def scan_source(dims: Sequence[str], events: str = ALL_EVENTS) -> str:
-    """Both ledger streams (`events`, `ALL_EVENTS` unless a reader selects more columns) as
-    `e`, with the group membership when `idp_group` is grouped: under the Postgres
+def scan_source(dims: Sequence[str], events: str = LABELLED_EVENTS) -> str:
+    """Both ledger streams (`events`, `LABELLED_EVENTS` unless a reader selects more
+    columns) as `e`, with the group membership when `idp_group` is grouped: under the Postgres
     authority the head's, which the read sends (`scan_table`)."""
     if "idp_group" not in dims:
         return f"{events} AS e"
@@ -247,6 +253,33 @@ TURN_USAGE_COLUMNS = (
 )
 
 
+# A summary's event reads bind the labels of the ledger rows its request is served
+# (`served_labels`) and count a row that carries labels only when it is served: filed
+# through a row the caller may not read, it counts for no other caller. The roll-up folds
+# no such row (`agent_cost_rollup_refresh`), so the roll-up statement's tail takes the rows
+# past the roll-up's marks that carry none and the window's rows whose labels are served
+# (`_LABELLED_SERVED`): which read a summary takes never turns on whether its window holds
+# such a row.
+EVENTS_SERVED: Final = f" AND {served_sql()}"
+_LABELLED_SERVED: Final = served_labelled_sql()
+
+
+async def served_labels(
+    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+) -> dict[str, list[int]]:
+    """`{SERVED_PARAM: hashes}` for the summary's reads: the hashes of the labels of the
+    ledger rows of its window and scope the request is served
+    (`event_reads.served_labels`)."""
+    from server.observability.store.event_reads import served_labels as judged_labels
+
+    return await judged_labels(
+        org,
+        "org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" + where,
+        params,
+        ch=ch or _default_client(),
+    )
+
+
 def namespace_scope(namespace: str) -> tuple[str, dict[str, Any]]:
     """The scope fragment, and its parameters, of a summary of one namespace."""
     return " AND namespace = {ns:String}", {"ns": namespace}
@@ -277,6 +310,7 @@ def summary_where(
 
 # The most namespaces `namespaces_worked` names; past it a summary leaves out every row of
 # the operations (`source_cut`).
+# not a setting: a bound on the namespaces one summary reads and then binds, not a policy
 WORKED_NAMESPACES_MAX: Final = 10_000
 
 
@@ -289,15 +323,17 @@ async def namespaces_worked(
 ) -> list[str] | None:
     """Each namespace `where` admits that holds a row of `operations` in the window, for an
     org-wide summary whose scope lists no namespaces; None past `WORKED_NAMESPACES_MAX` of
-    them. It reads the rows' `operation` and `namespace`, not their `args`."""
+    them. It reads the rows' `operation` and `namespace`, not their `args`, and judges their
+    labels as every ledger read of the summary does (`EVENTS_SERVED`, bound in `params`):
+    a source worker's request row can carry labels."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT namespace
-        FROM {ALL_EVENTS}
+        FROM {LABELLED_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
           AND operation IN {{worked_ops:Array(String)}}
-          {where}
+          {where}{EVENTS_SERVED}
         LIMIT {WORKED_NAMESPACES_MAX + 1}
         """,
         params={**params, "worked_ops": list(operations)},
@@ -309,6 +345,7 @@ async def namespaces_worked(
 
 # The most source ids `sources_rederived` names; past it a summary leaves out every
 # re-derivation row (`source_cut`).
+# not a setting: a bound on the source ids one summary reads and then binds, not a policy
 REDERIVED_SOURCES_MAX: Final = 10_000
 
 
@@ -321,15 +358,18 @@ async def sources_rederived(
 ) -> list[str] | None:
     """Each source id (`args['source_id']`, '' on a row of none) the window's rows of the
     re-derivation `operation` that `where` admits book to; None past
-    `REDERIVED_SOURCES_MAX` of them. It reads `args` of that operation's rows alone."""
+    `REDERIVED_SOURCES_MAX` of them. It reads `args` of that operation's rows alone. The
+    rows are a worker's, which carry no labels, so the label term (`EVENTS_SERVED`, bound
+    in `params`) drops none: it keeps every ledger read of the summary judged the same
+    way."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT args['source_id'] AS source
-        FROM {ALL_EVENTS}
+        FROM {LABELLED_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
           AND operation = {{rederive_op:String}}
-          {where}
+          {where}{EVENTS_SERVED}
         LIMIT {REDERIVED_SOURCES_MAX + 1}
         """,
         params={**params, "rederive_op": operation},
@@ -454,7 +494,7 @@ async def summary_rows(
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
           {"" if include_marked else "AND mirror_marked = 0"}
-          {where}
+          {where}{EVENTS_SERVED}
         {("GROUP BY " + group_by_sql) if group_by_sql else ""}
         HAVING ops > 0
         ORDER BY ops DESC
@@ -511,11 +551,11 @@ async def turn_rows(
                sumMap([toString(operation)], [toUInt64(1)]) AS op_counts,
                {PROMPT_CACHE_SELECT}
                {", " + CACHE_SELECT if include_cache else ""}
-        FROM {ALL_EVENTS}
+        FROM {LABELLED_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
           {"" if include_marked else "AND mirror_marked = 0"}
-          {where}
+          {where}{EVENTS_SERVED}
         GROUP BY turn_key
         ORDER BY turn_key = '' DESC, calls > 0 DESC, start_ms DESC
         LIMIT {SUMMARY_LIMIT}
@@ -567,7 +607,7 @@ def _model_scan_sql(
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
               {"" if include_marked else "AND mirror_marked = 0"}
-              {where}
+              {where}{EVENTS_SERVED}
         )
         ARRAY JOIN entries AS e, arrayEnumerate(entries) AS idx
         GROUP BY {", ".join(dims)}
@@ -693,9 +733,12 @@ def _rollup_summary_sql(
     )
     # A sentinel groups apart from the data (`is_mark`, and its month), sorts
     # first and is kept whatever its counts, so neither HAVING nor LIMIT drops
-    # it; LIMIT adds room for the two window months' sentinels. The roll-up keeps
-    # no unpriced count: a third leg counts it (`_unpriced_leg`), so each row
-    # carries its own and the same LIMIT bounds both.
+    # it; LIMIT adds room for the two window months' sentinels. The roll-up counts
+    # the rows that carry no labels, and the tail those past its marks and the
+    # window's rows that carry labels the request is served (`_LABELLED_SERVED`), in
+    # one leg: a leg of their own would cost each summary its own pipeline. The
+    # roll-up keeps no unpriced count: a third leg counts it (`_unpriced_leg`), so
+    # each row carries its own and the same LIMIT bounds both.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     unpriced = _unpriced_leg(folded, dims=dims, unpriced_marked=unpriced_marked)
     cut_leg = "" if cut is None else _cut_leg(where, cut, unpriced_marked=unpriced_marked)
@@ -714,16 +757,18 @@ def _rollup_summary_sql(
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
                    toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm,
                    toUInt64(0) AS unpriced
-            FROM {ALL_EVENTS}
+            FROM {LABELLED_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-              AND ts > {{since:DateTime64(3)}}
-              AND ((ts >= toDateTime64({{last_month:Date}}, 3, 'UTC')
-                    AND ts < toDateTime64({{this_month:Date}}, 3, 'UTC')
-                    AND ingested_at > {{last_mark:DateTime64(3)}})
-                OR (ts >= toDateTime64({{this_month:Date}}, 3, 'UTC')
-                    AND ts < toDateTime64({{this_month:Date}} + toIntervalMonth(1), 3, 'UTC')
-                    AND ingested_at > {{this_mark:DateTime64(3)}}))
+              AND ((ts > {{since:DateTime64(3)}}
+                    AND ((ts >= toDateTime64({{last_month:Date}}, 3, 'UTC')
+                          AND ts < toDateTime64({{this_month:Date}}, 3, 'UTC')
+                          AND ingested_at > {{last_mark:DateTime64(3)}})
+                      OR (ts >= toDateTime64({{this_month:Date}}, 3, 'UTC')
+                          AND ts < toDateTime64({{this_month:Date}} + toIntervalMonth(1), 3, 'UTC')
+                          AND ingested_at > {{this_mark:DateTime64(3)}}))
+                    AND {unlabelled_sql()})
+                OR ({_LABELLED_SERVED}))
               {folded}
             GROUP BY {ROLLUP_DIMS}
             {cut_leg}
@@ -750,11 +795,11 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
                toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, unpriced
         FROM (
             SELECT org, {inner_dims + ", " if inner_dims else ""}count() AS unpriced
-            FROM {ALL_EVENTS}
+            FROM {LABELLED_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
               AND {_unpriced(unpriced_marked)}
-              {where}
+              {where}{EVENTS_SERVED}
             GROUP BY {", ".join(["org", *dims])}
         )
     """
@@ -762,21 +807,23 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
 
 def _cut_leg(where: str, cut: SourceCut, *, unpriced_marked: bool) -> str:
     """The roll-up statement's leg of the cut's operations: the window's rows from the
-    events, those the cut keeps, at the roll-up's grain, with their unpriced count.
-    `operation` is in neither the sort key nor a skip index, so the leg reads the
-    `operation` column of every row the scope and the window admit, and the rest of a
-    row, its `args` among them, only for the operations' rows (PREWHERE)."""
+    events, those the cut keeps, at the roll-up's grain, with their unpriced count. The
+    label term (`EVENTS_SERVED`) is load-bearing here: a source worker's request row, a
+    `put` under a labelled upload among them, can carry labels, and counts only for a
+    caller it is served. `operation` is in neither the sort key nor a skip index, so the
+    leg reads the `operation` column of every row the scope and the window admit, and the
+    rest of a row, its `args` among them, only for the operations' rows (PREWHERE)."""
     return f"""
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
                    toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm,
                    countIf({_unpriced(unpriced_marked)}) AS unpriced
-            FROM {ALL_EVENTS}
+            FROM {LABELLED_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
               AND operation IN {{cut_ops:Array(String)}}
               AND {cut.kept}
-              {where}
+              {where}{EVENTS_SERVED}
             GROUP BY {ROLLUP_DIMS}
     """
 
@@ -791,11 +838,11 @@ async def ask_cache_totals(
     rows = await ch.query_all(
         f"""
             SELECT {CACHE_SELECT}
-            FROM {ALL_EVENTS}
+            FROM {LABELLED_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
               AND operation = 'memory.ask'
-              {where}
+              {where}{EVENTS_SERVED}
         """,
         params=params,
     )

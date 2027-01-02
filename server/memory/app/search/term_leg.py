@@ -36,6 +36,7 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT, is_computed_row, named_row
+from server.memory.domain.seq_ref import position_asked
 from server.memory.domain.trust import live_sha256
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
@@ -63,7 +64,7 @@ def leg_on(input: MemorySearchInput) -> bool:
         return False
     if (input.tags and not input.tags_soft) or (input.category and not input.category_soft):
         return False
-    if date_window.asked(input) or type_check.asked(input):
+    if date_window.asked(input) or type_check.asked(input) or position_asked(input):
         return False
     if input.min_body_chars or input.recent_first or input.anchor_first:
         return False

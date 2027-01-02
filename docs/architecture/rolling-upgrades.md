@@ -40695,34 +40695,263 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1494. **A per-item source's re-derivation calls and its source worker's calls of its turn
+1494. **`workers.status` serves the text of a worker's pass to no caller it would leave a
+      namespace out for, and the memory link and vocabulary ref passes count the
+      repositories they skip** (no migration, no setting, no stored column, no wire field;
+      `admin_routes._serves_pass_text`, `code_link_pass.PassResult.as_dict`,
+      `ontology_refs_pass.RefsResult.as_dict`). N's `/v1/admin/workers.status` serves
+      `last_error`, `namespace` and the strings of `last_outcome` and `detail` to a caller
+      every org admits only where `hidden_namespaces` leaves out none of those orgs'
+      namespaces, and cuts each row to its numbers and flags where it leaves one out or
+      where a restricted set or a label state cannot be read; N-1 serves the text to every
+      caller every org admits. So the same call can be answered a pass's text by N-1 and
+      its cut form by N. N's `memory_code_links` and `ontology_code_refs` passes store in
+      their outcome the number of repositories they skipped, where N-1's store up to five
+      of them by name with why; the newest pass's row is the one served, so a name an N-1
+      pass stored is served until a pass of N follows it, by N only to a caller that may
+      read every namespace. A call is answered by the build of the replica it reaches, so
+      each holds for every call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_admin_listings_keep_to_admitted_orgs.py`,
+      `tests/unit/test_memory_code_links.py` and `tests/unit/test_ontology_refs_pass.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1495. **A source exclusion row keys only the list's entries, holds none of a mirrored
+      source's list, and serves `retired` only to a reader whose labels hide none of the
+      copies it counts** (no migration, no setting, no wire field; a stored form: the
+      `knowledge.source.exclude` audit subject, whose `add` and `address_hmacs` count and
+      key the entries the call listed, and its key `label_hmacs`;
+      `served_counts.COUNT_FIELDS`, `served_counts.mirrored_exclusion`,
+      `source_exclusions.exclude_audit_subject`, `failure_reason.CUT_EVENTS`,
+      `insights.store.audit.MIRRORED_EXCLUSION`). `retired` counts the copies the call
+      retired, an email thread's other parts among them, which are those the caller's label
+      scope keeps. On N, the row of a source whose copies live in the namespace counts in
+      `add` and keys in `address_hmacs` the entries the call listed, an email thread once at
+      its first part's address whichever of its parts were named, and names the lapsed
+      removal entries of the namespace its count was taken under (`label_hmacs`). A request
+      with no caller, whose scope reads no removal, names those a principal that holds none
+      reads, as a caller's row names them (`served_counts.keep_entries`). Its other fields
+      are what the caller sent and the list's entries, which every reader of the namespace
+      is shown, so both builds serve the row itself to every reader of the namespace. N
+      writes a mirrored source's row with its name, reason, requester and `excluded` 0
+      alone, as list and inspect show none of its list. N-1 counts and keys the addresses
+      sent, a later part's among them, writes a mirrored source's row with its counts and
+      hashes, and writes no `label_hmacs`. N-1's row of a namespace source that lists an
+      address answers `excluded` 1 or more, since it answers every entry the list holds; so
+      a row with `add` 1 or more, `excluded` 0 and no `label_hmacs` is N-1's row of a
+      mirrored source. N's `audit.list`, `erasure.export` and snapshot audit tail read such
+      a row without `add`, `remove`, `retired` and its hash lists, as N writes one, and N's
+      document check matches none of it. A row of N-1 that only let entries back in keeps
+      them, since it cannot be told from a namespace source's row that emptied its list, and
+      so does a hash N-1 wrote of a later part's address, which cannot be told from an
+      entry's. N's `audit.list` and `erasure.export` serve `retired` to a reader whose label
+      scope keeps every row of the namespace and of its shadow and that holds every entry
+      the row names, and to a request with no caller; any other reader reads `retired` null
+      beside `counts_withheld: true` and without `label_hmacs`, and `audit.list` answers the
+      row with `row_hash` `''`. On N a row whose `label_hmacs` is null serves its `retired`
+      to no reader with a caller, and one N-1 wrote, which has no such key, to such a reader
+      only in an org that may hold no labelled row. N writes a snapshot's audit tail without
+      `retired` for every caller, and its evidence pack estimate adds no stored length of
+      these rows' subjects. N-1 serves `retired` to every reader of the namespace, serves a
+      row N wrote as stored, `label_hmacs` included, whose keyed hashes tell a reader
+      nothing it can confirm, serves its own mirrored rows as stored and matches them in a
+      document check, and its dashboard words a mirrored source's row N wrote as excluding 0
+      documents. While both serve, one listing can answer `retired` or null, and one check
+      can find a mirrored exclusion N-1 wrote or not, by the replica that serves it. The
+      `knowledge.delete` row the call's retirement writes for each page of retired copies is
+      not judged by this rule. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_source_exclusions.py`, `tests/unit/test_source_audit_counts.py`,
+      `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1496. **A tie the entity tie rule breaks none of lists only the records the rule keeps as
+      leads** (no migration, no setting, no stored form, no wire field; `tie_break` in
+      `server/memory/domain/entity_kinds.py`, `entity_read._break_ties`). Where a kind's
+      tie rule picks none of the records one address reaches in one namespace, N lists as
+      leads those whose context attribute equals the mentioning item's value, when at
+      least one does, then, of those, the ones no more than the rule's `window_s` older
+      than the newest of them, and sets the resolution's `rule` to the rules that removed
+      a record, comma-separated (`context:<attribute>,recency:<seconds>`); N-1 lists every
+      tied record, up to 10, with no `rule`. The rule never leaves one lead, so a two-way
+      tie and every tie the rule breaks answer alike on both builds, and so do ties across
+      namespaces and ties under a kind with no spec. A tie of three or more records can be
+      answered fewer leads and a `rule` by N than by N-1, in a links read's `entity` edges
+      and in the before and after of an `entity.decide` dry run, and a tie of more than 10
+      records that N narrows to 10 or fewer is noted `entity_targets_capped` by N-1 alone.
+      A read is answered by the build of the replica it reaches, so while both builds
+      serve the same link can list either set of leads; a dry run resolves its before and
+      after on one replica, so the builds differing lists no link as changed. Both builds
+      read the same rows and the change stores nothing, so a rollback needs no step.
+      `tests/unit/test_entity_kinds.py` and `tests/unit/test_entity_read.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1497. **A live `high` memory whose writer still has a live chunk of its long value is
+      counted as `high_with_chunk`, repaired by `loom sensitivity-sweep --apply` and the
+      daily sweep, and not served by the chunk's key** (no migration, no setting, no
+      stored form, no wire field; `integrity.HIGH_WITH_CHUNK_SQL`,
+      `sensitivity_sweep_sql.under_high_keys_sql`, `lookups.without_chunks_under_high`). N
+      counts such a memory in the integrity census, as the gauge
+      `loom.integrity.high_with_chunk`, which `LoomIntegrityInvariantBroken` reads, and in
+      the gauges `loom integrity-repair` prints. N's `loom sensitivity-sweep --apply` and
+      N's `sensitivity_sweep` pass list it beside the memories that have a live embedding
+      row and retire what its key still has as for those: the chunk tombstones N writes
+      are the rows a `high` relabel of N-1 writes, and both builds read them alike. N's
+      pass lists the keys where the stored walk gives a reading of `high_with_embedding`
+      or `high_with_chunk` above 0, and N's command ends with a line for each count and
+      exits non-zero while either is above 0. N's `memory.get` answers the `chunk:` key of
+      such a chunk as a missing chunk's and writes no `memory.sensitive_read` row,
+      stitches it into no other chunk's passage, and N's `memory.ask` chunk lookups put
+      none in their pool; each of these reads sends one more statement, the heads of its
+      long-value chunks' writers (under the Postgres memory authority, the authority's),
+      and none when it holds no such chunk. N's chunk writer keeps the chunks of a long
+      value only while its writer holds no `high` memory of the key under any session;
+      N-1's reads the session it wrote alone, so a long value N-1 stores under another
+      session of such a writer keeps its chunks: N counts such a memory, answers each
+      chunk's key as a missing chunk's in `memory.get`, leaves the chunks out of its
+      `memory.ask` chunk lookups and retires them with its command and pass. N-1 counts no
+      such memory, its command and pass do not list one, and it serves the chunk by its
+      key. The repair is N's command, which retires the chunks whichever build the servers
+      run: after it neither build serves them. The census walk is one row of
+      `loom.worker_status` that the lease holder of either build writes: a step N-1 takes
+      counts no `high_with_chunk`, and a walk N-1 finished stores none, which N reads as
+      0, so N's gauge and N's pass see only what the steps N took counted until a walk N
+      takes whole has ended; the command's closing counts are read whole and wait for no
+      walk. N-1 keeps the count of N's steps in a walk's running totals and ignores it. A
+      rollback needs no step. `tests/unit/test_high_with_chunk_local_ch.py`,
+      `tests/unit/test_integrity_census_walk.py` and
+      `tests/unit/test_pipeline_actor_sensitivity_gauges.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1498. **The ledger row of a call by id filed under the namespace of a labelled row or a
+      per-item decision it reached carries that row's entry, and the readers of the
+      ledger's participation columns serve it only to a caller the entry serves** (migration
+      `564_ledger_row_labels.sql`, analyst entity version 17, no setting, no wire field;
+      `audit_label.held_fields`, `ledger.emit_agent_event`, `event_reads.MASKED_EVENTS`).
+      The migration adds `row_labels String DEFAULT ''` to `loom.agent_events` and
+      `agent_events_private`, and `labelled_ops_state` to `agent_cost_rollup_daily`; it
+      changes `agent_cost_rollup_refresh` through a view cutover so the roll-up folds no
+      row that carries labels, and replaces `sql_v1_agent_events` and `sql_v1_usage_daily`
+      with the same columns and sources, leaving out each such row for a user of either
+      build. N writes the entry in `row_labels` on such a request's row, in
+      `loom.agent_events` or, marked, in `agent_events_private`, and the JSON of the same
+      labels, less a per-item decision's key, first in the detail of its
+      `loom.policy_decisions` row; N's `namespace.restricted_access` and
+      `namespace.platform_access` rows of a read by id of a labelled row carry the row's
+      label in `row_labels`, which the audit readers of either build judge as they judge
+      any audit row's labels. N's readers (`agents.connected`, `namespace.summary`,
+      `memory.inspect`, `namespace.audit`, `policy.check`, `policy.decisions`,
+      `cost.summary`, `session.receipt`, `erasure.export` and the other readers of
+      `MASKED_EVENTS`) leave out a row whose entry the caller is not served, and N's
+      `cost.summary` reads the served ones beside the roll-up. N-1 writes no entry, so
+      both builds list N-1's rows to every reader. N-1 selects no column it does not know,
+      so none of its reads or exports hands out an entry, and `policy.decisions` serves no
+      detail. N-1's readers judge no entry: they list and count N's rows to every reader of
+      the namespace, as every earlier build did; N-1's `cost.summary` counts them in a
+      summary read from the events and in its roll-up statement's tail, and leaves them
+      out of the days the roll-up folded. The analyst event views N writes at version 17
+      leave them out; N-1 (version 16) never writes its views over them, and its
+      statements read the same view names. N's erasure of a user or a person writes an
+      entry no reader is served over the entries of the rows it scrubs. N-1's erasure
+      rewrites the columns that name them on N's rows, and what each row pointed at, and
+      leaves the entry, which can hold a per-item decision's key or name the person; no
+      later erasure finds such a row by the person's columns. So each user erasure N runs
+      takes, in its org, and each person erasure, in its namespaces, the rows where
+      `user_id`, `subject`, `audience` or `impersonated_by` is `<erased>` and `row_labels`
+      is neither empty nor that entry, and writes the entry over their labels
+      (`steps_memory._LABELS_LEFT`); the rest of each row is as N-1's erasure left it. Every
+      erasure of a user or a person N-1 runs leaves such rows, and a person erasure N runs
+      clears them in its own namespaces only, so after the last erasure N-1 runs, in the
+      rollout and again after a rollback, clear them in both tables (the value is
+      `audit_label.unread_labels_sql()`). The `SELECT count()` before each `ALTER` counts
+      the rows it rewrites: where it answers 0, skip that `ALTER`. Each `ALTER … UPDATE`
+      is a mutation, which no migration runs: it rewrites the column in every part that
+      holds such a row, so run it at a quiet time. The last statement lists those two
+      mutations while they are not done, by their command, which starts with the column
+      they write (an erasure's scrub of the same tables writes `user_id` first); the step
+      is over once it answers no row:
+
+      ```sql
+      SELECT count() FROM loom.agent_events
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      ALTER TABLE loom.agent_events
+      UPDATE row_labels = concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+              toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                              concat(namespace, '~derived'))),
+              ', "reach_removed": []}]}')
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      SELECT count() FROM loom.agent_events_private
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      ALTER TABLE loom.agent_events_private
+      UPDATE row_labels = concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+              toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                              concat(namespace, '~derived'))),
+              ', "reach_removed": []}]}')
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      SELECT table, mutation_id, command, is_done, latest_fail_reason FROM system.mutations
+      WHERE database = 'loom' AND table IN ('agent_events', 'agent_events_private')
+        AND command LIKE '%UPDATE row_labels = %' AND NOT is_done;
+      ```
+
+      A row N-1's user erasure scrubbed for an entry of its `args` alone keeps its columns
+      and may keep labels that name the user: run that user's erasure again on N, which
+      takes labels that name the user. Otherwise N-1 writes no entry again and reads none of
+      those stored, the views keep leaving out rows that carry one, the roll-up keeps
+      folding none of them, and the analyst entities stay at version 17, which N-1's probe
+      leaves to the newer build. `tests/unit/test_ledger_row_labels.py`,
+      `tests/unit/test_ledger_label_readers.py` and `tests/unit/test_ledger_scrub_args.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1499. **A per-item source's re-derivation calls and its source worker's calls of its turn
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
       migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
       on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
       assigned with mirrored access, and on its replay; `source_worker_turns.booked_to`,
       `source_worker_turns._given_back_untold`, `decision_rederive._source`,
       `decision_rederive._call`, `gates.idempotency_check`, `mining.ITEM_WORK_OPERATIONS`,
-      `source_names.spend_kept`, `source_names.rederive_kept`, `sources.registered_in`, `sources.judged_by_id`,
-      `cost._source_cut`, `cost_store.namespaces_worked`, `cost_store.sources_rederived`,
-      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the source
-      worker that proves a turn of a source whose copies live in its namespace's mirror (a
-      claim that starts one, `stored`, `put`, `put_batch`, `put_identities`, `commit`,
-      `renew`) from the proof on: its row is a marked request's, in `agent_events_private`,
-      naming no source, and the rest of the request keeps its log lines, metrics and spans
-      out of shared sinks. So does a file sent to `POST /v1/knowledge.upload` with the
-      turn's claim, a route that writes no ledger row, from the proof on rather than from
-      its copy's landing in the mirror. N-1 marks only such a source's upload whose copy
-      lands in the mirror and a `put_batch` sent once the mirror exists, and writes its
-      other calls as ordinary rows in `agent_events` booked to the source, with their
-      latency, their reads and the size of their answers. A marked request's row is a
-      required write (`request_tail.defer_required`), so each call N newly marks waits on
-      its row's write and answers an error when the write fails, though what it wrote has
-      landed (a commit's turn state), where N-1 queues an ordinary row and answers. N's
-      claim that started a turn gives its turn lease and budget share back when its response
-      ends undelivered, that write's failure among the causes, where N-1's holds them until
-      the lease lapses. N replays a stored answer that carries `mirrored` as a marked
-      request, where N-1 books the replay as an ordinary row naming no source. N books the
-      re-derivation worker's call as a marked worker row
+      `source_names.spend_kept`, `source_names.rederive_kept`, `sources.registered_in`,
+      `sources.judged_by_id`, `cost._source_cut`, `cost_store.namespaces_worked`,
+      `cost_store.sources_rederived`, `cost_store.source_cut`, `catalog_costs.cost_views`).
+      N marks each call of the source worker that proves a turn of a source whose copies
+      live in its namespace's mirror (a claim that starts one, `stored`, `put`, `put_batch`,
+      `put_identities`, `commit`, `renew`) from the proof on: its row is a marked request's,
+      in `agent_events_private`, naming no source, and the rest of the request keeps its log
+      lines, metrics and spans out of shared sinks. So does a file sent to `POST
+      /v1/knowledge.upload` with the turn's claim, a route that writes no ledger row, from
+      the proof on rather than from its copy's landing in the mirror. N-1 marks only such a
+      source's upload whose copy lands in the mirror and a `put_batch` sent once the mirror
+      exists, and writes its other calls as ordinary rows in `agent_events` booked to the
+      source, with their latency, their reads and the size of their answers. A marked
+      request's row is a required write (`request_tail.defer_required`), so each call N
+      newly marks waits on its row's write and answers an error when the write fails, though
+      what it wrote has landed (a commit's turn state), where N-1 queues an ordinary row and
+      answers. N's claim that started a turn gives its turn lease and budget share back when
+      its response ends undelivered, that write's failure among the causes, where N-1's
+      holds them until the lease lapses. N replays a stored answer that carries `mirrored`
+      as a marked request, where N-1 books the replay as an ordinary row naming no source. N
+      books the re-derivation worker's call as a marked worker row
       (`cost_event.write_marked_cost_event_for`) booked to a per-item source, mirrored or
       observed, whenever one of the sources it reads is one, and a call that reads uploads
       alone to the uploads of the first upload's namespace; N-1 books an ordinary row to the
@@ -40761,9 +40990,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_rederive.py`, `tests/unit/test_source_worker_mirrored.py`,
       `tests/unit/test_source_worker_identities.py`,
       `tests/unit/test_idempotency_transport.py`,
-      `tests/unit/test_http_idempotency_after_auth.py` and
-      `tests/unit/test_catalog_costs.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `tests/unit/test_http_idempotency_after_auth.py`,
+      `tests/unit/test_sql_views_item_work_marked.py` and `tests/unit/test_catalog_costs.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

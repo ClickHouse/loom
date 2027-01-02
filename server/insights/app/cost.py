@@ -160,12 +160,14 @@ async def _source_cut(
     (`cost_store.namespaces_worked`), which reads no row's source. One that may hold a
     re-derivation row reads the sources the window's re-derivation rows book to
     (`cost_store.sources_rederived`) and their registry rows. A summary the roll-up answers
-    keeps its shape (`_rollup_summary_sql`), and one that takes the cut holds its store
-    parts back before the ledger is read, whatever the cut leaves out, so neither the
-    answer's fields nor `Server-Timing` tells whether a per-item source was worked on.
-    These reads are decision statements, since their answer decides which rows the caller
-    reads; the registry reads count in no figure, and while the registry cannot be read
-    such a summary fails, whatever its window holds."""
+    keeps its shape (`_rollup_summary_sql`), and its store parts are held back whatever the
+    cut leaves out, so neither the answer's fields nor `Server-Timing` tells whether a
+    per-item source was worked on. The label judgement (`cost_store.served_labels`) holds
+    them back before the summary's first read (`event_reads.judging`); the cut holds them
+    itself as well, so it does not depend on running after that judgement. These reads are
+    decision statements, since their answer decides which rows the caller reads; the
+    registry reads count in no figure, and while the registry cannot be read such a summary
+    fails, whatever its window holds."""
     from server.knowledge.app.source_names import rederive_kept, spend_kept
     from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
     from server.memory.domain.decision_rederive import OPERATION as REDERIVE
@@ -176,7 +178,7 @@ async def _source_cut(
         return None
     if include_marked and "compute" not in input.measures:
         return None
-    request_work.withhold_store_parts()
+    request_work.withhold_store_parts()  # held by the label judgement too; see above
     namespaces: Sequence[str] | None
     if input.namespace:
         namespaces = [input.namespace]
@@ -615,6 +617,12 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    # A ledger row filed through a row the caller may not read counts only for a caller
+    # that row is served to (`cost_store.served_labels`), whichever read the summary takes,
+    # the cut's reads of the namespaces worked and the sources re-derived included. The
+    # judgement holds the store figures back (`event_reads.judging`): every read tests each
+    # row of its window for labels.
+    params.update(await cost_store.served_labels(input.org, where, params, ch=ch))
     include_marked = _marked_costs_allowed(input)
     cut = await _source_cut(input, where, params, ch, include_marked=include_marked, scope=scope)
     if cut is not None:

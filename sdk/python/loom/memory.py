@@ -127,6 +127,7 @@ _BULK_ENTRY_KEYS = frozenset(
         "valid_to",
         "char_limit",
         "source_class",
+        "seq",
     }
 )
 _IDENTITY_KEYS = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
@@ -864,6 +865,11 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
         "user_id",
         "session_id",
         "run_id",
+        "seq",
+        "seq_from",
+        "seq_to",
+        "near_seq",
+        "window",
         "hyde",
         "retrieval_budget",
         "confidence_weight",
@@ -1269,6 +1275,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
         agent_id: str | None = None,
         confidence: float = 1.0,
         ttl_seconds: int | None = None,
@@ -1309,7 +1316,6 @@ class MemoryClient:
         A code namespace or explicit `repo:<id>` tag selects the repository.
         None detects from the value and retains prior references on an empty
         detection; [] clears them. Linking runs asynchronously after the write.
-
         `valid_at`: real-world time when this fact became true. Distinct
         from `created_at` (when Loom records the row). `list` and `search`
         accept an `as_of` kwarg that filters today's rows by
@@ -1445,6 +1451,7 @@ class MemoryClient:
             derived_from_run=derived_from_run,
             stage=stage,
             only_for=only_for,
+            seq=seq,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1482,6 +1489,7 @@ class MemoryClient:
         tags_soft: bool = False,
         tag_boost: float | None = None,
         include_superseded: bool = False,
+        citations: str | None = None,
         timeout_s: float | None = None,
     ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
@@ -1510,6 +1518,10 @@ class MemoryClient:
         `stated_dates_only=True` leaves out a memory whose writer stated no date.
         The answer then carries `coverage`, each hit the version it served, and
         nothing is credited to a run; `namespace_scope="all_mine"` is refused.
+
+        `citations` is `inline` (the default: each cited key is written `[key]`
+        in the answer) or `none` (the answer has no citation markers, and the
+        keys are only in `memory_keys`).
 
         Returns the server response: `answer`, `source` (synthesized /
         retrieval_only / abstained / record / precedent), `abstain` and
@@ -1549,6 +1561,8 @@ class MemoryClient:
                 payload["tag_boost"] = float(tag_boost)
         if include_superseded:
             payload["include_superseded"] = True
+        if citations:
+            payload["citations"] = citations
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
@@ -1565,6 +1579,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
         agent_id: str | None = None,
         confidence: float = 1.0,
         ttl_seconds: int | None = None,
@@ -1629,6 +1644,7 @@ class MemoryClient:
             derived_from_run=derived_from_run,
             stage=stage,
             only_for=only_for,
+            seq=seq,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -2939,7 +2955,7 @@ class MemoryClient:
         Each entry is a dict with at least `memory_key`, `value`, `memory_type`.
         Optional per-entry: `confidence`, `source_trace`, `ttl_seconds`,
         `tags`, `entities`, `relations`, `entity_types` (as `set()` takes it),
-        `valid_at`, `char_limit`, `pinned`.
+        `valid_at`, `char_limit`, `pinned`, `seq` (its position in the run; 0 is a position).
 
         Returns the server response: `written` in input order (each row's
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
@@ -3456,6 +3472,11 @@ class MemoryClient:
         scope: Scope = "private",
         user_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
+        seq_from: int | None = None,
+        seq_to: int | None = None,
+        near_seq: int | None = None,
+        window: int | None = None,
         agent_id: str | None = None,
         entity_filter: builtins.list[str] | None = None,
         top_k: int = 5,
@@ -3482,6 +3503,15 @@ class MemoryClient:
             payload["run_id"] = run_id if run_id is not None else current_run_id()
         if entity_filter:
             payload["entity_filter"] = entity_filter
+        for name, value in (
+            ("seq", seq),
+            ("seq_from", seq_from),
+            ("seq_to", seq_to),
+            ("near_seq", near_seq),
+            ("window", window),
+        ):
+            if value is not None:
+                payload[name] = value
         return cast(
             "MemorySearchTraceOutput",
             await self._agent.transport.post("/v1/memory.search_trace", payload),

@@ -1054,10 +1054,13 @@ async def _stored_answer_admitted(
     (`_row_admitted`) and files the call's ledger row there. The row is not looked up
     again: where it is now, or that it is gone, changes nothing. An answer that served a
     mirrored item (`CacheHit.served_items`) may be of a per-item decision read through
-    that namespace, whose key it does not keep, so the access rows the call leaves there,
-    its checks asked again included, carry an entry no reader's scope admits
-    (`audit_label.unread_entry`). The check is a wait the op's budget does not price."""
-    unread = op.row_scoped and hit.served_items and hit.row_namespace not in ("", SENTINEL)
+    that namespace, and one that touched a labelled row (`CacheHit.touched_labelled`) of a
+    row held in its derived shadow; it keeps neither the decision's key nor the row's
+    label, so the access rows and the ledger row the call leaves there, its checks asked
+    again included, carry an entry no reader's scope admits (`audit_label.unread_entry`).
+    The check is a wait the op's budget does not price."""
+    held_through = hit.served_items or hit.touched_labelled
+    unread = op.row_scoped and held_through and hit.row_namespace not in ("", SENTINEL)
     if unread and target.org is not None:
         entry = audit_label.unread_entry(hit.row_namespace)
         request_work.note_access_item(target.org, hit.row_namespace, {audit_label.FIELD: [entry]})

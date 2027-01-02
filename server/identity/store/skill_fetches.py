@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # The scope leads with the ledger's key prefix `(org, namespace)` and bounds `ts`, which
 # the table is partitioned by. A worker's row is no request. A marked row (a request
@@ -59,12 +59,21 @@ async def fetch_groups(
     if not published:
         return []
     ch = ch or _default_client()
+    scope: dict[str, Any] = {"org": org, "ns": namespace, "since": since}
+    # A call filed here through a row the caller may not read counts only for a caller that
+    # row is served to (`event_reads.served_labels`).
+    labels = await served_labels(
+        org,
+        "org = {org:String} AND namespace = {ns:String} AND ts >= {since:DateTime64(3)}"
+        " AND operation = 'skill.get'",
+        scope,
+        ch=ch,
+    )
     rows: list[dict[str, Any]] = await ch.query_all(
         FETCHES,
         params={
-            "org": org,
-            "ns": namespace,
-            "since": since,
+            **scope,
+            **labels,
             "hashes": list(published),
             "published": list(published.values()),
             "limit": limit,

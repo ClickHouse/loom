@@ -114,7 +114,8 @@ def _overlaps(unit: CodeUnit, sym: dict[str, Any]) -> bool:
     return s <= unit.end_line and e >= unit.start_line
 
 
-def _tokens(obj: Any) -> int:
+def annotation_tokens(obj: Any) -> int:
+    """Charge a block of counters or one optional list of callees."""
     return len(json.dumps(obj, separators=(",", ":"))) // 4
 
 
@@ -266,7 +267,10 @@ def apply_staged(staged: list[Staged], *, reserve_tokens: int) -> int:
     tokens spent (<= reserve_tokens). The integer fields always survive."""
 
     def spend() -> int:
-        return sum(_tokens([ch, amp, ts]) + _tokens(hop) for _, ch, amp, ts, hop in staged)
+        return sum(
+            annotation_tokens([ch, amp, ts]) + annotation_tokens(hop)
+            for _, ch, amp, ts, hop in staged
+        )
 
     for i in range(len(staged) - 1, -1, -1):
         if spend() <= reserve_tokens:

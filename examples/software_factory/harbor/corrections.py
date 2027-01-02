@@ -90,8 +90,6 @@ READ_BACKOFF_S = 2
 READS = frozenset(
     {"memory.extraction_status", "memory.list", "conversation.list", "conversation.search"}
 )
-# The plugin's hooks need Node 18 or later.
-NODE_MAJOR_MIN = 18
 REACH_PHRASE_CHARS = 80
 STATUS_LIMIT = 500
 # How a failed agent run ended, by the last step `series-agent.json` recorded.
@@ -1450,45 +1448,26 @@ def check_models(source_root: Path, output: Path, model: str) -> None:
         raise Refused("prepare: " + (result.stdout + result.stderr).strip())
 
 
-def node_version(image: str) -> str:
-    """`node --version` in the built image, run without a network."""
-    return subprocess.run(
-        ["docker", "run", "--rm", "--network=none", "--entrypoint", "node", image, "--version"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
 def build_plugin_image(
     study_output: Path, task_id: str, baseline: str, source_root: Path, build_owned_image
 ) -> dict:
-    """The No Loom agent image plus node and the plugin checkout, readable by `agent`,
-    and the node version it carries. Nothing goes into a home directory: Harbor gives
-    each run its own config dir."""
+    """The No Loom agent image, which carries node, plus the plugin checkout, readable
+    by `agent`, and the node version it carries. Nothing goes into a home directory:
+    Harbor gives each run its own config dir."""
     from . import study
+    from .plugin_agent import PLUGIN_DIR
 
     folder = study_output / "corrections-builds" / task_id
     folder.mkdir(parents=True)
-    shutil.copytree(
-        source_root / "integrations/claude-code-plugin",
-        folder / "loom-plugin",
-        ignore=shutil.ignore_patterns("tests", "evals", "node_modules"),
-    )
+    study.stage_plugin(folder / "loom-plugin", source_root)
     reference = study._inspect_image(baseline)["RepoTags"][0]
-    (folder / "Dockerfile").write_text(
-        f"FROM {reference}\nUSER root\n"
-        "RUN apt-get update && apt-get install -y --no-install-recommends nodejs "
-        "&& rm -rf /var/lib/apt/lists/* && node --version\n"
-        "COPY loom-plugin /opt/loom-src/integrations/claude-code-plugin\n"
-        "RUN chmod -R a+rX /opt/loom-src\nUSER agent\n"
-    )
+    (folder / "Dockerfile").write_text(f"FROM {reference}\nCOPY loom-plugin {PLUGIN_DIR}\n")
     image = study._build_runtime(folder, build_owned_image, network="default")
-    version = node_version(image)
-    if int(version.lstrip("v").split(".")[0]) < NODE_MAJOR_MIN:
+    version = study.node_version(image)
+    if int(version.lstrip("v").split(".")[0]) < study.NODE_MAJOR_MIN:
         raise Refused(
             f"prepare: the plugin image for {task_id} has node {version}; "
-            f"the plugin needs Node {NODE_MAJOR_MIN} or later"
+            f"the plugin needs Node {study.NODE_MAJOR_MIN} or later"
         )
     return {"image": image, "node_version": version}
 

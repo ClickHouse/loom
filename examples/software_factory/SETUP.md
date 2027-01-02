@@ -1,8 +1,10 @@
 # Set up Claude Code with Loom in a software factory
 
-Connect Claude Code to Loom over native MCP. Give Claude the repository's indexed
-roots so it can call Loom for unchanged source, tests and linked lessons. Claude
-uses its local tools for Git, edits, test execution and working-copy changes.
+Load Loom's [Claude Code plugin](../../docs/features/integrations/claude-code.md) in
+the worker. It brings Loom's MCP server, its hooks and its skills. Give Claude the
+repository's indexed roots so it can call Loom for unchanged source, tests and
+linked lessons. Claude uses its local tools for Git, edits, test execution and
+working-copy changes.
 
 ## Bind the worker to a repository
 
@@ -16,29 +18,21 @@ uses its local tools for Git, edits, test execution and working-copy changes.
    code](../../docs/use-cases/memory-linked-to-code.md) and check their link state
    before relying on them. Use a separate writable namespace per evaluation attempt.
 3. Supply `LOOM_BASE_URL` without a trailing slash, `LOOM_API_KEY` from your secret
-   store, and `LOOM_CODE_SCOPE` as `<org>/<code-namespace>` in the worker's environment.
-   Put this entry in the repository's `.mcp.json` or pass the file to headless Claude
-   Code with `--mcp-config`. The entry uses the pilot's compact catalog. Use the
-   schema profile recorded in the result you want to reproduce.
+   store, `LOOM_ORG` and, for a worker with memory, `LOOM_NAMESPACE` in the worker's
+   environment, with Node 18 or later on its `PATH` for the hooks. The plugin finds
+   the code namespace from the checkout's `origin` remote. A headless worker loads
+   the plugin from a Loom checkout with `--plugin-dir`. A worker without memory runs
+   the plugin on the code plane alone: give its endpoint `mode=code`.
 
-```json
-{
-  "mcpServers": {
-    "loom": {
-      "type": "http",
-      "url": "${LOOM_BASE_URL}/mcp?toolset=coding&schema_profile=compact",
-      "headers": {
-        "Authorization": "Bearer ${LOOM_API_KEY}",
-        "X-Loom-Code-Scope": "${LOOM_CODE_SCOPE}"
-      }
-    }
-  }
-}
+```bash
+claude -p --plugin-dir /path/to/loom/integrations/claude-code-plugin \
+  --settings '{"pluginConfigs": {"clickhouse-loom": {"options": {"server_url":
+    "https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=code"}}}}' \
+  "$TASK"
 ```
 
-Leave `alwaysLoad` unset to use Loom's per-tool loading hints. With Loom defaults,
-the compact catalog marks `loom_code_grep` and `loom_code_edit_context` to load
-upfront. Other tools are available through Claude Code's tool discovery.
+The plugin asks Loom to mark no tool schema to load upfront. Every Loom tool stays
+available through Claude Code's tool search.
 
 ## Use the same source instructions
 
@@ -57,7 +51,7 @@ fields from the plan and trace.
 
 ```bash
 python3 -m examples.software_factory plan --eval flask --pilot-task pallets__flask-4074 \
-  --pilot-repeats 1 --loom-schema-profile compact --disable-prompt-caching --json > factory-plan.json
+  --pilot-repeats 1 --disable-prompt-caching --json > factory-plan.json
 jq -j '.project_guidance.text' factory-plan.json
 jq -r '.native_solver.options.append_system_prompt' factory-plan.json
 ```
@@ -70,20 +64,20 @@ result so later changes to these files do not change its recipe.
 
 Run one read-only question that needs an implementation and a related test.
 Ask about the repository's behavior in the same way you would in a real task.
-From the worker's checkout, with its `.mcp.json`, `CLAUDE.md` and a copy of the
-rendered plan, capture Claude's native stream. Replace the question for your
-repository. The smoke command preapproves Loom's code tools so a headless
+From the worker's checkout, with the plugin's environment, its `CLAUDE.md` and a
+copy of the rendered plan, capture Claude's native stream. Replace the question
+for your repository. The smoke command preapproves Loom's code tools so a headless
 worker can execute those calls.
 
 ```bash
 FACTORY_SMOKE_QUESTION='Where does Flask register a blueprint, and which existing test covers nested registration? Cite paths and line numbers. Keep the checkout unchanged.'
-claude -p --strict-mcp-config --mcp-config .mcp.json \
-  --allowedTools 'mcp__loom__loom_code_*' \
+claude -p --plugin-dir /path/to/loom/integrations/claude-code-plugin \
+  --allowedTools 'mcp__plugin_clickhouse-loom_loom__loom_code_*' \
   --model "$(jq -r '.model' factory-plan.json)" \
   --append-system-prompt "$(jq -r '.native_solver.options.append_system_prompt' factory-plan.json)" \
   --verbose --output-format stream-json "$FACTORY_SMOKE_QUESTION" > loom-smoke.jsonl
 jq -r 'select(.type == "assistant") | .message.content[]? |
-  select(.type == "tool_use" and (.name | startswith("mcp__loom__loom_code_"))) |
+  select(.type == "tool_use" and (.name | startswith("mcp__plugin_clickhouse-loom_loom__loom_code_"))) |
   [.id, .name] | @tsv' loom-smoke.jsonl
 ```
 

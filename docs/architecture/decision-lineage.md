@@ -2800,6 +2800,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   entry. A repeat answered from a stored answer that served a mirrored item leaves its
   rows under the entry no label scope admits, since the stored answer keeps no decision
   key to judge an item entry by.
+- **Ledger rows.** The transport files the `loom.agent_events` row of such a call under
+  the collection, whose every viewer reads the ledger's participation columns: who called,
+  which op, when, how often. So the row carries the entry its access rows carry, as the
+  JSON of those fields in its `row_labels` column (`event_source.ROW_LABELS`), and a marked
+  row in `agent_events_private` keeps it. Every reader that serves those columns to a
+  namespace viewer (`agents.connected`, `namespace.summary`, `memory.inspect`,
+  `namespace.audit`, `policy.check`, `cost.summary`, `session.receipt`, the dashboard's
+  sharing summary and the rest of the readers of `event_reads.MASKED_EVENTS`) serves the
+  row only to a caller the audit readers would serve the access row to, judged as
+  [ledger rows of labelled calls](labels.md#ledger-rows-of-labelled-calls) says. The
+  history a policy rule counts still takes the row under the collection, and a user
+  erasure rewrites the entry to one no reader is served.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

@@ -2208,6 +2208,10 @@ jobs:
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       - name: Apply migrations
         run: python -m server.cli migrate
+      # The content tier (docs/development/testing.md#the-content-tier): a writer listener
+      # starts only on a replicated batch log, so the log moves before any server starts.
+      - name: Replicate the content batch log
+        run: python dev/ci_content_tier.py
       # The service in front of Loom that signs a token per end user, so the isolation
       # gates' end-user cases run against the Postgres read paths too.
       - name: Test end-user issuer
@@ -2218,7 +2222,16 @@ jobs:
       # deployment's worker process does, and takes no publication lane.
       - name: Start the mirror sender
         run: nohup python dev/ci_mirror_sender.py > mirror_sender.log 2>&1 &
+      # Each web process starts a writer listener on the first free port from 7800. The
+      # servers alone take these settings: a writer port also lengthens the wait an org
+      # deletion states, which cases in the pytest processes check. Background work is off,
+      # so no backup is written to the destination, which boot needs once a shard exists.
       - name: Boot control plane
+        env:
+          LOOM_CONTENT_WRITER_PORT: "7800"
+          LOOM_CONTENT_WRITER_PORTS: "8"
+          LOOM_CONTENT_WRITER_SECRET: ci-only-content-writer-secret
+          LOOM_CONTENT_BACKUP_DESTINATION: http://127.0.0.1:9/loom-content-backups/ci
         run: |
           LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -2228,6 +2241,20 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      # `loom content shard add` runs once a boot recorded the Postgres authority, which
+      # every `loom` command checks.
+      - name: Register a pooled content shard
+        run: >-
+          python -m server.cli content shard add --warehouse ci-pooled
+          --database loom_content_1 --writer localhost:8123 --apply
+      - name: pytest the content tier
+        env:
+          LOOM_CONTENT_WRITER_PORT: "7800"
+          LOOM_CONTENT_WRITER_PORTS: "8"
+          LOOM_CONTENT_WRITER_SECRET: ci-only-content-writer-secret
+          # The booted server's web processes, one listener each.
+          LOOM_TEST_WRITER_LISTENERS: "3"
+        run: pytest -q tests/integration/test_content_tier_pg.py
       # The `loom import` cases and the served-status replay's harness run undeclared, and
       # the latch case checks the server under test while its latch is absent: all need a
       # deployment before its first mirror, which a storage file makes and which sets the
@@ -2953,6 +2980,12 @@ jobs:
           # key file below.
           LOOM_ASSISTANT_ENABLED: "true"
           LOOM_ASSISTANT_PROVIDER: fake
+          # The first server's content tier settings: its listeners hold three ports of
+          # the range, and these processes take the next free ones.
+          LOOM_CONTENT_WRITER_PORT: "7800"
+          LOOM_CONTENT_WRITER_PORTS: "8"
+          LOOM_CONTENT_WRITER_SECRET: ci-only-content-writer-secret
+          LOOM_CONTENT_BACKUP_DESTINATION: http://127.0.0.1:9/loom-content-backups/ci
         run: |
           LOOM_WEB_WORKERS=3 PORT=7778 nohup sh scripts/serve.sh > server-auth.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -2962,6 +2995,17 @@ jobs:
           echo "auth-on control plane never became healthy"
           tail -100 server-auth.log
           exit 1
+      - name: pytest the content tier's listeners (auth on)
+        if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
+        env:
+          LOOM_CONTENT_WRITER_PORT: "7800"
+          LOOM_CONTENT_WRITER_PORTS: "8"
+          LOOM_CONTENT_WRITER_SECRET: ci-only-content-writer-secret
+          # Both servers' web processes, one listener each.
+          LOOM_TEST_WRITER_LISTENERS: "6"
+        run: >-
+          pytest -q
+          tests/integration/test_content_tier_pg.py::test_every_server_process_answers_the_writer_listener_probe
       # Its clients declare no session protection (`loom onboard`'s smoke test, a plugin's
       # hook), so it runs before the next step makes the first mirror on this database.
       - name: pytest isolation gates whose clients declare nothing (Postgres authority, auth on)

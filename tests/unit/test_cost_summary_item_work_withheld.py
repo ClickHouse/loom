@@ -117,13 +117,13 @@ def test_an_org_admin_reads_every_row_and_complete_totals_count_them(
         STORED: (2, 0.0),
         CLAIM: (1, 0.0),
     }
-    assert not held
+    assert held  # as every summary: its reads test each row for labels
     assert registry == []
     totals, held = _summary(monkeypatch, ["namespace", "day"], ch=_Recording(LEDGER))
     assert [(r.namespace, r.day, r.ops, r.cost_usd) for r in totals.rows] == [
         ("team-a", TODAY, 7, 1.875)
     ]
-    assert not held
+    assert held  # as every summary: its reads test each row for labels
 
 
 # A decision of team-a whose remaining documents are team-docs': its re-derivation is

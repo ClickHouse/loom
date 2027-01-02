@@ -678,6 +678,9 @@ def _stored(written: MemorySetOutput) -> tuple[int, str]:
     drew before the verdict and the id of the row merged into); a version above 0 for any
     other verdict of a dry run, which memory.set answers as 0 and an import would read as
     a key that holds the text already."""
+    if written.conflict_verdict == "reverts":
+        # The row stored is the one restored, which memory.set names.
+        return written.version, written.memory_id
     if written.conflict_verdict in NOT_LANDING:
         return 0, ""
     return (next_version() if written.dry_run else written.version), written.memory_id

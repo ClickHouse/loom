@@ -82,6 +82,8 @@ class _CH:
         return {"this_month": THIS_MONTH, "marks": list(self.marks)}
 
     async def query_all(self, sql, params=None, *, external_data=None):
+        if "SELECT DISTINCT row_labels" in sql:
+            return []  # no ledger row of the window carries labels
         self.calls.append((" ".join(sql.split()), dict(params or {})))
         self.in_flight += 1
         self.peak = max(self.peak, self.in_flight)
@@ -131,18 +133,28 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     ) in sql
     assert cost_store.ROLLUP_STATES in sql
     # ... UNION ALL the view's aggregation over the events each month's mark
-    # has not passed, after T, UNION ALL the window's rows of work on a source's
-    # items the caller reads (`_cut_leg`), UNION ALL the window's ops with an
+    # has not passed, after T, that carry no labels, and the window's events that
+    # carry labels the request is served, which the roll-up folds none of, both less the
+    # rows of work on a source's items, UNION ALL the window's rows of work on a source's
+    # items the caller reads and is served (`_cut_leg`), UNION ALL the window's ops with an
     # unpriced call (each events leg reads the ordinary/private source union) ...
     assert sql.count("UNION ALL") == 6
+    served = " ".join(cost_store._LABELLED_SERVED.split())
+    assert "AND row_labels = '') OR (" + served in sql
+    assert (
+        f"OR ({served})) AND namespace = {{ns:String}} "
+        "AND operation NOT IN {cut_ops:Array(String)} GROUP BY"
+    ) in sql
     assert (
         "AND operation IN {cut_ops:Array(String)} AND ((operation != {rederive_op:String} "
         "AND (namespace, args['source_id']) IN {kept_src:Array(Tuple(String, String))}) "
         "OR (operation = {rederive_op:String} "
-        "AND (args['source_id'] IN {kept_rederived:Array(String)})))"
+        "AND (args['source_id'] IN {kept_rederived:Array(String)}))) AND namespace = {ns:String}"
+        f"{cost_store.EVENTS_SERVED} GROUP BY"
     ) in sql
+    assert params["ledger_labels"] == []
     assert "FROM loom.agent_events UNION ALL" in sql
-    assert "AND ts > {since:DateTime64(3)}" in sql
+    assert "AND ((ts > {since:DateTime64(3)} AND" in sql
     assert "ingested_at > {last_mark:DateTime64(3)}" in sql
     assert "ingested_at > {this_mark:DateTime64(3)}" in sql
     assert params["this_month"] == THIS_MONTH and params["last_month"] == LAST_MONTH
@@ -284,7 +296,8 @@ def test_the_rollup_statement_counts_unpriced_ops_by_the_callers_keys(monkeypatc
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
         "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
-        "AND operation NOT IN {cut_ops:Array(String)} GROUP BY org, day, operation ) )"
+        "AND operation NOT IN {cut_ops:Array(String)}"
+        f"{cost_store.EVENTS_SERVED} GROUP BY org, day, operation ) )"
     ) in sql
     assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql
     assert [(r.operation, r.unpriced_ops) for r in out.rows] == [("memory.ask", 3)]
