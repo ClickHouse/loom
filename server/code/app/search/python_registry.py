@@ -278,7 +278,12 @@ def _entry_calls(
         and _package(u) == package
         and bare_name(unnumbered(u.symbol)) in entries
     ]
-    if len(functions) != 1 or not (lines := source_lines(functions[0])):
+    if (
+        len(functions) != 1
+        or not production_source(functions[0])
+        or is_generated_file(functions[0].path)
+        or not (lines := source_lines(functions[0]))
+    ):
         return None
     fn = python_function("".join(lines))
     if (

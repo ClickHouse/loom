@@ -371,6 +371,91 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
     assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    "path", ["filters/tests/test_api.py", "filters/vendor/example.py", "filters/readme.md"]
+)
+def test_only_a_production_entry_point_can_identify_a_package(path: str) -> None:
+    rows = _rows()
+    public = rows.pop(0)
+    public.path = path
+    public.symbol = path.rpartition(".")[0].replace("/", ".") + "::apply"
+    rows.insert(3, public)
+    st = _state()
+    assert place_python_registry(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+async def test_keep_the_longest_affordable_prefix_on_a_large_page() -> None:
+    rows = _rows()
+    rows[0].body = (
+        "def apply(expr, rows):\n"
+        "    '''Evaluate the expression against the supplied list of rows and return matching rows. "
+        "The expression can use top, bottom or sorted.'''\n"
+        "    return run(expr, rows)\n"
+    )
+    rows[0].end_line = 3
+    rows[5:5] = [
+        rows[1].model_copy(update={"unit_id": f"extra{i}", "symbol": f"filters.runtime::extra{i}"})
+        for i in range(SEARCH_MAX_RESULTS - 5)
+    ]
+    for i, row in enumerate(rows[1:SEARCH_MAX_RESULTS]):
+        row.body = (
+            f"def {row.unit_id}(values):\n"
+            "    if not values:\n        return None\n"
+            '    return sorted(values, key=lambda x: x.get("name", ""))\n'
+        )
+        row.start_line = 44 + 5 * i
+        row.end_line = row.start_line + 3
+    for rank, unit in enumerate(rows, 1):
+        unit.score = round(0.15 / rank, 6)
+        unit.vector_rank = rank
+        unit.signature = unit.body.splitlines()[0].strip()
+    query = "What does filters.apply('bottom(rows)', data) return?"
+    st = _state()
+    repo = cast(Any, Mock(spec_set=[]))
+    ranked = await _order_window(
+        repo,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=SEARCH_MAX_RESULTS,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert st.body_group
+    cap = 2048
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=SEARCH_MAX_RESULTS,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    expected = max(
+        size
+        for size in range(1, SEARCH_MAX_RESULTS + 1)
+        if (page := budget_units(ranked[:size], cap, body_group=(0,))[0])
+        and len(page) == size
+        and page[0].body
+    )
+    assert expected > 5
+    assert len(st.result.units) == expected
+    assert st.result.units[0].body == rows[0].body
+    assert st.result.tokens_returned <= cap
+    assert st.result.pool == ranked
+
+
 @pytest.mark.parametrize("entry", range(5))
 @pytest.mark.parametrize("method", range(1, 7))
 async def test_a_public_spelling_keeps_the_implementation_visible(entry: int, method: int) -> None:

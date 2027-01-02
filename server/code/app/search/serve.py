@@ -140,7 +140,7 @@ def _preserve_direct_sources(
         return
     # Try every card first. A shorter prefix can still keep both the
     # source and the order that the next cursor will continue from.
-    for size in (len(page), *range(min(len(page) - 1, _FIRST_PAGE), group[-1], -1)):
+    for size in range(len(page), group[-1], -1):
         units, tokens = budget_search_page(
             page[:size],
             budget,
