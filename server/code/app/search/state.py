@@ -33,6 +33,7 @@ class DeferredSource:
 
     changes: tuple[tuple[CodeUnit, CodeUnit], ...]
     extra_tokens: int
+    prefer_source: bool = False
 
     def apply(self, page: list[CodeUnit]) -> list[CodeUnit] | None:
         # Never move annotations onto another span or install half a group.

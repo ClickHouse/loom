@@ -214,7 +214,14 @@ def _input(method: _Function, site: Any, obj: str) -> tuple[int, bool] | None:
         # alias. The first use in the body must be the unpacking itself.
         refs = method.calls._occurrences(value.text)
         if not refs or any(
-            method.body.start_byte < ref.start_byte < value.start_byte for ref in refs
+            method.body.start_byte < ref.start_byte < value.start_byte
+            and ref.type
+            in {
+                "identifier",
+                "shorthand_property_identifier",
+                "shorthand_property_identifier_pattern",
+            }
+            for ref in refs
         ):
             return None
         site = value
@@ -224,71 +231,6 @@ def _input(method: _Function, site: Any, obj: str) -> tuple[int, bool] | None:
     if binding not in params or method.calls._written(site):
         return None
     return params.index(binding), unpacked
-
-
-def _plain_setup(call: _Return, obj: str, recorded: set[bytes]) -> bool:
-    """Report any fields set before the call. Other input transformations are unsafe."""
-    if not call.arguments or any(a.type not in {"identifier", "undefined"} for a in call.arguments):
-        return False
-    for step in _children(call.method.body):
-        if step.end_byte > call.arguments[0].start_byte:
-            break
-        if step.type == "lexical_declaration":
-            # An options field with a default can be read into a local.
-            decl = _only(step)
-            if (
-                not decl
-                or decl.type != "variable_declarator"
-                or step.child_by_field_name("kind").type != "const"
-                or not (pattern := _only(decl.child_by_field_name("name")))
-                or pattern.type
-                not in {"object_assignment_pattern", "shorthand_property_identifier_pattern"}
-                or pattern.text.decode().partition("=")[0].strip() != obj
-                or not (value := decl.child_by_field_name("value"))
-                or value.type != "identifier"
-            ):
-                return False
-        elif step.type == "if_statement":
-            guard = _only(step.child_by_field_name("condition"))
-            if not guard or guard.type != "identifier" or guard.text.decode() != obj:
-                return False
-        else:
-            return False
-        for node in named_descendants(step):
-            if node.type == "assignment_expression":
-                left = node.child_by_field_name("left")
-                if node.parent.type != "expression_statement" or not re.fullmatch(
-                    rf"{obj}\.\w+", left.text.decode()
-                ):
-                    return False
-                recorded.add(left.child_by_field_name("property").text)
-            elif node.type not in {
-                "variable_declarator",
-                "object_pattern",
-                "object_assignment_pattern",
-                "shorthand_property_identifier_pattern",
-                "ternary_expression",
-                "object",
-                "if_statement",
-                "parenthesized_expression",
-                "statement_block",
-                "expression_statement",
-                "binary_expression",
-                "member_expression",
-                "identifier",
-                "property_identifier",
-                "this",
-                "string",
-                "string_fragment",
-                "number",
-                "true",
-                "false",
-                "null",
-                "undefined",
-                "comment",
-            }:
-                return False
-    return True
 
 
 def _writes(
@@ -322,57 +264,8 @@ def _writes(
     return writes if all(writes.values()) else {}
 
 
-def _reads_recorded(node: Any, recorded: set[bytes]) -> bool:
-    """A field set by the caller can supply the value tested by the helper."""
-    if node.type in {"subscript_expression", "computed_property_name"}:
-        return True
-    if node.type not in {"property_identifier", "shorthand_property_identifier_pattern"}:
-        return False
-    if node.text not in recorded:
-        return False
-    member = node.parent
-    # A plain assignment replaces the value without reading the old one.
-    return not (
-        member.type == "member_expression"
-        and member.parent.type == "assignment_expression"
-        and member.parent.child_by_field_name("left") == member
-    )
-
-
-def _setup_gaps(body: Any, rows: list[str], end: int) -> set[int]:
-    """Omit blank separators and standalone options unused before the return."""
-    used = {
-        node.text
-        for node in named_descendants(body)
-        if node.start_point[0] <= end
-        and node.type in {"identifier", "shorthand_property_identifier"}
-    }
-    skipped: set[int] = set()
-    previous = body.start_point[0]
-    for step in body.named_children:
-        row = step.start_point[0]
-        if row > end:
-            break
-        # A blank line inside a string or template is part of the value.
-        skipped.update(i for i in range(previous + 1, row) if not rows[i - 1].strip())
-        previous = step.end_point[0]
-        if (
-            step.type != "lexical_declaration"
-            or previous != row
-            or rows[row - 1].strip().encode() != step.text
-        ):
-            continue
-        # Never drop calls, defaults with computations or inline statements.
-        match = re.fullmatch(
-            rb"(?:let|const)\s+\{\s*(\w+)\s*(?:=\s*this\.\w+\s*)?\}\s*=\s*\w+;?", step.text
-        )
-        if match and match[1] not in used:
-            skipped.add(row)
-    return skipped
-
-
 def _guard_lines(
-    unit: CodeUnit, body: Any, writes: dict[str, list[Any]], obj: str, recorded: set[bytes]
+    unit: CodeUnit, body: Any, writes: dict[str, list[Any]], obj: str
 ) -> tuple[int, ...]:
     """Keep the code through the unique guard writing every field."""
     if len(writes) < 2 or not any(len(sites) == 1 for sites in writes.values()):
@@ -402,12 +295,6 @@ def _guard_lines(
     end = guards[0].end_point[0]
     if not 0 < end < len(rows) or rows[end - 1].strip() != "}":
         return ()
-    if recorded and any(
-        _reads_recorded(node, recorded)
-        for node in named_descendants(body.parent)
-        if node.start_point[0] <= end
-    ):
-        return ()
     comments = {
         n.start_point[0]
         for n in named_descendants(body)
@@ -415,8 +302,7 @@ def _guard_lines(
         and n.text.startswith(b"//")
         and rows[n.start_point[0] - 1].lstrip().encode().rstrip() == n.text.rstrip()
     }
-    omitted = comments | _setup_gaps(body, rows, end)
-    return tuple(unit.start_line + i - 1 for i in range(1, end + 1) if i not in omitted)
+    return tuple(unit.start_line + i - 1 for i in range(1, end + 1) if i not in comments)
 
 
 def _preview(unit: CodeUnit, lines: tuple[int, ...]) -> CodeUnit:
@@ -494,26 +380,21 @@ async def defer_private_fields(
         if slot is None:
             return ()
         returned = _returned(entry, bare_name(source.symbol), st)
-        recorded: set[bytes] = set()
         if (
             not returned
-            or not _plain_setup(returned, obj, recorded)
+            or not returned.arguments
+            or any(a.type not in {"identifier", "undefined"} for a in returned.arguments)
             or not (parsed := _parse(source, st.result.budget))
         ):
             return ()
         if not (writes := _writes(parsed, fields, obj, returned, slot)):
             return ()
         if cost() > room:
-            if page[caller].elided and any(field in entry.body for field in fields):
-                return ()
-            hidden = recorded if page[caller].elided else set()
-            if not (lines := _guard_lines(source, parsed.body, writes, obj, hidden)):
+            if not (lines := _guard_lines(source, parsed.body, writes, obj)):
                 return ()
             changes[0] = page[helper], _preview(source, lines)
-            if page[caller].elided:
-                changes[1] = page[caller], _preview(entry, returned.lines)
         return pair if 0 < cost() <= room else ()
 
     if await _checked(st, select, "private method"):
-        return DeferredSource(tuple(changes), cost())
+        return DeferredSource(tuple(changes), cost(), prefer_source=page[caller].elided)
     return None

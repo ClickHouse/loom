@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from server.code.app.risk import apply_staged, reserve_for
 from server.code.app.search.handler import _charge_annotations
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
@@ -130,14 +131,11 @@ async def test_a_guarded_return_shows_the_call_and_the_deciding_branch() -> None
     budget = res.tokens_returned + 200
     _charge_annotations(res, spent=12, reserve=200, token_budget=budget)
     assert res.tokens_returned <= budget
-    for result, unit in zip(res.units[1:], rows[1:], strict=True):
-        assert result.granularity == "preview"
-        assert (result.start_line, result.end_line) == (unit.start_line, unit.end_line)
-        assert result.next == f"code.symbol name={unit.symbol}"
-    assert res.units[2].body == (
-        "22\t    const reply = this.#accept(n, options, report);\n"
-        "23\t    this.last = reply;\n24\t    return reply;\n"
-    )
+    result, unit = res.units[1], rows[1]
+    assert result.granularity == "preview"
+    assert (result.start_line, result.end_line) == (unit.start_line, unit.end_line)
+    assert result.next == f"code.symbol name={unit.symbol}"
+    assert res.units[2].body == _ENTRY and res.units[2].granularity == "unit"
     assert res.units[1].body == "".join(
         f"{n}\t{line}" for n, line in enumerate(_HELPER.splitlines(True), 28) if n <= 37 and n != 31
     )
@@ -306,7 +304,7 @@ async def test_each_member_needs_one_complete_definition_in_the_same_class(case:
 
 
 @pytest.mark.parametrize("shortfall", [0, 1])
-async def test_annotations_and_the_two_previews_must_fit_together(shortfall: int) -> None:
+async def test_annotations_and_both_sources_must_fit_together(shortfall: int) -> None:
     res = (await _reply(_rows(long=True), _LONG, long=True)).result
     assert res.deferred_source
     res.units[2].amp = 5
@@ -381,12 +379,16 @@ async def test_a_binding_must_refer_to_the_actual_argument(index: int, old: str,
         "const alias = options; alias.limit = n;",
     ],
 )
-async def test_a_hidden_transformation_cannot_change_the_previewed_guard(transform: str) -> None:
+async def test_a_transformation_cannot_be_hidden_before_the_guard(transform: str) -> None:
     rows = _rows(long=True)
     entry = rows[2]
     entry.body = entry.body.replace("    const reply", f"    {transform}\n    const reply")
     entry.end_line += 1
-    assert not (await _reply(rows, _LONG, long=True)).result.deferred_source
+    res = (await _reply(rows, _LONG, long=True)).result
+    if res.deferred_source:
+        page = res.deferred_source.apply(res.units)
+        assert page and transform in page[2].body
+        assert page[2].body == entry.body.partition("\n")[2]
 
 
 async def test_a_type_only_receiver_does_not_consume_an_argument() -> None:
@@ -429,13 +431,22 @@ async def test_a_caller_reset_stays_between_the_private_call_and_return(
     res = (await _reply(rows, _LONG, long=True)).result
     _charge_annotations(res, spent=10, reserve=204, token_budget=res.tokens_returned + 204)
     assert not res.units[1].elided and "report.refused = true;" in res.units[1].body
-    assert f"23\t    {reset}\n24\t    return reply;" in res.units[2].body
+    assert f"    {reset}\n    return reply;" in res.units[2].body
 
 
 @pytest.mark.parametrize("ext", ["ts", "js"])
 @pytest.mark.parametrize(
     "read",
-    ["report.count", "report['count']", "report?.count", "options.report.count", "report[key]"],
+    [
+        "report.count",
+        "report['count']",
+        "report?.count",
+        "options.report.count",
+        "report[key]",
+        "'count' in report ? 10 : 0",
+        "Object.hasOwn(report, 'count') ? 8 : 0",
+        "Object.keys(report).length",
+    ],
 )
 async def test_the_caller_can_supply_an_input_to_the_guard(ext: str, read: str) -> None:
     rows = _rows(long=True, ext=ext)
@@ -445,34 +456,62 @@ async def test_the_caller_can_supply_an_input_to_the_guard(ext: str, read: str) 
     rows[2].end_line += 1
     rows[1].body = rows[1].body.replace("n * 2", read)
     res = (await _reply(rows, _LONG, long=True)).result
-    assert not res.deferred_source
+    _charge_annotations(res, spent=10, reserve=204, token_budget=res.tokens_returned + 204)
+    assert read in res.units[1].body
+    assert "if (report) report.count = 0;" in res.units[2].body
 
 
 @pytest.mark.parametrize(
-    ("binding", "argument", "keep"),
-    [
-        ("let { label = this.label } = options;", "n", False),
-        ("let { label = this.label } = options;", "label", True),
-        ("const { label } = options;", "sizeOf({ label })", True),
-        ("const { label = getLabel() } = options;", "n", True),
-        ("const { label } = options; reset(n);", "n", True),
-        ("const { label } = getOptions();", "n", True),
-    ],
+    "hint", ["ReportOptions", "{ report?: Details }", "Pick<Params, 'report'>"]
 )
-async def test_a_preview_keeps_bindings_for_the_decision(
-    binding: str, argument: str, keep: bool
-) -> None:
+async def test_a_typed_unpacking_keeps_its_annotation(hint: str) -> None:
+    rows = _rows(long=True)
+    rows[2].body = rows[2].body.replace("{ report } =", f"{{ report }}: {hint} =")
+    res = (await _reply(rows, _LONG, long=True)).result
+    _charge_annotations(res, spent=10, reserve=204, token_budget=res.tokens_returned + 204)
+    assert f"{{ report }}: {hint}" in res.units[2].body and res.units[1].body
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["let x = this.options;", "const x = {options: 2};", "log('options');", "let x: options;"],
+)
+async def test_a_property_string_or_type_does_not_use_the_parameter(setup: str) -> None:
     rows = _rows(long=True)
     rows[1].body = rows[1].body.replace(
-        "    const size = n", f"    {binding}\n    const size = {argument}"
+        "options, report) {",
+        f"options, previous) {{\n    {setup}\n    const {{ report = previous }} = options;",
     )
-    rows[0].end_line += 1
-    rows[1].end_line += 1
+    rows[1].end_line += 2
+    rows[0].end_line += 2
     res = (await _reply(rows, _LONG, long=True)).result
     assert res.deferred_source
     page = res.deferred_source.apply(res.units)
-    assert page and f"30\t    const size = {argument}" in page[1].body
-    assert (binding in page[1].body) is keep
+    assert page and setup in page[1].body
+
+
+@pytest.mark.parametrize("case", ["pair", "partial", "short", "ample"])
+async def test_only_a_complete_pair_can_displace_optional_callees(case: str) -> None:
+    res = (await _reply(_rows(long=True), _LONG, long=True)).result
+    assert res.deferred_source
+    reserve = reserve_for(3)
+    calls = [{"name": "record", "path": "queue.ts", "line": 12}] * 3
+    original = res.units
+    spent = apply_staged([(u, 2, 4, True, calls) for u in original], reserve_tokens=reserve)
+    assert all(u.callees for u in original)
+    allowance = {"short": 20, "ample": reserve}.get(case, 90)
+    budget = res.tokens_returned + res.deferred_source.extra_tokens + allowance
+    if case == "partial":
+        res.legs_timed_out = ["lexical"]
+    _charge_annotations(res, spent=spent, reserve=reserve, token_budget=budget)
+    assert all((u.churn, u.amp, u.tested) == (2, 4, True) for u in res.units)
+    assert all(u.callees for u in original)
+    if case in {"short", "partial"}:
+        assert res.units is original and not res.units[1].body
+        return
+    assert res.units[0].callees and bool(res.units[2].callees) == (case == "ample")
+    assert res.units[1].body and res.units[2].body == _ENTRY
+    assert sum(map(estimate_unit_tokens, res.units)) <= res.tokens_returned <= budget
 
 
 async def test_a_blank_line_inside_a_template_is_part_of_the_value() -> None:

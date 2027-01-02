@@ -29,11 +29,10 @@ from server.code.domain.units import CodeUnit, budget_units
 class _Return(NamedTuple):
     method: _Method
     arguments: list[Any]
-    lines: tuple[int, ...]
 
 
 def _returned(entry: CodeUnit, name: str, st: _SearchState) -> _Return | None:
-    """The private call that supplies the result and the lines that show it."""
+    """The private call that supplies the result and the arguments it receives."""
     parsed = _parse(entry, st.result.budget)
     if not parsed or len(calls := parsed.arguments(name)) != 1:
         return None
@@ -42,13 +41,9 @@ def _returned(entry: CodeUnit, name: str, st: _SearchState) -> _Return | None:
     result = fn.result()
     if not result or fn.other_returns([]):
         return None
-    # The parser surrounds a method with a class on its own line.
-    first = entry.start_line - 1
-    last = fn.steps[-1]
-    returned = tuple(range(first + last.start_point[0], first + last.end_point[0] + 1))
     call = calls[0].parent
     if result == call:
-        return _Return(parsed, arguments, returned)
+        return _Return(parsed, arguments)
     # An async operation can return the original promise after recording it.
     binding = call.parent
     if (
@@ -69,9 +64,7 @@ def _returned(entry: CodeUnit, name: str, st: _SearchState) -> _Return | None:
         and target.type == "identifier"
         and target.text == result.text
     ):
-        start = first + declaration.start_point[0]
-        # Code between the call and return can change the caller's output object.
-        return _Return(parsed, arguments, tuple(range(start, returned[-1] + 1)))
+        return _Return(parsed, arguments)
     return None
 
 
