@@ -430,11 +430,11 @@ def _parts_within(
     (hot, max_parts, throw), (big, max_total, limit) = fullest, largest
     in_partition = _at(fullest, PARTS_WARN_SHARE)
     in_table = _at(largest, PARTS_WARN_SHARE)
+
+    def refused(at: int, setting: str) -> str:
+        return f"inserts refused at {at}" if at else f"no {setting}"
+
     if shown:
-
-        def refused(at: int, setting: str) -> str:
-            return f"inserts refused at {at}" if at else f"no {setting}"
-
         detail = (
             f"max active parts in one partition of a loom table = {max_parts} ({hot}, "
             f"{refused(throw, 'parts_to_throw_insert')}), in one table = {max_total} "
@@ -483,11 +483,11 @@ def _limits_of(row: dict[str, Any]) -> tuple[int, int]:
     return limit("throw"), limit("total")
 
 
-async def _insert_limits(tables: set[str], ch: Any) -> tuple[dict[str, tuple[int, int]], bool]:
+async def _insert_limits(tables: set[str], ch: Any) -> tuple[dict[str, tuple[int, int]], list[str]]:
     """The (parts_to_throw_insert, max_parts_in_total) ClickHouse applies to each of
     `tables`, 0 for none, kept for `LIMITS_SECONDS`, read in one statement for the tables
-    not kept; and whether each was read. A table whose limits cannot be read is judged at
-    the engine's defaults, so the check still judges it."""
+    not kept; and the tables whose limits were not read, which are judged at the engine's
+    defaults so the check still judges them."""
     now = time.monotonic()
     out = {
         t: kept[1] for t in tables if (kept := _LIMITS.get(t)) and now - kept[0] < LIMITS_SECONDS
@@ -499,10 +499,11 @@ async def _insert_limits(tables: set[str], ch: Any) -> tuple[dict[str, tuple[int
             log.info("ops.health: insert limits of %s not read: %s", unread, type(e).__name__)
             rows = []
         for row in rows:
-            out[str(row["table"])] = _limits_of(row)
-            _LIMITS[str(row["table"])] = (now, out[str(row["table"])])
-    read = tables <= out.keys()
-    return {t: out.get(t, (PARTS_THROW_DEFAULT, PARTS_TOTAL_DEFAULT)) for t in tables}, read
+            table = str(row["table"])
+            out[table] = _limits_of(row)
+            _LIMITS[table] = (now, out[table])
+    defaults = (PARTS_THROW_DEFAULT, PARTS_TOTAL_DEFAULT)
+    return {t: out.get(t, defaults) for t in tables}, sorted(tables - out.keys())
 
 
 async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
@@ -514,7 +515,9 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     `ok`. The partition judged is the fullest and the table the one with the most active
     parts, each against the limit ClickHouse applies to its table (`_insert_limits`): no
     Loom table sets its own. A limit that cannot be read is judged at the engine's
-    default, and the detail and `data.limits_read` say so. A read failure of system.parts
+    default, and the detail, naming its table, and `data.limits_read` say so. `top_tables`
+    holds the fullest partitions' tables and the table with the most active parts. A read
+    failure of system.parts
     is `fail` too — the check that cannot run is not a
     check. system.part_log is replica-local and does not exist on a fresh server
     until its first flush, so its read is guarded on its own: absent means
@@ -530,7 +533,7 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
         top = parts[0] if parts else None
         most = max(parts, key=lambda r: int(r["parts"])) if parts else None
         tables = {str(r["table"]) for r in (top, most) if r is not None}
-        limits, limits_read = await _insert_limits(tables, ch)
+        limits, unread = await _insert_limits(tables, ch)
         fullest = (
             (f"loom.{top['table']}", int(top["partition_parts"]), limits[top["table"]][0])
             if top
@@ -564,15 +567,20 @@ async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
         data: dict[str, Any] = {
             "failed_merges": failed,
             "part_log": part_log,
-            "limits_read": limits_read,
+            "limits_read": not unread,
         }
-        if not limits_read:
+        if unread:
+            # Only these tables: the other's limits, kept or read, are the detail's.
+            named = " and ".join(f"loom.{t}" for t in unread)
             detail = (
-                f"{detail}; insert limits not read, judged at {PARTS_THROW_DEFAULT} in a "
-                f"partition and {PARTS_TOTAL_DEFAULT} in a table"
+                f"{detail}; insert limits of {named} not read, judged at "
+                f"{PARTS_THROW_DEFAULT} in a partition and {PARTS_TOTAL_DEFAULT} in a table"
             )
         if shown:
-            data["top_tables"] = parts[:PARTS_TOP_TABLES]
+            # The fullest partitions first, and the table nearest max_parts_in_total, which
+            # a table of many small partitions can leave out of them.
+            listed = parts[:PARTS_TOP_TABLES]
+            data["top_tables"] = listed if most is None or most in listed else [*listed, most]
         else:
             data["failed_merges"] = [
                 {k: v for k, v in row.items() if k != "failures"} for row in failed

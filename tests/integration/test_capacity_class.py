@@ -4,7 +4,8 @@ deployment-wide block that names no org and judges the counts it carries, and sh
 org admin of one org among several the same judgement without the counts, which cover
 every org's rows. A viewer is refused ops.health and an org admin the setting, and
 ops.incidents lists a class incident only past 80% of the class. The counts are the whole
-deployment's, which other tests grow, so the state is judged from them, not assumed.
+deployment's, which other tests grow, so the state is judged from them, not assumed. The
+`clickhouse_parts` check of the same answer reads the insert limits ClickHouse applies.
 
 Needs a running server (LOOM_BASE_URL) that checks bearers; skips otherwise.
 """
@@ -108,6 +109,24 @@ async def test_a_platform_admin_reads_the_counts_and_org_admins_the_same_judgeme
     # A deployment-wide aggregate: no answer names either org.
     text = json.dumps([operator, *checks])
     assert not [org for org in orgs if org in text]
+
+
+@pytest.mark.asyncio
+async def test_the_parts_check_reads_the_insert_limits_clickhouse_applies(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when the statement that reads each judged table's parts_to_throw_insert and
+    max_parts_in_total fails on ClickHouse, which the check shows only as `limits_read`
+    false and a judgement at the engine's defaults."""
+    org = unique_org("parts-limits")
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="petra"
+    )
+    r = await _post(control_plane_url, token, "/v1/ops.health", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+    (parts,) = [c for c in r.json()["checks"] if c["name"] == "clickhouse_parts"]
+    assert parts["data"]["limits_read"] is True, parts
+    assert "not read" not in parts["detail"], parts
 
 
 @pytest.mark.asyncio

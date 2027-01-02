@@ -40167,9 +40167,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       clone is failing now in place of the mirrors' counts. For that caller the default
       answer's problems `audit_writes_dropped`, `out_of_date_checks_*`,
       `code_tier_failing`, `code_tier_far_behind`, `memory_links_behind`,
-      `document_anchors_behind`, `code_repos_untriggered` and
-      `code_audience_config_unversioned` keep their code and severity and say what is
-      wrong without a count (`HealthState.counts_shown`; `loom doctor` reads every count),
+      `document_anchors_behind`, `code_repos_untriggered`,
+      `code_audience_config_unversioned`, `embedding_route_failing`,
+      `embedding_route_rebuild_waiting`, `egress_refused` and `trace_orphans` keep their
+      code and severity and say what is wrong without a count (`HealthState.counts_shown`;
+      `loom doctor` reads the counts of the four it reports, `code_tier_failing`,
+      `code_tier_far_behind`, `out_of_date_checks_*` and `egress_refused`),
       and N's `/v1/health/ready` reasons for a mirror cloning and for a repository's
       audience configuration name no count for any caller. N-1 serves every figure and
       every count to every org admin and to any caller of `/v1/health`. N's

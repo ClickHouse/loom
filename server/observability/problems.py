@@ -1806,9 +1806,8 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "memory_links_behind",
             "warn",
             f"The memory links of {_repositories(count, st)} have trailed the indexed code "
-            "for longer "
-            "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
-            "`missing` as of an older commit.",
+            "for longer than a link pass may take: a memory linked there reads `fresh`, "
+            "`changed` or `missing` as of an older commit.",
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
             "a failed leg names the repository, `skipped` names one whose git mirror is "
             "not on the worker's host and why, and a pass cut at its deadline needs a "
@@ -2040,16 +2039,20 @@ def _audit_problems(st: HealthState) -> list[Problem]:
 def _trace_problems(st: HealthState) -> list[Problem]:
     """One `trace_orphans` warning while this process exported trace roots, in the last
     hour, that no entry point or registered origin opened. A `warn`: every request was
-    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    served. `/v1/health` answers anyone, so it names no span or tenant, and the count,
+    which grows with the work done for every org, only where `counts_shown`."""
     n = st.trace_orphans or 0
     if n <= 0:
         return []
-    noun = "trace root" if n == 1 else "trace roots"
+    if st.counts_shown:
+        roots = f"{n} {'trace root' if n == 1 else 'trace roots'}"
+    else:
+        roots = "trace roots"
     return [
         Problem(
             "trace_orphans",
             "warn",
-            f"This process exported {n} {noun} in the last hour that no request, worker "
+            f"This process exported {roots} in the last hour that no request, worker "
             "pass or registered origin opened: their spans show apart from the work that "
             "caused them.",
             "Find them in the trace store your exporter writes to (otel_exporter: the "
@@ -2072,8 +2075,9 @@ _EGRESS_DONE = {"enforce": "refused", "report": "reported"}
 def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
     call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
-    so only a platform admin's answer and the doctor name the hosts and components. Either
-    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
+    so only a platform admin's answer and the doctor name the hosts and components. An
+    answer `counts_shown` counts distinct hosts, as "at least" once the read is full
+    (`REFUSALS_READ`); another counts none, as the hosts can be ones an org configured.
     `egress_pending` while enforce waits for a live process that runs no check or, with
     `outbound_hosts_implicit` false, one that runs none or still lists the endpoint
     settings' hosts (one fleet read answers for both, so the message names both): a
@@ -2090,7 +2094,10 @@ def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
         refused = any(r.mode == "enforce" for r in rows)
         hosts = len({r.host for r in rows})
         at_least = "at least " if len(rows) >= REFUSALS_READ else ""
-        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        if st.counts_shown:
+            counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        else:
+            counted = "Calls to one or more unlisted hosts"
         if st.egress_names == "hosts":
             named = "; ".join(
                 f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
@@ -2269,22 +2276,26 @@ NOT_DEPLOYMENT_FAULTS = frozenset(
 def _embedding_route_problems(st: HealthState) -> list[Problem]:
     """An org's embedding route that failed its verification, and the orgs a queued model
     change's rebuild waits on. `/v1/health` answers anyone and an org's name is a tenant's,
-    so the orgs are named only as `embedding_route_names` allows; `org.embedding_endpoint`
+    so the orgs are named only as `embedding_route_names` allows, and counted only where
+    `counts_shown`, since a count of them is a count of orgs; `org.embedding_endpoint`
     shows each org's admins its route's state and last error."""
     out: list[Problem] = []
 
     def which(names: tuple[str, ...]) -> str:
         return f": {_first_few(names)}" if st.embedding_route_names else ""
 
+    def orgs(names: tuple[str, ...], noun: str) -> str:
+        return f"{len(names)} {noun}(s)" if st.counts_shown else f"one or more {noun}s"
+
     if failing := st.embedding_routes_failing:
         out.append(
             Problem(
                 "embedding_route_failing",
                 "warn",
-                f"{len(failing)} org embedding route(s) failed verification against the "
-                f"deployment's vectors and serve nothing{which(failing)}. Their orgs' calls "
-                "go to the deployment's embedder where the route's fallback is on, and wait "
-                "where it is off.",
+                f"{orgs(failing, 'org embedding route').capitalize()} failed verification "
+                f"against the deployment's vectors and serve nothing{which(failing)}. Their "
+                "orgs' calls go to the deployment's embedder where the route's fallback is on, "
+                "and wait where it is off.",
                 "The org's admin fixes the endpoint, or saves the route again "
                 "(org.set_embedding_endpoint); the recheck worker verifies a failed route at "
                 "each pass, and a platform admin can clear it (/v1/admin/embedding_endpoint.set).",
@@ -2296,7 +2307,7 @@ def _embedding_route_problems(st: HealthState) -> list[Problem]:
             Problem(
                 "embedding_route_rebuild_waiting",
                 "warn",
-                f"The queued embedding model change's rebuild waits on {len(waiting)} org(s) "
+                f"The queued embedding model change's rebuild waits on {orgs(waiting, 'org')} "
                 f"whose embedding route is not verified for the new model and whose fallback "
                 f"is off{which(waiting)}: their rows are not re-embedded until it is.",
                 "The org's endpoint serves the new model and its admin saves the route again, "

@@ -13,6 +13,7 @@ applies to all of a table's partitions, naming the repair
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -77,11 +78,16 @@ class _CH:
         return None
 
 
-def _parts_check(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> Any:
+def _parts_check(
+    monkeypatch: pytest.MonkeyPatch, ch: _CH, kept: dict[str, tuple[int, int]] | None = None
+) -> Any:
+    """The check's answer, with `kept` the limits a process read less than
+    `LIMITS_SECONDS` ago and no other limit kept from another case."""
     import server.core.ch as _ch
 
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
-    monkeypatch.setattr(ops_mod, "_LIMITS", {})  # no limit kept from another case
+    now = time.monotonic()
+    monkeypatch.setattr(ops_mod, "_LIMITS", {t: (now, v) for t, v in (kept or {}).items()})
     # With auth off the caller reads each table's rows (test_ops_health_deployment_figures).
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
@@ -206,8 +212,8 @@ def test_the_insert_limit_of_a_table_is_judged_on_its_parts_in_all(
     """Fails when a table near max_parts_in_total, which ClickHouse applies to all of a
     table's partitions, reads as quiet because no one partition is near
     parts_to_throw_insert, or when the check judges only the table listed first (the one
-    with the fullest partition), lists a caller more than 20 tables, or names neither table
-    in a warning."""
+    with the fullest partition), lists a caller more than 20 tables and the largest, leaves
+    the largest out of them, or names neither table in a warning."""
     quiet = [{"table": f"t{i:02}", "partition_parts": 1, "parts": 1, "rows": 1} for i in range(30)]
 
     ch = _CH(parts=[_FULLEST, *quiet, _spread(90_000)], failed=[])
@@ -221,11 +227,13 @@ def test_the_insert_limit_of_a_table_is_judged_on_its_parts_in_all(
     assert [t["table"] for t in c.data["top_tables"]] == [
         "memory",
         *[f"t{i:02}" for i in range(19)],
+        "chunk_vectors",
     ]
     sql = next(q for q in ch.sqls if "FROM system.parts" in q and "part_log" not in q)
     assert "sum(n) AS parts" in sql and "LIMIT 1000" in sql
-    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(50_000)], failed=[]))
+    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, *quiet, _spread(50_000)], failed=[]))
     assert c.status == "warn"
+    assert [t["table"] for t in c.data["top_tables"]][-1] == "chunk_vectors"
     assert c.detail == (
         "max active parts in one partition of a loom table = 40 (loom.memory, inserts refused "
         "at 3000), in one table = 50000 (loom.chunk_vectors, inserts refused at 100000)"
@@ -268,7 +276,7 @@ def test_a_partition_is_judged_against_the_parts_to_throw_insert_of_its_table(
     limits = {"memory_embeddings": (throw, 100_000)}
     c = _parts_check(monkeypatch, _CH(parts=[hot], failed=[], limits=limits))
     assert c.status == status
-    assert f"{throw}" in c.detail and "3000" not in c.detail
+    assert f"inserts refused at {throw})" in c.detail and "3000" not in c.detail
 
 
 def test_limits_that_cannot_be_read_are_judged_at_the_defaults_and_said_so(
@@ -282,13 +290,33 @@ def test_limits_that_cannot_be_read_are_judged_at_the_defaults_and_said_so(
     assert c.status == "fail" and c.data["limits_read"] is False
     assert c.detail == (
         "loom.chunk_vectors has 90000 active parts in all (inserts refused at 100000); insert "
-        "limits not read, judged at 3000 in a partition and 100000 in a table"
+        "limits of loom.chunk_vectors and loom.memory not read, judged at 3000 in a partition "
+        "and 100000 in a table"
     )
     unnamed = _CH(parts=[_FULLEST, _spread(100)], failed=[], limits={"memory": (3000, 100_000)})
     c = _parts_check(monkeypatch, unnamed)
     assert c.status == "ok" and c.data["limits_read"] is False
     assert c.detail.endswith(
-        "; insert limits not read, judged at 3000 in a partition and 100000 in a table"
+        "; insert limits of loom.chunk_vectors not read, judged at 3000 in a partition and "
+        "100000 in a table"
+    )
+
+
+def test_a_note_of_limits_not_read_names_only_the_table_judged_at_the_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the note of limits not read covers a table whose limits were kept from an
+    earlier read, so the note contradicts the limit the detail names for it."""
+    hot = {"table": "memory_embeddings", "partition_parts": 2_750, "parts": 2_750, "rows": 1}
+    ch = _CH(parts=[hot, _spread(10_000)], failed=[], unread=True)
+    c = _parts_check(monkeypatch, ch, kept={"memory_embeddings": (10_000, 100_000)})
+    assert ch.limits_asked == [["chunk_vectors"]]
+    assert c.status == "ok" and c.data["limits_read"] is False
+    assert c.detail == (
+        "max active parts in one partition of a loom table = 2750 (loom.memory_embeddings, "
+        "inserts refused at 10000), in one table = 10000 (loom.chunk_vectors, inserts "
+        "refused at 100000); insert limits of loom.chunk_vectors not read, judged at 3000 in "
+        "a partition and 100000 in a table"
     )
 
 
@@ -298,8 +326,13 @@ def test_the_limits_read_are_kept_for_minutes(monkeypatch: pytest.MonkeyPatch) -
     ch = _CH(parts=[], failed=[])
     first = asyncio.run(ops_mod._insert_limits({"memory"}, ch))
     again = asyncio.run(ops_mod._insert_limits({"memory"}, ch))
-    assert first == again == ({"memory": (3000, 100_000)}, True)
+    assert first == again == ({"memory": (3000, 100_000)}, [])
     assert ch.limits_asked == [["memory"]]
+    # read again once they are older than `LIMITS_SECONDS`
+    stale = time.monotonic() - ops_mod.LIMITS_SECONDS - 1
+    monkeypatch.setitem(ops_mod._LIMITS, "memory", (stale, (1, 1)))
+    assert asyncio.run(ops_mod._insert_limits({"memory"}, ch)) == first
+    assert ch.limits_asked == [["memory"], ["memory"]]
 
 
 def test_a_quiet_store_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:

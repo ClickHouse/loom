@@ -434,9 +434,10 @@ def _counted_as(monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
 
 
-def _spelled(*parts: object) -> list[int]:
-    """The counts of `_WORK_COUNTS` the JSON of `parts` spells."""
-    text = json.dumps(parts)
+def _spelled(text: str) -> list[int]:
+    """The counts of `_WORK_COUNTS` the answer's `text` spells anywhere: a block, a problem
+    or a readiness reason. Each has eight digits or more, which no pid, age or hex id of
+    the answer can hold, so a match is a leak."""
     return [n for n in _WORK_COUNTS if str(n) in text]
 
 
@@ -493,7 +494,7 @@ def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
         }
         assert "24681357 audit rows" in lost["message"]
         return
-    assert _spelled(blocks, lost) == []
+    assert _spelled(answer.text) == []
     assert blocks == {
         "llm_cache": {"hit_ms_p50": 1.5, "hit_ms_max": 9.0, "table": "llm_cache"}
         | {"failures_seen": True, **_WITHHELD},
@@ -545,7 +546,7 @@ def test_the_answer_judge_and_the_mirrors_are_counted_only_for_a_platform_admin(
     if caller != "anyone":
         assert (body["answer_judge"], body["mirrors"]) == (_ANSWER_JUDGE, _MIRRORS)
         return
-    assert _spelled(body["answer_judge"], body["mirrors"]) == []
+    assert _spelled(answer.text) == []
     assert body["answer_judge"] == {
         "enabled": True,
         "ready": True,

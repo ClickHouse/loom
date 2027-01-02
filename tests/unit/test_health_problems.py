@@ -1812,6 +1812,31 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
     assert withheld.message.startswith("The document anchors of one or more repositories")
 
 
+def test_audience_grants_changed_without_a_generation_count_the_repositories_only_where_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when anyone not `counts_shown` reads how many repositories of every org carry
+    audience grants that changed at the same configuration generation, or when a caller
+    shown the counts does not; none drifting is no problem."""
+    s = _settings(monkeypatch)
+    assert "code_audience_config_unversioned" not in _codes(
+        collect_problems(s, HealthState(env={}, code_audience_drift=0))
+    )
+    fix = "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out"
+    tail = (
+        " differ from the stored ones at the same generation, and only what both allow is served."
+    )
+    for counts, which in ((True, "2 repositories"), (False, "one or more repositories")):
+        p = _by_code(
+            collect_problems(s, HealthState(env={}, code_audience_drift=2, counts_shown=counts)),
+            "code_audience_config_unversioned",
+        )
+        assert (p.severity, p.source, p.fix) == ("warn", "runtime", fix)
+        assert p.message == (
+            f"configuration changed without a new generation: the audience grants of {which}{tail}"
+        )
+
+
 _AUDIT_TAIL = (
     ": each row may be missing from the audit log. Under the ClickHouse authority a memory "
     "write that failed with 503 (memory.set.audit) stored its memory and is counted under "
@@ -1912,7 +1937,7 @@ def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
     """`/v1/health` answers anyone: the problem names a count, never a span, scope or
     tenant, and every request it counts was served, so it never degrades the status."""
     s = _settings(monkeypatch)
-    problems = collect_problems(s, HealthState(trace_orphans=3, env={}))
+    problems = collect_problems(s, HealthState(trace_orphans=3, env={}, counts_shown=True))
     assert _codes(problems).count("trace_orphans") == 1
     p = _by_code(problems, "trace_orphans")
     assert (p.severity, p.source) == ("warn", "runtime")
@@ -1928,9 +1953,19 @@ def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
         "fires on it above the chart's traceOrphansThreshold and clears an hour after the "
         "last one."
     )
-    one = _by_code(collect_problems(s, HealthState(trace_orphans=1, env={})), "trace_orphans")
+    one = _by_code(
+        collect_problems(s, HealthState(trace_orphans=1, env={}, counts_shown=True)),
+        "trace_orphans",
+    )
     assert one.message.startswith("This process exported 1 trace root in the last hour")
     assert derive_status(True, [p]) == "ok"
+    # The roots grow with the work done for every org: anyone else reads no count.
+    withheld = _by_code(collect_problems(s, HealthState(trace_orphans=3, env={})), "trace_orphans")
+    assert (withheld.severity, withheld.fix) == ("warn", p.fix)
+    assert withheld.message == (
+        "This process exported trace roots in the last hour that no request, worker pass "
+        "or registered origin opened: their spans show apart from the work that caused them."
+    )
 
 
 _EMB = "http://emb.internal:8080/v1"
