@@ -324,7 +324,9 @@ def _constructor_bindings(
         return {}, ""
     owner = constructors[0].symbol.rpartition("::")[0]
     bases = _base_initializers(units, constructors[0], resolve(owner.partition("::")[0], []))
-    source, forwarded = _method_sources(fn, bases=bases)
+    if not (checked := _method_sources(fn, bases=bases)):
+        return {}, ""
+    source, forwarded = checked
     if table not in forwarded or _mutated(source, table):
         return {}, ""
     bound = _bound_fields(fn, args, call.keywords)
@@ -510,7 +512,9 @@ def _factory_nodes(
                 if owner and method is constructor
                 else None
             )
-            source, supplied = _method_sources(method, bases=bases, class_field=field)
+            if not (checked := _method_sources(method, bases=bases, class_field=field)):
+                return None
+            source, supplied = checked
             nodes.extend(source)
             if field and _mutated(source, field):
                 return None
@@ -647,13 +651,13 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
 
 
 def _exposes_receiver(
-    nodes: list[ast.AST], receiver: str, stored: set[str], forwarded: set[ast.AST]
+    nodes: list[ast.AST], receiver: str, fields: set[str], forwarded: set[ast.AST]
 ) -> bool:
     """A helper can replace stored fields through the object or a bound method."""
     uses = {
         n.value
         for n in nodes
-        if isinstance(n, ast.Attribute) and (isinstance(n.ctx, ast.Store) or n.attr in stored)
+        if isinstance(n, ast.Attribute) and (isinstance(n.ctx, ast.Store) or n.attr in fields)
     }
     bases = {
         call.func.value
@@ -688,7 +692,7 @@ def _method_sources(
     *,
     bases: list[CodeUnit] | None = None,
     class_field: str = "",
-) -> tuple[list[ast.AST], set[str]]:
+) -> tuple[list[ast.AST], set[str]] | None:
     """An unchanged constructor argument or a field copied from the receiver keeps its value."""
     nodes = list(ast.walk(method))
     args = method.args.posonlyargs + method.args.args
@@ -724,7 +728,10 @@ def _method_sources(
                 supplied = _passed(method, call, bound=True)
                 if bases is not None:
                     if base := _initializer(bases):
-                        inherited, stored = _method_sources(base, bases=[], class_field=class_field)
+                        checked = _method_sources(base, bases=[], class_field=class_field)
+                        if checked is None:
+                            return None
+                        inherited, stored = checked
                         bound = _bound_fields(base, call.args, call.keywords)
                         supplied = {k for k in supplied & stored if bound.get(k) == k}
                     else:
@@ -754,12 +761,10 @@ def _method_sources(
                     and value.value.id == receiver
                 ):
                     forwarded.add(dest)
-    if (
-        method.decorator_list
-        or isinstance(method, ast.AsyncFunctionDef)
-        or method.name == "__init__"
-        and _exposes_receiver(nodes, receiver, supplied, forwarded)
-    ):
+    if method.name == "__init__" and _exposes_receiver(nodes, receiver, params, forwarded):
+        # The helper may also shadow the registered table on this instance.
+        return None
+    if method.decorator_list or isinstance(method, ast.AsyncFunctionDef):
         supplied.clear()
     visible = [n for n in nodes if n not in forwarded] + inherited
     # Storing the constructor input does not preserve it across later writes.

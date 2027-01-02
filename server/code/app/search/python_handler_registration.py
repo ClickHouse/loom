@@ -239,7 +239,11 @@ def _decorator_proof(
             declaration.targets[0], ast.Name
         ):
             return None
-        if binding_counts(bindings)[declaration.targets[0].id] != 1 or _mutated(bindings, field):
+        if (
+            binding_counts(bindings)[declaration.targets[0].id] != 1
+            or writes_attribute(bindings, methods)
+            or _mutated(bindings, field)
+        ):
             return None
         for stmt in tree.body:
             if (
@@ -292,6 +296,7 @@ def _result_proof(
     methods: set[str],
 ) -> bool | public_import.RankedSources:
     """Require one outer return and one binding of its result, excluding nested returns."""
+    methods = methods | {"__init__"}
     if field and not _published_class_intact(units, registration, field, methods):
         return False
     scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
@@ -551,9 +556,8 @@ def _published_class_intact(
 ) -> bool:
     """A module can replace a method or update the table through a separate alias."""
     directory = registration.path.rpartition("/")[0]
-    protected = methods | {"__init__"}
     for path in {registration.path, f"{directory}/__init__.py"}:
-        pieces = _statements(units, path, protected | {field}, registration)
+        pieces = _statements(units, path, methods | {field}, registration)
         if pieces is None:
             return False
         nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
@@ -562,7 +566,7 @@ def _published_class_intact(
             if pieces is None:
                 return False
             nodes.extend(n for _, tree in pieces for n in _binding_nodes(tree))
-        if writes_attribute(nodes, protected) or _mutated(nodes, field):
+        if writes_attribute(nodes, methods) or _mutated(nodes, field):
             return False
     return True
 

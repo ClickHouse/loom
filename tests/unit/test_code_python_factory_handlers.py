@@ -3420,9 +3420,9 @@ async def test_a_factory_class_can_inherit_its_initializer_and_entry_from_differ
         assert order[2].unit_id == "round_off"
 
 
-@pytest.mark.parametrize("ranked", [True, False])
-@pytest.mark.parametrize("member", ["apply_rules", "run", "unrelated"])
-async def test_a_decorator_can_replace_the_entry_or_its_delegate(ranked: bool, member: str) -> None:
+@pytest.mark.parametrize("where", ["ranked", "decorator", "module"])
+@pytest.mark.parametrize("member", ["apply_rules", "run", "__init__", "unrelated"])
+async def test_a_decorator_can_replace_the_entry_or_its_delegate(where: str, member: str) -> None:
     state, rows, publish = _decorated()
     rows[8].body = "from cart import ops; from cart.api import Job, replace\n"
     rows[3].body = rows[3].body.replace("class Runner:", "class Runner(Job):")
@@ -3440,12 +3440,15 @@ async def test_a_decorator_can_replace_the_entry_or_its_delegate(ranked: bool, m
             12,
         )
     )
-    publish.body = publish.body.replace("catalogue[key] = cls", f"cls.{member} = replace")
-    if ranked:
+    if where != "module":
+        publish.body = publish.body.replace("catalogue[key] = cls", f"cls.{member} = replace")
+    if where == "ranked":
         rows.append(publish)
 
     async def verify(plan: RankedSources) -> str | None:
         source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+        if where == "module":
+            source += f"Plan.{member} = replace\n"
         return plan.match({"cart/plans.py": source})
 
     order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
@@ -3454,6 +3457,20 @@ async def test_a_decorator_can_replace_the_entry_or_its_delegate(ranked: bool, m
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
+
+
+@pytest.mark.parametrize("configure", ["configure(self)", "target = self; configure(target)"])
+async def test_a_helper_can_replace_the_registered_class_table(configure: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory(f"self.meter = meter; {configure}")
+    rows[0].body = "    def apply_rules(self, data): return self.RULES['round'](self, 2)\n"
+    rows[4] = _unit("plans", "fixed_round", "def fixed_round(job, value): return 7", 13)
+    rows.append(
+        _unit("plans", "configure", "def configure(job): job.RULES = {'round': fixed_round}", 16)
+    )
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    assert order[:5] == rows[:5]
+    assert not state.body_group
 
 
 @pytest.mark.parametrize("scope", ["factory", "factory base", "inherited", "nested"])

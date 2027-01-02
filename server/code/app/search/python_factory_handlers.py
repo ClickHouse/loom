@@ -466,7 +466,9 @@ def _neighbors(
         sources.origins[fn] = prefix.partition("::")[0]
         if fn.name == "__init__":
             bases = _base_initializers(units, part, imports.bindings(sources.origins[fn], []))
-            nodes = _method_sources(fn, bases=bases, class_field=factory.class_field)[0]
+            if not (checked := _method_sources(fn, bases=bases, class_field=factory.class_field)):
+                return None
+            nodes, _ = checked
             if bases:
                 module_name = bases[0].symbol.partition("::")[0]
                 local = set(ast.walk(fn))
