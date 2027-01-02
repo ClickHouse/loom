@@ -362,9 +362,10 @@ async def insert_one(
 def _deletions(
     rows: Sequence[Mapping[str, Any]], docs: Mapping[bytes, Sequence[StoredHead]]
 ) -> list[Entry]:
-    """The deletion of the head of each document a tombstone of `rows` deletes, as a hold
-    check reads it (`cb.held`), before the rows' heads are checked against the versions
-    their writers read. A tombstone of a document with no head deletes nothing."""
+    """The deletion of the head of each document a tombstone of `rows` deletes, for the hold
+    check (`cb.held`), before the rows' heads are checked against the versions their writers
+    read. A delete entry must name a content version, so each names its head's; a tombstone
+    of a document with no head deletes nothing, so it has no entry."""
     found = []
     for r in rows:
         uri = str(r["source_uri"])

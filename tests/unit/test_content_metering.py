@@ -137,7 +137,7 @@ def test_a_statement_tag_lists_its_namespaces() -> None:
     assert cm.named_namespaces("") == cm.named_namespaces("1,x") == []
 
 
-def test_the_quota_check_refuses_what_adds_past_a_limit_in_order() -> None:
+def test_the_quota_check_refuses_what_adds_past_a_limit_deletions_first_then_in_order() -> None:
     """Each refusal names the unit it would pass, each entry checked against the usage plus
     what the admitted entries before it add, a deletion's given-back document first."""
     limits = cm.Limits(documents=10, stored_bytes=100, written_bytes_per_hour=50)

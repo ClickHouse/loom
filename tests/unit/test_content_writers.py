@@ -1645,10 +1645,11 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The documents limit against the org's usage as this process last read it: a new
-    document past it is refused by its unit and nothing is written; a deletion and an
-    erasure step in the same org are admitted; a new version adds no document. The check
-    sends no statement: the batch's Postgres statements stay its key read and its lease
-    re-check, and it counts nothing in `loom.org_usage_counts`."""
+    document past it is refused by its unit and nothing is written; a deletion in the batch
+    gives its document back before the batch's additions are counted; of two new documents
+    with room for one, the second is refused; an erasure step is admitted and a new version
+    adds no document. The check sends no statement: the batch's Postgres statements stay its
+    key read and its lease re-check, and it counts nothing in `loom.org_usage_counts`."""
     sent: list[str] = []
 
     async def pg_statement(sql: str, *args: Any) -> Any:
@@ -1670,8 +1671,17 @@ async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(
     assert [n for n, _ in fakes.calls] == ["heads_of", "keys"]
     fakes.heads = [_head(100, cb.head_version(1, 1), uri="doc://b")]
     delete = Entry("doc://b", Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
-    assert await cw.run(b, [_write(), delete]) == [Refusal.QUOTA_DOCUMENTS, None]
-    assert [h["state"] for h in _inserted(fakes)["heads"]] == ["deleted"]
+    assert await cw.run(b, [_write(), delete]) == [None, None]
+    assert sorted(h["state"] for h in _inserted(fakes)["heads"]) == ["deleted", "live"]
+    # Usage 1 of 2 once that batch committed.
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 2)
+    fakes.calls.clear()
+    fakes.heads = []
+    assert await cw.run(b, [_write("doc://c"), _write("doc://d")]) == [
+        None,
+        Refusal.QUOTA_DOCUMENTS,
+    ]
+    assert [h["source_uri"] for h in _inserted(fakes)["heads"]] == ["doc://c"]
     fakes.calls.clear()
     fakes.heads = [_head(100, cb.head_version(1, 2))]
     erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
