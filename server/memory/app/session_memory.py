@@ -72,22 +72,16 @@ async def serves_any(rows: SessionRows) -> bool:
     namespace and its own elsewhere, kept as `servings` keeps it
     (`receipt_reads.serves_any`). The check serves no receipt, so the scope is loaded as
     one that serves no row (`label_scope.unnoted_scope`). The wait and the read run as
-    private work. A wait that fails answers no and notes `servings_unpublished`. A scope
-    that cannot be loaded raises."""
+    private work. A wait that fails raises its error (`pg_validation.UNPUBLISHED_ERRORS`,
+    a retryable 503), as a scope that cannot be loaded does: an unread namespace tells
+    neither way."""
     scope = label_scope.without_requested(
         await label_scope.unnoted_scope(rows.org, rows.namespaces)
     )
     judged = await judged_in(rows.org, scope, rows.namespaces)
     with private_work(logs_after=True), op_named():
-        try:
-            async with _every_row_published(rows.org, judged):
-                return await receipt_reads.serves_any(
-                    rows, Judged(scope, judged) if judged else None
-                )
-        except pg_validation.UNPUBLISHED_ERRORS as e:
-            why = e.code
-    degradations.partial("session", "servings_unpublished", why)
-    return False
+        async with _every_row_published(rows.org, judged):
+            return await receipt_reads.serves_any(rows, Judged(scope, judged) if judged else None)
 
 
 @asynccontextmanager

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import ch_params
 from server.core.principals import COLLECTION_PREFIX
 
 # The window a session is read in.
@@ -50,20 +51,16 @@ class SessionRows:
         }
 
 
-def among_term(among: Sequence[str] | None) -> str:
+def among_bound(among: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
     """The term that bounds a read of where a session's rows lie to `among`, the namespaces
     the caller's token lists, and to the collections, which a grant opens whatever a token
-    lists; none where it lists none (`among_params` binds it)."""
+    lists, and its parameters: a list longer than one form field is bound in as many
+    parameters as it takes (`ch_params.one_of`). None bounds nothing."""
     if among is None:
-        return ""
-    return (
-        " AND (namespace IN {among:Array(String)} OR startsWith(namespace, {collections:String}))"
-    )
-
-
-def among_params(among: Sequence[str] | None) -> dict[str, Any]:
-    """What `among_term` binds."""
-    return {} if among is None else {"among": list(among), "collections": COLLECTION_PREFIX}
+        return "", {}
+    listed, params = ch_params.one_of("namespace", among, "among")
+    term = f" AND ({listed} OR startsWith(namespace, {{collections:String}}))"
+    return term, {**params, "collections": COLLECTION_PREFIX}
 
 
 def own(column: str) -> str:

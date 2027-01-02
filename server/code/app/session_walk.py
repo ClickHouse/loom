@@ -12,9 +12,10 @@ may not read. A page past the first that fails, runs out of time, or meets a gra
 that could not be verified ends the walk with what it kept and no cut.
 
 Where the caller's token lists the namespaces it can read (`listed_reach`), every page is
-read among them alone, so a namespace outside the list is never walked. Elsewhere the pages
-cover every namespace of the org, and how long a walk takes, and whether one runs out of
-time, can follow namespaces the caller does not read."""
+read among them alone, so a namespace outside the list is never walked; elsewhere the pages
+cover every namespace of the org. Either way how long a walk takes, and whether one runs
+out of time, can follow namespaces the caller does not read: a listed token's list holds
+repositories and collections it may hold no grant on, and those still fill pages."""
 
 from __future__ import annotations
 
@@ -115,7 +116,7 @@ async def listed_reach(org: str) -> list[str] | None:
     """The namespaces of `org` the caller's reach can hold where its token lists them: a
     scoped token's claims (`named_claims`, its `ns_roles`), which its gate takes roles from
     alone, and `org`'s repositories, which such a token may read by grant too; a collection
-    opens by grant whatever it lists (`session_sql.among_term`). None where the gate admits
+    opens by grant whatever it lists (`session_sql.among_bound`). None where the gate admits
     past a list (a flat, delegated or wildcard token, or sign-in off) or the repositories
     cannot be read: the walks then read every namespace of the org."""
     auth = current_auth()
@@ -138,14 +139,14 @@ async def walk[K, T](
     namespace: Callable[[T], str],
     cap: int,
     shown: Callable[[Sequence[T]], Coroutine[Any, Any, bool]],
-    until: float,
+    stop_at: float,
 ) -> Walked[T]:
     """The items the caller reaches, from `first`, the first page (`page` with no key: the
     keys it lists in order, one past `cap` when more follow, and the items among them),
     and the pages after it (`page` after the last key of the one before), at most `cap`.
     Past those, a further item the caller reaches that `shown` says shows it a row marks
     the cut. The pages past the first, and every `shown` check, run as private work, each
-    inside what is left of `until`."""
+    inside what is left until `stop_at`, a `time.monotonic()` reading."""
     listed, items = first
     await reach.check((namespace(i) for i in items), first=True)
     kept: list[T] = []
@@ -159,21 +160,21 @@ async def walk[K, T](
             return Walked(kept)
         try:
             with private_work(logs_after=True), op_named():
-                cut: bool = await _bounded(shown(past), until) if past else False
+                cut: bool = await _bounded(shown(past), stop_at) if past else False
                 if cut:
                     return Walked(kept, cut=True)
                 if not more:
                     return Walked(kept)
-                listed, items = await _bounded(page(listed[-1]), until)
-                await _bounded(reach.check((namespace(i) for i in items), first=False), until)
+                listed, items = await _bounded(page(listed[-1]), stop_at)
+                await _bounded(reach.check((namespace(i) for i in items), first=False), stop_at)
         except Exception as e:  # noqa: BLE001 — a page past the first never fails the receipt
             return Walked(kept, failed=e)
 
 
-async def _bounded[T](work: Coroutine[Any, Any, T], until: float) -> T:
-    """`work`'s answer, or `BackendTimeoutError` once `until` passes: its statements take
+async def _bounded[T](work: Coroutine[Any, Any, T], stop_at: float) -> T:
+    """`work`'s answer, or `BackendTimeoutError` once `stop_at` passes: its statements take
     what is left as their deadline, and whatever is still running then is cancelled."""
-    left = until - time.monotonic()
+    left = stop_at - time.monotonic()
     if left <= 0:
         work.close()
         raise BackendTimeoutError("the pages past the first ran out of time")

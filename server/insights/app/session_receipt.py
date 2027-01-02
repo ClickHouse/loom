@@ -17,6 +17,7 @@ the rows lie and checks the reach again, and is cut from it."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -28,6 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth.authz import row_in_scope
+from server.auth.directory import repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app import session_walk
 from server.code.app.agent_use import names_digest
@@ -35,7 +37,7 @@ from server.code.app.call_identity import OwnPrincipals, own_principals
 from server.code.app.coding_session_reach import SessionReach
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
 from server.core import label_scope
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
 from server.core.errors import LoomServerError, ValidationError
@@ -67,8 +69,7 @@ OP = "session.receipt"
 log = logging.getLogger(__name__)
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
-# The furthest back a session is read, as `since_hours` bounds it.
-_LONGEST = timedelta(hours=4320)
+_LONGEST = session_pages.LONGEST
 _HOUR = timedelta(hours=1)
 # Whole receipts as JSON: page 2 is cut from one.
 _RECEIPTS: TtlCache[tuple[Any, ...], str] = TtlCache(
@@ -115,11 +116,13 @@ class _Halves:
 @dataclass(frozen=True, slots=True)
 class _Found:
     """Where the session's rows lie for the caller (`session_pages`): the runs it reaches,
-    the namespaces of the calls and of the servings it reads, their reach, the window
-    the runs give, whose rows are its own, whether a further run or namespace past the
-    bounds shows it a row (`cut`), and the error of a walk that ended early (`failed`)."""
+    the ids of those runs, the namespaces of the calls and of the servings it reads, their
+    reach, the window the runs give, whose rows are its own, whether a further run or
+    namespace past the bounds shows it a row (`cut`), and the error of a walk that ended
+    early (`failed`)."""
 
     runs: list[SessionRun]
+    run_ids: tuple[str, ...]
     called: list[store.LedgerNamespace]
     served: list[str]
     reach: SessionReach
@@ -146,7 +149,8 @@ async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOu
     at = decode_offset(input.cursor, filters) if input.cursor else None
     # Every page reads the window page 1 read, which holds the second it was asked in.
     until = at.until if at else utc_now().replace(microsecond=0) + timedelta(seconds=1)
-    with degradations.unit():
+    # The listed reach and the gate read the org's repository registry once between them.
+    with degradations.unit(), repositories_read_once():
         whole = await _whole(input, until, started)
     offset = at.offset if at else 0
     end = offset + input.limit
@@ -181,7 +185,6 @@ async def _whole(
         if reach.unverified:
             note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
-    run_ids = tuple(sorted({run.run_id for run in found.runs}))
     key = (
         org,
         label_actor(),
@@ -201,7 +204,7 @@ async def _whole(
     rows = SessionRows(
         org=org,
         session_id=sid,
-        runs=run_ids,
+        runs=found.run_ids,
         namespaces=reach.readable,
         admin=reach.admin,
         own_subjects=tuple(found.own.subjects),
@@ -238,28 +241,29 @@ async def _found(org: str, sid: str, asked: datetime, until: datetime) -> _Found
     those it reaches give the run ids every later read matches and, by the earliest start,
     how far back the window reaches; a run it does not reach gives neither. A walk that
     ended early is noted `session: cut_unread` and marks no cut."""
-    until_s = session_walk.deadline(OP)
+    stop_at = session_walk.deadline(OP)
     among = await session_walk.listed_reach(org)
     reach = session_walk.Reach(org)
-    parts: tuple[Awaitable[Any], ...] = (
-        session_pages.runs_walk(reach, sid, among, until_s),
-        session_principals(org),
+    # Read beside the runs, and by each check of a run past their bound.
+    own_read = asyncio.ensure_future(session_principals(org))
+    walked = session_pages.runs_walk(
+        reach, sid, among, stop_at, window=(asked, until), own=own_read
     )
-    runs, own = await gather_or_cancel(*parts)
-    # A client begins its run at the first prompt, after the session's first recall.
+    runs, own = await gather_pair_or_cancel(walked, own_read)
     began = min((run.started_at for run in runs.kept), default=None)
-    since = max(until - _LONGEST, min(asked, began - _HOUR) if began else asked)
+    since = session_pages.window_since(asked, until, began)
+    run_ids = tuple(sorted({run.run_id for run in runs.kept}))
     base = SessionRows(
         org=org,
         session_id=sid,
-        runs=tuple(sorted({run.run_id for run in runs.kept})),
+        runs=run_ids,
         namespaces=(),
         admin=(),
         own_subjects=tuple(own.subjects),
         since=since,
         until=until,
     )
-    called, served = await session_pages.namespaces_walks(reach, base, among, until_s, cut=runs.cut)
+    called, served = await session_pages.namespaces_walks(reach, base, among, stop_at, cut=runs.cut)
     walks = (runs, called, served)
     failed = next((w.failed for w in walks if w.failed is not None), None)
     if failed is not None:
@@ -271,6 +275,7 @@ async def _found(org: str, sid: str, asked: datetime, until: datetime) -> _Found
     }
     return _Found(
         runs=runs.kept,
+        run_ids=run_ids,
         called=called.kept,
         served=served.kept,
         reach=reach.of(names),

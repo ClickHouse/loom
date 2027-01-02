@@ -18,8 +18,9 @@ from the run rows of the keys' own namespace. `session_servings` lists the memor
 coding session was served, and `served_counts` counts them for a page of sessions;
 where the caller's labels may hide a row, both judge each receipt by the rows of its key
 (`_EVERY_ROW_SERVED`), the count in a statement of its own (`judged_served_counts`).
-`serves_any` tells whether some namespaces, those `receipt_namespaces` lists past its first
-page, hold a receipt the caller sees, kept as `session_servings` keeps it.
+`serves_any` tells whether some namespaces, those `receipt_namespaces` lists past the bound
+of those a receipt reads, hold a receipt the caller sees, kept as `session_servings` keeps
+it.
 """
 
 from __future__ import annotations
@@ -41,8 +42,7 @@ from server.core.session_sql import (
     BY_SESSION,
     WINDOW,
     SessionRows,
-    among_params,
-    among_term,
+    among_bound,
     labelled,
     own,
     seen,
@@ -1037,10 +1037,11 @@ async def receipt_namespaces(
     `after`, in name order, at most NAMESPACES_MAX + 1: one past the bound says the next
     page starts after the last. In every namespace of the org, or of `among` where it is
     given, since where a session read is the question: the caller checks each."""
+    bound, bound_params = among_bound(among)
     head = (
         "SELECT DISTINCT namespace AS ns FROM loom.read_receipts"
         " WHERE org = {org:String} AND namespace > {after:String}"
-        f"{among_term(among)} AND {WINDOW} AND kind = 'memory'"
+        f"{bound} AND {WINDOW} AND kind = 'memory'"
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT ns FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})"
@@ -1052,7 +1053,7 @@ async def receipt_namespaces(
             "since": since,
             "until": until,
             "after": after,
-            **among_params(among),
+            **bound_params,
         },
     )
     return [str(r["ns"]) for r in rows]

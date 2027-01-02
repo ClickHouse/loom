@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
+from server.auth.directory import repositories_read_once
 from server.code.app import session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach, memories_served, session_reach
@@ -63,7 +64,12 @@ async def with_memory(
 ) -> SessionPage:
     """The page after `before` of both kinds of session, with what each was served. `code` is
     the code half's page, one session longer when more follow."""
-    reach = await _repo_reach(q) if q.repo_ids else await session_reach(q.org, [])
+    if q.repo_ids:
+        # The listed reach and the gate read the org's repository registry once between them.
+        with repositories_read_once():
+            reach = await _repo_reach(q)
+    else:
+        reach = await session_reach(q.org, [])
     # A memory session past the last code session is not on this page.
     floor = position(code[-1]) if len(code) > limit else None
     memory, served, read_to = await _memory_only(q, reach, before, floor, limit + 1)

@@ -7228,25 +7228,32 @@ statement, the count and the list alike.
   whichever page it lies, and a run it does not reach gives no run id for the other reads
   to match and no earlier start to widen their window. The halves read the namespaces the
   walks kept. Past a bound, a walk reads on until a further run or namespace the caller
-  reads shows it a row, which marks the receipt `truncated`: any run it reaches; a
-  namespace of calls where it is shown a call, any call of a namespace it administers or
-  a request of its own elsewhere (`session_cost.holds_own_call`); a namespace served from
-  where a receipt is kept as its servings are kept (`session_memory.serves_any`, through
-  `receipt_reads.serves_any`). A namespace where it sees only another person's receipts,
-  or where the judgment keeps none, marks no cut however many there are. The first page of
+  reads shows it a row, which marks the receipt `truncated`: a run in a namespace it
+  administers or where it holds a request of its own in the session; a namespace of calls
+  where it is shown a call, any call of a namespace it administers or a request of its
+  own elsewhere (`session_cost.holds_own_call`); a namespace served from where a receipt
+  is kept as its servings are kept (`session_memory.serves_any`, through
+  `receipt_reads.serves_any`). Another person's run where the caller only views, a
+  namespace where it sees only another person's receipts, or one where the judgment keeps
+  none marks no cut however many there are, so a cut always shows the caller a row, and a
+  session it sees nothing of answers `no_such_session` however many runs it has. The
+  first page of
   each walk is the request's own read. Each page past it, its grant checks and the checks
   past a bound run as private work within what is left of the op's latency budget, and a
   grant check there notes nothing, since whether there is such a page follows namespaces
   hidden from the caller. A page past the first that fails, runs out of time, or meets a
-  grant check that could not be verified ends its walk with what it kept and no cut, and
-  notes `session: cut_unread`; where the receipt then shows nothing, it answers that
-  error, not `no_such_session`. Where the caller's token lists the namespaces it can read
-  (a scoped token that is not delegated and claims no `*`: its claims and the org's
-  repositories, and the collections, which a grant opens; `session_walk.listed_reach`),
-  every page is read among those names alone. For any other token the pages cover every
-  namespace of the org, so how long a walk takes, and whether it runs out of time and
-  notes `cut_unread`, can follow how many namespaces hidden from the caller hold the
-  session's rows. That residual is accepted: a list narrower than what the gate admits
+  grant check that could not be verified, or a check past a bound whose wait for Postgres
+  fails, ends its walk with what it kept and no cut, and notes `session: cut_unread`;
+  where the receipt then shows nothing, it answers that error, not `no_such_session`.
+  Where the caller's token lists the namespaces it can read (a scoped token that is not
+  delegated and claims no `*`: its claims and the org's repositories, and the
+  collections, which a grant opens; `session_walk.listed_reach`, which reads the org's
+  repository registry once a request with the gate), every page is read among those
+  names alone. For any other token the pages cover every namespace of the org. Either
+  way how long a walk takes, and whether it runs out of time and notes `cut_unread`, can
+  follow how many namespaces hidden from the caller hold the session's rows: a listed
+  token's list holds repositories and collections it may hold no grant on, and those
+  still fill pages. That residual is accepted: a list narrower than what the gate admits
   would drop rows the caller reads. The memory half of `code.agent_sessions` walks the
   namespaces of the scope's runs the same way (`memory_sessions._repo_reach`), and notes
   `code_index: memory_sessions_capped` only for a further namespace the caller reads past
@@ -7270,9 +7277,10 @@ statement, the count and the list alike.
   still in flight. So whether the wait passes follows revisions the caller does not read,
   as the judgment itself does. It covers the judged namespaces rather than the keys the
   caller is served, since no barrier waits on a set of keys and refuses on a parked
-  delivery: a residual accepted with the judgment's. A wait that fails withholds those namespaces: the list
-  keeps none of their receipts, the count counts none, the cut is not marked, and the
-  answer notes `session: servings_unpublished`. Where the withheld servings leave
+  delivery: a residual accepted with the judgment's. A wait that fails withholds those
+  namespaces: the list keeps none of their receipts, the count counts none, and the
+  answer notes `session: servings_unpublished`; past a bound it ends the walk, as above.
+  Where the withheld servings leave
   `session.receipt` nothing to show, it answers the wait's error (a retryable 503), as for a
   half that failed, not `no_such_session`.
 - Removals that could not be read leave out every row that carries an entry, and label sets

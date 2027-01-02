@@ -803,13 +803,14 @@ async def session_runs(
     implicit run is none of them. In every namespace of the org, or of `among` where it is
     given, since where a session worked is the question: the caller checks each. A run a
     later `run.begin` moved to another session is still among them (`still_in_session`)."""
+    bound, bound_params = session_sql.among_bound(among)
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
         SELECT namespace, run_id, started_at, completed_at, metadata
         FROM loom.agent_runs
         WHERE org = {{org:String}} AND session_id = {{sid:String}}
           AND (namespace, run_id) > ({{after_ns:String}}, {{after_run:String}})
-          {session_sql.among_term(among)}
+          {bound}
           AND NOT match(run_id, {{session_form:String}})
         ORDER BY namespace, run_id, version DESC
         LIMIT 1 BY namespace, run_id
@@ -822,7 +823,7 @@ async def session_runs(
             "after_run": after[1],
             "session_form": SESSION_RUN_ID_SQL,
             "lim": SESSION_RUNS + 1,
-            **session_sql.among_params(among),
+            **bound_params,
         },
     )
     return rows

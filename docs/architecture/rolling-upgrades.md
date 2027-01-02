@@ -40797,28 +40797,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespace the caller reads and that is not another person's own place, at most 256
       runs and 512 namespaces of each kind, and takes the run ids every other read matches,
       and the earliest start that widens their window, from the runs it kept alone. Past a
-      bound it reads on and marks `coverage.truncated` only for a further run the caller
-      reaches, or a further namespace it reads that holds a call it is shown (any call of
-      one it administers, a request of its own elsewhere) or a receipt it is served. The
+      bound it reads on and marks `coverage.truncated` only for a further run in a
+      namespace the caller administers or holds a request of its own in, or a further
+      namespace it reads that holds a call it is shown (any call of one it administers, a
+      request of its own elsewhere) or a receipt it is served. The
       memory half of `code.agent_sessions` reads the namespaces of the scope's runs 513 to
       a page, the caller's own first, keeps 512 it reads, and notes
-      `code_index: memory_sessions_capped` only for a further one it reads. Each page past
-      the first runs as private work within the op's budget and sends the page's read (for
-      runs, two statements: the page and the check of which runs still name the session),
-      the grant checks of the namespaces it lists, with one read of the directory of
-      namespace owners, and, where it holds a namespace the caller reads past a bound, one
-      check of it: `holds_own_call` for calls, none where the caller administers the
-      namespace or the runs are cut; `serves_any` for servings, with, where the labels may
-      hide a row, the check of the label sets of its derived shadows and, under the
-      Postgres memory authority, the wait for publication. A page past the first that fails
-      or runs out of time marks no cut and notes `session: cut_unread` (the memory half:
-      `memory_sessions_capped`). Where the token lists the namespaces it can read, N reads
-      every page among those names, the org's repositories and the collections. N-1 reads
-      at most 257 runs and 513 namespaces of each kind in no key order, whoever reads them:
-      it marks the cut for more than 256 runs or 512 namespaces of calls, and notes
-      `memory_sessions_capped` for more than 512 namespaces of the scope's runs, when the
-      caller reads none past its reads; it leaves out a namespace the caller reads that sorts
-      past those; it matches the run ids, and reads from the earliest start, of runs in
+      `code_index: memory_sessions_capped` only for a further one it reads. For a token
+      that lists the namespaces it can read, N reads the org's repository registry once a
+      request (`directory.repositories_read_once`, shared with the gate) and reads every
+      page among those names, the repositories and the collections. The receipt checks the
+      grants of the runs' namespaces before it reads the first pages of the calls and
+      servings, a check of its own. Each page past the first runs as private work within
+      the op's budget and sends the page's read (for runs, two statements: the page and the
+      check of which runs still name the session), the grant checks of the namespaces it
+      lists, with one read of the directory of namespace owners, and, where it holds a run
+      or namespace the caller reads past a bound, one check of it: `holds_own_call` for
+      runs and calls, none where the caller administers the namespace (for calls, or where
+      the runs are cut); `serves_any` for servings, with, where the labels may hide a row,
+      the check of the label sets of its derived shadows and, under the Postgres memory
+      authority, the wait for publication. A page past the first that fails or runs out of
+      time, or a check whose wait fails, marks no cut and notes `session: cut_unread` (the
+      memory half: `memory_sessions_capped`). N-1 reads at most 257 runs and 513
+      namespaces of each kind in no key order, whoever reads them: it marks the cut for
+      more than 256 runs or 512 namespaces of calls, and notes `memory_sessions_capped` for
+      more than 512 namespaces of the scope's runs, even where the caller reads none of
+      those past its reads; it leaves out a namespace the caller reads that it did not
+      find; it matches the run ids, and reads from the earliest start, of runs in
       namespaces the caller does not read too; and past 512 namespaces served it marks the
       cut only where the caller reads each of the 513 it found and is served a receipt in
       each, with one private count statement. So for a session with more runs or

@@ -17,8 +17,7 @@ from server.core.session_sql import (
     BY_SESSION,
     WINDOW,
     SessionRows,
-    among_params,
-    among_term,
+    among_bound,
     labelled,
     own,
     seen,
@@ -76,10 +75,11 @@ async def ledger_namespaces(
     name order, at most NAMESPACES_MAX + 1: one past the bound says the next page starts
     after the last. In every namespace of the org, or of `among` where it is given, since
     where a session worked is the question: the caller checks each."""
+    bound, bound_params = among_bound(among)
     head = (
         "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller"
         " FROM loom.agent_events WHERE org = {org:String} AND namespace > {after:String}"
-        f"{among_term(among)} AND {WINDOW} AND {_NOT_A_LOOK}"
+        f"{bound} AND {WINDOW} AND {_NOT_A_LOOK}"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -98,7 +98,7 @@ async def ledger_namespaces(
             "until": until,
             "after": after,
             "session_form": SESSION_RUN_ID_SQL,
-            **among_params(among),
+            **bound_params,
         },
     )
     return [

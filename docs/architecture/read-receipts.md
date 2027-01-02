@@ -1792,10 +1792,11 @@ The handler is `server/insights/app/session_receipt.py`.
   the namespaces its calls were made in and those it was served from are each walked in key
   order (`session_pages`), past those the caller does not read, keeping at most 256 runs and
   512 namespaces of each kind that it reads; the halves read what the walks kept. Past a
-  bound, a further run the caller reaches, or a namespace it reads where it is shown a call
-  (any call of a namespace it administers, a request of its own elsewhere,
-  `holds_own_call`) or served a receipt (`serves_any`), marks the receipt `truncated`; one it
-  does not read, or where it is shown nothing, marks no cut however many there are. A page
+  bound, a further run in a namespace the caller administers or where it holds a request
+  of its own, or a namespace it reads where it is shown a call (any call of a namespace it
+  administers, a request of its own elsewhere, `holds_own_call`) or served a receipt
+  (`serves_any`), marks the receipt `truncated`; one it does not read, or where it is
+  shown nothing, marks no cut however many there are. A page
   past the first runs as private work within the op's budget; when one fails or runs out of
   time, the walk marks no cut and `degraded` notes `session: cut_unread`
   ([labels](labels.md#what-a-coding-session-was-served)). The whole receipt is cached for 30
@@ -2749,8 +2750,9 @@ removed answer answers as missing.
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
   the runs of two revisions and what they cost, for `run.compare_revisions`;
   `receipt_namespaces`, `session_servings`, `serves_any` and `served_counts`: what a
-  coding session was served; `broad_readers`: the readers of every memory key of a namespace, past its limit
-  counting a key only where the request is served a live row at it, and `row_readers`:
+  coding session was served; `broad_readers`: the readers of every memory key of a
+  namespace, past its limit counting a key only where the request is served a live row at
+  it, and `row_readers`:
   the readers of each row the request is served under some of those keys, by the receipts
   of its own versions, search documents and texts, for the `pin` section of
   `curator.status`) and

@@ -10,9 +10,9 @@ request, for every namespace at once. Under the Postgres authority the judgment 
 ClickHouse to hold every memory row Postgres committed, a row the caller's labels hide
 too, and a wait that fails, or a check of the label sets that fails there, withholds the
 namespace. A label scope that cannot be read counts no
-receipt it cannot judge. The cut of a session past the first page of the namespaces it was
-served from follows only the namespaces past that page the caller reads where it sees a
-receipt it is served."""
+receipt it cannot judge. The cut of a session past the bound of the namespaces it was
+served from that a receipt reads follows only the namespaces past the bound the caller
+reads where it sees a receipt it is served."""
 
 from __future__ import annotations
 
@@ -672,8 +672,8 @@ async def _walked(own: str) -> session_walk.Walked[str]:
         until=NOW + timedelta(seconds=1),
     )
     reach = session_walk.Reach(ORG)
-    until = time.monotonic() + 60
-    return (await session_pages.namespaces_walks(reach, base, None, until, cut=False))[1]
+    stop_at = time.monotonic() + 60
+    return (await session_pages.namespaces_walks(reach, base, None, stop_at, cut=False))[1]
 
 
 @pytest.mark.parametrize(
@@ -740,9 +740,9 @@ def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
 ) -> None:
     """Fails when the judged check of the namespaces past the bound reads before
     ClickHouse holds every memory row Postgres committed in them, whoever reads it, or
-    marks a cut when that wait fails: it answers no and notes why. The caller lacks an
-    entry no row carries, so `c_plain` is judged, and its receipt is served once the wait
-    ends."""
+    answers no cut when that wait fails: the wait's error ends the walk, which then tells
+    neither way, and nothing is noted there. The caller lacks an entry no row carries, so
+    `c_plain` is judged, and its receipt is served once the wait ends."""
     ch = asyncio.run(_cut_world(tmp_path))
     admitted = _Admitted(monkeypatch, fails)
     scope = LabelScope(
@@ -753,15 +753,12 @@ def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
     )
     _cut_wired(monkeypatch, ch, scope, {"c_plain"}, {"c_plain"})
 
-    async def one() -> tuple[bool, list[str]]:
+    async def one() -> tuple[session_walk.Walked[str], list[str]]:
         degradations.begin()
         walked = await _walked("ana")
-        return walked.cut, degradations.current()
+        return walked, degradations.current()
 
-    answer, notes = asyncio.run(one())
+    walked, notes = asyncio.run(one())
     assert admitted.waited == [(naming.every_key_name(["c_plain"]), None)]
-    assert answer is not fails
-    if fails:
-        assert len(notes) == 1 and notes[0].startswith("session: servings_unpublished")
-    else:
-        assert notes == []
+    assert (walked.cut, notes) == (not fails, [])
+    assert isinstance(walked.failed, ProjectionBehindError) is fails

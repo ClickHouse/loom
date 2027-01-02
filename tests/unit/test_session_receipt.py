@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from server.auth import fail_closed
 from server.auth.context import current_auth_var
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.code.app import coding_session_reach, session_walk
 from server.code.app.call_identity import OwnPrincipals
@@ -796,16 +797,22 @@ def test_calls_past_the_bound_mark_the_cut_only_where_the_caller_is_shown_one(
     assert truncated() is True and checks() == []
 
 
-def test_runs_past_the_bound_mark_the_cut_only_where_the_caller_reaches_one(
+def test_runs_past_the_bound_mark_the_cut_only_where_the_receipt_shows_one(
     session: Session,
 ) -> None:
     """Fails when the runs of a session mark the cut by how many there are: more than one
     read lists, those past the bound in namespaces the caller does not read, must answer
-    not truncated. A run past the bound in a namespace it reads marks the cut, one in
-    another person's own place none."""
+    not truncated. A run past the bound marks the cut where the receipt would show it: in
+    a namespace the caller administers, with no statement, or where it holds a request of
+    its own in the session. Another person's run where it only views, or in another
+    person's own place, marks none."""
     session.runs = [_run("team", f"r{i:03d}") for i in range(256)]
     session.runs += [_run("x-hidden", f"r{i:03d}") for i in range(100)]
     session.ledger = [ledger_row("team", "request", "1")]
+    own_in: set[str] = set()
+    session.ch.on(
+        OWN_CALL, lambda sql, p: [{"own_call": 1}] if own_in.intersection(p["ns"]) else []
+    )
 
     def truncated() -> bool:
         app._RECEIPTS.clear()
@@ -818,13 +825,35 @@ def test_runs_past_the_bound_mark_the_cut_only_where_the_caller_reaches_one(
         page = "LIMIT 1 BY namespace, run_id"
         return [(s.params["after_ns"], s.params["after_run"]) for s in session.ch.statements(page)]
 
+    def checks() -> list[tuple[list[str], list[str]]]:
+        return [(s.params["ns"], s.params["runs"]) for s in session.ch.statements(OWN_CALL)]
+
     assert truncated() is False and pages() == [("", ""), ("x-hidden", "r000")]
     session.runs.append(_run("zz", "r000"))
     session.readable = {"team", "zz"}
-    session.places = {"zz"}
-    assert truncated() is False
-    session.places = set()
-    assert truncated() is True
+    assert truncated() is False and checks() == [(["zz"], ["r000"])]
+    own_in.add("zz")
+    assert truncated() is True and checks() == [(["zz"], ["r000"])]
+    own_in.clear()
+    session.admin = {"zz"}
+    assert truncated() is True and checks() == []
+    session.admin, session.places = set(), {"zz"}
+    assert truncated() is False and checks() == []
+
+
+def test_a_viewer_with_no_rows_in_a_session_of_many_runs_sees_no_session(
+    session: Session,
+) -> None:
+    """Fails when a viewer with no row of its own in a session of more runs than one
+    receipt reads, all of them another person's in a namespace it only views, is told
+    anything but what a session that does not exist answers."""
+    session.runs = [_run("team", f"r{i:03d}") for i in range(300)]
+    session.ch.on(OWN_CALL, [])
+    many, noted = ask()
+    session.runs = []
+    app._RECEIPTS.clear()
+    assert many.model_dump() == ask()[0].model_dump()
+    assert many.empty_reason == "no_such_session" and noted == []
 
 
 def test_a_run_the_caller_does_not_reach_widens_no_read(session: Session) -> None:
@@ -864,22 +893,76 @@ def test_the_pages_of_a_listed_reach_are_read_among_its_names(
     )
     session.ledger = [ledger_row("team", "request", "1")]
     needles = (LEDGER_NAMES, RECEIPT_NAMES, "LIMIT 1 BY namespace, run_id")
-    token = current_auth_var.set(scoped)
-    try:
-        ask()
-    finally:
-        current_auth_var.reset(token)
+
+    def asked_as(auth: AuthInfo | None) -> None:
+        app._RECEIPTS.clear()
+        session.ch.calls.clear()
+        token = current_auth_var.set(auth)
+        try:
+            ask()
+        finally:
+            current_auth_var.reset(token)
+
+    asked_as(scoped)
     for needle in needles:
         (statement,) = session.ch.statements(needle)
         assert "namespace IN {among:Array(String)}" in statement.sql
         assert "startsWith(namespace, {collections:String})" in statement.sql
         assert statement.params["among"] == ["repo", "team"]
-    app._RECEIPTS.clear()
-    session.ch.calls.clear()
-    ask()
+    assert repositories.await_count == 1
+    # More names than one form field carries are bound in as many parameters as it takes.
+    many = {f"repo-{i:05d}-{'x' * 24}" for i in range(4000)}
+    repositories.return_value = frozenset(many)
+    asked_as(scoped)
+    for needle in needles:
+        (statement,) = session.ch.statements(needle)
+        assert "OR namespace IN {among_1:Array(String)}" in statement.sql
+        bound = [v for k, v in statement.params.items() if k.startswith("among")]
+        assert sorted(name for part in bound for name in part) == sorted({*many, "team"})
+    asked_as(None)
     for needle in needles:
         (statement,) = session.ch.statements(needle)
         assert "among" not in statement.params and "{among:" not in statement.sql
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        {"creator": "bob"},
+        {"namespaces": ("team", "*")},
+        {"ns_roles": (("team", "viewer"), ("*", "viewer"))},
+        {"ns_roles": ()},
+        "registry_unread",
+    ],
+    ids=["delegated", "wildcard_claim", "wildcard_role", "flat", "registry_unread"],
+)
+def test_a_reach_past_a_list_is_read_over_the_org(
+    monkeypatch: pytest.MonkeyPatch, token: dict[str, Any] | str
+) -> None:
+    """Fails when `listed_reach` bounds the walks to a list a gate admits past: a delegated
+    token, a claim or role of `*`, a flat token, or an org whose repository registry could
+    not be read walks every namespace."""
+    claims: dict[str, Any] = {
+        "subject": "ana",
+        "org": "o",
+        "namespaces": ("team",),
+        "roles": (Role.VIEWER,),
+        "ns_roles": (("team", "viewer"),),
+        "is_service_account": False,
+    }
+    repositories = AsyncMock(return_value=frozenset({"repo"}))
+    if isinstance(token, dict):
+        claims.update(token)
+    else:
+        repositories.side_effect = ClassificationUnavailable("unread")
+    monkeypatch.setattr(
+        session_walk, "directory", lambda: SimpleNamespace(repositories=repositories)
+    )
+    held = current_auth_var.set(AuthInfo(**claims))
+    try:
+        assert asyncio.run(session_walk.listed_reach("o")) is None
+    finally:
+        current_auth_var.reset(held)
 
 
 def test_a_page_past_the_first_that_fails_leaves_the_receipt_degraded(

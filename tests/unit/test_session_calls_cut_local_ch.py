@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.code.app import coding_session_reach, session_walk
+from server.code.app.call_identity import OwnPrincipals
 from server.core.session_sql import SessionRows
 from server.insights.app import session_pages
 from server.operations.base import Role
@@ -144,8 +145,8 @@ def test_the_cut_past_the_bound_of_calls_follows_only_calls_the_caller_is_shown(
 
     async def walk() -> tuple[session_walk.Walked[Any], session_walk.Walked[str]]:
         reach = session_walk.Reach(ORG)
-        until = time.monotonic() + 60
-        return await session_pages.namespaces_walks(reach, _base(), None, until, cut=False)
+        stop_at = time.monotonic() + 60
+        return await session_pages.namespaces_walks(reach, _base(), None, stop_at, cut=False)
 
     called, served = asyncio.run(walk())
     assert ([c.namespace for c in called.kept], called.cut) == (list(FIRST), cut)
@@ -155,10 +156,17 @@ def test_the_cut_past_the_bound_of_calls_follows_only_calls_the_caller_is_shown(
     assert checks == ([] if admin or not readable else [sorted(readable)])
 
 
+async def _ana() -> OwnPrincipals:
+    return OwnPrincipals(subjects=["ana"], actors=["human:ana"])
+
+
 def _runs(among: Sequence[str] | None) -> session_walk.Walked[Any]:
     async def walk() -> session_walk.Walked[Any]:
         reach = session_walk.Reach(ORG)
-        return await session_pages.runs_walk(reach, SID, among, time.monotonic() + 60)
+        own = asyncio.ensure_future(_ana())
+        window = (NOW - timedelta(hours=24), NOW + timedelta(seconds=1))
+        stop_at = time.monotonic() + 60
+        return await session_pages.runs_walk(reach, SID, among, stop_at, window=window, own=own)
 
     return asyncio.run(walk())
 
@@ -170,7 +178,9 @@ def test_the_runs_are_read_past_those_the_caller_does_not_reach(
     run the caller does not reach counts toward the bound or the cut: each page lists 257
     runs in `(namespace, run_id)` order past the last pair of the one before, a run a later
     begin moved to another session and a connection's implicit run are none of them, and
-    past the 256 kept a run marks the cut only where the caller reaches it."""
+    past the 256 kept a run marks the cut only where the receipt would show it: in a
+    namespace the caller administers, not in one it only views where it holds no request
+    of its own."""
     ch = asyncio.run(_world(tmp_path))
     sent = _wired(monkeypatch, ch, set(), set())
     team = [f"t{i:03d}" for i in range(256)]
@@ -186,6 +196,10 @@ def test_the_runs_are_read_past_those_the_caller_does_not_reach(
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, False)
     sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, set())
+    walked = _runs(None)
+    assert ([r.run_id for r in walked.kept], walked.cut) == (team, False)
+    assert [p["ns"] for sql, p in sent if "SELECT 1 AS own_call" in sql] == [["r_zz"]]
+    sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, {"r_zz"})
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, True)
     # A run past the namespaces the caller does not read is kept, with no cut.
@@ -207,12 +221,18 @@ def test_the_pages_of_calls_are_read_among_the_names_a_token_lists(
     ch = asyncio.run(_world(tmp_path))
     sent = _wired(monkeypatch, ch, {"z_mine"}, set())
 
-    async def walk() -> session_walk.Walked[Any]:
+    async def walk(among: list[str]) -> session_walk.Walked[Any]:
         reach = session_walk.Reach(ORG)
-        until = time.monotonic() + 60
-        among = ["a000", "z_mine"]
-        return (await session_pages.namespaces_walks(reach, _base(), among, until, cut=False))[0]
+        stop_at = time.monotonic() + 60
+        return (await session_pages.namespaces_walks(reach, _base(), among, stop_at, cut=False))[0]
 
-    called = asyncio.run(walk())
+    called = asyncio.run(walk(["a000", "z_mine"]))
     assert ([c.namespace for c in called.kept], called.cut) == (["a000", "z_mine"], False)
     assert [p["after"] for sql, p in sent if "conn_of" in sql] == [""]
+    # A list longer than one form field is bound in as many parameters, and reads the same.
+    sent.clear()
+    padded = ["a000", "z_mine", *(f"pad-{i:05d}-{'x' * 24}" for i in range(4000))]
+    called = asyncio.run(walk(padded))
+    assert ([c.namespace for c in called.kept], called.cut) == (["a000", "z_mine"], False)
+    ((sql, params),) = [(sql, p) for sql, p in sent if "conn_of" in sql]
+    assert "{among_1:Array(String)}" in sql and "among_1" in params

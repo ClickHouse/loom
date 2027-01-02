@@ -822,10 +822,11 @@ What a receipt leaves out:
   `no_such_session`.
 - Runs past the first 256, and calls and memories in namespaces past the first 512, of
   those you can read; runs and namespaces you cannot read count toward neither bound.
-  `coverage.truncated` is set when a further run you can read lies past them, or a further
-  namespace you read where you are shown a call (any call where you administer the
-  namespace, your own elsewhere) or served a memory, and never for one you do not read or
-  where you are shown none. When a page past the first cannot be read in time, it is not
+  `coverage.truncated` is set when a further run lies past them in a namespace you
+  administer or where you made a request in the session, or a further namespace you read
+  where you are shown a call (any call where you administer the namespace, your own
+  elsewhere) or served a memory, and never for one you do not read or where you are shown
+  none. When a page past the first cannot be read in time, it is not
   set and `degraded` names `session: cut_unread`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
