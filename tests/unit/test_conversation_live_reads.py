@@ -794,6 +794,9 @@ KEPT_STAMP = {
     "conversations.py:list_saved_messages": "a saved turn, which a tombstone skips",
     "conversations.py:saved_message_ids": "a saved turn, which a tombstone skips",
     "conversations.py:saved_page": "the first boot's copy, run before any tombstone head",
+    "conversations.py:_eligible_embedding_scopes": (
+        "maintenance catch-up selecting candidate scopes with live unstamped embeddings; serves no caller"
+    ),
     "conversations.py:backfill_embedding_repos": (
         "maintenance catch-up copying metadata.repo onto matching live embedding rows; serves no caller"
     ),

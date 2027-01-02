@@ -416,3 +416,204 @@ async def test_backfill_embedding_repos_skips_erasure_held_turn_beside_eligible(
     assert by_key[(ns_held, "t-ns-held")] == ""
     assert by_key[(ns_ok, "t-sess-held")] == ""
     assert by_key[(ns_ok, "t-eligible")] == "repo-eligible"
+
+
+@pytest.mark.asyncio
+async def test_backfill_embedding_repos_pages_past_held_namespaces_beyond_limit(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, base = scope
+    held_nss = [f"{base}-h1", f"{base}-h2", f"{base}-h3"]
+    ns_ok = f"{base}-ok"
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=5)
+
+    for ns in held_nss:
+        await _append_with_vec(
+            _ch,
+            org=org,
+            ns=ns,
+            agent="agent-a",
+            thread_id="t1",
+            msg_id="m1",
+            content=f"held turn in {ns}",
+            repo=f"repo-{ns}",
+            emb_repo="",
+            ts=stamp,
+        )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-ok",
+        msg_id="m1",
+        content="eligible turn beyond held namespace cap",
+        repo="repo-beyond-cap",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _ch.insert(
+        "loom.erasure_requests",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": ns,
+                "requester": "itest",
+                "status": "in_progress",
+                "version": 1,
+            }
+            for ns in held_nss
+        ],
+    )
+
+    # With limit=1 and 3 held namespaces, paging must still find and stamp ns_ok.
+    written = await conversation_repo.backfill_embedding_repos(since=since, limit=1, ch=_ch)
+    assert written == 1
+    rows = await _ch.query_all(
+        "SELECT namespace, repo FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)}",
+        params={"org": org, "nss": [*held_nss, ns_ok]},
+    )
+    by_ns = {r["namespace"]: r["repo"] for r in rows}
+    for ns in held_nss:
+        assert by_ns[ns] == ""
+    assert by_ns[ns_ok] == "repo-beyond-cap"
+    # Second pass finds no remaining eligible unstamped embeddings.
+    assert await conversation_repo.backfill_embedding_repos(since=since, limit=1, ch=_ch) == 0
+
+
+@pytest.mark.asyncio
+async def test_backfill_mixed_workload_and_semantic_search_end_to_end(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns_ok = scope
+    ns_held = f"{ns_ok}-held"
+    await _register_recording_namespace(_ch, org, ns_ok)
+    await _register_recording_namespace(_ch, org, ns_held)
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=8)
+
+    # Eligible turns for two distinct repos, one with no repo, one session-held, one in a held ns,
+    # and one tombstoned turn that must never be stamped or returned.
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-alpha",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="repo-alpha",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-beta",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="repo-beta",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-norepo",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-sess-held",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="repo-alpha",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_held,
+        agent="agent-a",
+        thread_id="t-ns-held",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="repo-alpha",
+        emb_repo="",
+        ts=stamp,
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns_ok,
+        agent="agent-a",
+        thread_id="t-dead",
+        msg_id="m1",
+        content="postgres failover quorum split brain recovery playbook",
+        repo="repo-alpha",
+        emb_repo="",
+        ts=stamp,
+    )
+    await conversation_repo.tombstone_embeddings(
+        org, ns_ok, "agent-a", "t-dead", msg_ids=["m1"], when=now, ch=_ch
+    )
+    await _ch.insert(
+        "loom.erasure_requests",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": ns_held,
+                "requester": "itest",
+                "status": "in_progress",
+                "version": 1,
+            },
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "session",
+                "scope_value": json.dumps({"namespace": ns_ok, "session_id": "t-sess-held"}),
+                "requester": "itest",
+                "status": "in_progress",
+                "version": 1,
+            },
+        ],
+    )
+
+    written = await conversation_repo.backfill_embedding_repos(since=since, limit=10, ch=_ch)
+    assert written == 2
+    assert await conversation_repo.backfill_embedding_repos(since=since, limit=10, ch=_ch) == 0
+
+    alpha_hits = await _search(
+        org, ns_ok, "postgres failover quorum recovery", mode="semantic", repo="repo-alpha"
+    )
+    assert [(h.ref, h.match) for h in alpha_hits] == [("session:t-alpha#1", "semantic")]
+
+    beta_hits = await _search(
+        org, ns_ok, "postgres failover quorum recovery", mode="semantic", repo="repo-beta"
+    )
+    assert [(h.ref, h.match) for h in beta_hits] == [("session:t-beta#1", "semantic")]
+
+    held_ns_hits = await _search(
+        org, ns_held, "postgres failover quorum recovery", mode="semantic", repo="repo-alpha"
+    )
+    assert held_ns_hits == []

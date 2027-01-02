@@ -227,14 +227,11 @@ async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
             self, sql: str, params: dict[str, Any] | None = None, **kw: Any
         ) -> list[dict[str, Any]]:
             queried.append((sql, dict(params or {})))
-            if "SELECT DISTINCT e.org, e.namespace" in sql:
-                return [
-                    {"org": "ok-org", "namespace": "ns-held"},
-                    {"org": "ok-org", "namespace": "ns-mix"},
-                ]
             return [
-                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-held"},
-                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-ok"},
+                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t1", "h": 1},
+                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t2", "h": 2},
+                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-held", "h": 3},
+                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-ok", "h": 4},
             ]
 
         async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
@@ -263,20 +260,18 @@ async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
         ch=_ExecCH(),  # type: ignore[arg-type]
     )
     assert written == 1
-    assert len(queried) == 2
-    ns_sql, ns_params = queried[0]
-    assert "e.label_set_id = c.label_set_id" in ns_sql
-    assert "e.org NOT IN {excluded:Array(String)}" in ns_sql
-    assert ns_params == {"since": since, "limit": 500, "excluded": ["suspended-org"]}
-    cand_sql, cand_params = queried[1]
-    assert "LIMIT 50 BY e.org, e.namespace" in cand_sql
-    assert "cityHash64(e.org, e.namespace, e.thread_id, {seed:UInt64})" in cand_sql
-    assert cand_params["open_ns"] == [("ok-org", "ns-mix")]
-    assert isinstance(cand_params["seed"], int)
-    # Namespace-level hold excludes ns-held before thread selection; session hold keeps t-ok.
+    assert len(queried) == 1
+    q_sql, q_params = queried[0]
+    assert "e.label_set_id = c.label_set_id" in q_sql
+    assert "e.org NOT IN {excluded:Array(String)}" in q_sql
+    assert "ORDER BY h, e.org, e.namespace, e.thread_id" in q_sql
+    assert q_params["since"] == since
+    assert q_params["limit"] == 500
+    assert q_params["excluded"] == ["suspended-org"]
+    assert isinstance(q_params["seed"], int)
+    # Whole-namespace hold skips t2 without a second ledger check; session hold keeps t-ok.
     assert held_checks == [
-        ("ok-org", "ns-held", ()),
-        ("ok-org", "ns-mix", ()),
+        ("ok-org", "ns-held", ("t1",)),
         ("ok-org", "ns-mix", ("t-held",)),
         ("ok-org", "ns-mix", ("t-ok",)),
     ]
@@ -319,3 +314,70 @@ async def test_backfill_embedding_repos_skips_write_when_no_candidates(
         )
         == 0
     )
+
+
+async def test_backfill_embedding_repos_pages_past_held_namespaces_beyond_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import ErasureUnfinished
+    from server.knowledge.store import erasure_hold
+
+    ordered = [
+        {"org": "o", "namespace": "ns-held-1", "thread_id": "t1", "h": 10},
+        {"org": "o", "namespace": "ns-held-2", "thread_id": "t2", "h": 20},
+        {"org": "o", "namespace": "ns-mix", "thread_id": "t-sess-held", "h": 25},
+        {"org": "o", "namespace": "ns-ok", "thread_id": "t-ok", "h": 30},
+    ]
+    calls: list[dict[str, Any]] = []
+    executed: list[dict[str, Any]] = []
+
+    class _PagedCH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+        ) -> list[dict[str, Any]]:
+            p = dict(params or {})
+            calls.append(p)
+            after = (
+                (p["after_h"], p["after_org"], p["after_ns"], p["after_tid"])
+                if "after_h" in p
+                else None
+            )
+            held = set(map(tuple, p.get("held_ns", ())))
+            rows = [
+                r
+                for r in ordered
+                if (r["org"], r["namespace"]) not in held
+                and (after is None or (r["h"], r["org"], r["namespace"], r["thread_id"]) > after)
+            ]
+            return rows[: p["limit"]]
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+            executed.append(dict(params or {}))
+            return 1
+
+    async def fake_hold(
+        org: str,
+        namespace: str,
+        *,
+        what: str,
+        sessions: tuple[str, ...] = (),
+        ch: Any = None,
+    ) -> None:
+        if namespace.startswith("ns-held-"):
+            raise ErasureUnfinished("held", whole_namespace=True)
+        if sessions == ("t-sess-held",):
+            raise ErasureUnfinished("held", whole_namespace=False)
+
+    monkeypatch.setattr(erasure_hold, "hold", fake_hold)
+    written = await conversation_repo.backfill_embedding_repos(
+        since=datetime(2026, 6, 1, 0, 0),
+        limit=1,
+        ch=_PagedCH(),  # type: ignore[arg-type]
+    )
+    assert written == 1
+    assert len(calls) == 4
+    assert "after_h" not in calls[0]
+    assert calls[1]["held_ns"] == [("o", "ns-held-1")]
+    assert calls[2]["held_ns"] == [("o", "ns-held-1"), ("o", "ns-held-2")]
+    assert calls[3]["after_tid"] == "t-sess-held"
+    assert executed[0]["eligible"] == [("o", "ns-ok", "t-ok")]

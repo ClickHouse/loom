@@ -240,8 +240,9 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 _FOLD_CUT_ROWS = rows_by_substring(
     {
         "max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}],
-        "SELECT DISTINCT e.org, e.namespace": [{"org": ORG, "namespace": NS}],
-        "LIMIT 50 BY e.org, e.namespace": [{"org": ORG, "namespace": NS, "thread_id": "t1"}],
+        "ORDER BY h, e.org, e.namespace, e.thread_id": [
+            {"org": ORG, "namespace": NS, "thread_id": "t1", "h": 1}
+        ],
     }
 )
 
