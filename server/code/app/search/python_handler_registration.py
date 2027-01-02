@@ -441,6 +441,36 @@ def _call_imports(
     return bindings
 
 
+def _stable_imports(nodes: list[ast.AST], imports: dict[str, tuple[str, str]]) -> set[str]:
+    """Repeated imports of one package all bind the same object to its first component."""
+    roots = {local.partition(".")[0] for local in imports}
+    counts = binding_counts(nodes)
+    origins: dict[str, tuple[int, str, str]] = {}
+    for local in imports:
+        root, dot, _ = local.partition(".")
+        if dot and root in imports and imports[root] != (root, ""):
+            roots.discard(root)
+    for stmt in nodes:
+        if not isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            continue
+        for part in stmt.names:
+            local = part.asname or part.name
+            name = local.partition(".")[0]
+            if name not in roots:
+                continue
+            if isinstance(stmt, ast.ImportFrom):
+                origin = stmt.level, stmt.module or "", part.name
+            else:
+                origin = 0, "", part.name if part.asname else name
+            if origins.setdefault(name, origin) != origin:
+                roots.discard(name)
+            elif local in imports or (
+                isinstance(stmt, ast.Import) and not part.asname and name not in imports
+            ):
+                counts[name] -= 1
+    return {name for name in roots if not counts[name]}
+
+
 @dataclass(slots=True)
 class _CallImports:
     paths: dict[str, str]
@@ -469,8 +499,7 @@ class _CallImports:
         if self.remaining < 0 or (rest := _statements(other, path, names)) is None:
             return None
         nodes.extend(n for _, tree in rest for n in _binding_nodes(tree))
-        counts = binding_counts(nodes)
-        return None if any(counts[name] != 1 for name in names) else imported
+        return imported if _stable_imports(nodes, imported) == names else None
 
     def bindings(self, module: str, nodes: list[ast.AST]) -> dict[str, tuple[str, str]] | None:
         if module not in self.paths:
@@ -484,7 +513,18 @@ class _CallImports:
                 return None
             self.modules[module] = imported
         local = _call_imports(path, present, nodes)
-        return None if local is None else self.modules[module] | local
+        if local is None:
+            return None
+        # An import outside the pool can hide an otherwise visible module binding.
+        # Keep that local name unresolved.
+        unknown = {
+            part.asname or part.name
+            for stmt in nodes
+            if isinstance(stmt, (ast.Import, ast.ImportFrom))
+            for part in stmt.names
+            if (part.asname or part.name) not in local
+        }
+        return {k: v for k, v in self.modules[module].items() if k not in unknown} | local
 
 
 def _delegate_imports(units: list[CodeUnit]) -> _CallImports:

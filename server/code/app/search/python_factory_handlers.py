@@ -35,6 +35,7 @@ from server.code.app.search.python_handler_registration import (
     _items,
     _registration,
     _result_proof,
+    _stable_imports,
     _statements,
     _targets,
 )
@@ -190,23 +191,45 @@ class _Dispatch:
     owns_job: bool | None = True
 
 
-def _child_type(target: ast.expr | None, bindings: dict[str, tuple[str, str]]) -> str:
+def _scope_imports(
+    imports: _CallImports, module: str, nodes: list[ast.AST]
+) -> dict[str, tuple[str, str]] | None:
+    bindings = imports.bindings(module, nodes)
+    if not bindings:
+        return bindings
+    stable = _stable_imports(nodes, bindings)
+    return {name: target for name, target in bindings.items() if name.partition(".")[0] in stable}
+
+
+def _child_type(
+    target: ast.expr | None, module: str, bindings: dict[str, tuple[str, str]], counts: Counter[str]
+) -> str:
     """Resolve the constructor where the child is built, even if a handler uses it elsewhere."""
     match target:
-        case ast.Name(id=name):
-            module, owner = bindings.get(name, ("", name))
+        case ast.Name(id=name) if not counts[name] or name in bindings:
+            module, owner = bindings.get(name, (module, name))
         case ast.Attribute(value=obj, attr=owner):
-            module, _ = bindings.get(_module_alias(obj), ("", ""))
+            binding = bindings.get(_module_alias(obj))
+            if not binding or binding[1]:
+                return ""
+            module = binding[0]
         case _:
             return ""
     return f"{module}::{owner}" if owner else ""
 
 
 def _record_child_types(
-    fields: dict[str, set[str]], nodes: list[ast.AST], module: str, imports: _CallImports
+    fields: dict[str, set[str]],
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    module: str,
+    imports: _CallImports,
 ) -> bool:
+    # Initializers and sibling methods can reuse a local name for unrelated objects.
+    body = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    nodes = [n for n in body if not isinstance(n, ast.arg)]
+    nodes.extend(n for n in ast.iter_child_nodes(fn.args) if isinstance(n, ast.arg))
     assignments = [
-        (target.attr, node.value)
+        (target, node.value)
         for node in nodes
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
         for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
@@ -214,18 +237,33 @@ def _record_child_types(
     ]
     if not assignments:
         return True
-    resolve = _alias_resolver(nodes, binding_counts(nodes))
+    counts = binding_counts(nodes)
+    resolve = _alias_resolver(nodes, counts)
+    params = fn.args.posonlyargs + fn.args.args
+    receiver = params[0].arg if params else ""
+    # A closure can initialize a job it returns instead of a method receiver.
+    last = fn.body[-1]
+    result = last.value if isinstance(last, ast.Return) else None
     bindings = None
-    for field, value in assignments:
+    for target, value in assignments:
+        obj = resolve(target.value)
+        if not (
+            isinstance(obj, ast.Name)
+            and obj.id == receiver
+            or isinstance(result, ast.Name)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == result.id
+        ):
+            continue
         call = resolve(value)
         if not isinstance(call, ast.Call):
             continue
         if bindings is None:
-            bindings = imports.bindings(module, nodes)
+            bindings = _scope_imports(imports, module, nodes)
             if bindings is None:
                 return False
-        if owner := _child_type(resolve(call.func), bindings):
-            fields.setdefault(field, set()).add(owner)
+        if owner := _child_type(resolve(call.func), module, bindings, counts):
+            fields.setdefault(target.attr, set()).add(owner)
     return True
 
 
@@ -249,15 +287,9 @@ def _dispatch_receiver(
         obj = resolve(value)
         return isinstance(obj, ast.Name) and obj.id == receiver
 
-    bindings = imports.bindings(module, nodes)
+    bindings = _scope_imports(imports, module, nodes)
     if bindings is None:
         return None
-    # A module import needs an unshadowed name. A local import binds its own name once.
-    bindings = {
-        name: target
-        for name, target in bindings.items()
-        if counts[name.partition(".")[0]] == (0 if name in imports.modules[module] else 1)
-    }
     same_job = True
     for call in nodes:
         if not isinstance(call, ast.Call):
@@ -282,7 +314,7 @@ def _dispatch_receiver(
                     for owner in children.get(child.attr, ()):
                         pending.add(_Dispatch(owner, name, False))
                 elif isinstance(child, ast.Call) and (
-                    owner := _child_type(resolve(child.func), bindings)
+                    owner := _child_type(resolve(child.func), module, bindings, counts)
                 ):
                     pending.add(_Dispatch(owner, name, False))
                 elif (binding := bindings.get(_module_alias(child))) and not binding[1]:
@@ -406,7 +438,6 @@ def _neighbors(
             sources.delegates.setdefault((prefix, name), []).append(unit)
         if prefix.count("::") == 1:
             sources.delegates.setdefault((prefix, name), []).append(unit)
-            sources.delegates.setdefault((f"::{bare_name(prefix)}", name), []).append(unit)
     # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
         prefix, _, name = unnumbered(part.symbol).rpartition("::")
@@ -429,9 +460,20 @@ def _neighbors(
         if fn.name == "__init__":
             bases = _base_initializers(units, part, imports.bindings(sources.origins[fn], []))
             nodes = _method_sources(fn, bases=bases, class_field=factory.class_field)[0]
+            if bases:
+                module_name = bases[0].symbol.partition("::")[0]
+                local = set(ast.walk(fn))
+                for base in nodes:
+                    if (
+                        isinstance(base, ast.FunctionDef)
+                        and base not in local
+                        and base.name == "__init__"
+                    ):
+                        if not _record_child_types(sources.children, base, module_name, imports):
+                            return None
         else:
             nodes = list(ast.walk(fn))
-        if not _record_child_types(sources.children, nodes, sources.origins[fn], imports):
+        if not _record_child_types(sources.children, fn, sources.origins[fn], imports):
             return None
         sources.nodes.extend(nodes)
     return sources
@@ -486,17 +528,26 @@ def _entry_sources(
     entry_module = entry.symbol.partition("::")[0]
     # The ranked entry can be a protocol whose implementation lives inside the factory.
     definitions = sources.definitions
+    classes = [node for node in factory.nodes if isinstance(node, ast.ClassDef)]
     for n in factory.nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             definitions.setdefault(("", n.name), []).append(n)
-            sources.origins[n] = factory_module
+            origin = factory_module
+            if n.name == "__init__" and len(classes) == 1 and n not in classes[0].body:
+                bases = _base_initializers(
+                    units, classes[0], imports.bindings(factory_module, factory.nodes)
+                )
+                if not bases:
+                    return None
+                origin = bases[0].symbol.partition("::")[0]
+            sources.origins[n] = origin
+            if not _record_child_types(sources.children, n, origin, imports):
+                return None
     if first:
         definitions.setdefault(("", first.name), []).append(first)
-        if not _record_child_types(sources.children, list(ast.walk(first)), entry_module, imports):
+        if not _record_child_types(sources.children, first, entry_module, imports):
             return None
     elif not _source_intact(entry, hidden, factory.field):
-        return None
-    if not _record_child_types(sources.children, factory.nodes, factory_module, imports):
         return None
     return sources, first
 
@@ -589,7 +640,9 @@ def _callback_sources(
                 if concrete:
                     return None, False
                 concrete = True
-            if current.owns_job and _iterates_handlers(method, body, factory.field):
+            if current.owns_job and _iterates_handlers(
+                method, body, factory, sources.definitions.get(("", "__init__"), [])
+            ):
                 direct = [target for key, target in targets.items() if key in outer_keys]
                 if (
                     method in factory.nodes

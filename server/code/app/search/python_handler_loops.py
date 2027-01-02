@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from server.code.app.search.python_bindings import binding_counts
-from server.code.app.search.python_handler_tables import _Factory
+from server.code.app.search.python_context_manager import _arguments
+from server.code.app.search.python_handler_tables import _bound_fields, _Factory
 
 
 def _alias_resolver(
@@ -35,23 +37,93 @@ def _alias_resolver(
     return resolve
 
 
-def _handler_slots(value: ast.expr, receiver: str, field: str) -> set[int]:
+def _input_field(
+    factory: _Factory, initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None]
+) -> str:
+    """The example supplies a single positional mapping to the constructor."""
+    if initializers:
+        if len(initializers) != 1 or not isinstance(init := initializers[0], ast.FunctionDef):
+            return ""
+        args = init.args.posonlyargs + init.args.args
+        return args[1].arg if len(args) > 1 and args[1].arg in factory.forwarded else ""
+    for node in factory.nodes:
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id in factory.forwarded
+        ):
+            return node.target.id
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
+class _LoopInput:
+    receiver: str
+    field: str
+    mapping: str
+    aliases: set[str]
+    generated: bool
+
+
+def _handler_slots(value: ast.expr, source: _LoopInput) -> set[int]:
     if isinstance(value, ast.IfExp) and isinstance(value.body, ast.List) and not value.body.elts:
         value = value.orelse
-    if not isinstance(value, ast.ListComp) or not isinstance(value.elt, ast.Tuple):
+    if (
+        not isinstance(value, ast.ListComp)
+        or not isinstance(value.elt, ast.Tuple)
+        or len(value.generators) != 1
+    ):
+        return set()
+    loop = value.generators[0]
+    match loop.target:
+        case ast.Tuple(elts=[ast.Name(id=key), _]):
+            pass
+        case _:
+            return set()
+    # A membership check on this table cannot drop a registered key.
+    match loop.ifs:
+        case []:
+            pass
+        case [
+            ast.Compare(
+                left=ast.Name(id=checked),
+                ops=[ast.In()],
+                comparators=[ast.Attribute(value=ast.Name(id=obj), attr=table)],
+            )
+        ] if checked == key and obj == source.receiver and table == source.field:
+            pass
+        case _:
+            return set()
+    match loop.iter:
+        case ast.Call(func=ast.Attribute(value=mapping, attr="items"), args=[], keywords=[]):
+            pass
+        case ast.Call(func=ast.Name(), args=[mapping], keywords=[]) if (
+            source.generated and loop.ifs
+        ):
+            pass
+        case _:
+            return set()
+    if not (
+        isinstance(mapping, ast.Name)
+        and mapping.id in source.aliases
+        or isinstance(mapping, ast.Attribute)
+        and isinstance(mapping.value, ast.Name)
+        and mapping.value.id == source.receiver
+        and mapping.attr == source.mapping
+    ):
         return set()
     slots = set()
     for i, part in enumerate(value.elt.elts):
         match part:
             case ast.Subscript(
-                value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name()
-            ) if owner == receiver and name == field:
+                value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name(id=index)
+            ) if owner == source.receiver and name == source.field and index == key:
                 slots.add(i)
     return slots
 
 
 def _collected(
-    nodes: list[ast.AST], source: ast.Name, receiver: str, field: str, bindings: int
+    nodes: list[ast.AST], source: ast.Name, inputs: _LoopInput, bindings: int
 ) -> set[int]:
     """Every assignment must read the same table or the cache filled from that table."""
     reads = {source}
@@ -71,11 +143,11 @@ def _collected(
                 if (
                     isinstance(value, ast.Attribute)
                     and isinstance(value.value, ast.Name)
-                    and value.value.id == receiver
+                    and value.value.id == inputs.receiver
                 ):
                     loaded.add(value.attr)
                     continue
-                indices = _handler_slots(value, receiver, field)
+                indices = _handler_slots(value, inputs)
                 if not indices:
                     return set()
                 slots = indices if slots is None else slots & indices
@@ -83,7 +155,7 @@ def _collected(
                     if (
                         isinstance(target, ast.Attribute)
                         and isinstance(target.value, ast.Name)
-                        and target.value.id == receiver
+                        and target.value.id == inputs.receiver
                     ):
                         caches.add(target.attr)
     if (
@@ -101,16 +173,45 @@ def _collected(
     return slots or set()
 
 
-def _iterates_handlers(fn: ast.FunctionDef, nodes: list[ast.AST], field: str) -> bool:
+def _iterates_handlers(
+    fn: ast.FunctionDef,
+    nodes: list[ast.AST],
+    factory: _Factory,
+    initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None],
+) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
+    if not any(isinstance(n, ast.For) for n in nodes) or not (
+        mapping := _input_field(factory, initializers)
+    ):
+        return False
     receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
     counts = binding_counts(nodes)
+    # An optional argument can fall back to the mapping stored on the job.
+    optional = {
+        arg.arg
+        for arg, default in zip(
+            reversed(fn.args.posonlyargs + fn.args.args), reversed(fn.args.defaults), strict=False
+        )
+        if isinstance(default, ast.Constant) and default.value is None
+    }
+    aliases = {
+        target.id
+        for stmt in nodes
+        if isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Attribute)
+        and isinstance(stmt.value.value, ast.Name)
+        and stmt.value.value.id == receiver
+        and stmt.value.attr == mapping
+        for target in stmt.targets
+        if isinstance(target, ast.Name) and counts[target.id] == 1 + (target.id in optional)
+    }
+    inputs = _LoopInput(receiver, factory.field, mapping, aliases, not initializers)
     for loop in nodes:
         if not (
             isinstance(loop, ast.For)
             and isinstance(loop.iter, ast.Name)
             and isinstance(loop.target, ast.Tuple)
-            and (slots := _collected(nodes, loop.iter, receiver, field, counts[loop.iter.id]))
+            and (slots := _collected(nodes, loop.iter, inputs, counts[loop.iter.id]))
         ):
             continue
         handlers = {
@@ -127,11 +228,11 @@ def _iterates_handlers(fn: ast.FunctionDef, nodes: list[ast.AST], field: str) ->
     return False
 
 
-def _table_loop(fn: ast.FunctionDef, field: str) -> bool:
+def _table_loop(fn: ast.FunctionDef, field: str, inputs: set[str]) -> bool:
     """Look for a second dispatch loop over the factory table."""
     nodes = list(ast.walk(fn))
     args = fn.args.posonlyargs + fn.args.args
-    if not args or not any(isinstance(n, ast.For) for n in nodes):
+    if not args or not inputs or not any(isinstance(n, ast.For) for n in nodes):
         return False
     receiver = args[0].arg
     counts = binding_counts(nodes)
@@ -149,20 +250,42 @@ def _table_loop(fn: ast.FunctionDef, field: str) -> bool:
     for loop in nodes:
         if not isinstance(loop, ast.For):
             continue
-        keys = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)}
+        match loop.target, loop.iter:
+            case (
+                ast.Tuple(elts=[ast.Name(id=key), _]),
+                ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=part), attr="items"), args=[], keywords=[]
+                )
+                | ast.Call(func=ast.Name(), args=[ast.Name(id=part)], keywords=[]),
+            ) if part in inputs and counts[part] == 1:
+                pass
+            case _:
+                continue
         calls = set()
-        for child in ast.walk(loop):
+        for child in loop.body:
             match child:
                 case ast.Assign(
                     targets=[ast.Name(id=handler)],
-                    value=ast.Subscript(value=ast.Name(id=alias), slice=ast.Name(id=key)),
+                    value=ast.Subscript(value=ast.Name(id=alias), slice=ast.Name(id=index)),
                 ) if (
                     alias in aliases
                     and counts[alias] == assignments[alias]
-                    and key in keys
+                    and index == key
                     and counts[handler] == 1
                 ):
                     calls.add(handler)
+                case ast.If(
+                    test=ast.Compare(
+                        left=ast.Name(id=checked),
+                        ops=[ast.NotIn()],
+                        comparators=[ast.Name(id=guard)],
+                    ),
+                    body=[ast.Continue()],
+                    orelse=[],
+                ) if checked == key and guard in aliases:
+                    continue
+                case _:
+                    break
         if any(
             isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in calls
             for n in ast.walk(loop)
@@ -197,23 +320,151 @@ def _calls_entry(fn: ast.FunctionDef, entry: str) -> bool:
     )
 
 
-def _constructs_copy(fn: ast.FunctionDef) -> bool:
+def _copies_fields(fn: ast.FunctionDef, receiver: str, changes: str, mapping: str) -> bool:
+    """An update dictionary may fill missing constructor fields from the original job."""
+    reads: set[ast.Name] = set()
+    copied = False
+    unpacked = False
+    for stmt in fn.body:
+        match stmt:
+            case ast.Assign(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name() as options, attr="setdefault"),
+                    args=[
+                        ast.Constant(value=key),
+                        ast.Attribute(value=ast.Name(id=obj), attr=name),
+                    ],
+                    keywords=[],
+                )
+            ) if key == name == mapping and obj == receiver:
+                reads.add(options)
+            case ast.For(
+                target=ast.Tuple(elts=[ast.Name(id=attr), ast.Name(id=key)]),
+                body=[
+                    ast.If(
+                        test=ast.Compare(
+                            left=ast.Name(id=checked),
+                            ops=[ast.NotIn()],
+                            comparators=[ast.Name() as options],
+                        ),
+                        body=[
+                            ast.Assign(
+                                targets=[
+                                    ast.Subscript(
+                                        value=ast.Name() as target, slice=ast.Name(id=name)
+                                    )
+                                ],
+                                value=ast.Call(
+                                    func=ast.Name(id="getattr"),
+                                    args=[ast.Name(id=obj), ast.Name(id=field)],
+                                    keywords=[],
+                                ),
+                            )
+                        ],
+                        orelse=[],
+                    )
+                ],
+                orelse=[],
+            ) if (
+                key == checked == name
+                and obj == receiver
+                and field == attr
+                and options.id == target.id == changes
+            ):
+                reads.update((options, target))
+                copied = True
+            case ast.Return(
+                value=ast.Call(
+                    args=[], keywords=[ast.keyword(arg=None, value=ast.Name() as kwargs)]
+                )
+            ) if kwargs.id == changes:
+                reads.add(kwargs)
+                unpacked = True
+    return (
+        copied
+        and unpacked
+        and all(
+            node in reads
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Name) and node.id == changes
+        )
+    )
+
+
+def _constructs_copy(factory: _Factory, fn: ast.FunctionDef, owner: ast.Call, value: str) -> bool:
+    """Follow a nested input only when the new job keeps the other constructor fields."""
     params = fn.args.posonlyargs + fn.args.args
     nodes = list(ast.walk(fn))
-    resolve = _alias_resolver(nodes, binding_counts(nodes))
-    for node in nodes:
-        if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Call) or not params:
-            continue
-        ctor = resolve(node.value.func)
-        if ctor and any(
-            isinstance(n, ast.Attribute)
-            and n.attr == "__class__"
-            and isinstance(n.value, ast.Name)
-            and n.value.id == params[0].arg
-            for n in ast.walk(ctor)
-        ):
-            return True
-    return False
+    counts = binding_counts(nodes)
+    last = fn.body[-1]
+    if (
+        not params
+        or fn.decorator_list
+        or counts[params[0].arg] != 1
+        or not isinstance(last, ast.Return)
+        or not isinstance(last.value, ast.Call)
+        or any(isinstance(n, ast.Return) and n is not last for n in nodes)
+        or owner.args
+        or len(owner.keywords) != 1
+        or not isinstance((option := owner.keywords[0]).value, ast.Name)
+        or option.value.id != value
+    ):
+        return False
+    receiver = params[0].arg
+    call = last.value
+    ctor = _alias_resolver(nodes, counts)(call.func)
+    if isinstance(ctor, ast.IfExp) and fn.args.kwarg:
+        match ctor.orelse:
+            case ast.Call(
+                keywords=[
+                    ast.keyword(
+                        arg="default",
+                        value=ast.Attribute(value=ast.Name(id=obj), attr="__class__"),
+                    )
+                ]
+            ) if obj == receiver:
+                pass
+            case _:
+                return False
+        ctor = ctor.body
+    if not (
+        isinstance(ctor, ast.Attribute)
+        and ctor.attr == "__class__"
+        and isinstance(ctor.value, ast.Name)
+        and ctor.value.id == receiver
+    ):
+        return False
+    if fn.args.kwarg:
+        mapping = _input_field(factory, [])
+        return bool(
+            mapping
+            and option.arg == mapping
+            and len(params) == 1
+            and not fn.args.kwonlyargs
+            and _copies_fields(fn, receiver, fn.args.kwarg.arg, mapping)
+        )
+    initializers = [
+        m for m in factory.nodes if isinstance(m, ast.FunctionDef) and m.name == "__init__"
+    ]
+    if len(initializers) != 1 or not (mapping := _input_field(factory, [initializers[0]])):
+        return False
+    passed = _arguments(fn, owner, bound=True)
+    fields = _arguments(initializers[0], call, bound=True)
+    if not passed or not fields or not factory.forwarded <= fields.keys():
+        return False
+    nested = fields.pop(mapping)
+    return (
+        isinstance(nested, ast.Name)
+        and counts[nested.id] == 1
+        and passed.get(nested.id) is option.value
+        and all(
+            isinstance(arg, ast.Attribute)
+            and isinstance(arg.value, ast.Name)
+            and arg.value.id == receiver
+            and arg.attr == name
+            for name, arg in fields.items()
+        )
+    )
 
 
 def _recursive_factory(
@@ -250,9 +501,9 @@ def _recursive_factory(
         if len(matches) != 1:
             continue
         if isinstance(owner, ast.Name) and owner.id == receiver:
-            if any(isinstance(a, ast.Name) and a.id in parts for a in node.args) and _table_loop(
-                matches[0], factory.field
-            ):
+            bound = _bound_fields(matches[0], node.args, node.keywords)
+            nested = {name for name, arg in bound.items() if arg in parts}
+            if _table_loop(matches[0], factory.field, nested):
                 protected.add(node.func.attr)
                 return False
         # The handler may copy the job with a nested input and invoke a
@@ -262,8 +513,10 @@ def _recursive_factory(
             and isinstance(owner.func, ast.Attribute)
             and isinstance(owner.func.value, ast.Name)
             and owner.func.value.id == receiver
-            and any(isinstance(k.value, ast.Name) and k.value.id == value for k in owner.keywords)
-            and any(m.name == owner.func.attr and _constructs_copy(m) for m in methods)
+            and any(
+                m.name == owner.func.attr and _constructs_copy(factory, m, owner, value)
+                for m in methods
+            )
             and _calls_entry(matches[0], entry)
         ):
             protected.update((owner.func.attr, node.func.attr))

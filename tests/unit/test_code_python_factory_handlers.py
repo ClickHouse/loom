@@ -2384,18 +2384,44 @@ async def test_a_handler_can_finish_without_dispatching_a_nested_key(
     assert not state.body_group
 
 
-def _loop_entry() -> CodeUnit:
+def _loop_entry(source: str = "self.data.items()", key: str = "k") -> CodeUnit:
     entry = _unit(
         "api",
         "Job::apply_rules",
         "    def apply_rules(self, data):\n"
-        "        pairs = [(self.handlers[k], v) for k, v in self.data.items()]\n"
+        f"        pairs = [(self.handlers[{key}], v) for k, v in {source}]\n"
         "        for transform, value in pairs:\n"
         "            yield transform(self, value)",
         10,
     )
     entry.via = "both"
     return entry
+
+
+@pytest.mark.parametrize(
+    ("source", "key", "matches"),
+    [
+        ("self.defaults.items()", "k", False),
+        ("self.data.items() if k != 'round'", "k", False),
+        ("self.data.items() if k in self.defaults", "k", False),
+        ("self.data.items()", "v", False),
+        ("self.data.items() if k in self.handlers", "k", True),
+    ],
+)
+async def test_the_loop_must_select_keys_from_the_supplied_mapping(
+    source: str, key: str, matches: bool
+) -> None:
+    state, rows = _job_case("self.defaults = {'base': 3}")
+    rows[0] = _loop_entry(source, key)
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
 
 
 def _factory_loop(worker: str) -> CodeUnit:
@@ -2417,19 +2443,20 @@ def _factory_loop(worker: str) -> CodeUnit:
 
 
 @pytest.mark.parametrize("source", ["self.RULES", "other.RULES", "self.other"])
-async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str) -> None:
+@pytest.mark.parametrize("mapping", ["parts", "self.defaults"])
+async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str, mapping: str) -> None:
     state, rows = _case(callback=True)
     rows[6].start_line = rows[6].end_line = 25
     rows[3] = _factory_loop(
         "        def process(self, parts):\n"
         f"            table = {source}\n"
-        "            for key, child in parts.items():\n"
+        f"            for key, child in {mapping}.items():\n"
         "                transform = table[key]\n"
         "                yield transform(self, child)"
     )
     rows[9].body = "def bundle(job, bundle): return job.process(bundle)\n"
     order = await _order(state, rows, _CALLBACK)
-    if source == "self.RULES":
+    if source == "self.RULES" and mapping == "parts":
         assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
         assert "Meter::add_fee" not in state.body_group
     else:
@@ -2438,7 +2465,15 @@ async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str) -> N
 
 @pytest.mark.parametrize("rebind", [True, False])
 @pytest.mark.parametrize("receiver", ["self", "other"])
-@pytest.mark.parametrize("constructor", ["self.__class__", "Other"])
+@pytest.mark.parametrize(
+    "constructor",
+    [
+        "self.__class__(data, self.meter)",
+        "Other(data, self.meter)",
+        "self.__class__(data, Fixed())",
+        "self.__class__({'base': 3}, self.meter)",
+    ],
+)
 async def test_a_copy_must_dispatch_through_the_factory_entry(
     receiver: str, constructor: str, rebind: bool
 ) -> None:
@@ -2450,7 +2485,7 @@ async def test_a_copy_must_dispatch_through_the_factory_entry(
         "            def replacement(self, data): cls = type(self); return cls(data)\n"
         f"            {setup}\n"
         "            cls.copy = replacement\n"
-        f"        def copy(self, data): return {constructor}(data, self.meter)\n"
+        f"        def copy(self, data): return {constructor}\n"
         f"        def execute(self): return list({receiver}.apply_rules([]))"
     )
     rows[9] = _unit(
@@ -2460,11 +2495,67 @@ async def test_a_copy_must_dispatch_through_the_factory_entry(
         6,
     )
     rows[9].via = "both"
+    rows[4] = _unit("plans", "Fixed::add_fee", "    def add_fee(self, n): return 0", 3)
     order = await _order(state, rows, _CALLBACK)
-    if receiver == "self" and constructor == "self.__class__" and not rebind:
+    if receiver == "self" and constructor == "self.__class__(data, self.meter)" and not rebind:
         assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize(
+    ("change", "replacement"),
+    [
+        ("", ""),
+        ("return cls(**changes)", "return cls()"),
+        ("return cls(**changes)", "changes['data'] = {}; return cls(**changes)"),
+        ("return cls(**changes)", "changes['meter'] = Fixed(); return cls(**changes)"),
+        ("select(data, default=self.__class__)", "Fixed"),
+    ],
+)
+async def test_a_generated_job_can_copy_fields_around_the_nested_input(
+    change: str, replacement: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 40
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    @define\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict\n"
+        "        meter: Meter\n"
+        "        def apply_rules(self, values, _data=None):\n"
+        "            if _data is not None:\n"
+        "                pairs = [(self.RULES[k], k, v) for k, v in items(_data) if k in self.RULES]\n"
+        "            else:\n"
+        "                _data = self.data\n"
+        "                pairs = self._pairs\n"
+        "                if pairs is None:\n"
+        "                    pairs = self._pairs = ([] if _data is False else [\n"
+        "                        (self.RULES[k], k, v) for k, v in items(_data) if k in self.RULES\n"
+        "                    ])\n"
+        "            for transform, key, value in pairs:\n"
+        "                yield transform(self, value)\n"
+        "        def copy(self, **changes):\n"
+        "            data = changes.setdefault('data', self.data)\n"
+        "            cls = self.__class__ if 'kind' not in data else select(data, default=self.__class__)\n"
+        "            for attr, name in fields:\n"
+        "                if name not in changes: changes[name] = getattr(self, attr)\n"
+        "            return cls(**changes)\n"
+        "        def execute(self): return list(self.apply_rules([]))\n"
+        "    return Runner",
+        5,
+    )
+    rows[3].body = rows[3].body.replace(change, replacement)
+    rows[9].body = "def bundle(job, parts): return job.copy(data=parts).execute()\n"
+    order = await _order(state, rows, _CALLBACK)
+    if change:
+        assert order[:5] == rows[:5]
+    else:
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
 
 
 @pytest.mark.parametrize("receiver", ["self", "self.child"])
@@ -2593,6 +2684,50 @@ async def test_an_imported_delegate_can_use_its_own_table(
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "local", ["from outside import round_off", "from outside import fixed as round_off"]
+)
+async def test_a_local_import_outside_the_pool_can_hide_the_module_binding(local: str) -> None:
+    state, rows = _job_case("pass")
+    rows[0].body = f"    def apply_rules(self, data): {local}; return round_off(self, data)\n"
+    rows.append(_unit("api", "", "from cart.ops import round_off", 1, "other"))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("together", [False, True])
+@pytest.mark.parametrize(
+    ("extra", "promote"),
+    [
+        ("import cart.rules", True),
+        ("import cart.ops", True),
+        ("import cart", True),
+        ("import cart.rules as cart", False),
+        ("from cart import rules as cart", False),
+        ("cart = replacement", False),
+    ],
+)
+async def test_repeated_dotted_imports_can_bind_the_same_package(
+    together: bool, extra: str, promote: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0].body = "    def apply_rules(self, data): return cart.ops.round_off(self, data)\n"
+    rows.append(_unit("rules", "other", "def other(): pass", 1))
+    header = "import cart.ops"
+    if together:
+        header += "\n" + extra
+    else:
+        rows.append(_unit("api", "", extra, 2, "other"))
+    rows.append(_unit("api", "", header, 1, "other"))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if promote:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
 
 
 @pytest.mark.parametrize("together", [False, True])
@@ -3021,3 +3156,98 @@ async def test_a_decorator_can_replace_the_entry_or_its_delegate(ranked: bool, m
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
+
+
+@pytest.mark.parametrize("scope", ["factory", "factory base", "inherited", "nested"])
+@pytest.mark.parametrize("separate_table", [True, False])
+async def test_a_child_alias_belongs_to_the_initializer_that_assigns_it(
+    scope: str, separate_table: bool
+) -> None:
+    setup = "node = Kid(); self.child = node"
+    if scope in {"factory", "factory base"}:
+        state, rows = _case(callback=True)
+        if scope == "factory base":
+            rows[8].body = "from cart import ops; from cart.base import Parent\n"
+            init = f"    def __init__(self, data, meter): self.meter = meter; {setup}"
+            rows.append(_unit("base", "Parent::__init__", init, 3))
+            setup = "node = None; super().__init__(data, meter)"
+            module = "base"
+        else:
+            rows[8].body = "from cart import ops; from cart.api import Job as Parent\n"
+            setup = f"self.meter = meter; {setup}"
+            module = "plans"
+        rows[3] = _unit(
+            "plans",
+            "build",
+            "def build(rules):\n"
+            "    class Runner(Parent):\n"
+            "        handlers = dict(rules)\n"
+            f"        def __init__(self, data, meter): {setup}\n"
+            "        def preview(self): node = None; return node\n"
+            "    return Runner",
+            4,
+        )
+        rows[6].body = rows[6].body.replace("handlers=", "rules=")
+    elif scope == "inherited":
+        params = "data, meter, handlers"
+        state, rows, base = _base_case(
+            params, params, f"self.handlers = handlers; self.meter = meter; {setup}"
+        )
+        rows[2].body = rows[2].body.replace("super()", "node = None; super()")
+        base.path = "cart/base.py"
+        base.symbol = "cart.base::Base::__init__"
+        rows.extend([base, _unit("api", "", "from .base import Base", 1, "other")])
+        module = "base"
+    else:
+        state, rows = _job_case(f"def preview(): node = None; return node\n        {setup}")
+        module = "api"
+    line = 2 if module == "plans" else 1
+    rows.append(_unit(module, "", "from .children import Child as Kid", line, "other"))
+    action = "self.handlers['round'](self, data)" if separate_table else "len(data)"
+    rows.append(
+        _unit("children", "Child::process", f"    def process(self, data): return {action}", 6)
+    )
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['round'](self, self.child.process(data))\n"
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if separate_table:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert order[2].unit_id == "round_off"
+
+
+@pytest.mark.parametrize(
+    ("binding", "parameter", "setup"),
+    [
+        ("from .children import Child", ", Child=Clean", "self.child = Child()"),
+        ("from .children import Child as Kid", ", Kid=Clean", "self.child = Kid()"),
+        ("from . import children as kids", ", kids=other", "self.child = kids.Child()"),
+        ("from . import children as kids", "", "kids = other; self.child = kids.Child()"),
+        ("from .children import Child", "", "other.child = Child(); self.child = Clean()"),
+    ],
+)
+async def test_a_shadowed_constructor_does_not_select_an_unrelated_child_method(
+    binding: str, parameter: str, setup: str
+) -> None:
+    state, rows = _job_case(setup)
+    rows[2].body = rows[2].body.replace("handlers):", f"handlers{parameter}):")
+    rows.append(_unit("api", "", binding, 1, "other"))
+    rows.append(
+        _unit(
+            "children",
+            "Child::process",
+            "    def process(self, data): return self.handlers['round'](self, data)",
+            6,
+        )
+    )
+    rows[0].body = (
+        "    def apply_rules(self, data): "
+        "return self.handlers['round'](self, self.child.process(data))\n"
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
