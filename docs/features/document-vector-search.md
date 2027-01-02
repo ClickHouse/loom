@@ -976,9 +976,12 @@ Where to read it:
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
 - every org's list, for a platform admin, on `POST /v1/admin/vector_search.report`, which
-  takes the op's body and leaves out the orgs that refuse the caller and each restricted
-  namespace it cannot read; the op answers one org's, refuses a call that names none, and
-  names this route in its role refusal;
+  takes the op's body and leaves out the orgs that refuse the caller, each restricted
+  namespace it cannot read, each repository its reach does not cover (in another org, one
+  no [platform grant](../guides/tokens-and-grants.md#platform-grants) admits it to) and
+  each namespace whose default label it does not hold, and answers 503 when an org's
+  restricted set, repository registry or label state cannot be read; the op answers one
+  org's, refuses a call that names none, and names this route in its role refusal;
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
   fails while a scope reads `over`, while the watch's state cannot be read or its stores
   are not the deployment's (checked as the capacity read checks them), or when the watch
@@ -995,15 +998,12 @@ Where to read it:
   `loom.vector.not_helping_scopes`
   ([telemetry](observability/telemetry.md)).
 
-The op and the platform route list no scope of a namespace the caller cannot read: a
-restricted one hidden from it, a repository its reach does not cover (an org admin reads a
-repository only through its claim, a grant or the repository's org-wide readability, and in
-another org a platform admin only through a
-[platform grant](../guides/tokens-and-grants.md#platform-grants)) or one whose default
-label it does not hold, which the gate answers as missing. A label state or a repository
-registry that cannot be read answers 503. A restricted set that cannot be read answers the
-op with no entry and `knowledge: restricted_unread` in `degraded`, and the platform route
-with 503.
+The op lists no scope of a namespace its caller cannot read: a restricted one hidden from
+it, a repository its reach does not cover (an org admin reads a repository only through its
+claim, a grant or the repository's org-wide readability) or one whose default label it does
+not hold, which the gate answers as missing. A label state or a repository registry that
+cannot be read answers 503, and a restricted set that cannot be read answers no entry with
+`knowledge: restricted_unread` in `degraded`.
 
 ## Settings
 

@@ -548,9 +548,9 @@ async def _summary_hidden(
     auth: AuthInfo | None, orgs: list[str] | None
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None]:
     """What the summary leaves out of `orgs`, as an org-wide `audit.list` by `auth` leaves
-    it out: the `(org, namespace)` pairs `hidden_namespaces` names, the restricted
+    it out: the `(org, namespace)` pairs `hidden_namespaces` names (the restricted
     namespaces the gate refuses it and those whose default label the request does not
-    hold, and the pairs of the collections it reads, each other collection left out
+    hold), and the pairs of the collections it reads, each other collection left out
     (`sharing.readable`; None with auth off, which reads every one). Raises
     `LabelStateUnavailable` (503) when the label state of an org cannot be read."""
     from server.auth import sharing
@@ -1913,7 +1913,7 @@ async def hidden_namespaces(
             hidden = set(await namespace_labels.hidden_names(info, org))
             if repositories:
                 hidden.update(await _repositories_out_of_reach(info, org))
-            for name in names - hidden:
+            for name in sorted(names - hidden):
                 if not await authz.restricted_verdict(info, Role.VIEWER, org, name):
                     hidden.add(name)
             return [(org, name) for name in sorted(hidden)]
