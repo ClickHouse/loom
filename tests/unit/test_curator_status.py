@@ -25,7 +25,7 @@ import re
 import time
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -820,8 +820,12 @@ def _store(
         assert tag == "source-changed"
         return [{"namespace": ns, **r} for r in (tagged or []) if r["status"] in statuses][:limit]
 
-    async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
-        return (links or [])[:limit]
+    async def stale_links(
+        org: str, ns: str, *, limit: int, on_read: Callable[[int], None]
+    ) -> list[dict[str, Any]]:
+        page = (links or [])[:limit]
+        on_read(len(page))
+        return page
 
     async def citing_rows(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
@@ -5175,7 +5179,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     # table, the rest from the fakes.
     _gates(monkeypatch)
 
-    async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
+    async def stale_links(org: str, ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
 
     async def statuses_by_ids(
@@ -8177,3 +8181,105 @@ async def test_a_pass_counts_the_sections_after_a_stale_wait_that_ran_out(
 
 async def _always(org: str, ns: str) -> bool:
     return True
+
+
+def _thinned_links(
+    monkeypatch: pytest.MonkeyPatch, page: list[dict[str, Any]], served: dict[str, int]
+) -> None:
+    """Read the stale links as the Postgres authority serves them: ClickHouse answers
+    `page`, newest check first, cut to the statement's LIMIT, and a link whose memory the
+    authority serves at another version than `page` holds leaves after that cut."""
+    from server.memory.app import code_link_reads
+    from server.memory.store import code_links
+
+    class ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [dict(r) for r in page[: params["lim"]]]
+
+    async def served_versions_at(org: str, keys: list[tuple[str, ...]], label: Any) -> Any:
+        return {key: (served[key[-1]], False) for key in keys}
+
+    async def readable(org: str, namespaces: set[str]) -> set[str]:
+        return {"c"}
+
+    read = code_links.stale_of_served
+
+    async def stale_of_served(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return await read(*args, ch=ClickHouse(), **kw)
+
+    monkeypatch.setattr(code_links, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(
+        code_links, "pg_memory", SimpleNamespace(served_versions_at=served_versions_at)
+    )
+    monkeypatch.setattr(code_links, "stale_of_served", stale_of_served)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.code, "trunk_namespace", lambda org, ns: "c")
+    monkeypatch.setattr(curator_status, "stale_links", code_link_reads.stale_links)
+
+
+def _stale_link_row(row: dict[str, Any], version: int) -> dict[str, Any]:
+    """The link of `row`'s memory as the statement answers it, at `version`."""
+    return {
+        "memory_key": row["memory_key"],
+        "memory_id": row["id"],
+        "agent": row["agent"],
+        "user_id": row["user_id"],
+        "session_id": row["session_id"],
+        "version": version,
+        "stored_namespace": NS,
+        "code_namespace": "c",
+        "path": "p.py",
+        "qualified_name": "f",
+        "state": "changed",
+        "changed_since": None,
+        "checked_at": None,
+        "total": 1,
+    }
+
+
+@pytest.mark.parametrize("linked", [("c", "b"), ("c", "b", "d")])
+async def test_a_link_page_the_authority_thins_keeps_one_order_at_every_limit(
+    monkeypatch: pytest.MonkeyPatch, linked: tuple[str, ...]
+) -> None:
+    """ClickHouse's newest checked link is of a memory Postgres serves at a newer version.
+    Fails when the page that cut leaves short, or empty, is read as the last of the links,
+    so a later reason takes their place and a larger limit changes which finding comes
+    first."""
+    ids = {"a": 1, "b": 2, "c": 3, "d": 4}
+    rows = {key: _row(n, key) for key, n in ids.items()}
+    rows["c"] |= {"version": 9}
+    _store(monkeypatch, rows=list(rows.values()), dangling=[("a", "gone")])
+    _thinned_links(
+        monkeypatch,
+        [_stale_link_row(rows[key], 7 if key == "c" else 1) for key in linked],
+        served={key: row["version"] for key, row in rows.items()},
+    )
+    expected = [(key, "stale_link") for key in linked[1:]] + [("a", "dangling_link")]
+    for limit in (1, 2, 5):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == expected[:limit], limit
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(expected[:limit]), "")}, limit
+
+
+async def test_link_pages_the_authority_empties_up_to_the_scan_cap_are_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every link ClickHouse answers is of a memory Postgres serves at a newer version, and
+    there are more than the scan cap. Fails when the empty pages are read as no link and
+    the section lists the reasons after them, though a link past the cap may stand."""
+    rows = {f"k{n}": _row(n, f"k{n}") | {"version": 2} for n in range(1, 5)}
+    rows["a"] = _row(9, "a")
+    _store(monkeypatch, rows=list(rows.values()), dangling=[("a", "gone")])
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    _thinned_links(
+        monkeypatch,
+        [_stale_link_row(rows[f"k{n}"], 1) for n in range(1, 5)],
+        served={key: row["version"] for key, row in rows.items()},
+    )
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.items) == ("too_large", [])
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 1)
+    assert counted == {"stale": (0, "too_large")}

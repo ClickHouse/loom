@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import logging
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from server.code.app import memory_links as code
@@ -113,6 +113,7 @@ async def stale_links(
     limit: int,
     states: Sequence[str] = code_change.STALE,
     counted: bool = False,
+    on_read: Callable[[int], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's links in `states` (changed, unresolved and
     missing unless given), a cleared mark's left out (`code_change.standing`), into
@@ -121,7 +122,8 @@ async def stale_links(
     memory_id, code_namespace, path, qualified_name, state, changed_since, checked_at and
     `total`, the number of memories they are of. With `counted`, for a caller that reports
     a count of them: `store.ListedRowsLeft` where every link listed has left the
-    authority's heads (`store.stale_of_served`)."""
+    authority's heads (`store.stale_of_served`, which also tells `on_read` how many links
+    its read answered)."""
     with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
         trunk = code.trunk_namespace(org, namespace)
         tagged = [] if trunk else _tag_namespaces(org)
@@ -138,6 +140,7 @@ async def stale_links(
         readable=sorted(seen),
         limit=limit,
         counted=counted,
+        on_read=on_read,
     )
 
 

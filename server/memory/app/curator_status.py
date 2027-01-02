@@ -157,10 +157,12 @@ class _Listed:
 class _Reasons:
     """What the `stale` section read, in the order it lists it: the stale code links and
     the tagged rows, at most `depth` of each, then the cited documents and the links to
-    gone memories, which are read whole. `width` is how many facts the next read of
-    revisions covers."""
+    gone memories, which are read whole. `links_full` is whether the link read came back
+    full, which `links` can be short of (`_code_linked`). `width` is how many facts the
+    next read of revisions covers."""
 
     links: list[_Listed]
+    links_full: bool
     tagged: list[_Listed]
     whole: list[_Listed]
     depth: int
@@ -171,9 +173,10 @@ class _Reasons:
         it stops at a read that came back full: what comes after it there is read only by
         asking that read for more."""
         known: list[_Listed] = []
-        for read in (self.links, self.tagged):
+        tagged_full = len(self.tagged) >= self.depth
+        for read, full in ((self.links, self.links_full), (self.tagged, tagged_full)):
             known += read
-            if len(read) >= self.depth:
+            if full:
                 return known, True
         return known + self.whole, False
 
@@ -880,7 +883,7 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     proves obsolete (`_filled`)."""
     # Never past the cap, so no limit settles a list a smaller one could not.
     depth = min(limit, store.SCAN_CAP + 1)
-    links, tagged, (citing, citing_unavailable, gone, links_unavailable) = await asyncio.gather(
+    linked, tagged, (citing, citing_unavailable, gone, links_unavailable) = await asyncio.gather(
         _code_linked(org, ns, depth),
         _source_tagged(org, ns, depth),
         _citing_then_linked(org, ns),
@@ -906,7 +909,8 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         )
         for f in gone
     ]
-    reasons = _Reasons(links, tagged, whole, depth=depth, width=2 * limit)
+    links, links_full = linked
+    reasons = _Reasons(links, links_full, tagged, whole, depth=depth, width=2 * limit)
     return _Section(
         reasons.window(),
         citing_unavailable=citing_unavailable,
@@ -916,8 +920,12 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     )
 
 
-async def _code_linked(org: str, ns: str, depth: int) -> list[_Listed]:
-    return [
+async def _code_linked(org: str, ns: str, depth: int) -> tuple[list[_Listed], bool]:
+    """The stale code links, at most `depth`, and whether their read came back full.
+    Under Postgres a link whose memory took a newer version leaves after the read's cut,
+    so a full read can list fewer than `depth`, or none, with more links behind it."""
+    read: list[int] = []
+    links = [
         _Listed(
             str(a["memory_id"]),
             codes.STALE_LINK,
@@ -926,8 +934,9 @@ async def _code_linked(org: str, ns: str, depth: int) -> list[_Listed]:
             version=int(a["version"]),
             stored_namespace=a.get("stored_namespace"),
         )
-        for a in await stale_links(org, ns, limit=depth)
+        for a in await stale_links(org, ns, limit=depth, on_read=read.append)
     ]
+    return links, sum(read) >= depth
 
 
 async def _source_tagged(org: str, ns: str, depth: int) -> list[_Listed]:
@@ -999,12 +1008,12 @@ async def _deeper(org: str, ns: str, reasons: _Reasons) -> _Reasons:
     """`reasons` with each read that came back full asked for twice as many, `SCAN_CAP`
     and one at the most."""
     depth = min(2 * reasons.depth, store.SCAN_CAP + 1)
-    links, tagged = reasons.links, reasons.tagged
-    if len(links) >= reasons.depth:
-        links = await _code_linked(org, ns, depth)
+    links, links_full, tagged = reasons.links, reasons.links_full, reasons.tagged
+    if links_full:
+        links, links_full = await _code_linked(org, ns, depth)
     if len(tagged) >= reasons.depth:
         tagged = await _source_tagged(org, ns, depth)
-    return replace(reasons, links=links, tagged=tagged, depth=depth)
+    return replace(reasons, links=links, links_full=links_full, tagged=tagged, depth=depth)
 
 
 async def _citing_then_linked(
