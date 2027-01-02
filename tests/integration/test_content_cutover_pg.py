@@ -30,7 +30,9 @@ which leaves a version written on the shard since, a speaker erasure's wait, or 
 names no hold, refuses its namespace before it is placed, a ClickHouse-only cell keeps its
 rows, and a shard lost before its backup verified, found by a connected process or one that
 connects first, is rebuilt from main's tables with what was written since replayed, while a
-restore from its backup taken before the copy ended is refused."""
+restore from its backup taken before the copy ended is refused. A hold that names a source
+has the key sealing its copied document wrapped under the hold's key, and the key reads
+through that wrap once the source's keys are deleted."""
 
 from __future__ import annotations
 
@@ -2159,6 +2161,39 @@ async def test_a_wait_that_names_no_hold_refuses_the_copy(shards: Shards, scope_
     assert not await store.done(org, NS)
     [wait] = await store.waiting(org, NS)
     assert str(wait["erasure_id"]) == str(erasure)
+
+
+async def test_a_source_hold_wraps_the_key_sealing_its_copied_document(
+    shards: Shards,
+) -> None:
+    """Hold 1 names the wiki source and hold 2 a direct document: the copy makes both holds'
+    keys and wraps the wiki key that seals the held document's copied version under hold 1's
+    key, and no other key. Once the wiki source's keys are deleted, that key reads through
+    hold 1's wrap and the copied head opens under it."""
+    org = unique_org("cutover-source-hold")
+    await _source(org, NS, "wiki", WIKI)
+    v = time.time_ns()
+    text = "wiki page\n"
+    await _main_version(org, "doc://wiki", v, text, revision=1)
+    await _main_head(org, "doc://wiki", v, text, revision=1, chunks=v, tags=[source_tag("wiki")])
+    await _one_document(org, "doc://direct")
+    await _hold(org, 1, Target("source", "wiki", str(WIKI)))
+    await _hold(org, 2, Target("document", "doc://direct"))
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    [head] = [h for h in await _heads(entry) if h["source_id"] == WIKI]
+    ref = (NS, WIKI, int(head["key_no"]))
+    async with pg.connection() as conn:
+        wrapped = await hold_keys.kept_keys(conn, org, NS, NS, [1, 2])
+        stored = await source_keys.read_keys(conn, org, [ref])
+    assert wrapped == [(1, WIKI, ref[2])]
+    opened = await _sealed(entry, head)
+    async with pg.transaction() as conn:
+        assert await source_keys.delete_source_keys(conn, org, [WIKI]) == 1
+    async with pg.connection() as conn:
+        assert await source_keys.read_keys(conn, org, [ref]) == stored
+    assert await _sealed(entry, head) == opened
 
 
 async def test_a_clickhouse_only_cell_keeps_its_rows(
