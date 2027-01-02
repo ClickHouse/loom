@@ -21,14 +21,16 @@ VECTORS: list[dict[str, Any]] = json.loads(
 
 @pytest.mark.parametrize("row", VECTORS, ids=[r["case"] for r in VECTORS])
 def test_a_view_prints_its_vector_lines(row: dict[str, Any]) -> None:
-    assert mining_lines(row["view"], withheld=row.get("withheld", False)) == row["lines"]
+    withheld, per_item = row.get("withheld", False), row.get("per_item", False)
+    assert mining_lines(row["view"], withheld=withheld, per_item=per_item) == row["lines"]
 
 
 @pytest.mark.parametrize("row", VECTORS, ids=[r["case"] for r in VECTORS])
 def test_every_vector_is_a_view_the_server_answers(row: dict[str, Any]) -> None:
     view = KnowledgeSourceMiningView.model_validate(row["view"])
-    withheld = row.get("withheld", False)
-    assert mining_lines(view.model_dump(mode="json"), withheld=withheld) == row["lines"]
+    withheld, per_item = row.get("withheld", False), row.get("per_item", False)
+    shown = mining_lines(view.model_dump(mode="json"), withheld=withheld, per_item=per_item)
+    assert shown == row["lines"]
 
 
 def test_every_stored_reason_has_its_sentence_and_a_vector() -> None:

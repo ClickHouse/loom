@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -405,3 +407,172 @@ def test_a_pass_starts_with_no_degradation_note() -> None:
     degradations.partial("code_index", "lexical_leg_dropped", "x")
     sup._begin_pass_accounting()
     assert degradations.current() == []
+
+
+_SOURCE = "5f0c1d2e-0000-4000-8000-0000000000a1"
+
+
+class _Inserts:
+    """A ClickHouse client that keeps each insert: (table, rows, settings and the rest),
+    and raises `raises` from it, if given."""
+
+    def __init__(self, raises: BaseException | None = None) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+        self.raises = raises
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        self.inserts.append((table, rows, kw))
+        if self.raises is not None:
+            raise self.raises
+
+
+def _book_both(
+    monkeypatch: pytest.MonkeyPatch,
+    client: Any,
+    counted: list[tuple[str, dict[str, Any]]] | None = None,
+) -> tuple[list[Any], list[tuple[str, dict[str, Any]]]]:
+    """One mining run's spend booked through the queue, and the same spend booked marked
+    through `client`, inside one source turn: (the queued events, the cost counters'
+    calls, also kept in `counted`)."""
+    from server.core import source_context
+    from server.observability import metrics
+
+    queued = _Emitter()
+    counted = [] if counted is None else counted
+    monkeypatch.setattr(ev_mod, "get_emitter", lambda: queued)
+    monkeypatch.setattr(ev_mod, "get_client", lambda: client)
+    monkeypatch.setattr(metrics, "record_cost", lambda op, **kw: counted.append((op, kw)))
+
+    async def run() -> None:
+        with source_context.for_source(_SOURCE, operation="worker.decision_mining"):
+            for marked in (False, True):
+                _cost.begin_op()
+                _cost.report_llm("gpt-4.1-mini", 2000, 300)
+                started = time.monotonic()
+                op = "worker.decision_mining"
+                if marked:
+                    await cost_event.write_marked_cost_event_for(
+                        org="acme", namespace="team-a", operation=op, started=started
+                    )
+                else:
+                    cost_event.emit_worker_cost_event_for(
+                        org="acme", namespace="team-a", operation=op, started=started
+                    )
+
+    asyncio.run(run())
+    return queued.events, counted
+
+
+def test_a_marked_cost_row_is_the_queued_row_committed_marked_to_the_private_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a marked mining row goes through the queue, lands in the ordinary stream,
+    differs from the row the queue would have written in any field but its mark, its clock
+    and its latency, or leaves the cost counters out."""
+    client = _Inserts()
+    (queued,), counted = _book_both(monkeypatch, client)
+    ((table, (row,), kw),) = client.inserts
+    assert table == "loom.agent_events_private"
+    assert kw["required_columns"] == frozenset({"mirror_marked"})
+    plain = ev_mod.for_this_cell(queued).to_row()
+    assert (plain["mirror_marked"], row["mirror_marked"]) == (0, 1)
+    changes = ("ts", "latency_ms", "mirror_marked")
+    assert {k: v for k, v in row.items() if k not in changes} == {
+        k: v for k, v in plain.items() if k not in changes
+    }
+    assert row["args"] == {"source_id": _SOURCE} and row["kind"] == "worker"
+    assert row["model"] == "gpt-4.1-mini" and row["upstream_cost_usd"] > 0
+    assert [op for op, _ in counted] == ["worker.decision_mining"] * 2
+    assert counted[0][1] == counted[1][1]
+
+
+def test_a_marked_cost_row_the_store_refuses_fails_quiet_and_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Inserts(RuntimeError("insert refused"))
+    _queued, counted = _book_both(monkeypatch, client)
+    assert len(client.inserts) == 1 and len(counted) == 2
+
+
+def test_a_cancel_during_the_marked_insert_still_counts_the_spend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run cancelled while its marked row's insert is in flight leaves its
+    spend off the cost counters, or when the cancel does not reach the run."""
+    client = _Inserts(asyncio.CancelledError())
+    counted: list[tuple[str, dict[str, Any]]] = []
+    with pytest.raises(asyncio.CancelledError):
+        _book_both(monkeypatch, client, counted)
+    assert len(client.inserts) == 1
+    assert [op for op, _ in counted] == ["worker.decision_mining"] * 2
+    assert counted[0][1] == counted[1][1]
+
+
+@pytest.mark.skipif(shutil.which("clickhouse") is None, reason="clickhouse binary not installed")
+def test_a_marked_cost_row_reads_back_from_the_private_stream_as_the_queued_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the marked row the writer commits does not land in clickhouse-local's
+    `agent_events_private`, or reads back other than the queued row of the same spend in
+    any column but its mark, its clock, its latency and its ingest time; the ordinary
+    table refuses it."""
+    from tests.fixtures.ledger_rows import insert_sql
+    from tests.unit.clickhouse_local import KeptCH, ddl
+
+    class Typed(KeptCH):
+        """`KeptCH` whose insert reads each value as its column's type, as the driver
+        sends it."""
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any, **_k: Any) -> None:
+            await self.execute(insert_sql(table, rows))
+
+    ch = Typed(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    (queued,), _counted = _book_both(monkeypatch, ch)
+    plain = ev_mod.for_this_cell(queued).to_row()
+    asyncio.run(ch.insert("loom.agent_events", [plain]))
+    apart = "ts, latency_ms, mirror_marked, ingested_at"
+
+    def read(table: str) -> list[dict[str, Any]]:
+        return asyncio.run(ch.query_all(f"SELECT * EXCEPT ({apart}) FROM {table}"))
+
+    assert read("loom.agent_events_private") == read("loom.agent_events")
+    marked = asyncio.run(
+        ch.query_all("SELECT mirror_marked, kind, args FROM loom.agent_events_private")
+    )
+    assert marked == [{"mirror_marked": 1, "kind": "worker", "args": {"source_id": _SOURCE}}]
+    with pytest.raises(AssertionError, match="ordinary_events_only"):
+        asyncio.run(ch.insert("loom.agent_events", [{**plain, "mirror_marked": 1}]))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"mirror_marked": False}, {"kind": "request"}, {"namespace": "acl-" + "0" * 24}],
+    ids=["unmarked", "request", "reserved_namespace"],
+)
+def test_the_marked_worker_writer_refuses_any_other_row(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    from datetime import UTC, datetime
+
+    client = _Inserts()
+    monkeypatch.setattr(ev_mod, "get_client", lambda: client)
+    event = ev_mod.AgentEvent(
+        **{
+            "ts": datetime.now(UTC),
+            "org": "acme",
+            "namespace": "team-a",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "operation": "worker.decision_mining",
+            "request_id": "",
+            "latency_ms": 0,
+            "success": True,
+            "kind": "worker",
+            "mirror_marked": True,
+            **fields,
+        }
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(ev_mod.write_marked_worker_event(event))
+    assert client.inserts == []

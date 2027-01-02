@@ -477,7 +477,9 @@ class SourceCoverage(_NullsLeftOut):
     lag_bound_s: int | None = Field(default=None, ge=0)
     # Documents of the source queued for its spent or paused daily mining budget: mined
     # from a later UTC day once it is spent, or after a budget of 0 is raised, none
-    # dropped. Left out when none wait, and until the server first counts them.
+    # dropped. Left out when none wait, until the server first counts them, for a source
+    # whose copies are in a mirror, for a caller whose labels may hide a document of the
+    # namespace, and when the caller's label scope cannot be read.
     mining_queued: int | None = Field(default=None, ge=1)
 
 
