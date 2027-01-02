@@ -18,7 +18,7 @@ from server.code.app.search.priors import (
     asks_for_tests,
     preview_caller_boost_allowed,
 )
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units
 from server.core.diagnostics import public_log
 from server.settings import settings
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
@@ -307,6 +307,156 @@ def test_prose_penalty_reads_code_search_prose_penalty(monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_search_prose_penalty", 0.4)
     assert _prose_penalty(eligible=True) == 0.4
     assert _prose_penalty(eligible=False) == 1.0
+
+
+def _packed_script() -> CodeUnit:
+    return CodeUnit(
+        path="public/assets/main.mjs",
+        start_line=4,
+        end_line=4,
+        kind="other",
+        body="// … continued from function(t){\n" + "function f(t){return t.limit||0;};" * 100,
+        score=0.032,
+    )
+
+
+def _source_script() -> CodeUnit:
+    return CodeUnit(
+        path="core/request.ts",
+        symbol="core.request::cap",
+        start_line=11,
+        end_line=13,
+        kind="function",
+        body="function cap(t) {\n    return t.limit ?? 1;\n}",
+        score=0.025,
+    )
+
+
+def test_source_function_outranks_an_anonymous_minified_script() -> None:
+    packed, source = _packed_script(), _source_script()
+    ranked = _apply_fusion_signals(
+        [packed, source], "What value does api.read return with no limit?"
+    )
+    assert [u.path for u in ranked] == [source.path, packed.path]
+    assert ranked[-1].score > 0
+    budget = budget_units([packed, source], 0)[1] - 1
+    page, used = budget_units(ranked, budget)
+    assert used <= budget
+    assert page[0].body == source.body and page[1].elided
+
+
+def test_only_a_competing_source_function_displaces_a_minified_script() -> None:
+    packed = _packed_script()
+    for other in ("README.md", "tests/input.js", "generated/api.js"):
+        source = _source_script().model_copy(update={"path": other})
+        ranked = _apply_fusion_signals([packed, source], "What does the loader return?")
+        assert ranked[0].path == packed.path
+
+
+def test_script_answer_prefers_an_option_guard_to_a_table_of_defaults() -> None:
+    table = CodeUnit(
+        path="core/request.js",
+        symbol="core.request::config",
+        via="both",
+        kind="class_skeleton",
+        body="const config = { limit: 1, truncate: false };",
+        score=0.030,
+    )
+    guard = CodeUnit(
+        path=table.path,
+        symbol="core.request::validate",
+        via="both",
+        start_line=7,
+        end_line=9,
+        kind="function",
+        body="function validate(t) {\n    if (t.limit && !t.truncate) throw Error();\n}",
+        score=0.026,
+    )
+    query = "What does api.read({limit: 3, truncate: false}) return?"
+    ranked = _apply_fusion_signals([_packed_script(), table, guard], query)
+    assert ranked[0].symbol == guard.symbol
+    # The file earns the same total score. Only the unit receiving its lift changes.
+    preview = _apply_fusion_signals([_packed_script(), table, guard], query, file_preview=True)
+    assert preview[0].symbol == table.symbol
+    assert sum(u.score for u in preview) == pytest.approx(sum(u.score for u in ranked))
+    for target in ("the bundled api.read", "config.read"):
+        explicit = query.replace("api.read", target)
+        assert _apply_fusion_signals([table, guard], explicit)[0].symbol == table.symbol
+    alternate = guard.model_copy(update={"symbol": "core.request::filter"})
+    assert _apply_fusion_signals([table, guard, alternate], query)[0].symbol == table.symbol
+
+
+def _split_script() -> tuple[CodeUnit, CodeUnit]:
+    head = _source_script().model_copy(
+        update={
+            "via": "both",
+            "body": "function cap(t) {\n    const first = t.limit;\n    let next;\n",
+        }
+    )
+    tail = head.model_copy(
+        update={
+            "start_line": 14,
+            "end_line": 15,
+            "body": "// … continued from function cap(t) {\n    if (t.limit > 0) return t.limit;\n}",
+            "score": 0.024,
+        }
+    )
+    return head, tail
+
+
+def test_a_split_script_function_keeps_the_part_that_checks_an_option() -> None:
+    head, tail = _split_script()
+    query = "I call api.read with {limit: 3}. What value does it return?"
+    ranked = _apply_fusion_signals([_packed_script(), head, tail], query)
+    assert ranked[0].start_line == tail.start_line
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"line": "// if (t.limit > 0) return t.limit;"},
+        {"line": 'const msg = "if (t.limit > 0) return t.limit;";'},
+        {"line": "if (t.limits > 0) return t.limits;"},
+        {"line": "if (enabled) log(t.limit, t.limit);"},
+        {"body": "function cap(t) { if (t.limit) return t.limit;\n}"},
+        {"symbol": "core.request::another"},
+        {"via": "vector"},
+        {"score": 0.018},
+    ],
+)
+def test_a_qualified_read_in_a_close_match_is_required(change: dict) -> None:
+    head, tail = _split_script()
+    if "line" in change:
+        change = {"body": "// … continued from function cap(t) {\n" + change["line"] + "\n}"}
+    ranked = _apply_fusion_signals(
+        [head, tail.model_copy(update=change)], "What does api.read({limit: 3}) return?"
+    )
+    assert ranked[0].start_line == head.start_line
+
+
+@pytest.mark.parametrize(
+    "query,prose",
+    [
+        ("What does public/assets/main.mjs return?", True),
+        ("What does the generated code return?", True),
+        ("How does the minified bundle handle an unset limit?", True),
+        ("What does the loader return?", False),
+    ],
+)
+def test_an_explicit_script_request_keeps_its_score(query: str, prose: bool) -> None:
+    packed = _packed_script()
+    ranked = _apply_fusion_signals([packed, _source_script()], query, prose=prose)
+    assert ranked[0].score >= packed.score
+
+
+def test_a_named_function_or_a_long_data_line_keeps_its_score() -> None:
+    packed = _packed_script()
+    for unit in (
+        packed.model_copy(update={"kind": "function", "symbol": "helpers::cap"}),
+        packed.model_copy(update={"body": "const data = [" + "1," * 2000 + "];"}),
+    ):
+        ranked = _apply_fusion_signals([unit, _source_script()], "How does the loader work?")
+        assert ranked[0].score >= unit.score
 
 
 def test_a_generated_file_ranks_below_an_equal_source_hit(monkeypatch) -> None:

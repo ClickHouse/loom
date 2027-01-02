@@ -28,6 +28,68 @@ from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
+_OPTION_KEY = re.compile(r"[,{]\s*([a-z]\w*)\s*:")
+_MEMBER_READ = re.compile(r"\.([a-z]\w*)")
+_CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
+_OPTIONS_TABLE = re.compile(r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*\{")
+
+
+def _checks_fields(unit: CodeUnit, names: set[str]) -> bool:
+    code = _code(unit)
+    return sum(key in names for key in _MEMBER_READ.findall(code)) >= 2 and any(
+        key in names for test in _CONDITION.findall(code) for key in _MEMBER_READ.findall(test)
+    )
+
+
+def prefer_option_checks(
+    scored: list[tuple[CodeUnit, float]], leaders: dict[str, int], query: str
+) -> None:
+    """A close match that checks supplied options can earn the file's coherence lift."""
+    from server.code.app.search.function_question import asks_for_behavior_source
+
+    if len(query) > 2048 or not query.rstrip().endswith("?") or "}" not in query:
+        return
+    names = set(_OPTION_KEY.findall(query))
+    if not 1 <= len(names) <= 8 or not asks_for_behavior_source(query):
+        return
+    choices: dict[str, list[int]] = {}
+    reads = 0
+    for i, (unit, score) in enumerate(scored):
+        lead, best = scored[leaders[unit.path]]
+        if (
+            unit is lead
+            or score < 0.85 * best
+            or unit.via != "both"
+            or unit.namespace
+            or lead.namespace
+            or not _production(unit)
+            or is_generated_file(unit.path)
+        ):
+            continue
+        if lead.kind == "class_skeleton" and _OPTIONS_TABLE.match(lead.body):
+            shared = names.intersection(_OPTION_KEY.findall(lead.body))
+        elif (
+            lead.kind == "function"
+            and lead.symbol == unit.symbol
+            and lead.end_line + 1 == unit.start_line
+            and unit.body.startswith(continuation_prefixes())
+        ):
+            shared = names.intersection(_MEMBER_READ.findall(lead.body))
+        else:
+            continue
+        if not shared or not any(name in unit.body for name in shared):
+            continue
+        reads += 1
+        if reads > _MAX_READS:
+            return
+        if _checks_fields(unit, shared) and not (
+            lead.kind == "function" and _checks_fields(lead, shared)
+        ):
+            choices.setdefault(unit.path, []).append(i)
+    for path, candidates in choices.items():
+        if len(candidates) == 1:
+            leaders[path] = candidates[0]
+
 
 def option_fields(root: CodeUnit, query: str) -> set[str]:
     """Recognize behavior questions about several fields, without an explicit call."""
