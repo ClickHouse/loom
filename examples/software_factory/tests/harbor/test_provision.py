@@ -297,6 +297,13 @@ class ProvisioningContracts(unittest.TestCase):
                     self.assertRaisesRegex(PermissionError, "no provider credential"),
                 ):
                     measure({"ANTHROPIC_CUSTOM_HEADERS": value})
+            for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+                with (
+                    self.subTest(name),
+                    self.assertRaisesRegex(PermissionError, "no provider credential"),
+                ):
+                    measure({**variables, name: "another-credential"})
+            measure({**variables, "ANTHROPIC_AUTH_TOKEN": ""})
         create, env = calls[0]
         self.assertEqual(create[-5:], ["--entrypoint", "sh", "sha256:image", "-c", "true"])
         self.assertEqual(create[create.index("--network") + 1], "none")

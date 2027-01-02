@@ -113,8 +113,8 @@ The baseline image adds one: a `/workspace/CLAUDE.md` of public-domain PEP 8 pro
 ([source](../../harbor/neutral-guidance/source.json)) cut to the characters the Loom
 arms' instructions and hooks add to a session's first request. Preparation measures
 them per task by running the solver's command against a stand-in for the provider on
-the container's loopback, with no credential in the container. It stops if the
-baseline's first request is more than 2% off the Loom arms' mean. Setup checks
+the container's loopback, with no provider credential in the container. It stops if
+the baseline's first request is more than 2% off the Loom arms' mean. Setup checks
 identical parent layers and image configuration, and the audit checks each attempt's
 expected image, the staged guidance and neutral text hashes and the plugin tree.
 The public reproduction manifest retains the exact instructions for the

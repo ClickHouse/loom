@@ -81,7 +81,11 @@ class HarborReporting(unittest.TestCase):
                 "tasks": {
                     task: {
                         "target_request_chars": 15000.0,
-                        "baseline": {"request_chars": 15100},
+                        "arms": {
+                            "loom-scip": {"tool_chars": 9000},
+                            "loom-scip-memory": {"tool_chars": 9100},
+                        },
+                        "baseline": {"request_chars": 15100, "tool_chars": 2000},
                         "difference": 15100 / 15000 - 1,
                     }
                     for task in self.tasks
@@ -487,7 +491,8 @@ class HarborReporting(unittest.TestCase):
         self.assertIsNone(by_key[0, "loom-scip"]["matched"])
         comparison = (self.root / "reports/COMPARISON.md").read_text()
         self.assertIn("## Baseline length match", comparison)
-        self.assertIn("| scenario-a | 15000 | 15100 | +0.7% |", comparison)
+        self.assertIn("| scenario-a | 15000 | 15100 | +0.7% | 9050 | 2000 |", comparison)
+        self.assertIn("so a Loom arm's also counts the Loom server's tools", comparison)
         self.assertIn(
             "| scenario-b | 0 | Loom + SCIP + historical memory | 20000 | 24000 | -16.7% "
             "| unmatched |",

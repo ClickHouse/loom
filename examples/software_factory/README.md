@@ -55,8 +55,8 @@ tests and linked history. Claude chooses its tools. The baseline adds one layer
 instead: a `/workspace/CLAUDE.md` of public-domain PEP 8 prose
 ([source](harbor/neutral-guidance/source.json)) cut, per task, to the size of
 what the Loom arms' instructions and hooks add to a session's first request.
-Preparation measures that size against a stand-in for the provider: the
-measured session holds no credential and sends nothing to the provider. The
+Preparation measures that size against a stand-in for the provider: the measured
+session holds no provider credential and sends nothing to the provider. The
 protocol freezes the instruction texts and hashes. Published runs retain the
 guidance from their serving revision.
 

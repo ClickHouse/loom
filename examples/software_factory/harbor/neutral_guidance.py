@@ -1,6 +1,7 @@
 """The baseline's project instructions: public-domain PEP 8 prose, cut to the length of
-the text the Loom plugin adds to a Loom attempt's first request, so the arms differ in
-what the context says, not in how much of it there is."""
+the text the Loom arms add to an attempt's first request (their project instructions,
+the MCP server's instructions and the hooks' context), so the arms differ in what the
+context says, not in how much of it there is."""
 
 from __future__ import annotations
 
@@ -14,9 +15,13 @@ TEXT = FOLDER / "pep-0008.md"
 MANIFEST = FOLDER / "source.json"
 # The text must not point the baseline at Loom, at the solver or at a tool.
 FORBIDDEN = re.compile(r"\b(loom|mcp|claude|anthropic|plugin|hook)s?\b", re.IGNORECASE)
-# A sentence ends at `.`, `!` or `?`, maybe inside a closing quote or bracket, before
-# whitespace or the end of its paragraph; an abbreviation's period ends none.
-SENTENCE_END = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)[.!?][\"')]?(?=\s|$)")
+# A sentence ends at `.`, maybe inside a closing quote or bracket, or at `!` or `?`,
+# maybe inside a closing bracket, before whitespace or the end of its paragraph. An
+# abbreviation's period ends none, and neither does a question quoted in a sentence.
+SENTENCE_END = re.compile(
+    r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\ba\.k\.a)(?:\.[\"')]?|[!?]\)?)(?=\s|$)",
+    re.IGNORECASE,
+)
 
 
 def source() -> dict:

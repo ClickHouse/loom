@@ -554,21 +554,26 @@ def _length_section(neutral, rows):
     lines = [
         "The baseline's CLAUDE.md is public-domain PEP 8 prose cut to the length of what "
         "the Loom arms' instructions and hooks add to a session's first request, measured "
-        "before the run without a provider request (characters of the system prompt and "
-        f"messages; within {neutral['tolerance']:.0%}).",
+        "before the live job in sessions that send nothing to the provider (characters of "
+        f"the system prompt and messages; within {neutral['tolerance']:.0%}). The tool "
+        "definitions are not sized; their characters are shown beside.",
         "",
-        "| Scenario | Loom arms' mean | Baseline | Difference |",
-        "|---|---:|---:|---:|",
+        "| Scenario | Loom arms' mean | Baseline | Difference "
+        "| Loom arms' tool definitions | Baseline's tool definitions |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for task, row in sorted(neutral["tasks"].items()):
+        tools = fmean(arm["tool_chars"] for arm in row["arms"].values())
         lines.append(
             f"| {task} | {row['target_request_chars']:.0f} "
-            f"| {row['baseline']['request_chars']} | {row['difference']:+.1%} |"
+            f"| {row['baseline']['request_chars']} | {row['difference']:+.1%} "
+            f"| {tools:.0f} | {row['baseline']['tool_chars']} |"
         )
     lines += [
         "",
         f"A baseline attempt more than {UNMATCHED:.0%} off a Loom arm's mean first-prompt "
-        "input tokens for its scenario is unmatched.",
+        "input tokens for its scenario is unmatched. The provider's count includes the "
+        "tool definitions, so a Loom arm's also counts the Loom server's tools.",
         "",
         "| Scenario | Repeat | Loom arm | Baseline first-prompt input | Loom arm's mean "
         "| Difference | Matched |",

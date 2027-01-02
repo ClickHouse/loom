@@ -39,7 +39,7 @@ from .cache_start import (
     wait_for_expiry,
 )
 from .fairness import audit_fairness, fairness_status
-from .hook_measurement import public_record
+from .hook_measurement import HookMeasurement, public_record
 from .judging import load_verdicts, run_judging
 from .launch import native_model
 from .mcp_qualification import STARTUP_COUNTS, verify_catalog
@@ -203,8 +203,7 @@ def _build_runtime(folder: Path, build_image, *, network: str, target: str = "")
 def adds_layers(base: dict, image: dict, layers: int) -> bool:
     """Whether the inspected `image` is `base` with `layers` more layers and its config."""
     return (
-        len(image["RootFS"]["Layers"]) == len(base["RootFS"]["Layers"]) + layers
-        and image["RootFS"]["Layers"][:-layers] == base["RootFS"]["Layers"]
+        image["RootFS"]["Layers"][:-layers] == base["RootFS"]["Layers"]
         and image["Config"] == base["Config"]
     )
 
@@ -318,14 +317,14 @@ def prepare(
     output: Path,
     *,
     build_owned_image,
-    measure_hooks=None,
+    measurement_runner=None,
     isolate_prompt_cache: bool = False,
     workspace_ids=(),
     disable_prompt_caching: bool = False,
 ) -> Path:
-    """Build the study's images and Harbor tasks and freeze its protocol.
-    `measure_hooks(plan, agent, folder)` makes the `hook_measurement.HookMeasurement`
-    that sizes each task's baseline instructions; without it the baseline image is the
+    """Build the study's images and Harbor tasks and freeze its protocol. With a
+    `measurement_runner` (`provision.Provisioner`), a `hook_measurement.HookMeasurement`
+    sizes each task's baseline instructions; without one the baseline image is the
     common one."""
     plan = read(previous)
     if not plan.get("public_reproduction"):
@@ -403,15 +402,14 @@ def prepare(
     elif isolate_prompt_cache:
         plan["prompt_cache_isolation"] = "provider-expiry-between-attempts"
     plan["solver"] = read(HERE / "agent.json")
-    measurement = (
-        measure_hooks(
+    measurement = None
+    if measurement_runner:
+        measurement = HookMeasurement(
             plan,
             solver_agent(plan, disable_prompt_caching=disable_prompt_caching, workspace_ids=()),
             output / "hook-measurement",
+            runner=measurement_runner,
         )
-        if measure_hooks
-        else None
-    )
     for task_id in sorted(plan["tasks"]):
         builder = partial(
             build_image,

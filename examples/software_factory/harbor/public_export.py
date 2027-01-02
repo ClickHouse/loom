@@ -206,6 +206,8 @@ def public_metadata(value):
                             "target_request_chars",
                             "baseline_request_chars",
                             "neutral_chars",
+                            "loom_tool_chars",
+                            "baseline_tool_chars",
                         )
                     },
                     "neutral_sha256": hexdigest(row["neutral_sha256"]),

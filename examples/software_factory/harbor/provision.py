@@ -47,6 +47,13 @@ CH_IMAGE = (
     "4f491abc44d9f4a1747c033c35ddd5bc385521305d85ca8251ba0824ff597035"
 )
 IDENTITY = dict(agent="factory-pilot", user_id="-", session_id="-")
+# Provider credentials besides the solver's key that Harbor's Claude Code agent reads
+# from the controller's environment.
+OTHER_PROVIDER_CREDENTIALS = (
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+)
 
 
 def save(path, value, *, private=False):
@@ -1626,14 +1633,16 @@ class Provisioner:
         """Run `script` under `sh` in a container of `image` with `variables` as its env,
         until `workdir` holds `main-0.json` or `exited` or `timeout` seconds pass, then
         copy `workdir` into `folder` and remove the container. It refuses an env that
-        holds the provider key or the gateway token."""
+        holds the provider key, the gateway token or another credential Harbor's Claude
+        Code agent reads from the controller's environment."""
         credentials = [
             value
             for value in (os.environ.get("ANTHROPIC_API_KEY"), (self.gateway or {}).get("token"))
             if value
         ]
         require(
-            not any(key in value for key in credentials for value in variables.values()),
+            not any(key in value for key in credentials for value in variables.values())
+            and not any(variables.get(name) for name in OTHER_PROVIDER_CREDENTIALS),
             "A measurement container must hold no provider credential",
         )
         name = self.prefix + "-measure-" + uuid.uuid4().hex[:12]

@@ -1,6 +1,6 @@
 """The baseline's neutral CLAUDE.md is public-domain prose cut to what the Loom arms add to
 a session's first request, measured against a loopback stand-in for the provider: no
-credential in the container and one saved main request."""
+provider credential in the container and one saved main request."""
 
 import ast
 import hashlib
@@ -32,6 +32,7 @@ from examples.software_factory.harbor.public_export import public_metadata
 
 INSTRUCTION = task_instruction("Fix the bug.")
 MODEL = "claude-opus-5-5"
+LOOM_TOOLS = ({"name": "Bash"}, {"name": "mcp__plugin_loom_loom__loom_code_search"})
 
 
 def main_request(system_chars, *, model=MODEL, instruction=INSTRUCTION, tools=({"name": "Bash"},)):
@@ -77,9 +78,15 @@ class NeutralText(TestCase):
                     neutral_guidance.source()
 
     def test_a_cut_ends_the_sentence_nearest_the_length(self):
-        text = "# Title\n\nOne two three. Four, e.g. five, six. Seven?\n\n# Next\n\nEight nine."
+        text = (
+            "# Title\n\nOne two three. Four, e.g. five, six. E.g. seven, a.k.a. eight. "
+            'Ask "why?" once. Nine?\n\n# Next\n\nTen eleven.'
+        )
         ends = neutral_guidance.sentence_ends(text)
-        self.assertEqual([text[:end][-5:] for end in ends], ["hree.", " six.", "even?", "nine."])
+        self.assertEqual(
+            [text[:end][-5:] for end in ends],
+            ["hree.", " six.", "ight.", "once.", "Nine?", "even."],
+        )
         self.assertEqual(neutral_guidance.cut(text, 30), "# Title\n\nOne two three.\n")
         self.assertEqual(neutral_guidance.cut(text, len(text)), text + "\n")
         for chars in (0, len(text) + 1):
@@ -177,6 +184,7 @@ class RequestSize(TestCase):
             found = first_request(folder, INSTRUCTION, MODEL)
             self.assertEqual(found["request_chars"], 5 + len(INSTRUCTION))
             self.assertEqual(found["system_chars"], 5)
+            self.assertEqual(found["tool_chars"], len('[{"name": "Bash"}]'))
             self.assertEqual(found["side_requests"], 2)
             self.assertIsNone(found["hook_context"])
             transcript = folder / "agent/sessions/projects/-workspace/session.jsonl"
@@ -199,8 +207,9 @@ class RequestSize(TestCase):
 
 class Runner:
     """Runs no container: saves the request a session in `image` would send. The common
-    image sends 10,000 characters, the Loom arms 14,000 and 16,000, and a baseline the
-    common image's plus its neutral text and a CLAUDE.md wrapper."""
+    image sends 10,000 characters, the Loom arms 14,000 and 16,000 with the Loom server's
+    tools, and a baseline the common image's plus its neutral text and a CLAUDE.md
+    wrapper."""
 
     def __init__(self, wrappers):
         self.wrappers, self.calls, self.texts = list(wrappers), [], {}
@@ -212,13 +221,16 @@ class Runner:
 
     def run_measurement(self, image, variables, script, *, network, workdir, folder, timeout):
         self.calls.append({"image": image, "env": variables, "script": script, "network": network})
+        tools = LOOM_TOOLS[:1]
         if image == "sha256:comm":
             chars = 10000
         elif image == "sha256:loom":
-            chars = 16000 if "LOOM_NAMESPACE" in variables else 14000
+            chars, tools = 16000 if "LOOM_NAMESPACE" in variables else 14000, LOOM_TOOLS
         else:
             chars = 10000 + len(self.texts[image]) + self.wrappers.pop(0)
-        body = main_request(chars - len(INSTRUCTION), model=variables["ANTHROPIC_MODEL"])
+        body = main_request(
+            chars - len(INSTRUCTION), model=variables["ANTHROPIC_MODEL"], tools=tools
+        )
         (folder / "main-0.json").write_text(json.dumps(body))
 
 
@@ -327,7 +339,7 @@ class Measurement(TestCase):
             ["none", "owned-network", "owned-network", "none", "none"],
         )
 
-    def test_no_session_holds_a_credential_and_loom_arms_use_the_measurement_scope(self):
+    def test_no_session_holds_a_provider_credential_and_loom_arms_use_the_measurement_scope(self):
         measured, runner = self.measurement([100])
         self.match(measured, runner)
         self.assertEqual(measured.records["task"]["baseline"]["builds"], 1)
@@ -394,5 +406,145 @@ class Measurement(TestCase):
         self.assertEqual(exported["source"]["path"], "peps/pep-0008.rst")
         row = exported["tasks"]["task"]
         self.assertEqual(row["target_request_chars"], 15000)
+        # The tool definitions are recorded, not sized: the Loom arms' carry the server's.
+        self.assertEqual(row["loom_tool_chars"], len(json.dumps(list(LOOM_TOOLS))))
+        self.assertEqual(row["baseline_tool_chars"], len(json.dumps(list(LOOM_TOOLS[:1]))))
         self.assertEqual(row["difference"], public["tasks"]["task"]["difference"])
         self.assertEqual(set(row), set(public["tasks"]["task"]))
+
+
+class StubMeasurement:
+    """Sizes nothing: builds the baseline with a fixed text, saves one request and
+    freezes a record of the shape `HookMeasurement.freeze` returns."""
+
+    def __init__(self, plan, agent, output, *, runner):
+        self.output, self.runner = output, runner
+
+    def match(self, task_id, images, build_baseline):
+        folder = self.output / task_id / "common"
+        folder.mkdir(parents=True)
+        (folder / "main-0.json").write_text("{}")
+        return build_baseline("Neutral prose.\n")
+
+    def freeze(self):
+        baseline = {"request_chars": 15100, "tool_chars": 20}
+        baseline.update(neutral_chars=15, neutral_sha256="c" * 64)
+        record = {
+            "source": {"path": "peps/pep-0008.rst"},
+            "unit": "characters",
+            "tolerance": 0.02,
+            "tasks": {
+                "task": {
+                    "target_request_chars": 15000,
+                    "arms": {"loom-scip": {"tool_chars": 90}},
+                    "baseline": baseline,
+                    "difference": 15100 / 15000 - 1,
+                }
+            },
+        }
+        (self.output / "hook-measurement.json").write_text(json.dumps(record))
+        return record
+
+
+class PrepareMeasures(TestCase):
+    """`study.prepare` with the image builds and the measurement stubbed."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        files = {name: self.root / name for name in ("index", "history", "evaluation", "refs")}
+        files["index"].write_text(json.dumps({"rows": 1}))
+        files["history"].write_text("{}")
+        files["evaluation"].write_text("{}")
+        files["refs"].write_text(json.dumps([{"instance_id": "task", "patch": "diff\n"}]))
+        self.previous = self.root / "protocol.json"
+        self.previous.write_text(
+            json.dumps(
+                {
+                    "public_reproduction": {"suite": "flask"},
+                    "loom_url": "http://loom:7777",
+                    "server_container": "server",
+                    "runtime_network": "owned-network",
+                    "index_content_file": str(files["index"]),
+                    "suite": {"source_roots": ["src/flask"]},
+                    "tasks": {"task": {"evaluation_file": str(files["evaluation"])}},
+                    "schedule": [
+                        {"order": 0, "task_id": "task", "arm": "baseline", "mode": "baseline"},
+                        {"order": 1, "task_id": "task", "arm": "loom-scip", "mode": "natural"},
+                    ],
+                    "schedule_sha256": "s" * 64,
+                    "model_id": MODEL,
+                    "attempt_budget_usd": "1.00",
+                    "visible_test_call_limit": None,
+                    "historical_manifest": str(files["history"]),
+                    "reference_controls_file": str(files["refs"]),
+                }
+            )
+        )
+        self.snapshots = [{"rows": 1}, {"rows": 1}]
+
+        def build_image(folder, dependency, *, project_instructions, build_owned_image, match):
+            def build_baseline(text):
+                (folder / "neutral-guidance").mkdir()
+                (folder / "neutral-guidance/CLAUDE.md").write_text(text)
+                return "sha256:base"
+
+            image = {"common": "sha256:comm", "loom": "sha256:loom"}
+            image["baseline"] = match(image, build_baseline) if match else image["common"]
+            return image
+
+        def stage_task(plan, task_id, output, builder):
+            folder = output / "builds" / task_id / "agent"
+            folder.mkdir(parents=True)
+            image = builder(folder, "sha256:dependency")
+            return {"source_sha256": "a" * 64}, {"agent": image, "verifier": "sha256:verifier"}
+
+        task = SimpleNamespace(problem="Fix the bug.")
+        for name, value in (
+            ("verified_input_files", mock.Mock(return_value=set())),
+            ("verify_catalog", mock.Mock()),
+            ("selected_scopes", mock.Mock(return_value=[])),
+            ("snapshot", mock.Mock(side_effect=lambda *_: self.snapshots.pop(0))),
+            ("load_profile", mock.Mock(return_value=SimpleNamespace(stage_task=stage_task))),
+            ("build_image", build_image),
+            ("plugin_identity", mock.Mock(return_value={"version": "1", "tree_sha256": "t"})),
+            ("task_inputs", mock.Mock(return_value=(None, None, task, None))),
+            ("agent_settings", mock.Mock(return_value="")),
+            ("env_settings", mock.Mock(return_value="")),
+            ("HookMeasurement", StubMeasurement),
+        ):
+            patcher = mock.patch.object(study, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def prepare(self, runner):
+        output = self.root / "study"
+        return study.read(
+            study.prepare(self.previous, output, build_owned_image=None, measurement_runner=runner)
+        ), output
+
+    def test_the_measurement_is_frozen_published_and_hashed(self):
+        self.snapshots.append({"rows": 1})
+        protocol, output = self.prepare(runner=object())
+        record = protocol["neutral_guidance"]
+        self.assertEqual(record["tasks"]["task"]["target_request_chars"], 15000)
+        public = protocol["public_reproduction"]["neutral_guidance"]
+        self.assertEqual(public, public_record(record))
+        self.assertEqual(protocol["harbor_images"]["task"]["agent"]["baseline"], "sha256:base")
+        for path in (
+            "hook-measurement/hook-measurement.json",
+            "hook-measurement/task/common/main-0.json",
+            "builds/task/agent/neutral-guidance/CLAUDE.md",
+        ):
+            self.assertIn(str(output / path), protocol["files"])
+
+    def test_an_index_the_measurement_changed_refuses(self):
+        self.snapshots.append({"rows": 2})
+        with self.assertRaisesRegex(PermissionError, "measurement changed the source index"):
+            self.prepare(runner=object())
+
+    def test_without_a_runner_the_baseline_is_the_common_image(self):
+        protocol, _ = self.prepare(runner=None)
+        self.assertNotIn("neutral_guidance", protocol)
+        self.assertEqual(protocol["harbor_images"]["task"]["agent"]["baseline"], "sha256:comm")

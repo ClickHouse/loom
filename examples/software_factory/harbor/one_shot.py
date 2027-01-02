@@ -11,7 +11,6 @@ import secrets
 import signal
 import sys
 import traceback
-from functools import partial
 from pathlib import Path
 
 from .arms import judge_enabled
@@ -305,7 +304,6 @@ def run_corrections(args, launch, output, source, phases, staged, meter, runtime
 
 def execute(args):
     from . import study
-    from .hook_measurement import HookMeasurement
 
     output, source = args.output.resolve(strict=True), args.source_root.resolve(strict=True)
     launch = read(output / "launch.json")
@@ -493,9 +491,7 @@ def execute(args):
                     output / "study",
                     build_owned_image=runtime.build_image,
                     # The primary study sizes its baseline's instructions.
-                    measure_hooks=None
-                    if study_name == "corrections"
-                    else partial(HookMeasurement, runner=runtime),
+                    measurement_runner=None if study_name == "corrections" else runtime,
                     workspace_ids=[binding.id for binding in workspaces],
                     disable_prompt_caching=disable_prompt_caching,
                 )

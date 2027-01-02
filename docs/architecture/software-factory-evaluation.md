@@ -89,27 +89,33 @@ both would rewrite the owner of `/opt` and `/workspace`.
 
 The baseline image adds one layer to the same common image: a `CLAUDE.md` of
 public-domain prose (PEP 8, vendored with its upstream commit and digest, with no
-sentence that names a person, a tool or a product) cut to the size of what the Loom
-arms add, so the arms differ in what the context says and not in how much of it there
-is. Before the live job the primary study measures that size for each task, and the
-measured sessions send nothing to the provider. It runs the solver's own command in the
-task's images against a stand-in for the provider on the container's loopback, which
-saves the session's first main request and never answers it, so the session stops
-before its end hook. The container holds a placeholder key: the measurement refuses an
-env that holds the provider key or the gateway token, and refuses unless it saved
-exactly one main request. A Loom session there uses a token of its own with the grants
-of the arm's attempts; the memory arm's names a namespace that setup seeds and
-certifies like a history slot, so no attempt's namespace changes, the index audit runs
-again after the measurement, and the namespace goes with the run's ClickHouse volume.
-A model request the Loom server makes meanwhile, for that seeding or its own
-background work, is metered with the rest of setup's spend. The size is in
-characters of the request's system prompt and messages, tools excluded. The neutral
-text ends at the sentence nearest to the Loom arms' mean less the common image's
-request, and once more without the text Claude Code wraps around a `CLAUDE.md` when
-the first cut misses. The baseline's request must come within 2% of that mean, or
-preparation stops. The report sets each baseline attempt's provider-counted
-first-prompt input tokens beside each Loom arm's mean for the task and marks one more
-than 15% off as unmatched; it is shown, not dropped.
+sentence that names a person, a tool or a product) cut to the size of what the Loom arms
+add, so the arms differ in what the context says and not in how much of it there is.
+
+Before the live job the primary study measures that size for each task, and the measured
+sessions send nothing to the provider. It runs the solver's own command in the task's
+images against a stand-in for the provider on the container's loopback, which saves the
+session's first main request and never answers it, so the session stops before its end
+hook. The container holds a placeholder provider key: the measurement refuses an env
+that holds the provider key or the gateway token, and refuses unless it saved exactly
+one main request. A Loom session there uses a token of its own with the grants of the
+arm's attempts; the memory arm's names a namespace that setup seeds and certifies like a
+history slot, so no attempt's namespace changes, the index audit runs again after the
+measurement, and the namespace goes with the run's ClickHouse volume. A model request
+the Loom server makes meanwhile, for that seeding or its own background work, is metered
+with the rest of setup's spend.
+
+The size is in characters of the request's system prompt and messages, tools excluded.
+The neutral text ends at the sentence nearest to the Loom arms' mean less the common
+image's request, and once more without the text Claude Code wraps around a `CLAUDE.md`
+when the first cut misses. The baseline's request must come within 2% of that mean, or
+preparation stops.
+
+The report sets each baseline attempt's provider-counted first-prompt input tokens
+beside each Loom arm's mean for the task and marks one more than 15% off as unmatched;
+it is shown, not dropped. That count includes the tool definitions, which the neutral
+text is not sized to, and a Loom arm's include the Loom server's tools, so the report
+also gives each task's measured tool-definition characters.
 
 The plugin finds its code scope from the checkout's `origin` remote, and setup checks,
 with a separate credential of the same grants, that it finds the attempt's. A memory

@@ -3,14 +3,14 @@ request, read from that request without a provider call, and the baseline's neut
 CLAUDE.md cut to the same length.
 
 For each task, the factory runs its solver's own command in the task's agent images:
-once in the image without project instructions (`common`), once per Loom arm in the
-Loom image (the arm's plugin flags and task env, on the scope setup made for the
-measurement) and once in the baseline image when its neutral text is in place. The
-container's `ANTHROPIC_BASE_URL` is `fake_api.py` on its own loopback and its only key
-a placeholder: no credential reaches it. The fake saves the session's first main
+once in the image without project instructions (`common`), once per Loom arm in the Loom
+image (the arm's plugin flags and task env, on the scope setup made for the measurement)
+and once in the baseline image when its neutral text is in place. The container's
+`ANTHROPIC_BASE_URL` is `fake_api.py` on its own loopback and its provider key a
+placeholder: no provider credential reaches it. The fake saves the session's first main
 request and never answers it, so the session stops there, before any end-of-session
-hook; the controller copies the request and the session transcript out and removes
-the container.
+hook; the controller copies the request and the session transcript out and removes the
+container.
 
 Sizes are characters, since nothing counts tokens offline: the text of the request's
 system prompt and message blocks, tools excluded. The neutral text is the vendored
@@ -102,6 +102,8 @@ def first_request(folder: Path, instruction: str, model: str) -> dict:
     return {
         "request_chars": request_chars(body),
         "system_chars": text_chars(body.get("system")),
+        # Not sized, but the provider's input count for a Loom arm includes them.
+        "tool_chars": len(json.dumps(body["tools"])),
         "request_file": str(found[0]),
         "request_sha256": sha256(raw),
         "side_requests": int(side.read_text()) if side.exists() else 0,
@@ -246,7 +248,7 @@ class HookMeasurement:
 
 def public_record(record: dict) -> dict:
     """The measurement's public part: the neutral text's source and, per task, the
-    sizes that matched."""
+    sizes that matched and the tool definitions' characters, which were not sized."""
     return {
         "source": record["source"],
         "unit": record["unit"],
@@ -255,6 +257,8 @@ def public_record(record: dict) -> dict:
             task_id: {
                 "target_request_chars": row["target_request_chars"],
                 "baseline_request_chars": row["baseline"]["request_chars"],
+                "loom_tool_chars": fmean(arm["tool_chars"] for arm in row["arms"].values()),
+                "baseline_tool_chars": row["baseline"]["tool_chars"],
                 "neutral_chars": row["baseline"]["neutral_chars"],
                 "neutral_sha256": row["baseline"]["neutral_sha256"],
                 "difference": row["difference"],
