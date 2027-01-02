@@ -2090,7 +2090,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.control_state": (
         "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
         "names and ids of what the feature controls, holding no memory or source content; the "
-        "owning feature deletes its subject's key."
+        "owning feature deletes its subject's key, and an org's deletion the keys that name "
+        "the org (`org_scope.delete_control_state`)."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------

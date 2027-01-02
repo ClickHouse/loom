@@ -341,8 +341,9 @@ _LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
 # above does not see these, so a new statement to one of their tables goes here too.
 _UNREAD_MUTATIONS = Counter(
     {
-        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables and a
-        # run's claims (`loom.agent_run_claims`), the table each caller passes.
+        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables, a run's
+        # claims (`loom.agent_run_claims`) and a cell move's removal of the org's decision
+        # move stamps (`loom.control_state`), the table each caller passes.
         ("server/erasure/store/mutations.py", "run_keeper_delete", "DELETE"): 1,
         # ClickHouse-only: a save and an unsave of a turn, on the table its caller passes,
         # one of `SAVED_MESSAGE_TABLES` (`loom.conversations`,
