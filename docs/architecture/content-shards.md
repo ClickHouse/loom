@@ -1864,27 +1864,30 @@ namespace the deployment makes after the end lives on its shard alone.
 
 `content_cutover_run.copy` takes every Postgres-mode org through the copy under the
 `content-cutover` lease and inside the guard's `migrating()`: the part that must end before
-the deployment serves. While another process holds the lease, it waits until that one
-records the copy's end or lets the lease go, so of processes that start together one copies
-and the others wait. `content_cutover_run.run` runs `copy`, then steps 8 and 9 under the
-lease taken again; a second run that finds the lease held past the copy raises `LeaseBusy`
-at once. Each step records its end in `loom.cursors`: the namespaces verified, when the copy
-ended for every org (recorded only once every org's namespaces verified), each shard's
-verified backup and step 9's end, so a run stopped anywhere starts again where it stopped. A
-run after the copy ended copies nothing and refuses nothing at the copy, and goes on to
-steps 8 and 9. It returns only once they end, and they can take long or refuse: step 8 waits
-up to two backup intervals for each shard's backup and stops on a lost shard (`ShardLost`)
-or a wait that gives up (`CutoverRefused`), and step 9 refuses while it cannot run. So only
-the copy comes before serving: the deployment serves once the copy's end is recorded, when
-the shards serve every namespace, and steps 8 and 9 run beside serving, their refusals
-stopping none of it. A namespace that a document head or a sync member of main names with no
-verified copy then (`store.unverified`) can only follow a broken rule, such as a cleared
-mark or a write the previous release served on main. Step 9 refuses while it is there,
-naming it, and main's tables stay: main may hold documents of it that no shard holds, so no
-step marks it verified and step 9 never drops main's rows of it. No step clears it, so the
-refusal asks the operator to report it with the names. Erasure still reaches main's tables
-while they stay, so an erasure acknowledged after the copy removes its rows from them too.
-Under ClickHouse alone the run sends no statement.
+the deployment serves. The copy's end is final, so `copy` reads it first without the lease,
+and a copy after the end, such as a later boot's, takes no lease. While another process
+holds the lease, it waits until that one records the end or lets the lease go, so of
+processes that start together one copies and the others wait. `content_cutover_run.run` runs
+`copy`, then steps 8 and 9 under the lease taken again; a second run that finds the lease
+held past the copy raises `LeaseBusy` at once. Each step records its end in `loom.cursors`:
+the namespaces verified, when the copy ended for every org (recorded only once every org's
+namespaces verified), each shard's verified backup and step 9's end, so a run stopped
+anywhere starts again where it stopped. A run after the copy ended copies nothing and
+refuses nothing at the copy, and goes on to steps 8 and 9. It returns only once they end,
+and they can take long or refuse: step 8 waits up to two backup intervals for each shard's
+backup and stops on a lost shard (`ShardLost`) or a wait that gives up (`CutoverRefused`),
+and step 9 refuses while it cannot run. So only the copy comes before serving: the
+deployment serves once the copy's end is recorded, when the shards serve every namespace,
+and steps 8 and 9 run beside serving, their refusals stopping none of it. A namespace that a
+document head or a sync member of main names with no verified copy then (`store.unverified`)
+can only follow a broken rule, such as a cleared mark or a write the previous release served
+on main. Step 9 refuses while it is there, naming it, and main's tables stay: main may hold
+documents of it that no shard holds, so no step marks it verified and step 9 never drops
+main's rows of it. No step clears it, so the refusal asks the operator to report it to
+Loom's maintainers on the bug form (`loom report --open`), the names redacted if they are
+private. Erasure still reaches main's tables while they stay, so an erasure acknowledged
+after the copy removes its rows from them too. Under ClickHouse alone the run sends no
+statement.
 
 8. For each shard that holds a copied namespace, it checks that the shard still holds the
    namespace's `placement` row, then waits for a backup that started after the copy ended,

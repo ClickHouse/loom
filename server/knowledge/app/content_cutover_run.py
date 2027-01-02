@@ -16,9 +16,10 @@ has no verified copy, or while a shard lacks a verified backup; else it writes m
 carried waits done, deletes the migrated namespaces' originals from main's store and their
 documents-class rows from every census table that keeps other classes beside them, empties
 the guard's tables, deletes the documents' content keys and drops the Postgres tables
-content shards replace (`DROPPED_PG`). The copy's end is final: a run after it copies
-nothing, and a namespace main names with no verified copy then holds step 9 alone, whose
-refusal names it, keeps main's tables and asks the operator to report it.
+content shards replace (`DROPPED_PG`). The copy's end is final: a copy or a run after it
+copies nothing and a copy takes no lease, and a namespace main names with no verified copy
+then holds step 9 alone, whose refusal names it, keeps main's tables and asks the operator
+to report it to Loom's maintainers.
 """
 
 from __future__ import annotations
@@ -57,9 +58,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# A run and a rebuild hold `content-cutover` for the whole of their work, and a second one
-# raises LeaseBusy at once; step 8 takes each shard's backup lease,
-# `content-backup:<shard>`, as the backups worker's look does.
+# A rebuild holds `content-cutover` for its whole work, a run for the copy and again for
+# steps 8 and 9. A copy waits for another's end (`copy`); a rebuild, or a run past the copy,
+# raises LeaseBusy at once. Step 8 takes each shard's backup lease, `content-backup:<shard>`,
+# as the backups worker's look does.
 LEASE_KINDS: Final = ("content-cutover", "content-backup")
 _LEASE: Final = "content-cutover"
 _LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
@@ -99,11 +101,12 @@ class Report:
 async def copy() -> Report:
     """Steps 1-7 alone, the part that must end before the deployment serves: every
     Postgres-mode org through the copy (`_copy_all`) under the `content-cutover` lease and
-    inside the guard's `migrating()`, unless its end is recorded. While another process
-    holds the lease, it waits until that one records the copy's end or lets the lease go, so
-    of processes that start together one copies and the others wait. Nothing under
-    ClickHouse alone, which has no content shards. CutoverMismatch, once every org is tried,
-    when a namespace did not verify."""
+    inside the guard's `migrating()`. The copy's end is final, so it is read first without
+    the lease, and a copy after it takes no lease. While another process holds the lease,
+    it waits until that one records the end or lets the lease go, so of processes that start
+    together one copies and the others wait. Nothing under ClickHouse alone, which has no
+    content shards. CutoverMismatch, once every org is tried, when a namespace did not
+    verify."""
     report = Report()
     if not pg.enabled():
         return report
@@ -111,6 +114,9 @@ async def copy() -> Report:
     # Its statements name the tables the guard keeps every other reader from.
     with shard_replaced_tables.migrating():
         while True:
+            if recorded := await store.record(store.COPIED):
+                report.copied_at = datetime.fromisoformat(recorded)
+                return report
             try:
                 async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
                     report.copied_at = await _copy_all(report)
@@ -118,9 +124,6 @@ async def copy() -> Report:
             except leases.LeaseBusy as e:
                 if e.name != _LEASE:  # a lease the copy takes, not another process's copy
                     raise
-            if recorded := await store.record(store.COPIED):
-                report.copied_at = datetime.fromisoformat(recorded)
-                return report
             await asyncio.sleep(POLL_S)
 
 
@@ -153,10 +156,11 @@ async def run() -> Report:
 async def _copy_all(report: Report) -> datetime:
     """Run steps 1-7 for every org, the namespaces copied added to `report`, unless a run
     ended them already; when they ended for every org. Its caller holds the
-    `content-cutover` lease inside `migrating()`. Their end is final: after it this copies
-    nothing, refuses nothing and returns the recorded end. The deployment serves from then
-    on while steps 8 and 9 run, and a namespace that a document head or a sync member of
-    main names with no verified copy holds step 9 alone (`_check_finishable`)."""
+    `content-cutover` lease inside `migrating()`, and another process may have recorded the
+    end since its caller read it. Their end is final: after it this copies nothing, refuses
+    nothing and returns the recorded end. The deployment serves from then on while steps 8
+    and 9 run, and a namespace that a document head or a sync member of main names with no
+    verified copy holds step 9 alone (`_check_finishable`)."""
     recorded = await store.record(store.COPIED)
     if recorded:
         return datetime.fromisoformat(recorded)
@@ -180,15 +184,16 @@ def _owed_text(owed: Sequence[tuple[str, str]]) -> str:
     operator does: main holds documents of them with no verified copy, which only a broken
     rule leaves; no run copies them, since a copy would delete what the shard served since,
     and main's tables stay, since main may hold documents of them that no shard holds. No
-    step clears such a namespace, so the operator reports it, and erasure still reaches
-    main's tables."""
+    step clears such a namespace, so the operator reports it to Loom's maintainers on the
+    bug form, and erasure still reaches main's tables."""
     listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
     return (
         f"namespaces with documents on main and no verified copy after the copy ended, "
         f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, and "
         "main's tables stay, since main may hold documents of them that no shard holds. Only "
-        "a bug leaves one and no step clears it: report it with these names. The deployment "
-        "serves meanwhile, and erasure still reaches main's tables"
+        "a bug leaves one and no step clears it: report it to Loom's maintainers on the bug "
+        "form (`loom report --open` opens it), the names redacted if they are private. The "
+        "deployment serves meanwhile, and erasure still reaches main's tables"
     )
 
 

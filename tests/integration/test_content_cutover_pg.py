@@ -1931,7 +1931,7 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
     assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
     assert "main's tables stay, since main may hold documents of them" in str(refused.value)
-    assert "report it with these names" in str(refused.value)
+    assert "report it to Loom's maintainers on the bug form" in str(refused.value)
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed
