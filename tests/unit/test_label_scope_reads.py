@@ -552,6 +552,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.past_time_search:_heads_today",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
@@ -1550,6 +1551,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.content_cutover:vectors",
         ),
         _CUTOVER,
+    ),
+    "server.knowledge.store.content_cutover:named_originals": (
+        "the content tier's cutover copy, which serves no caller: it reads the originals "
+        "main's versions of a namespace name, whatever label they carry, to copy each onto "
+        "the namespace's content shard once"
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.instructions:_moved_sql": (

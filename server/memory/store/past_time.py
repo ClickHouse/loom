@@ -113,7 +113,7 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_THROUGH_SQL
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -473,7 +473,9 @@ _BOUNDS_SQL = (
     + """, version > {k:UInt64} AND /*label*/) AS next_above,
                /*next_found*/ AS next_found_above, /*next_served*/ AS next_served_above,
                max(sensitivity = 'high') AS high,
-               maxIf(version, startsWith(redaction_reason, {anonymized:String}))
+               """
+    + ANONYMIZED_THROUGH_SQL
+    + """
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
                         startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
@@ -520,6 +522,12 @@ _HEADS_LEG_SQL = (
         WHERE /*label*/
         """
 )
+
+# The days a namespace's directory row sets the retention window to: its
+# `retention_days`, else its org's default; 0 for neither.
+_REGISTERED_DAYS = """if(retention_days > 0, retention_days,
+                  (SELECT any(retention_days) FROM loom.org_retention FINAL
+                   WHERE org = {org:String}))"""
 
 # The columns of a head that the head check and a pick across the names read.
 _HEAD_COLS = ("version", "created_at", "tombstoned_at", "expires_at", "status")
@@ -600,14 +608,12 @@ _HEADS_TAKEN_LEG_SQL = (
 )
 
 # The namespace's directory row, which sets the retention window, in the columns of the
-# bounds leg: `newest` is its `retention_days`, else its org's default, and `first_write`
-# its `created_at`. The row is read by its whole sort key. The LIMIT is this leg's alone.
+# bounds leg: `newest` is `_REGISTERED_DAYS` and `first_write` its `created_at`. The row
+# is read by its whole sort key. The LIMIT is this leg's alone.
 _DIRECTORY_LEG_SQL = f"""
         SELECT 2 AS head, namespace, '' AS agent, '' AS user_id, '' AS session_id,
                '' AS memory_key,
-               if(retention_days > 0, retention_days,
-                  (SELECT any(retention_days) FROM loom.org_retention FINAL
-                   WHERE org = {{org:String}})) AS newest,
+               {_REGISTERED_DAYS} AS newest,
                0 AS last_delete, 0 AS next_above, 0 AS next_found_above,
                0 AS next_served_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
@@ -1801,14 +1807,35 @@ HEADS_BEHIND_MAX = 1000
 # out the partitions written later (`first_write_by`).
 _SETTLED = "created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 
-# The head check's test of a head the retention window removes
-# (`app.past_time.window_due`), over a head of `heads_behind`: its life's first write
-# plus the window has passed, or its own expiry has. Both columns hold whole seconds, so
-# against the second `now_s` it answers as that test does at any instant of that second.
-_WINDOW_DUE = (
-    "toUInt64(toUnixTimestamp(first_write)) + {w_days:UInt64} * 86400 <= {now_s:UInt64}"
-    " OR ifNull(toUnixTimestamp(head_expires_at) <= {now_s:UInt64}, 0)"
-)
+
+def _window_due_sql(first_write: str, expires_at: str, days: str) -> str:
+    """The head check's test of a head the retention window of `days` removes
+    (`app.past_time.window_due`), over a head's columns `first_write` and `expires_at`:
+    its life's first write plus the window has passed, or its own expiry has. Both columns
+    hold whole seconds, so against the second `now_s` it answers as that test does at any
+    instant of that second."""
+    return (
+        f"toUInt64(toUnixTimestamp({first_write})) + {days} * 86400 <= {{now_s:UInt64}}"
+        f" OR ifNull(toUnixTimestamp({expires_at}) <= {{now_s:UInt64}}, 0)"
+    )
+
+
+# The test over a head of `heads_behind`, its window bound as `w_days`.
+_WINDOW_DUE = _window_due_sql("first_write", "head_expires_at", "{w_days:UInt64}")
+
+
+def _registered_window_sql(params: dict[str, Any], namespace: str, fallback: int) -> str:
+    """The days of the retention window in force on `namespace`, as one scalar expression
+    (`app.past_time._window`): the days its directory row sets (`_REGISTERED_DAYS`), else
+    `fallback`, the deployment's; 0 for no window. Its parameters are set in `params`,
+    which name the org."""
+    params["w_ns"] = namespace
+    params["w_fallback"] = int(fallback)
+    return f"""coalesce(nullIf((
+                SELECT {_REGISTERED_DAYS}
+                FROM loom.namespaces FINAL
+                WHERE org = {{org:String}} AND namespace = {{w_ns:String}}
+                LIMIT 1), 0), {{w_fallback:UInt64}})"""
 
 
 @dataclass(frozen=True, slots=True)

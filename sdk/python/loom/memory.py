@@ -695,7 +695,9 @@ class MemorySearchHit:
     # text unchanged since, or `words` not at all (its `similarity` of 0 is no score).
     # `recorded_at`: when the version served was recorded. `since`: `current` when the
     # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
-    # hit whose text a later deletion withholds; its `content_excerpt` is empty.
+    # hit whose text a later deletion withholds; its `content_excerpt` is empty, it lists
+    # no tag, and its `temporal_anchor`, `temporal_confidence`, `valid_at`,
+    # `source_resource_id` and `verified` hold their defaults.
     # `actor` wrote the version; `valid_from`, `valid_to` and `valid_basis` say when its
     # content holds and whether its writer stated that; `status_dated` whether the
     # status served is the one of the time asked.

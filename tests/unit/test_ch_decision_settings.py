@@ -314,6 +314,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_residue,
     decision_review_rights,
     decision_sample,
     decision_versions_read,
@@ -2795,8 +2796,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, a move's check of the change requests the store it
     moves the keys to lacks, the keys' rows under their other name, the versions there that
-    state a text a version plan purges or scrubs, and the page of the shadow's keys whose
-    rows a purge of the namespace's name alone left there."""
+    state a text a version plan purges or scrubs, the page of the shadow's keys whose rows a
+    purge of the namespace's name alone left there, and the keys and edges of an erasure's
+    keep the lineage worker's residue pass deletes."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2840,8 +2842,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed; and those stating a text the extractor wrote there, which
-    # the lineage worker's residue pass redacts from the history of a row it keeps.
+    # tell whether it landed; and those stating a text the extractor wrote under either
+    # name, which the lineage worker's residue pass redacts from the history of a row it
+    # keeps, in the shadow and, for a row living on, under the namespace's name.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2859,10 +2862,38 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         written_by=["worker:knowledge-source-sync"],
         ch=c,
     )
+    await decision_purge.stating_under_own_name(
+        "acme",
+        ("team", "agent-x", "u1", "s1", "k"),
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+    )
     # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The keys of the page's range whose edges an erasure's keep marked, whose `deleted`
+    # edges the pass deletes once no row of the key is left under either name, and those
+    # edges, read, deleted at their read versions and read back at sequential consistency.
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
+    before = len(client.sent)
+    deleted = dataclasses.replace(
+        _EDGE,
+        key=("team", "agent-x", "u1", "s1", "k"),
+        source_uri="",
+        state="deleted",
+        cause="erasure",
+        kept_by="pinned",
+    )
+    async with _reads_answer(client, [decision_sources._row(deleted, 4) | {"changed_at": None}]):
+        await decision_purge.erase_edges("acme", [deleted.key])
+    erased = client.sent[before:]
+    assert [sql.split()[0] for sql, _ in erased] == ["SELECT", "DELETE", "SELECT"]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
+    # The rows under the namespace's name of the keys whose head in the shadow is a move's
+    # tombstone: whether the memory lives on there, and after a purge, whether it went.
+    await decision_residue._heads_here("acme", "team", ["k1"])
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
