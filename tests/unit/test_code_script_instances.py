@@ -303,7 +303,7 @@ async def test_a_private_worker_can_undo_the_installation_through_a_helper(call:
 
 
 @pytest.mark.parametrize("top_k", [8, 10])
-@pytest.mark.parametrize("budget", [768, 2048])
+@pytest.mark.parametrize("budget", [600, 700, 768, 2048])
 async def test_a_larger_page_keeps_the_constructor_validation(top_k: int, budget: int) -> None:
     source = _SOURCE.replace(
         "if (factor !== 0)",

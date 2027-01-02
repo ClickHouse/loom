@@ -444,7 +444,7 @@ def _named_slots(ranked: list[CodeUnit], query: str, selected: tuple[int, ...]) 
 async def _place_installed(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
-    from server.code.app.search.script_instances import installed_methods
+    from server.code.app.search.script_instances import installed_methods, protects_setup
 
     if (
         not st.definition_rows
@@ -458,6 +458,13 @@ async def _place_installed(
         return ranked
     selected, subject, owners = match
     reserved = _named_slots(ranked, query, selected)
+    # A constructor check can decide the answer before either method
+    # runs. Keep the order stable across budgets and cursor retries.
+    setup = next((i for i in owners if bare_name(ranked[i].symbol) == "constructor"), None)
+    if setup is not None and "throw" in ranked[setup].body:
+        preview = _order(ranked, selected, subject, 1, reserved=owners + reserved)
+        if not preview or not protects_setup(ranked, preview, setup):
+            return ranked
     order = _place(
         st, ranked, subject, duplicates, selected, priority=selected[:2], reserved=owners + reserved
     )
