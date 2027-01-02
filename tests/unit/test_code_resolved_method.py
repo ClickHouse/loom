@@ -295,6 +295,18 @@ async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
     assert await _reply(st, page, cap, query + " What about __call__?") == before
 
 
+async def test_a_split_method_name_can_describe_the_input() -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", "def is_empty(self): ...", 1
+    )
+    before, _ = budget_units(page, cap)
+    assert "is_empty" in before[0].body and before[1].elided
+    query = "What does Queue.take_one return when the queue is empty?"
+    assert (await _reply(st, page, cap, query))[1] == page[1]
+    assert await _reply(st, page, cap, query + " What about is_empty?") == before
+
+
 async def test_a_multiline_signature_keeps_the_field_after_it() -> None:
     parsed = parse_python(
         "stream.py",

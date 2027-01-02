@@ -89,6 +89,7 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     )
     fields = _field_lines(outline.body)
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
+    methods = set(re.findall(r"\b(?:def|fn)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
         for line in fields.splitlines():
             # An unpacking or chained assignment can define several names.
@@ -116,9 +117,9 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     for name in members - targets - {bare_name(outline.symbol)}:
         if f" {name.casefold()} " in prose:
             return True
-        # Calling read() need not request the private _read() helper.
-        # The ordinary verb "call" does not refer to __call__.
-        if name.strip("_") in targets or (name.startswith("__") and name.endswith("__")):
+        # Match methods by spelling. Neither "call" nor "is empty"
+        # asks for a method named __call__ or is_empty.
+        if name in methods or name.strip("_") in targets:
             continue
         parts = [part.casefold() for part in _subtokens(name)]
         if parts and f" {' '.join(parts)} " in prose:
