@@ -770,13 +770,14 @@ _HEADLESS_RUNS = (
 )
 _HEADLESS_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # And the summaries built from those keys that the copy holds, with the source tag each
-# names, whether it is tombstoned, and whether a delete of that source has flagged it
-# (`_summaries`): a tag is matched after FINAL, so a summary whose head no longer names the
-# source is not read.
+# names, every one it names, whether it is tombstoned, and whether it is up for review since
+# a delete of a source of it (`_summaries`): a tag is matched after FINAL, so a summary whose
+# head no longer names the source is not read.
 _SUMMARIES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, version, source, "
-    "tombstoned_at IS NOT NULL AS gone, "
-    "has(tags, concat('stale-source:', substring(source, 5))) AS flagged "
+    "arrayFilter(t -> startsWith(t, 'src:'), tags) AS sources, "
+    "tombstoned_at IS NOT NULL AS gone, status = 'conflicted' "
+    "AND arrayExists(t -> startsWith(t, 'stale-source:'), tags) AS flagged "
     "FROM loom.memory FINAL ARRAY JOIN tags AS source PREWHERE org = {org:String} "
     "AND namespace IN {namespaces:Array(String)} WHERE has(tags, 'consolidated') "
     "AND (tombstoned_at IS NULL OR redacted_at IS NULL) "
@@ -1797,8 +1798,9 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
             return "memory.delete"
         tombstone = (int(r["version"]), agent, str(r["session_id"]))
         # A call need not name the user of a kept version it removed; of any other row it does.
-        named = label_scope.holds_kept(r.get("input_namespaces") or ())
-        if named and any(c >= at and t == tombstone for c, t in kept.get((key[0], key[2]), [])):
+        if label_scope.holds_kept(r.get("input_namespaces") or ()) and any(
+            c >= at and t == tombstone for c, t in kept.get((key[0], key[2]), [])
+        ):
             return "memory.delete"
         calls = [c for u in ("*", user) for a in ("*", agent) for c in cleared.get((ns, u, a), [])]
         return "memory.clear" if not named_only and any(_cleared(r, at, c) for c in calls) else ""
@@ -2783,6 +2785,7 @@ async def apply_record(
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
         newest, newest_rows = _newest_deletes(path)
+        deleted, kept = _deletes_of_keys(path), _kept_keys(path)
         run = _Apply(
             ch,
             apply,
@@ -2798,8 +2801,9 @@ async def apply_record(
             newest_rows=newest_rows,
             whole=_whole_deletes(path),
             unserved=_unserved_deletes(path),
-            kept=_kept_keys(path),
-            deleted=_deletes_of_keys(path),
+            kept=kept,
+            deleted=deleted,
+            sources=_source_removals(newest, deleted, kept),
             swept=_swept_of_keys(path),
             chunk_rules=_chunk_rules(path),
             removals=_removals_of_keys(path),
@@ -3360,8 +3364,10 @@ class _Apply:
     # The keys whose delete this run carried under a later head without keeping its
     # tombstone, which an export of the copy then lacks (`_later_head`).
     unkept: set[tuple[str, ...]] = field(default_factory=set)
-    # The summaries it left that nothing tells whether a delete judged (`_Unjudged`).
+    # The summaries it left that nothing tells whether a delete judged (`_Unjudged`), and
+    # the record's last removals of each source a summary may name (`_source_removals`).
     summaries_left: set[IdentityKey] = field(default_factory=set)
+    sources: dict[tuple[str, str, str], list[_Removal]] = field(default_factory=dict)
     # The newest version each of a key's deletes the record proves removed, ascending, with
     # whether a clear's or a sweep's, which removed no type (`_removals_of_keys`).
     removals: dict[tuple[str, ...], list[tuple[int, bool]]] = field(default_factory=dict)
@@ -3905,12 +3911,14 @@ async def _derived_held(
 
 class _Summary(NamedTuple):
     """A summary the copy holds, by the source it names (`_summaries`): its key and version,
-    that source, a key under its target, whether it is tombstoned, and whether a delete of
-    the source, not always its newest, has flagged it."""
+    that source, a key under its target, the keys of every source it names, whether it is
+    tombstoned, and whether it is `conflicted` since a delete of one of them, not always
+    that source's newest."""
 
     key: IdentityKey
     version: int
     source: tuple[str, str]
+    sources: frozenset[str]
     gone: bool
     flagged: bool
 
@@ -3932,6 +3940,7 @@ async def _summaries(run: _Apply, org: str, sources: set[tuple[str, str]]) -> li
             identity_key({"org": org, **r}),
             int(r["version"]),
             (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:")),
+            frozenset(str(t).removeprefix("src:") for t in r["sources"]),
             bool(r["gone"]),
             bool(r["flagged"]),
         )
@@ -3948,10 +3957,12 @@ async def _unjudged(
     """`_Unjudged` of each entry of `part` whose newest delete but a clear or a sweep, which
     judge no summary, may have landed as the backup ran (`_since`): an older one judged its
     summaries before the backup, and what it left the store serves too. An entry the record
-    does not prove a delete of leaves them. A flag on a summary written before the delete is
-    an earlier one's. On one written since it may be either's: the delete flagged each
-    summary it kept, for another source that lived, so one with no such source
-    (`deleted_with_source`) may be a copy of one it deleted."""
+    does not prove a delete of leaves them. One written since the delete and before a later
+    one of any of its sources is that one's to judge. A flag on a summary written before the
+    delete is an earlier one's. On one written since it may be either's: the delete flagged
+    each summary it kept, so one it would delete as the copy stands (`deleted_with_source`),
+    no other source of which the record proves removed since, may be a copy of one it
+    deleted."""
     import server.memory.store as memory_repo
     from server.core.naming import key_names, target_of
     from server.core.repo_base import query_all_sliced
@@ -3987,10 +3998,26 @@ async def _unjudged(
             for k, v in held
         )
 
+    def removals(s: _Summary) -> list[_Removal]:
+        """The record's last removals of every source the summary names."""
+        return [r for k in s.sources for r in run.sources.get((org, s.source[0], k), [])]
+
     unjudged: dict[tuple[Any, ...], _Unjudged] = {}
     for at, (key, version, named) in found.items():
-        since = [s for s in named if s.version >= version and not sourced(s, key, version)]
-        flagged = {s.key: s.version for s in since if s.flagged}
+        since = [
+            s
+            for s in named
+            if s.version >= version
+            and not sourced(s, key, version)
+            and all(r.judges <= s.version for r in removals(s))
+        ]
+        # The flag of one another source of which lived then is the delete's own.
+        flagged = {
+            s.key
+            for s in since
+            if s.flagged
+            and all(r.version <= s.version or r.key[2:] == key[2:] for r in removals(s))
+        }
         doubtful = await memory_repo.deleted_with_source(key, flagged, ch=run.ch)
         unjudged[at] = _Unjudged(
             frozenset(s.key for s in named if s.version < version),
@@ -4198,6 +4225,34 @@ def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[s
             kinds = {t: _later(kinds.get(t), held[1].get(t)) for t in kinds.keys() | held[1]}
         deleted[key] = (at, kinds)
     return deleted
+
+
+class _Removal(NamedTuple):
+    """The last removal of a key the record proves, a clear's and a sweep's included, and
+    the last that judges the summaries built from it, 0 for none: their versions."""
+
+    key: tuple[str, ...]
+    version: int
+    judges: int
+
+
+def _source_removals(
+    newest: Mapping[tuple[str, ...], tuple[int, int | None]],
+    deleted: Mapping[tuple[str, ...], tuple[datetime, dict[str, Removed]]],
+    kept: frozenset[tuple[str, ...]],
+) -> dict[tuple[str, str, str], list[_Removal]]:
+    """`_Removal` of each key of the record, by what a summary names a source by: its org,
+    the namespace's target and the memory key, whatever its agent and user. A clear and a
+    sweep judge no summary, and the delete of a kept version may leave them (`_read_apart`)."""
+    from server.core.naming import target_of
+
+    removals: dict[tuple[str, str, str], list[_Removal]] = {}
+    for key, (version, _) in newest.items():
+        types = {} if key in kept else deleted[key][1]
+        judges = max((d.version for d in types.values()), default=0)
+        source = (key[0], target_of(key[1]), key[5])
+        removals.setdefault(source, []).append(_Removal(key, version, judges))
+    return removals
 
 
 def _swept_of_keys(path: Path) -> dict[tuple[str, ...], dict[str, Removed]]:

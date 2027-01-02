@@ -3619,7 +3619,11 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     ch.on(
         "FROM loom.memory FINAL ARRAY JOIN",
-        [summary | {"memory_key": "s", "version": 9, "source": "src:k1", "gone": 1, "flagged": 0}],
+        [
+            summary
+            | {"memory_key": "s", "version": 9, "source": "src:k1", "sources": ["src:k1"]}
+            | {"gone": 1, "flagged": 0}
+        ],
     )
     copy = _Copy(monkeypatch, _copy(ch))
 
@@ -3651,6 +3655,7 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
         ("after it", False, True),
         ("after it, flagged", False, True),
         ("after it, flagged, another source of it live", False, False),
+        ("after it, another source of it live", False, True),
         ("after it, flagged, a person behind it", False, False),
         ("after it, the key written again", False, False),
         ("after it, another user's value of the key live", False, False),
@@ -3671,17 +3676,16 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     Written after the delete, it may be a later value's of the key, a live row of which says
     so, or a copy of the deleted text, or a write the store kept: with no such row it is
     named and left, and the run exits 3. So is a flagged one, a copy of one an earlier delete
-    flagged maybe, unless the delete would flag it too: another of its sources lived when it
-    was written, or a person stands behind it where only people change such memories. A
-    delete from before the backup's window judged its summaries before the backup, and a
-    clear judges none."""
+    flagged maybe, unless the delete would flag it too: another of its sources is live, or a
+    person stands behind it where only people change such memories. A delete from before the
+    backup's window judged its summaries before the backup, and a clear judges none."""
     from server.memory.app import handlers
     from server.memory.store import lifecycle
 
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     after = case.startswith("after it")
     row = summary | {"memory_key": "s", "version": 12 if after else 3, "source": "src:k1"}
-    row |= {"gone": 0, "flagged": int("flagged" in case)}
+    row |= {"gone": 0, "flagged": int("flagged" in case), "sources": ["src:k1", "src:k2"]}
     live = {
         "after it, the key written again": [summary | {"version": 11}],
         "after it, another user's value of the key live": [
@@ -3698,19 +3702,17 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     ])  # fmt: skip
     sources = [{"memory_key": "k2"}] if "another source" in case else []
     ch.on("SELECT DISTINCT memory_key FROM loom.memory FINAL", sources)
-    ch.on("SELECT memory_key, max(version) AS last FROM loom.memory FINAL", [])
     copy = _Copy(monkeypatch, _copy(ch))
     asked: list[dict[str, Any]] = []
 
     async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
         return {k: _head(12) for k in keys}
 
-    async def rule(*_: Any, **__: Any) -> frozenset[Any]:
-        return frozenset({("o", "n")})
+    async def skipper(*_: Any, **__: Any) -> Any:
+        return lambda _head: "a person" in case
 
     monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
-    monkeypatch.setattr(lifecycle.protection_gate, "of", rule)
-    monkeypatch.setattr(lifecycle, "is_protected", lambda _head: "a person" in case)
+    monkeypatch.setattr(lifecycle.protection_gate, "skipper", skipper)
 
     async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
         asked.append(kwargs)
@@ -3742,26 +3744,110 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         assert ("1 summaries of deleted keys are left" in captured.err) is left
 
 
+@pytest.mark.parametrize("flagged", [False, True])
+@pytest.mark.parametrize(
+    ("case", "left"),
+    [
+        ("its other source's delete, later", ()),
+        ("its other source's delete, earlier", (False, True)),
+        ("its other source's delete, not proven", (False, True)),
+        ("its other source's clear, later", (False,)),
+        ("another user's delete of the key, later", ()),
+        ("the key's own later delete, a later head", ()),
+        ("the key's own later clear, a later head", (False, True)),
+    ],
+)
+def test_a_summary_a_later_removal_explains_is_not_named(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    left: tuple[bool, ...],
+    flagged: bool,
+) -> None:
+    """A summary of k1 and k2 at v15, after a delete of k1 at v10, with no source live in
+    the copy. A later delete of a source of it that the record proves judges it, in this
+    run, so the first delete's line does not name it as left. A later clear judges none:
+    the other source lived when the summary was written, so a flag on it is the first
+    delete's own, and one with no flag is named. Nothing explains it by an earlier removal
+    or one the record does not prove, nor by a clear of a value written at the deleted
+    one's identity since."""
+    from server.memory.app import handlers
+    from server.memory.store import lifecycle
+
+    who = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    sources = ["src:k1", "src:k2"]
+    row = who | {"memory_key": "s", "version": 15, "sources": sources}
+    row |= {"gone": 0, "flagged": int(flagged)}
+    ch = RecordingCH().on(
+        "FROM loom.memory FINAL ARRAY JOIN", [row | {"source": source} for source in sources]
+    )
+    later = "later head" in case
+    ch.on(
+        restore_carry._LIVE_SOURCES[:80], [who | {"memory_key": "k1", "version": 30}] * int(later)
+    )
+    tags = ["consolidated", *sources, "stale-source:k1"]
+    ch.on("AND has(tags, 'consolidated') AND has(tags, {srctag:String})", [
+        who | {"org": "o", "memory_key": "s", "tags": tags}
+    ])  # fmt: skip
+    ch.on("SELECT DISTINCT memory_key FROM loom.memory FINAL", [])
+    copy = _Copy(monkeypatch, _copy(ch))
+    asked: list[Any] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {k: _head(15) for k in keys}
+
+    async def skipper(*_: Any, **__: Any) -> Any:
+        return lambda _head: False
+
+    async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
+        asked.extend(kwargs["unjudged"])
+        return len(kwargs["unjudged"])
+
+    monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(lifecycle.protection_gate, "skipper", skipper)
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    gone = _head(10, tombstoned=True)
+    copy.heads = {"k1": _head(30) if later else gone, "k2": gone}
+    other = _delete(AFTER + timedelta(seconds=1), "k2", 12 if "earlier" in case else 20)
+    if case.startswith("another user's"):
+        other |= {"memory_key": "k1", "user_id": "u2"}
+    elif case.startswith("the key's own"):
+        other |= {"memory_key": "k1"}
+    if "clear" in case:
+        other |= {"removed_types": []}
+    if "not proven" in case:
+        other |= {"unproven": True}
+    record = _record(tmp_path, _delete(AFTER, "k1", 10), other)
+    for apply in (False, True):
+        asked.clear()
+        rc = _run(record, apply=apply, ch=copy.ch)
+        out = capsys.readouterr().out
+        named = "not carried: summaries built from the key, s, were written after the store's"
+        assert (named in out) is (flagged in left), out
+        if "not proven" not in case:  # which exits 3 of its own
+            assert rc == (3 if flagged in left else 0), out
+        judged = "delete, later" in case or "later delete" in case or "delete of the key" in case
+        assert asked == ([("o", *who.values(), "s")] if judged else []), out
+
+
 @pytest.mark.parametrize(
     ("held", "taken"),
     [
         ([], True),
         ([{"memory_key": "k2", "version": 5}], False),
         ([{"memory_key": "k2", "version": 5, "gone": True}], True),
-        ([{"memory_key": "k2", "version": 15, "gone": True}], False),
         ([{"memory_key": "k1", "version": 15}], True),
         ([{"memory_key": "k1", "version": 15, "namespace": "n~derived"}], True),
         ([{"memory_key": "k1", "version": 5, "user_id": "u2"}], False),
-        ([{"memory_key": "k1", "version": 15, "user_id": "u2", "gone": True}], False),
         ([{"memory_key": "k1", "version": 5, "user_id": "u2", "gone": True}], True),
     ],
 )
-def test_a_delete_takes_a_flagged_summary_no_other_source_of_which_lived_when_it_was_written(
+def test_a_delete_would_take_a_summary_no_other_source_of_which_lives(
     monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], taken: bool
 ) -> None:
-    """A delete of k1 at v10 flagged the summary, written at v12, if another source of it
-    lived then: one live in the copy, or one removed after v12, whose own delete judges the
-    summary. A second user's value of k1 is another source. A later write at the deleted
+    """What a delete of k1 at v10 would do to a live summary of k1 and k2 as the store
+    stands: another user's value of k1 is a source of it, and a later write at the deleted
     value's identity is none, under either name of the namespace."""
     import server.memory.store as memory_repo
     from server.memory.store import protection_gate
@@ -3790,24 +3876,26 @@ def test_a_delete_takes_a_flagged_summary_no_other_source_of_which_lived_when_it
     monkeypatch.setattr(protection_gate, "of", unprotected)
     removed = ("o", "n", "a", "u1", "-", "k1")
     summary = (*removed[:5], "s")
-    got = asyncio.run(memory_repo.deleted_with_source(removed, {summary: 12}, ch=Local()))
+    got = asyncio.run(memory_repo.deleted_with_source(removed, {summary}, ch=Local()))
     assert got == ({summary} if taken else set())
 
 
-def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_it() -> None:
-    """A summary downgraded by a delete of one source bears that source's mark, and none of
-    its other's; a tombstoned one is gone, and one whose head names the source no longer is
-    not read."""
+def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_a_source() -> None:
+    """A summary a delete of one source flagged is read as flagged under each source it
+    names, and as unflagged once a person has made it active again, its tag kept; a
+    tombstoned one is gone, and one whose head names the source no longer is not read."""
     from tests.unit import clickhouse_local
 
     if clickhouse_local.CLICKHOUSE is None:
         pytest.skip("no clickhouse binary on PATH")
     base = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     base |= {"memory_type": "semantic", "value": '"v"'}
-    both = ["consolidated", "src:k1", "src:k2"]
+    both, flag = ["consolidated", "src:k1", "src:k2"], {"status": "conflicted"}
     rows = [
         base | {"memory_key": "s", "version": 3, "tags": both},
-        base | {"memory_key": "s", "version": 4, "tags": [*both, "stale-source:k1"]},
+        base | {"memory_key": "s", "version": 4, "tags": [*both, "stale-source:k1"]} | flag,
+        base | {"memory_key": "kept", "version": 7, "tags": [*both[:2], "stale-source:k1"]},
+        base | {"memory_key": "disputed", "version": 8, "tags": both[:2]} | flag,
         base
         | {"memory_key": "gone", "version": 5, "tags": both[:2]}
         | {"tombstoned_at": "2026-01-01 00:00:00"},
@@ -3822,7 +3910,14 @@ def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_it() -> No
     assert sorted(
         (r["memory_key"], int(r["version"]), r["source"], int(r["gone"]), int(r["flagged"]))
         for r in got
-    ) == [("gone", 5, "src:k1", 1, 0), ("s", 4, "src:k1", 0, 1), ("s", 4, "src:k2", 0, 0)]
+    ) == [
+        ("disputed", 8, "src:k1", 0, 0),
+        ("gone", 5, "src:k1", 1, 0),
+        ("kept", 7, "src:k1", 0, 0),
+        ("s", 4, "src:k1", 0, 1),
+        ("s", 4, "src:k2", 0, 1),
+    ]
+    assert {r["memory_key"]: r["sources"] for r in got}["s"] == both[1:]
 
 
 def test_an_earlier_apply_s_tombstone_under_the_other_name_is_finished(
