@@ -303,7 +303,8 @@ async def test_a_private_worker_can_undo_the_installation_through_a_helper(call:
 
 
 @pytest.mark.parametrize("top_k", [8, 10])
-async def test_a_larger_page_keeps_the_constructor_validation(top_k: int) -> None:
+@pytest.mark.parametrize("budget", [768, 2048])
+async def test_a_larger_page_keeps_the_constructor_validation(top_k: int, budget: int) -> None:
     source = _SOURCE.replace(
         "if (factor !== 0)",
         'if (factor > 2) throw new RangeError("factor too large")\n    if (factor !== 0)',
@@ -319,7 +320,7 @@ async def test_a_larger_page_keeps_the_constructor_validation(top_k: int) -> Non
         ranked,
         top_k=top_k,
         bodies="auto",
-        token_budget=2048,
+        token_budget=budget,
         track_path="",
         embedder=None,
         question=_QUERY,

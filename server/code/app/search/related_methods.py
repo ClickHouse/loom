@@ -463,6 +463,12 @@ async def _place_installed(
     )
     if order is not ranked:
         st.group_question = subject
+        # A longer page may have room for a constructor guard before
+        # grouping. Keeping the card alone would hide the check.
+        st.direct_sources = (
+            ranked,
+            frozenset(ranked[i].unit_id for i in owners if ranked[i].kind == "function"),
+        )
     return order
 
 
