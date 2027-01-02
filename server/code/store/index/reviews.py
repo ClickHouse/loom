@@ -194,7 +194,7 @@ class ReviewsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "nums": nums,
-                "paths": list(dict.fromkeys(paths))[:20],
+                "paths": list(dict.fromkeys(paths))[:50],
                 "lo": max(0, int(lo)),
                 "hi": max(0, int(hi)),
                 "chars": max(1, int(excerpt_chars)),
