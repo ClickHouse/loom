@@ -144,7 +144,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   other than a storage-parameter change holds back the table's writers too, which answer
   503 after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`, and an `ALTER TABLE` its readers as well.
   A concurrent index build (`CREATE INDEX CONCURRENTLY`) does not fail: it waits for
-  any of these holders without a limit. Step 3 of the
+  any of these holders without a limit. An online index on a partitioned table
+  (`218_memory_journal_by_key.sql`, on the journal) builds each partition's index that
+  way, then ends in a plain `CREATE INDEX` on the table, which waits as an ordinary
+  file's does: while one of those vacuums or an `ANALYZE` of the journal or of one of its
+  partitions runs, it fails the boot after its five tries, and the next boot keeps the
+  partitions' indexes and tries that step again. A `pg_dump` does not hold that step back:
+  it stalls the partitions' builds instead
+  ([partitioned tables](../development/migrations.md#postgres-migrations)). Step 3 of the
   [upgrade procedure](#upgrade-procedure) checks for them before the deploy.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
@@ -1246,6 +1253,52 @@ around it included, stops the server, `loom migrate` and the CLI at settings loa
 anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
 unset to take the default, `dev`.
 
+A deployment that ran with `*` keeps what it wrote there under org `*`: the accounts
+self-signup made, with their namespaces, and with sign-in off every row a call without a
+token wrote. Once the new release runs, a call that names no org acts in the new org, no org
+admin administers `*`, and `loom instance export`, `import` and `merge` refuse it, since `*`
+is also the org of the deployment's own rows. Move its memories with these commands of the
+new release, where `loom export` and `loom import` run without a token against a server with
+sign-in off:
+
+1. `loom export --org '*' --out DIR` writes a folder for each memory namespace registered
+   under `*`.
+2. It leaves out a namespace with no registry row, such as one a write without a token
+   started there. `loom namespaces-adopt --org '*' --owner NAME` lists those: it prints the
+   first 30, `--show N` prints more, and it writes nothing without `--apply`. It is a store
+   command and takes no server address: it reads the stores the deployment's settings name,
+   so run it where those settings are, such as inside the server container. On Loom Lite,
+   which holds its data directory while it runs, stop Lite and, with that directory as
+   `<dir>`, run the command with `LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH=<dir>`,
+   `LOOM_ENV_FILE=<dir>/loom.env` and Lite's sealing root set, as for [`loom revoke-token`
+   on a stopped Lite directory](deployment-moves.md#adding-postgres), and start Lite again.
+3. `loom export --org '*' --namespace NS --out DIR/NS` writes the folder of each. A
+   namespace named outside the naming rule, such as `my_project`, goes to a folder outside
+   DIR instead, whether step 2 listed it (a write without a token could start one) or step 1
+   named it, skipped it and exited 1 (a registered one). The new org takes no new namespace
+   by such a name, so import that folder under a new one,
+   `loom import <folder> --namespace <new-name> --org <new org>` ([a name outside the
+   rule](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
+4. `loom import DIR --org <new org>` writes each folder into the namespace of its name in
+   the new org. Where sign-in is on, read the accounts below before this step.
+
+Where sign-in is on, run steps 1 and 3 against one process of the new release with sign-in
+off, bound to 127.0.0.1, and stop it after. A setting that needs sign-in, such as
+`LOOM_ORG_HOST_SUFFIX` or `LOOM_SCIM_TOKEN`, refuses to start that process, so leave it
+unset there only. A cell runs no process with sign-in off, so this way is closed on a cell.
+
+The accounts do not move. A self-signup account is named for its namespace, an import's
+first write to a namespace registers it, and self-signup refuses a name in use. So before
+step 4, each person whose account was under `*` signs up again in the new org under the same
+name. Move each of their folders out of DIR and hand it to its owner, who imports it with
+their own token, `loom import <folder> --namespace NAME`. Then run step 4 with a token of
+the new org that writes the namespaces left in DIR, and grant each person the namespaces
+they held.
+
+What the export does not carry, documents among them, stays under `*`: sync or ingest it
+into the new org again. Rows written under `-` are out of every call's reach, since a call's
+`-` names the org it acts in.
+
 On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
 configured orgs, so the configuration fingerprint changes when a blank value, which now
 names `dev`, is kept (a value of spaces always, an empty one only where no other setting
@@ -1378,27 +1431,34 @@ involved. Upgrade in this order:
    entry. An older replica ignores the key.
 2. On a cell, stage the new configuration fingerprint before the rollout. A cell's
    configured orgs count the orgs operator namespace entries name in place of
-   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names
-   the former tracker org, as with self-service sources alone. Run the new release's
-   `loom doctor` with the new configuration. When it reports a changed fingerprint,
-   reserve it as the cell's next value with that release's `loom cell update --config`
-   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
-   matches neither of the cell's values answers 503 to every request but its health
-   probes. An attaching later cell's configured orgs are fixed at registration, so there
-   keep the former tracker org named by an operator namespace entry, which may read that
-   org's self-service source by its name.
+   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names the
+   former tracker org, as with self-service sources alone. Run the new release's
+   `loom cell update --config` with the new configuration
+   ([update a cell's configuration](cell-update.md)). A `next` digest in its output means it
+   reserved the new fingerprint as the cell's next value, and its `changed_fields` name the
+   fields that differ, `configured_orgs` when the former tracker org leaves. The file
+   overlays the command's own settings, so run it with the settings of the cell's replicas:
+   a replica whose fingerprint matches neither of the cell's values answers 503 to every
+   request but its health probes. An attaching later cell's configured orgs are fixed at
+   registration, so there keep the former tracker org named by an operator namespace entry,
+   which may read that org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
-4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
-   a fingerprint, run `loom cell update --finish` once every replica runs the new
-   release.
+4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 printed a
+   `next` digest, run `loom cell update --finish` once every replica runs the new release.
 5. Add namespace entries of other orgs only once no older replica runs: an older replica
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
 
-A rollback stages the reverse: set `LOOM_TRACKER_ORG` again, reserve the older release's
-fingerprint with its `loom cell update --config` before the rollback when it differs, and
-run `loom cell update --finish` once no replica of the new release runs.
+While the new fingerprint is still the cell's next value, because step 2 printed a `next`
+digest and step 4's `--finish` has not run, a rollback keeps the current value: roll the
+replicas back with `LOOM_TRACKER_ORG` set, then run `loom cell update --revert` once no
+replica of the new release runs ([finish or revert](cell-update.md#finish-or-revert)). The
+older release's `--config` refuses while another value is pending, and `--finish` would
+leave every older replica answering 503. Otherwise a rollback stages the reverse: set
+`LOOM_TRACKER_ORG` again and run the older release's `loom cell update --config` with that
+configuration before the rollback. When it prints a `next` digest, run
+`loom cell update --finish` once no replica of the new release runs.
 
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.
@@ -2512,6 +2572,23 @@ what your operators rely on:
 - The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
   platform ops, and a bundle still carries the whole orgs it names, content included.
 
+## Document windows in exact tokens
+
+Under an OpenAI, compatible, Gemini or Bedrock embedder, a document written after the
+upgrade is cut into windows of the stated size in real cl100k tokens. Builds before it
+counted about four characters a token, about 18% more tokens than cl100k finds in English
+text, so their windows held fewer tokens than the settings stated: an English document
+now makes about 15% fewer windows, and as many fewer vectors. A Chinese, Japanese or
+Korean document makes more, as that count put its text at about a quarter of its tokens.
+A document already stored keeps its windows until it is written again or re-chunked
+(`loom rechunk`, [re-chunking stored documents](../features/knowledge.md#re-chunking-stored-documents)):
+its chunks belong to the version that wrote them.
+
+The server image carries the cl100k file. A server from source reads it from the
+directory `TIKTOKEN_CACHE_DIR` names, or fetches it at its first start under such an
+embedder; with neither it refuses to start, and `loom doctor` fails naming the variable
+([input limits](../architecture/llm-architecture.md#input-limits)).
+
 ## Upgrade procedure
 
 Before replacing replicas, check whether the
@@ -2686,7 +2763,8 @@ Upgrading to the first release after 1.4 does not roll: it is
    SELECT p.pid,
           CASE WHEN a.backend_type = 'autovacuum worker' THEN 'anti-wraparound vacuum'
                ELSE 'manual ' || p.command END AS holder,
-          c.relname, p.phase, p.blks_done, p.blks_total, a.xact_start
+          coalesce(pg_partition_root(c.oid), c.oid)::regclass AS relation, p.phase,
+          p.blks_done, p.blks_total, a.xact_start
    FROM progress AS p
    JOIN pg_class AS c ON p.relid IN (c.oid, c.reltoastrelid)
    JOIN pg_namespace AS n ON n.oid = c.relnamespace AND n.nspname = 'loom'
@@ -2697,12 +2775,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    SELECT pid, 'pg_dump', NULL, NULL, NULL, NULL, xact_start
    FROM pg_stat_activity
    WHERE datname = current_database() AND application_name = 'pg_dump'
-   ORDER BY holder, relname;
+   ORDER BY holder, relation;
    ```
 
    Deploy once it lists no holder of a noted table and no `pg_dump`. A vacuum of a
-   table's TOAST data is listed under the table's name, since a migration of the table
-   can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
+   table's TOAST data is listed under the table's name, and one of a partition under its
+   partitioned table's (`loom.memory_journal` for an hour's partition), since a migration
+   of the table can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
    lock request, so the query leaves it out. If a boot fails with
    `LockNotAvailableError` after its five tries, or stays unready in a concurrent index
    build while the query lists a holder of that index's table or a `pg_dump`, take the
@@ -4221,7 +4300,8 @@ version.
 - The second statement does not see a write that made no request event. Run the third
   over the whole time before `fixed_since` to include the server's own proposing steps.
 - Under the Postgres memory authority the statements read ClickHouse's copy of the
-  committed rows. Run them when `/v1/health?include=postgres` reports no parked delivery:
+  committed rows. Run them when `/v1/health?include=postgres`, read with a platform
+  admin's token, reports no parked delivery:
   a parked revision is missing from the copy ([Postgres](./postgres.md)).
 
 ### What to do with each row

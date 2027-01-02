@@ -13,12 +13,21 @@ rows it reads were projected from that model's vectors.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Final
 
 from server.core.vectors.prefix import parse_prefix_label, project
 
 if TYPE_CHECKING:
     from server.embedding.embedder import Embedder
+
+# Cuts a batch's vectors off the event loop, where a thousand 1,024-dimension prefixes would
+# hold it for about 0.1 s; pure Python on a thread hands the GIL back to the loop within the
+# interpreter's switch interval. One batch at a time: the GIL runs one thread anyway, and
+# the loop then waits on one thread, not on a thread for each batch in flight. A query's
+# one vector is cut on the loop (`embed`).
+_CUTS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-prefix-cut")
 
 
 class PrefixEmbedder:
@@ -52,5 +61,10 @@ class PrefixEmbedder:
     async def embed(self, text: str) -> list[float]:
         return self.project(await self.base.embed(text))
 
+    def _projected(self, vecs: list[list[float]]) -> list[list[float]]:
+        return [self.project(v) for v in vecs]
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        return [self.project(v) for v in await self.base.embed_many(texts)]
+        """Each text's vector, cut to the prefix on `_CUTS`."""
+        vecs = await self.base.embed_many(texts)
+        return await asyncio.get_running_loop().run_in_executor(_CUTS, self._projected, vecs)

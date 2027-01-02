@@ -27,10 +27,10 @@ when the reader's label condition admits its document, a per-item item when the 
 access list admits its copy now, the exact-address check a get of a mirrored copy runs,
 whose proof the reply's publication checks again, and a decision also while the reader's
 read serves its sampled row by id where it is stored: the miner's live row at the key
-holds the sampled id, the reader's label admits that row, it is not a `high` row past
-its retention, and a decision held in the namespace's live mirror is admitted to the
-reader as it is at a draw. The rest are counted in `hidden_items`. A per-item item reads
-as the namespace with `access: per_item`, never as its mirror.
+holds the sampled id, the reader's label admits that row, it is not past its expiry, and
+a decision held in the namespace's live mirror is admitted to the reader as it is at a
+draw. The rest are counted in `hidden_items`. A per-item item reads as the namespace with
+`access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -435,7 +435,7 @@ async def _served(out: _Draw, found: Sequence[dict[str, Any]], mirror: str) -> l
     stored, the check a listing makes of a drawn item (`admitted`,
     `decision_sample.served_decisions`). The active record of a key does not answer it:
     another writer may hold the key with a record the caller reads, while the extractor's
-    row carries a removal the caller does not hold or is past its retention. The rows
+    row carries a removal the caller does not hold or is past its expiry. The rows
     `mirror` stores, each admitted already, are read as private work, as that check was."""
 
     def refs(*, mirrored: bool) -> set[tuple[str, str]]:
@@ -955,16 +955,16 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     (`known_documents`), whose proof is retained, so the reply is sent only once it holds
     again. A decision, also only while the reader's read serves its sampled row, as
     `memory.get_by_id` serves it: the extractor's live row at the key holds the sampled
-    id, the reader's label scope admits that row, and it is not a `high` row past its
-    retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
-    document it names, is served only with the row, whose label is the decision's, not
-    its first document's alone, so not once it is purged, whichever writer's record holds
-    the key, nor once the extractor holds the key under a new id. The id is read where
-    the decision may be stored, never only where its first item is: in the namespace, for
-    every one, as for one moved there from the mirror with its id and key; and in the
-    namespace's live mirror, for every one too, whatever its key, as for one a narrowing
-    moved or copied there, only while the current list of the item the decision governs
-    from admits the reader (`decision_sample.served_item_decisions`), as private work."""
+    id, the reader's label scope admits that row, and it is not past its expiry
+    (`decision_sample.served_decisions`). Its lineage, the key, the id and the document it
+    names, is served only with the row, whose label is the decision's, not its first
+    document's alone, so not once it is purged, whichever writer's record holds the key,
+    nor once the extractor holds the key under a new id. The id is read where the decision
+    may be stored, never only where its first item is: in the namespace, for every one, as
+    for one moved there from the mirror with its id and key; and in the namespace's live
+    mirror, for every one too, whatever its key, as for one a narrowing moved or copied
+    there, only while the current list of the item the decision governs from admits the
+    reader (`decision_sample.served_item_decisions`), as private work."""
 
     def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
         return str(r["memory_key"]), str(r["memory_id"])

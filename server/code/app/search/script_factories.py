@@ -1,4 +1,4 @@
-"""Find the functions a JavaScript or TypeScript factory puts on its result."""
+"""Find JavaScript or TypeScript functions that supply a result or its methods."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from server.code.app.search.script_evidence import (
     _CALL,
     _LOOKUP,
     _MAX_BODY,
+    _MAX_READS,
     _MAX_UNITS,
     _children,
     _code,
@@ -20,7 +21,7 @@ from server.code.app.search.script_evidence import (
     _production_path,
     parse_script,
 )
-from server.code.app.search.script_options import option_fields, select_options
+from server.code.app.search.script_options import _parse, option_fields, select_options
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -78,7 +79,10 @@ class _Function(NamedTuple):
         return value if value and value.type == "object" else None
 
 
-def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
+def factory_declaration(
+    unit: CodeUnit, duplicates: list[CodeUnit]
+) -> tuple[Any, ScriptCalls, int] | None:
+    """Parse one bounded declaration, with physical line numbers across chunks."""
     parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
     if len(parts) > 4 or sum(len(u.body) for u in parts) > 2 * _MAX_BODY:
         return None
@@ -103,18 +107,25 @@ def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
         return None
     if node.type == "export_statement":
         node = node.child_by_field_name("declaration")
+    if not node:
+        return None
+    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
+    return node, ScriptCalls(file), parts[0].start_line
+
+
+def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
+    if not (declaration := factory_declaration(unit, duplicates)):
+        return None
+    node, calls, first = declaration
     if (
-        not node
-        or node.type != "function_declaration"
+        node.type != "function_declaration"
         or not (name := node.child_by_field_name("name"))
         or name.text != bare_name(unit.symbol).encode()
     ):
         return None
-    file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
-    calls = ScriptCalls(file)
     if calls._occurrences(name.text) != [name]:
         return None
-    return _Function(_children(node.child_by_field_name("body")), calls, parts[0].start_line)
+    return _Function(_children(node.child_by_field_name("body")), calls, first)
 
 
 def _populates(factory: _Function, name: str) -> bool:
@@ -159,57 +170,69 @@ def _populates(factory: _Function, name: str) -> bool:
     return bool(obj and not _children(obj) and not factory.other_returns(direct))
 
 
-def _signature(outline: CodeUnit, method: str) -> bool:
+def interface_members(outline: CodeUnit, method: str) -> list[Any]:
     # A short method body can survive in a class outline. Only a direct
     # interface signature leaves the implementation to another result.
     tree = parse_script(outline.path, _code(outline).encode())
     if not tree or tree.root_node.has_error or not (node := _only(tree.root_node)):
-        return False
+        return []
     if node.type == "export_statement":
         node = node.child_by_field_name("declaration")
     if not node or node.type != "interface_declaration":
-        return False
+        return []
     name = node.child_by_field_name("name")
     if not name or name.text != bare_name(outline.symbol).encode():
-        return False
-    members = [
+        return []
+    members = _children(node.child_by_field_name("body"))
+    matching = [
         child
-        for child in _children(node.child_by_field_name("body"))
+        for child in members
         if (key := child.child_by_field_name("name")) and key.text == method.encode()
     ]
-    return len(members) == 1 and members[0].type == "method_signature"
+    return members if len(matching) == 1 and matching[0].type == "method_signature" else []
 
 
-def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool:
+def nested_declaration(
+    factory: _Function, unit: CodeUnit, owner: str, method: str
+) -> tuple[Any, Any] | None:
     """The ranked part must include the whole function used by the shorthand property."""
     result = factory.result()
-    if not result or result.text != owner.encode() or factory.other_returns([]):
-        return False
+    if not result or result.text != owner.encode():
+        return None
     obj = factory.returned_object([])
     sites = factory.calls._occurrences(method.encode())
     if not obj or not sites or len(sites) != 2:
-        return False
+        return None
     name, prop = sites
     fn = name.parent
+    if (
+        fn.type != "function_declaration"
+        or fn not in factory.steps
+        or fn.child_by_field_name("name") != name
+        or prop.type != "shorthand_property_identifier"
+        or prop.parent != obj
+        or factory.first + fn.start_point[0] < unit.start_line
+        or factory.first + fn.end_point[0] > unit.end_line
+        or any(member.type == "spread_element" for member in _children(obj))
+    ):
+        return None
+    return fn, prop
+
+
+def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool:
+    decl = nested_declaration(factory, unit, owner, method)
+    if not decl or factory.other_returns([]):
+        return False
+    _, prop = decl
     # A computed name, quoted escape or spread after the shorthand can
     # overwrite it. Only ordinary, different property names are conclusive.
-    for member in _children(obj):
-        if member.type == "spread_element":
-            return False
+    for member in _children(prop.parent):
         if member.start_byte <= prop.start_byte or member.type == "shorthand_property_identifier":
             continue
         key = member.child_by_field_name("key") or member.child_by_field_name("name")
         if not key or key.type != "property_identifier" or key.text == prop.text:
             return False
-    return bool(
-        fn.type == "function_declaration"
-        and fn in factory.steps
-        and fn.child_by_field_name("name") == name
-        and prop.type == "shorthand_property_identifier"
-        and prop.parent == obj
-        and unit.start_line <= factory.first + fn.start_point[0]
-        and factory.first + fn.end_point[0] <= unit.end_line
-    )
+    return True
 
 
 def _may_replace(unit: CodeUnit, *names: str) -> bool:
@@ -271,9 +294,106 @@ def _callbacks(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -
     return (0, matches[0])
 
 
-def _nested(
-    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
-) -> tuple[str, str] | None:
+def _local_calls(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> tuple[int, ...]:
+    """Shortlist local calls in one named function before starting the parser."""
+    from server.code.app.answer_excerpts import called_names
+    from server.code.app.search.function_question import (
+        asks_for_behavior_source,
+        group_subject,
+        named_function,
+    )
+
+    root = ranked[0]
+    if not _production(root) or root.symbol.count("::") != 1 or len(root.body) > _MAX_BODY:
+        return ()
+    target = bare_name(root.symbol)
+    # Constructors can supply arguments to several invocations of the same function.
+    prose = re.sub(r"(?<=[(,])\s*new\s+\w+\s*\(", "(", query)
+    if (
+        not target.isidentifier()
+        or called_names(prose) != {target}
+        or re.search(rf"(?:[.$:#]|->|\bnew\s)\s*{target}\s*\(", query)
+        or named_function([u.symbol for u in ranked[:_FIRST_PAGE]], query) != 0
+        or not asks_for_behavior_source(query)
+        or not group_subject(query, ranked[:_FIRST_PAGE], (root.unit_id,))
+        or any(u.namespace for u in duplicates)
+    ):
+        return ()
+    code = _code(root)
+    if not re.search(r"(?:\breturn\s+|=>\s*)\w+\s*\(", code):
+        return ()
+    pool = [*ranked[1:], *duplicates]
+    if any(bare_name(unnumbered(u.symbol)) == target and _production(u) for u in pool):
+        return ()
+    module = root.symbol.partition("::")[0]
+    siblings = [u for u in pool if u.path == root.path]
+    if any(_may_replace(u, target) for u in siblings):
+        return ()
+    names = called_names(code)
+    selected = [0]
+    for i, unit in enumerate(ranked[1:], 1):
+        name = bare_name(unnumbered(unit.symbol))
+        if unit.path != root.path or name not in names:
+            continue
+        if (
+            unit.symbol != f"{module}::{name}"
+            or unit.via != "both"
+            or not _production(unit)
+            or any(
+                not (unit.end_line < ranked[j].start_line or unit.start_line > ranked[j].end_line)
+                for j in selected
+            )
+            or any(u is not unit and bare_name(unnumbered(u.symbol)) == name for u in siblings)
+        ):
+            return ()
+        selected.append(i)
+        if len(selected) > _MAX_READS:
+            return ()
+    return tuple(selected) if len(selected) > 1 else ()
+
+
+def _returns(
+    st: _SearchState, ranked: list[CodeUnit], candidates: tuple[int, ...]
+) -> tuple[int, ...]:
+    deadline = st.result.budget
+    if not (caller := _parse(ranked[0], deadline, entry=True)):
+        return ()
+    # arguments() excludes shadowed names and calls inside nested functions.
+    calls = {
+        i: [arg.parent for arg in caller.arguments(bare_name(ranked[i].symbol))]
+        for i in candidates[1:]
+    }
+    direct: set[int] = set()
+    conditions = set()
+    for i, sites in calls.items():
+        for node in sites:
+            if node != caller.body and node.parent.type != "return_statement":
+                continue
+            direct.add(i)
+            while node != caller.body:
+                node = node.parent
+                if node.type == "if_statement":
+                    conditions.add(node.child_by_field_name("condition"))
+    if not direct or len(direct) >= _FIRST_PAGE:
+        return ()
+    # The direct results come first on short pages. Include predicates only
+    # when the branch they control returns one of those results.
+    guards = [
+        i
+        for i, sites in calls.items()
+        if i not in direct
+        and any(
+            condition.start_byte <= call.start_byte < condition.end_byte
+            for call in sites
+            for condition in conditions
+        )
+    ]
+    selected = (0, *sorted(direct), *guards)[:_FIRST_PAGE]
+    return selected if all(_parse(ranked[i], deadline) for i in selected[1:]) else ()
+
+
+def interface_call(ranked: list[CodeUnit], query: str) -> tuple[str, str] | None:
+    """A single call matching the leading interface and a name in the next hit."""
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
 
@@ -298,6 +418,16 @@ def _nested(
         or asks_for_wrapper(query, name)
     ):
         return None
+    return owner, name
+
+
+def _nested(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[str, str] | None:
+    if not (request := interface_call(ranked, query)):
+        return None
+    owner, name = request
+    impl = ranked[1]
     # Another factory can expose an arrow, object method or property under
     # the same name. Its spelling alone makes the receiver uncertain.
     spelling = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
@@ -350,6 +480,11 @@ async def select_factory(
         if str(st.definition_rows[0]["chunk_id"]) != ranked[0].unit_id:
             return ()
         selected = _callbacks(ranked, query, duplicates)
+        if not selected and "called_helpers_ms" not in st.work:
+            candidates = _local_calls(ranked, query, duplicates)
+            if not candidates:
+                return ()
+            return await _checked(st, lambda: _returns(st, ranked, candidates), "script return")
         # A pair can supply the answer only if both functions are served whole.
         if any(
             u.path == ranked[i].path and unnumbered(u.symbol) == ranked[i].symbol
@@ -374,7 +509,7 @@ async def select_factory(
         if not factory or (deadline and not deadline.left_ms()):
             return False
         if method:
-            return _signature(ranked[0], method[1]) and _method(factory, unit, *method)
+            return bool(interface_members(ranked[0], method[1])) and _method(factory, unit, *method)
         helper = ranked[selected[1]]
         if not _populates(factory, bare_name(helper.symbol)) or deadline and not deadline.left_ms():
             return False

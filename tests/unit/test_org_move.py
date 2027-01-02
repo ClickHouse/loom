@@ -397,6 +397,7 @@ _RAW_MUTATIONS = {
     "server/identity/store/org_replica.py": _POSTGRES,
     "server/insights/store/provider_participants.py": _NO_ORG,
     "server/knowledge/store/chunks.py": _HELPER,
+    "server/knowledge/store/content_cutover.py": _HELPER,
     "server/knowledge/store/content_term_stats.py": _HELPER,
     "server/knowledge/store/conversations.py": _HELPER,
     "server/knowledge/store/datasets.py": _HELPER,

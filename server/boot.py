@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from server.core.leases import Lease
     from server.core.mode_steps import Split, Step
     from server.core.seal import SealedTable
+    from server.embedding._provider import TokenEncoderUnavailable
     from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.erasure.domain.scopes import Unfinished
     from server.insights.api.models_provider_setup import ProviderSetupInput
@@ -2381,7 +2382,9 @@ def install_drain_on_sigterm() -> bool:
     return True
 
 
-def _refuse_embedder(refused: EmbedderKeyMissing | EmbedderExtraMissing) -> NoReturn:
+def _refuse_embedder(
+    refused: EmbedderKeyMissing | EmbedderExtraMissing | TokenEncoderUnavailable,
+) -> NoReturn:
     """Logged first, so the reason heads the startup failure's traceback."""
     logging.getLogger(__name__).error("Embedder: %s", refused)
     raise refused
@@ -2389,21 +2392,25 @@ def _refuse_embedder(refused: EmbedderKeyMissing | EmbedderExtraMissing) -> NoRe
 
 async def require_embedder_before_enrolling(ch: Any) -> None:
     """Raise, before this process enrolls as a provider participant, what the boot's step
-    after enrolling (`load_model_configuration`) raises, where the environment's embedder
-    cannot embed and the configurations (`held_configuration_rows`) tell that the served
-    one cannot either: the environment's serves (nothing saved in Settings → Models & keys
-    is committed, a reset to the environment's is, or there is no table or database yet),
-    or the committed saved configuration's embedder cannot embed with the keys it holds and
-    the environment's (`_saved_refusal`). A committed row the load refuses to start on
-    raises its RuntimeError first (`provider_runtime.committed_setup`): an envelope that
-    does not open, or a reset whose embedding settings differ from the environment's.
-    The committed envelope may be sealed under a sealing root, which the key manager is
-    asked to unwrap first (`sealing.unwrap_once`), a failure left uncounted so the boot's
-    sealing refresh after enrolling asks again at once, unless the key manager did not
-    answer within the bound, which counts. Return otherwise; rows that cannot be read,
-    and an envelope sealed under a root this process does not hold, leave the refusal to
-    `require_embedder`, which stays the authority: a configuration committed after this
-    read decides there.
+    after enrolling (`load_model_configuration`) raises, where the configurations
+    (`held_configuration_rows`) tell that the served embedder cannot embed or count: the
+    environment's serves (nothing saved in Settings → Models & keys is committed, a reset
+    to the environment's is, or there is no table or database yet) and cannot
+    (`embedder.start_refusal`: it cannot embed, or it counts with cl100k and that encoding
+    does not load), or the committed saved configuration's embedder cannot embed with the
+    keys it holds and the environment's, or cannot count (`_saved_refusal`). They are read
+    where the environment's embedder cannot embed or count, and where it does not count with
+    cl100k while that encoding's file is not cached here (`_provider.cl100k_cached`): a
+    saved configuration's embedder may count with it, and the file is this replica's, not
+    the configuration's. A committed row the load refuses to start on raises its
+    RuntimeError first (`provider_runtime.committed_setup`): an envelope that does not
+    open, or a reset whose embedding settings differ from the environment's. The committed
+    envelope may be sealed under a sealing root, which the key manager is asked to unwrap
+    first (`sealing.unwrap_once`), a failure left uncounted so the boot's sealing refresh
+    after enrolling asks again at once, unless the key manager did not answer within the
+    bound, which counts. Return otherwise; rows that cannot be read, and an envelope sealed
+    under a root this process does not hold, leave the refusal to `require_embedder`,
+    which stays the authority: a configuration committed after this read decides there.
     Under the Postgres authority it reads Postgres before `require_storage_authority`, so
     it first refuses a Postgres that is not the deployment ClickHouse records, as
     `start_postgres` does: another deployment's configurations would decide the refusal.
@@ -2414,11 +2421,13 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     from server.core import pg, pg_profile
     from server.core.error_summary import error_summary
     from server.core.secrets_at_rest import SealingUnavailable
-    from server.embedding.embedder import served_refusal
+    from server.embedding._provider import cl100k_cached
+    from server.embedding.embedder import CL100K_PROVIDERS, served_provider, start_refusal
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
-    if (refused := served_refusal()) is None:
+    refused = start_refusal()
+    if refused is None and (served_provider() in CL100K_PROVIDERS or cl100k_cached()):
         return
     await pg_profile.check_recorded_deployment(ch)
     try:
@@ -2459,30 +2468,32 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
         _refuse_embedder(refused)
 
 
-def _saved_refusal(setup: ProviderSetupInput) -> EmbedderKeyMissing | EmbedderExtraMissing | None:
+def _saved_refusal(
+    setup: ProviderSetupInput,
+) -> EmbedderKeyMissing | EmbedderExtraMissing | TokenEncoderUnavailable | None:
     """What `require_embedder` raises once the committed saved configuration `setup`, opened
     from its envelope, loads, read as `loom doctor` reads it: its embedder graded over the
-    keys it holds and then the environment's (`provider_runtime.setup_embedder`). None
-    where that embedder embeds, and where the gateway check refuses the configuration: its
-    keys are not installed then, model work is held and `require_embedder` lets the
-    process start."""
-    from server.embedding.embedder import embedder_refused
+    keys it holds and then the environment's (`provider_runtime.setup_embedder`), then
+    whether it counts with cl100k where that encoding does not load. None where that
+    embedder embeds, and where the gateway check refuses the configuration: its keys are
+    not installed then, model work is held and `require_embedder` lets the process start."""
+    from server.embedding.embedder import cl100k_refusal, embedder_refused
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
 
     if gateway_refusal(setup):
         return None
     served = setup_embedder(setup)
     if served.reason is None:
-        return None
-    return embedder_refused(served.model, setup.embedding.provider, served.reason, served)
+        return cl100k_refusal(served.provider)
+    return embedder_refused(served.model, served.provider, served.reason, served)
 
 
 def require_embedder() -> None:
-    """Refuse to start a process whose served embedder cannot embed (`served_refusal`),
-    rather than serve with every embedding call failing. Runs once the saved model
-    configuration is loaded, the first point its keys are known. In the server,
-    `require_embedder_before_enrolling` has refused before enrolling where the
-    configurations it read tell the same refusal.
+    """Refuse to start a process whose served embedder cannot embed, or counts with cl100k
+    where that encoding does not load (`embedder.start_refusal`), rather than serve with
+    every embedding call failing. Runs once the saved model configuration is loaded, the
+    first point its keys are known. In the server, `require_embedder_before_enrolling` has
+    refused before enrolling where the configurations it read tell the same refusal.
 
     Skipped while the gateway check refuses the committed configuration: its keys are
     not installed, model work is held until a replacement is saved, so nothing embeds,
@@ -2490,7 +2501,7 @@ def require_embedder() -> None:
     too while the committed configuration is sealed under a sealing root this process does
     not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
     known, and model work is held until the refresh loop opens and applies it."""
-    from server.embedding.embedder import served_refusal
+    from server.embedding.embedder import start_refusal
     from server.insights.app.provider_runtime import (
         refused_configuration,
         sealed_configuration_held,
@@ -2511,7 +2522,7 @@ def require_embedder() -> None:
             sealed_configuration_unread(),
         )
         return
-    if (refused := served_refusal()) is not None:
+    if (refused := start_refusal()) is not None:
         _refuse_embedder(refused)
 
 

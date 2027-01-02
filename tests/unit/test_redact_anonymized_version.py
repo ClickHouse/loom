@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import label_scope
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
@@ -192,7 +193,10 @@ async def test_a_redaction_of_an_expirys_version_scrubs_it_and_keeps_its_reason(
     assert out.redacted and out.redacted_at is not None
     assert (await _held(ch, "memory_versions"))[2] == _scrubbed(out.redacted_at, stamped)
     # The key's bounds as a read of its history takes them (`past_time._BOUNDS_SQL`).
-    bounds = await past_time._bounds(ch, "o", "n", [_KEY[2:]], 3, WHOLE_NAMESPACE)
+    label = await label_scope.scope("o", ["n"])
+    bounds, _ = await past_time._bounds(
+        ch, "o", "n", [_KEY[2:]], 3, WHOLE_NAMESPACE, label=label, kept=None
+    )
     marked = bounds[_KEY[2:]]["n"]
     assert marked.anonymized_through == 2
     assert _epoch(datetime.fromisoformat(str(marked.anonymized_at))) == _epoch(out.redacted_at)

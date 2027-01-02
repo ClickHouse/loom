@@ -334,6 +334,10 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_
     async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return heads_of
 
+    async def no_kept(*_: Any, **__: Any) -> list[Any]:
+        # The holder reads the kept set on its own rows: no head is another person's.
+        return []
+
     async def verdicts() -> dict[str, tuple[int, int, str]]:
         found, heads, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
         bounds, head = found[KEY_ID], heads[KEY_ID]
@@ -351,6 +355,8 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_it_
         assert await verdicts() == served
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)
         monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", heads)
+        monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+        monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
         assert await verdicts() == served
 
 
@@ -373,7 +379,7 @@ async def test_a_list_lists_the_key_as_if_the_kept_version_were_absent(
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent
@@ -399,7 +405,14 @@ def _search_set() -> past_time_search.SearchSet:
 
 async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
     as_of = past_time_search.as_of_set(
-        _search_set(), V4 + 1, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+        _search_set(),
+        V4 + 1,
+        world=None,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        since_s=0,
+        margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     return [
@@ -445,6 +458,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
             stated_dates_only=False,
             rule=ReadRule(SERVED, None, expiry_applies=True),
             matches=lambda _row: True,
+            horizon_s=None,
         )
         return read, ch.sent
 
@@ -836,6 +850,41 @@ async def test_a_kept_set_past_a_capped_shadows_read_is_no_change_and_no_ranked_
     assert ranked == [(*KEY_ID, V2, "b" * 64)]
 
 
+async def test_a_list_names_a_key_below_a_capped_shadows_kept_set_as_if_it_were_absent(
+    served_by: Any,
+) -> None:
+    """A key held in the capped shadow alone: the reader's version under the labelled set,
+    below a person's kept version past the cut. The statement that names a list's keys
+    reads the shadow's kept sets the reader does not hold from `loom.label_sets` and leaves
+    the kept version out, so the reader's page lists the key with its labelled version,
+    as where the kept version was never written, with the same statements; the person's
+    page lists their kept version. Fails when the naming statement judges the version that
+    decides over the kept version too: it decides, the reader may not read it, and the
+    page leaves the key out."""
+    labelled = _row(SHADOW, V1, "A", label=CAPPED_LABELLED, entries=SHARED_ENTRIES)
+
+    async def page(history: tuple[str, ...], label: LabelScope) -> tuple[Any, list[Any]]:
+        ch = served_by(_capped_store(history), label)
+        read = await past_time.read_scope(
+            _query(),
+            _at(V4),
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            served=SERVED,
+            lists=lambda answer: answer.found,
+        )
+        return read, ch.sent
+
+    listed, sent = await page((labelled, CAPPED_KEPT_ROW), CAPPED_READER)
+    row = listed.answers[KEY_ID].row if KEY_ID in listed.answers else None
+    assert listed.listed == (KEY_ID,) and row is not None and row.version == V1
+    assert (listed, sent) == await page((labelled,), CAPPED_READER)
+    held, _ = await page((labelled, CAPPED_KEPT_ROW), CAPPED_HOLDER)
+    row = held.answers[KEY_ID].row
+    assert held.listed == (KEY_ID,) and row is not None and row.version == V2
+
+
 async def test_a_wildcard_read_takes_the_holder_past_a_capped_shadows_kept_set(
     served_by: Any,
 ) -> None:
@@ -1084,7 +1133,7 @@ async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent
@@ -1176,7 +1225,12 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
     async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
+    async def no_kept(*_: Any, **__: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", no_heads)
+    monkeypatch.setattr("server.memory.store.pg_memory.heads_with_undelivered", no_kept)
+    monkeypatch.setattr("server.memory.store.pg_memory.head_versions_at_keys", no_kept)
 
     async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
         served_by(ch, READER)

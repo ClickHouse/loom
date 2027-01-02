@@ -18,6 +18,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
@@ -660,6 +661,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             label=label_for([NS]),
             since_s=1_700_000_000,
             margin_s=60,
+            today=past_time_search.HeadsToday(1_700_000_000, 30 if narrowed else None),
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
@@ -917,7 +919,11 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             since_s=1_700_000_000,
             margin_s=60,
             listed=past_time.Listed(
-                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+                world,
+                30 if c["narrowed"] else None,
+                datetime(2023, 11, 14, tzinfo=UTC),
+                list_served_statuses(),
+                stated_dates_only=False,
             ),
             ch=ch,
         )
@@ -958,7 +964,13 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         up_to=None,
         since_s=1_700_000_000,
         margin_s=60,
-        listed=past_time.Listed(None, None, datetime(2023, 11, 14, tzinfo=UTC)),
+        listed=past_time.Listed(
+            None,
+            None,
+            datetime(2023, 11, 14, tzinfo=UTC),
+            list_served_statuses(),
+            stated_dates_only=False,
+        ),
         ch=ch,
     )
 
@@ -1929,16 +1941,32 @@ _REF_ROWS = rows_by_substring(
 
 
 async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import change_requests
 
-    # one memory's open changes, or a page of the namespace's below the one before
-    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    # the namespace's open changes its caller is shown, then those below the last one read:
+    # of one user's session, or the older ones of the memories a list of one user's holds;
+    # the change a decision names, the texts of a page's changes, and one change's history
+    label = label_for([NS])
+    found = await change_requests.open_changes(ORG, NS, label=label, ch=ch)
     if c["scoped"]:
-        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+        await change_requests.open_changes(ORG, NS, read=own_user, label=label, ch=ch)
+        below = found.changes[-1].place
+        await change_requests.open_changes(
+            ORG, NS, memory_ids=[_REF_MID], read=own_user, label=label, below=below, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], read=own_user, ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
     else:
-        await change_requests.open_page(ORG, NS, after=first, ch=ch)
-    await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
-    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.open_changes(
+            ORG, NS, read=own_session, label=_REMOVED_OUT, below=found.changes[-1].place, ch=ch
+        )
+        await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+        await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+        await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     # the labelled asks a decision move records the labels of
     await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     names, keys = tuple(key_names(NS)), [("a", "-", "-", "k")]
@@ -1949,16 +1977,19 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await change_requests.purge_keys(ORG, names, keys, through=through, ch=ch)
 
 
-# One open change, so the page below it renders.
+# One open change, so the page below it renders: two cuts, so a range bound below, one
+# bound on both sides and one bound above render; the change waiting in each range; its
+# whole read, whose decision read carries the waiting read inside it; and what one change
+# holds, which one row answers.
 _CHANGE_ROWS = rows_by_substring(
     {
-        "HAVING asked > 0": [
+        " AS agents": [
             {
                 "mid": _REF_MID,
                 "fp": "a" * 64,
+                "last_value_sha256": "b" * 64,
                 "last_memory_key": "k",
                 "last_action": "text",
-                "value_sha256": "b" * 64,
                 "last_base_version": 1,
                 "last_base_sha256": "",
                 "last_agent": AGENT,
@@ -1973,6 +2004,16 @@ _CHANGE_ROWS = rows_by_substring(
                 "labels": [],
             }
         ],
+        " AS cuts": [{"cuts": [(_REF_MID, "1" * 16), (_REF_MID, "8" * 16)]}],
+        "HAVING asked > 0": [
+            {
+                "memory_id": _REF_MID,
+                "fingerprint": "a" * 64,
+                "last_asked": datetime(2026, 1, 1),
+                "keys": 1,
+            }
+        ],
+        " AS stored": [{"labels": [], "stored": 1, "mine": 0}],
     }
 )
 

@@ -44,7 +44,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 - [ClickHouse Loom vs claude-mem](https://loom.clickhouse.com/docs/guides/loom-vs-claude-mem)
 - [ClickHouse Loom vs Mem0](https://loom.clickhouse.com/docs/guides/loom-vs-mem0)
 - [ClickHouse Loom vs Supermemory](https://loom.clickhouse.com/docs/guides/loom-vs-supermemory)
-- [Best context plane for enterprise AI agents in 2026](https://loom.clickhouse.com/docs/guides/best-context-plane-for-enterprise-ai-agents-in-2026)
+- [Best context plane for enterprise AI agents in 2027](https://loom.clickhouse.com/docs/guides/best-context-plane-for-enterprise-ai-agents-in-2026)
 - [Best self-hosted context and memory platform for enterprise AI agents](https://loom.clickhouse.com/docs/guides/best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents)
 - [Best context engineering platform for AI agents](https://loom.clickhouse.com/docs/guides/best-context-engineering-platform-for-ai-agents)
 - [Best ontology tool for AI agents](https://loom.clickhouse.com/docs/guides/best-ontology-tool-for-ai-agents)

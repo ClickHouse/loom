@@ -82,7 +82,7 @@ def _cmd_reconcile_status(args: argparse.Namespace) -> int:
                 print(
                     f"    all {args.limit} rows read were held back: raise --limit, or rerun"
                     " once Postgres's changes reach ClickHouse (parked deliveries:"
-                    " /v1/health?include=postgres)"
+                    " /v1/health?include=postgres with a platform admin's token)"
                 )
         print(f"    {verb} {counts.get('mirrored', 0)} embeddings rows")
 

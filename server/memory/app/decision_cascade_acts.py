@@ -13,9 +13,18 @@ tombstones with no content refusal, so a document restored later can be mined ag
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
@@ -30,6 +39,7 @@ from server.core.naming import key_names
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
+from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.api.models_lifecycle import MemoryDemoteInput
 from server.memory.app import (
     decision_current,
@@ -48,7 +58,6 @@ from server.memory.domain.decision_removal import (
     DocRef,
     VersionPlan,
     decide_versions,
-    marks_restore,
 )
 from server.memory.domain.decision_schema import windowed
 from server.memory.domain.decision_versions import VersionRead, tagged
@@ -60,6 +69,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
+    DOCUMENT_RESTORE,
     EXTRACTOR_ACTORS,
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
@@ -77,6 +87,8 @@ from server.memory.domain.lineage import (
     orphan_marked,
     own_edges,
     privacy_marked,
+    restore_edge,
+    restore_marked,
 )
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.proposal_review import other_name
@@ -250,13 +262,13 @@ def verdict_of(
     batch: Batch, memory_key: str, authors: Mapping[str, str], others: set[str], now: datetime
 ) -> tuple[Verdict | None, str]:
     """The key's verdict, and why a person or a process stands behind its served head
-    (`frozen_by` over the row, its own kept edge and the author of its content; '' for
-    none). A reason on the row beside keeps that row against a delete `decide` gives for
-    the head, unless a provider's terms took a source (`_keeps_beside`): the head keeps
-    its own verdict. The verdict is None for a served head or row beside it whose author
-    was not read: the frozen rule is never guessed. A key the orphaned purge marked reads
-    no author: no one can read it, so nobody stands behind it, and `decide` deletes it
-    whole."""
+    (`frozen_by` over the row, its own edge kept for a restore (`restore_edge`) and the
+    author of its content; '' for none). A reason on the row beside keeps that row against
+    a delete `decide` gives for the head, unless a provider's terms took a source
+    (`_keeps_beside`): the head keeps its own verdict. The verdict is None for a served
+    head or row beside it whose author was not read: the frozen rule is never guessed. A
+    key the orphaned purge marked reads no author: no one can read it, so nobody stands
+    behind it, and `decide` deletes it whole."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -289,7 +301,7 @@ def verdict_of(
             author = authors.get(memory_key)
             if author is None:
                 return None, ""
-            kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
+            kept = restore_edge(batch.own(memory_key))
             frozen = decision_lineage.frozen_by(head, kept, content_author=author)
     if _beside_reason(batch, memory_key) is None:
         return None, ""
@@ -314,12 +326,13 @@ def _beside_reason(batch: Batch, memory_key: str) -> str | None:
 
 
 def _beside_kept(batch: Batch, memory_key: str) -> LineageEdge | None:
-    """The `kept` edge of the row beside the key's head (`Batch.beside`), None for none."""
+    """The edge kept for a person's restore of the row beside the key's head
+    (`Batch.beside`, `restore_edge`), None for none."""
     beside = batch.beside.get(memory_key)
     if beside is None:
         return None
     own = own_edges(beside.memory_id, batch.edges[memory_key])
-    return next((e for e in own if e.state == "kept"), None)
+    return restore_edge(own)
 
 
 def _kept_beside_by(batch: Batch, memory_key: str, cause: str) -> str:
@@ -422,7 +435,7 @@ def _marking(batch: Batch, memory_key: str, e: LineageEdge) -> str:
 
 
 async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    """R7, R8: the row stays. An own edge whose document is gone, or that carries its
+    """R8: the row stays. An own edge whose document is gone, or that carries its
     own privacy mark, is written `kept` with the verdict's reason and cause, and each
     earlier edge the mark names with its own cause; under a privacy cause their quotes
     and check flags are emptied. An own edge whose document is live follows it: `kept`
@@ -601,19 +614,83 @@ async def _judge(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R3: the documents are back within the window, so the row is restored. A row whose
     text was refused or redacted since, or past the window, stays tombstoned with its
-    edges `retired`, as for another writer's record (R3r)."""
-    out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
-    if out is None or out.expired or out.redacted:
-        return True
-    if not out.restored:
-        return False
+    edges `retired`, as for another writer's record (R3r). Under the decision's review
+    lease, never waited for, taken before the row is restored (`_leased`): the own
+    `retired` edges are stamped a document's restore first
+    (`decision_lineage.stamp_restore`), so a revive cut short between the row and the
+    edges leaves a row that answers to its documents (`lineage.restore_marked`), and a
+    restore that did not bring the row back clears the stamp again: strictly on a row found
+    served, which a person's restore between the batch's read and the stamp brought back
+    (`decision_lineage.clear_served_stamps`). A row found served whose own edge the batch
+    read stamped was brought back by that document's restore, whose live write misses the
+    version this stamp moved: the revive finishes it, as `decision_lineage._restore_one`
+    does."""
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
-    turned = await _turn_live_leased(batch, memory_key, retired, int(out.version or 0))
+    try:
+        async with _leased(batch, memory_key):
+            stamped = await decision_lineage.stamp_restore(retired)
+            if stamped is None:
+                return False  # an edge moved since the read: judged again next pass
+            try:
+                out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
+            except Exception:
+                await _clear_stamps(batch, memory_key, stamped)
+                raise
+            if out is None or out.expired or out.redacted:
+                await decision_lineage.clear_restore_stamps(stamped)  # this revive wrote no row
+                return True
+            if not out.restored and not _documents_row(batch, memory_key, retired, out):
+                await decision_lineage.clear_served_stamps(stamped)
+                return False
+            turned = await _turn_live(batch, memory_key, stamped, int(out.version or 0))
+    except OverloadedError:
+        return False  # judged again next pass
     batch.counts["restored"] += 1
     batch.audit(
         memory_key, "restored", "source_restored", verdict.cause, batch.own(memory_key)[0].address
     )
     return turned
+
+
+def _documents_row(
+    batch: Batch, memory_key: str, retired: Sequence[LineageEdge], out: MemoryRestoreOutput
+) -> bool:
+    """Whether the row the revive's restore found live is the head it read, with an own
+    edge read carrying a document restore's stamp: that restore's row."""
+    return out.memory_id == str(batch.heads[memory_key].memory_id) and any(
+        e.kept_by == DOCUMENT_RESTORE for e in retired
+    )
+
+
+@contextlib.asynccontextmanager
+async def _leased(batch: Batch, memory_key: str) -> AsyncIterator[None]:
+    """The decision's review lease for the block, never waited for (a busy one raises
+    OverloadedError), unless the cascade holds it through the act (`batch.leased`)."""
+    if memory_key in batch.leased:
+        yield
+        return
+    async with review_lease(batch.org, str(batch.heads[memory_key].memory_id), wait_s=0):
+        yield
+
+
+async def _clear_stamps(batch: Batch, memory_key: str, stamped: Sequence[LineageEdge]) -> bool:
+    """Clear a document restore's stamp on the head's own `stamped` edges while the head,
+    read again under the lease the caller holds, is still the tombstoned row the batch
+    read: a restore that raised may have brought the row back first, and its stamp then
+    keeps the row answering to its documents. Whether nothing is left to clear; best
+    effort (`decision_lineage.clear_restore_stamps`)."""
+    try:
+        head = await _head_now(batch, memory_key)
+    except Exception as e:  # noqa: BLE001 — best effort: the next pass clears a stamp it finds
+        log.warning("decision_cascade: reading %s to clear its stamp failed: %s", memory_key, e)
+        return False
+    if (
+        head is None
+        or head.tombstoned_at is None
+        or str(head.memory_id) != str(batch.heads[memory_key].memory_id)
+    ):
+        return True
+    return await decision_lineage.clear_restore_stamps(stamped)
 
 
 async def _release(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -631,10 +708,8 @@ async def _turn_live_leased(
     lease, which leaves the key for the next pass."""
     if not edges:
         return True
-    if memory_key in batch.leased:
-        return await _turn_live(batch, memory_key, edges, version)
     try:
-        async with review_lease(batch.org, str(batch.heads[memory_key].memory_id), wait_s=0):
+        async with _leased(batch, memory_key):
             return await _turn_live(batch, memory_key, edges, version)
     except OverloadedError:
         return False
@@ -671,7 +746,23 @@ async def _drop(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 
 
 async def _nothing(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    return True
+    """R12, R13 and every other key the verdict leaves. A document restore's stamp on a
+    tombstoned head's own `retired` edges, left by a restore stopped between the stamp and
+    the row, is cleared under the decision's review lease, never waited for, so a person's
+    later `memory.restore` of the row reads as one (`lineage.restore_marked`)."""
+    head = batch.heads.get(memory_key)
+    if head is None or head.tombstoned_at is None:
+        return True
+    stamped = [
+        e for e in batch.own(memory_key) if (e.state, e.kept_by) == ("retired", DOCUMENT_RESTORE)
+    ]
+    if not stamped:
+        return True
+    try:
+        async with _leased(batch, memory_key):
+            return await _clear_stamps(batch, memory_key, stamped)
+    except OverloadedError:
+        return False  # judged again next pass
 
 
 _ACTS: Mapping[str, Callable[[Batch, str, Verdict], Awaitable[bool]]] = {
@@ -996,6 +1087,22 @@ async def _redact_kept(
     )
 
 
+async def _redact_here(batch: Batch, memory_key: str, keeping: Collection[str]) -> bool:
+    """The memory versions of the key's row under the namespace's name, where a move
+    stored it back, that state a text the extractor wrote under either name, and none of
+    `keeping`, read and redacted (`decision_purge.redact_own_name`). Answers whether one is
+    left, a version refused as the row's live head included: a head written since the read,
+    which a later turn judges again."""
+    key = batch.key(memory_key)
+    found = await decision_purge.stating_under_own_name(
+        batch.org, key, keeping=keeping, written_by=EXTRACTOR_ACTORS
+    )
+    out = await decision_purge.redact_own_name(
+        batch.org, key, found=found, keeping=keeping, written_by=EXTRACTOR_ACTORS
+    )
+    return out.left or out.refused > 0
+
+
 async def _redact_there(
     batch: Batch,
     memory_key: str,
@@ -1010,11 +1117,11 @@ async def _redact_there(
     """The redaction of the memory versions `found` under the key's other name
     (`decision_purge.redact_other_name`, over the texts `goes`, the memory versions
     `scrubbed` and the texts the actors `written_by` wrote there, less `keeping`), unless
-    the mutation tables are behind. Answers
-    whether it waits: behind with a version found, or a version left there after it,
-    one whose write had not reached ClickHouse's history included. A version refused as
-    the row's live head, which only a head written there since the read can be, ends the
-    wait, counted `other_name_refused`, logged and noted a failure of the pass."""
+    the mutation tables are behind. Answers whether it waits: behind with a version found,
+    or a version left there after it, one whose write had not reached ClickHouse's history
+    included. A version refused as the row's live head, which only a head written there
+    since the read can be, ends the wait, counted `other_name_refused`, logged and noted a
+    failure of the pass."""
     if behind:
         return bool(found)
     if found:
@@ -1102,15 +1209,15 @@ def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict:
 
 
 def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
-    """Why a person or a process stands behind the active version: the row's reason, or a
-    person's restore while an own edge marks it (`marks_restore`), which holds only while
-    an own document is gone (R7, R11)."""
+    """Why a person or a process stands behind the active version: while an own document
+    is gone, a person's restore the own edges mark (`restore_marked`) over the row's reason,
+    as R8 keeps it, so a newly kept edge carries the restore the others do and the row
+    stays once that reason is undone; else the row's reason, a restore's included only
+    while an own document is gone (R8, R11)."""
     own = batch.own(memory_key)
-    if not frozen and any(marks_restore(e) for e in own):
-        frozen = RESTORED
-    if frozen == RESTORED and all(batch.live(e.address) for e in own):
-        return ""
-    return frozen
+    if all(batch.live(e.address) for e in own):
+        return "" if frozen == RESTORED else frozen
+    return RESTORED if restore_marked(own) else frozen
 
 
 async def _head_now(batch: Batch, memory_key: str) -> MemoryRow | None:
@@ -1922,6 +2029,7 @@ async def settle_in_shadow(
     kept: Collection[str],
     taken: Mapping[str, str],
     counts: Counter[str],
+    here: Collection[str],
 ) -> Settled:
     """What the cascade does before the lineage worker's residue pass purges keys of
     `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's
@@ -1930,7 +2038,9 @@ async def settle_in_shadow(
     stays under a privacy cause, loses the memory versions there that state a text the
     extractor wrote (`EXTRACTOR_ACTORS`), its own text kept as decided and as proposed
     (`decision_purge.own_forms`, from the row's text: the records went with that purge), as
-    a delete's redaction keeps it (`_redact_kept_whole`). The rows derived from each key of
+    a delete's redaction keeps it (`_redact_kept_whole`); for a key of `here`, whose row a
+    move stored back under the namespace's name, so do its versions there
+    (`_redact_here`). The rows derived from each key of
     `taken` (key → its purge's cause) under a provider's terms go first
     (`purge_derived_of`), audited naming no document (`_Unaddressed`). Answers the keys of
     `taken` whose purge may run, those not under a provider's terms and those whose
@@ -1947,15 +2057,18 @@ async def settle_in_shadow(
     )
     left = False
     for k in kept:
+        keeping = decision_purge.own_forms(rows[k], ())
         left |= await _redact_kept(
             batch,
             k,
             goes=(),
-            keeping=decision_purge.own_forms(rows[k], ()),
+            keeping=keeping,
             scrubbed=(),
             behind=False,
             written_by=EXTRACTOR_ACTORS,
         )
+        if k in here:
+            left |= await _redact_here(batch, k, keeping)
     terms = [k for k, cause in taken.items() if cause in TERMS_CAUSES]
     done: set[str] = set()
     try:

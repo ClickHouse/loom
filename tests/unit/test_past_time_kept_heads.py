@@ -14,21 +14,19 @@ in a capped shadow whose sets are stored in ClickHouse. The holder of the kept v
 served it. Where the history does not hold the stored head's own version, the history is
 behind it, and the row key gives no head: nothing the history may lack is served. A head
 taken from the history beside the namespace's own head is judged under its own name, as any
-name's head is. Under the Postgres authority a read by key checks the authority's heads
-under the whole condition, and the changes read the stored heads under it too, so both
-leave the key out. The upstream rule's ladder leaves the kept version out too, over the
+name's head is. The upstream rule's ladder leaves the kept version out too, over the
 shadow's line or in its middle, before it judges the identity's list under the shadow, and
-so does the read of its kind states.
+so does the read of its kind states. The Postgres authority's heads are in
+`test_past_time_kept_heads_pg`.
 
 A defect these fail on: a heads statement that reads the stored head under the whole label
 condition alone, so another person's kept version leaves the row key with no head and the
 head check drops the key at every bound; one that takes the head from the history for a
 head the request reads, or past a hidden version that is not kept; one that serves the
-history's newest readable version while the history is behind the stored head; a change
-read that takes the head from the history under the Postgres authority, where a read by
-key does not; or a ladder that answers the identity's list under the shadow as missing, or
-cuts it, on another person's kept version, or whose kind states count that version among
-an identity's newest.
+history's newest readable version while the history is behind the stored head; or a
+ladder that answers the identity's list under the shadow as missing, or cuts it, on another
+person's kept version, or whose kind states count that version among an identity's
+newest.
 """
 
 from __future__ import annotations
@@ -157,7 +155,7 @@ async def test_a_list_lists_the_key_from_the_history_head(bound: int, served_by:
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent
@@ -193,6 +191,7 @@ async def _searched(ch: _Local, label: LabelScope, sha: str, served_by: Any) -> 
         stated_dates_only=False,
         rule=ReadRule(SERVED, None, expiry_applies=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
     return read, ch.sent
 
@@ -272,38 +271,6 @@ async def test_a_change_read_lists_the_key_under_a_kept_head(window: str, served
     assert (page, counts, sent) == absent
     held, held_counts, _ = await _changes(served_by(_kept(), HOLDER), query)
     assert [(k.key, k.kind) for k in held.keys] == [(KEY_ID, kind)] and held_counts == {kind: 1}
-
-
-@pytest.mark.parametrize("window", list(CHANGE_WINDOWS))
-async def test_under_postgres_the_changes_and_a_read_by_key_both_leave_the_key_out(
-    window: str, served_by: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Under the Postgres authority a read by key checks the authority's heads, read under
-    the whole condition (`pg_memory.key_heads_by_name`; the stub answers the heads the
-    reader may read, and the kept version is the only head; no erasure is running, which
-    the authority's ledger would say): the shadow adds nothing, so the key answers as one
-    that never existed at both ends of the window. `memory.changes` and its counts read
-    the stored heads under the whole condition there too, so they list no change of the
-    key, and a page, the counts and a read by key agree. Fails when the change statement
-    takes the head from the history under the Postgres authority as on ClickHouse: it then
-    lists a write or a delete of a key every read by key answers as never written."""
-    (since, until), _ = CHANGE_WINDOWS[window]
-    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
-
-    async def readable_heads(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {}
-
-    async def no_erasure(*_: Any) -> past_time.Fence:
-        return past_time.Fence()
-
-    monkeypatch.setattr("server.memory.store.pg_memory.key_heads_by_name", readable_heads)
-    monkeypatch.setattr(past_time, "_fence", no_erasure)
-    ch = served_by(_kept(), READER)
-    for bound in (since, until):
-        read = await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(bound), admitted=True)
-        assert read.answers[KEY].dropped
-    page, counts, _ = await _changes(ch, _changes_query(since, until))
-    assert (page.keys, counts) == ([], {})
 
 
 async def test_a_head_the_history_lacks_gives_no_head(served_by: Any) -> None:

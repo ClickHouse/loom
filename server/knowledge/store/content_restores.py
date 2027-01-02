@@ -24,7 +24,7 @@ from clickhouse_connect.driver.binding import quote_identifier
 
 from server.core import ch, ch_params, content_directory, governance_journal, pg
 from server.core.datetimes import as_aware_utc
-from server.knowledge.domain.content_replay import Table, present_columns
+from server.knowledge.domain.content_replay import Table, joined, present_columns
 from server.knowledge.store import content_moves
 from server.knowledge.store.embed_queue import QueueRow
 
@@ -296,16 +296,17 @@ def present_sql(table: Table) -> str:
 
 
 async def present(
-    c: ch.ContentShardClient, table: Table, org_id: int, ns_id: int, leads: Iterable[Any]
-) -> set[tuple[str, ...]]:
+    c: ch.ContentShardClient, table: Table, org_id: int, ns_id: int, leads: Sequence[Any]
+) -> set[str]:
     """The keys (`content_replay.present_key`) the restored `table` holds among the rows of
-    a namespace whose lead columns take one of `leads` (`Table.lead_of`)."""
-    found: set[tuple[str, ...]] = set()
+    a namespace whose lead columns take one of `leads`, sorted and each once
+    (`content_replay.leads`)."""
+    found: set[str] = set()
     width = len(present_columns(table))
-    for part in ch_params.chunks(sorted(set(leads))):
+    for part in ch_params.chunks(leads):
         params = {"org_id": org_id, "ns_id": ns_id, "leads": part}
         rows = await c.query_all(present_sql(table), params)
-        found |= {tuple(str(r[f"k{i}"]) for i in range(width)) for r in rows}
+        found |= {joined(str(r[f"k{i}"]) for i in range(width)) for r in rows}
     return found
 
 

@@ -4517,6 +4517,11 @@ fn memory_change_requests() {
         "memory.change_requests:total"
     );
     assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.change_requests:truncated"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.change_requests:next_cursor"
@@ -8982,6 +8987,11 @@ fn knowledge_source_consolidate() {
         encoded["counts_withheld"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.consolidate:counts_withheld"
+    );
+    assert_eq!(
+        encoded["read_per_item"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.consolidate:read_per_item"
     );
 }
 #[test]
@@ -14033,6 +14043,11 @@ fn audit_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256_of"
     );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:documents_withheld"
+    );
 }
 #[test]
 fn audit_reads() {
@@ -14118,6 +14133,11 @@ fn audit_mirror_purges() {
         encoded["document_sha256_of"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.mirror_purges:document_sha256_of"
+    );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:documents_withheld"
     );
 }
 #[test]

@@ -327,6 +327,7 @@ SITES = {
     "server/knowledge/store/connected_accounts.py::_clickhouse_standing": "ch_only: _PG_STANDING joins the heads under Postgres",
     "server/knowledge/store/connected_accounts.py::account_active": "pg: the heads joined (_PG_STANDING)",
     "server/knowledge/store/content_cutover.py::namespaces": "pg: the head, an org's registered namespaces beside those its document heads name",
+    "server/knowledge/store/content_cutover.py::orgs": "pg: the head, the orgs with a registered namespace beside those a document head or a source's sync state names",
     "server/knowledge/store/conversations.py::namespace_logging_enabled": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::session_reach_rows": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::titler_candidates": "skip: waits for a later pass; beside conversations and conversation_threads",

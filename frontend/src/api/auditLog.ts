@@ -35,7 +35,14 @@ export async function listAuditLog(
     cursor?: string;
   } & RequestOpts = {},
   // `ignored_args`: the inputs the server did not know and so did not apply.
-): Promise<{ rows: AuditEntry[]; next_cursor?: string | null; ignored_args?: string[] }> {
+  // `documents_withheld`: true when a read of one namespace left out deletion rows that
+  // name documents, as the caller's labels may hide one.
+): Promise<{
+  rows: AuditEntry[];
+  next_cursor?: string | null;
+  ignored_args?: string[];
+  documents_withheld?: boolean | null;
+}> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 100,

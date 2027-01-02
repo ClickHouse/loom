@@ -41,7 +41,6 @@ from server.core.past_time import Instants, bound_time
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import changes, past_time
 from server.memory.app.labels import SUPERSEDED_TRACE
-from server.memory.app.past_time import ReadRule
 from server.memory.domain import refusals
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import past_time as store
@@ -341,6 +340,7 @@ async def test_a_search_ranks_the_version_that_stands(
         label=label,
         since_s=0,
         margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
@@ -381,6 +381,7 @@ async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not
         label=READER,
         since_s=0,
         margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
@@ -397,7 +398,7 @@ async def _listed(ch: _Local, label: LabelScope, served_by: Any, at: int) -> pas
         after=None,
         limit=10,
         stated_dates_only=False,
-        rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+        served=SERVED,
         lists=lambda answer: answer.found,
     )
 
@@ -499,8 +500,24 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
         assert (org, list(keys)) == (ORG, ids)
         return {(str(r["namespace"]), KEY_ID): r for r in held}
 
+    async def kept_heads(
+        org: str, shadow: str, keys: Any, kept_sets: Any, **_: Any
+    ) -> list[dict[str, Any]]:
+        # The shadow's heads under a kept set the reader does not read, none owing a revision.
+        return [
+            {**r, "undelivered": []}
+            for r in held
+            if r["namespace"] == shadow and int(r["label_set_id"] or 0) in kept_sets
+        ]
+
+    async def versions(org: str, namespace: str, keys: Any, **_: Any) -> list[dict[str, Any]]:
+        # Every head at the keys, read last: none written since the kept heads were read.
+        return [r for r in held if r["memory_key"] in keys]
+
     monkeypatch.setattr(store, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(store.pg_memory, "key_heads_by_name", authority)
+    monkeypatch.setattr(store.pg_memory, "heads_with_undelivered", kept_heads)
+    monkeypatch.setattr(store.pg_memory, "head_versions_at_keys", versions)
     bounds, heads, _ = await store.bounds_and_heads(
         ORG, NS, ids, V4 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )
@@ -587,6 +604,7 @@ async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since
         label=READER,
         since_s=0,
         margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     sha = {V1: "a", V2: "b"}[expected[0]] * 64
@@ -949,6 +967,7 @@ async def test_a_search_reads_a_retirement_overtaken_by_the_bound_as_a_read_by_k
         label=HOLDER,
         since_s=0,
         margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     assert await ch.query_all(as_of.sql, as_of.params) == []
 
@@ -1059,6 +1078,7 @@ async def test_a_search_keeps_a_key_whose_pick_depends_on_unmerged_rows(
         label=HOLDER,
         since_s=0,
         margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     assert [store._key_id(r) for r in await ch.query_all(as_of.sql, as_of.params)] == [KEY_ID]
 
@@ -1076,7 +1096,14 @@ async def test_a_reader_of_no_shadow_sends_no_turns(served_by: Any) -> None:
         await _get(ch, label, served_by, V4)
         await _changed(ch, V1, V4)
         as_of = past_time_search.as_of_set(
-            search, V4, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+            search,
+            V4,
+            world=None,
+            scope=WHOLE_NAMESPACE,
+            label=label,
+            since_s=0,
+            margin_s=0,
+            today=past_time_search.HeadsToday(0, None),
         )
         statements = [*ch.sent, as_of.sql]
         assert [any("turns_every" in sql for sql in statements)] == [sent]

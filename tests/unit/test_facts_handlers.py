@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1461,6 +1462,121 @@ async def test_the_relation_reads_test_support_once_the_sweep_has_passed(
     assert all("FROM loom.entity_triple_rows" in sql for sql in swept)
     assert all("loom.entity_edge_rows" not in sql for sql in swept)
     assert not any("entity_triple_rows" in sql for sql in await relation_reads("q"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_relation_read_with_as_of_binds_the_marker_its_support_test_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when `facts.list`, whole or over a registered relation's forms,
+    # `facts.related`, a walk with `labeled` or `relations` or a closure sends, with
+    # `as_of`, a support test that names a parameter the read does not bind, or reads
+    # the stored versions by another prefix than the one an expiry stamps on the version
+    # it anonymizes.
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relation_map, relations
+    from server.identity.domain.relations import RelationDef
+    from server.memory.api.models_facts import (
+        FactsListInput,
+        FactsRelatedInput,
+        FactsTraverseInput,
+    )
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
+
+    # `owns` is read over two halves, and `depends_on` is the relation a closure walks.
+    verbs = [RelationDef("owns", inverse="owned_by"), RelationDef("depends_on", transitive=True)]
+    snapshot = namespace_ontology.OntologySnapshot(
+        relations=relations.index(verbs), relation_map=relation_map.build(verbs)
+    )
+
+    async def load_snapshot(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    ch = StubCH()
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    scope = {"org": "o", "namespace": "n", "as_of": datetime(2024, 6, 1, tzinfo=UTC)}
+    await facts_handlers.handle_facts_list(FactsListInput(**scope))
+    await facts_handlers.handle_facts_list(FactsListInput(**scope, subject="alice"))
+    await facts_handlers.handle_facts_list(FactsListInput(**scope, relation="owns"))
+    await facts_handlers.handle_facts_related(FactsRelatedInput(**scope, entity="alice"))
+    walks: tuple[dict[str, Any], ...] = (
+        {"labeled": True},
+        {"relations": ["works_at"]},
+        {"relations": ["depends_on"], "closure": "out"},
+    )
+    for how in walks:
+        facts_handlers.reset_traverse_cache()
+        await facts_handlers.handle_facts_traverse(
+            FactsTraverseInput(**scope, seed_entity="alice", **how)
+        )
+
+    tested = [(sql, at) for sql, at in ch.query_all_calls if "FROM loom.memory_versions" in sql]
+    assert len(tested) >= 7
+    assert any("{fwd:Array(String)}" in sql for sql, _ in tested)  # the oriented list
+    assert any("{cap:UInt32}" in sql for sql, _ in tested)  # the closure's hop
+    for sql, at in tested:
+        assert set(re.findall(r"\{(\w+):", sql)) <= at.keys()
+        assert "{anonymized:String}" in sql and at["anonymized"] == ANONYMIZED_REASON
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_pair_read_with_as_of_binds_the_marker_its_support_test_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a walk or a path over pairs sends, with `as_of`, a support test that
+    # names a parameter the read does not bind, windowed or with every pair tested, or
+    # reads the stored versions by another prefix than the one an expiry stamps on the
+    # version it anonymizes; or when either reads the stored versions with no `as_of`.
+    from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+
+    class ShortWindows(StubCH):
+        """Answers each windowed read with a short parent, so the read that tests every
+        pair follows it."""
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return [{"src": "alice", "dst": "bob", "short": 1}] if " AS short" in sql else []
+
+    async def pair_reads(**dated: Any) -> list[tuple[str, dict[str, Any]]]:
+        ch = ShortWindows()
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        facts_handlers.reset_traverse_cache()
+        scope = {"org": "o", "namespace": "n", **dated}
+        await facts_handlers.handle_facts_traverse(FactsTraverseInput(**scope, seed_entity="alice"))
+        await facts_handlers.handle_facts_path(
+            FactsPathInput(**scope, entity_a="alice", entity_b="bob")
+        )
+        return [(sql, at) for sql, at in ch.query_all_calls if "frontier" in at]
+
+    dated = await pair_reads(as_of=datetime(2024, 6, 1, tzinfo=UTC))
+    # A walk's hop and a path's frontier, each windowed and then with every pair tested.
+    assert len({sql for sql, _ in dated}) == 4
+    for sql, at in dated:
+        assert "FROM loom.entity_edge_rows" in sql and "FROM loom.memory_versions" in sql
+        assert set(re.findall(r"\{(\w+):", sql)) <= at.keys()
+        assert "{anonymized:String}" in sql and at["anonymized"] == ANONYMIZED_REASON
+    undated = await pair_reads()
+    assert len({sql for sql, _ in undated}) == 4
+    assert not any("loom.memory_versions" in sql for sql, _ in undated)
 
 
 @pytest.mark.asyncio

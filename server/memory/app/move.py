@@ -569,7 +569,7 @@ async def _keeps_chain(own: _OwnRows) -> bool:
     org, key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
     # Only the versions' move markers are read: no state.
-    into, (versions, _) = await asyncio.gather(
+    into, ladder = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
         upstream_reads.ladder_versions(
             org,
@@ -584,7 +584,9 @@ async def _keeps_chain(own: _OwnRows) -> bool:
     if any(map(counted, into)):
         return True
     mine = str(source.memory_id)
-    marked = {v.namespace for v in versions.get(key, []) if v.memory_id == mine and v.moved_from}
+    marked = {
+        v.namespace for v in ladder.versions.get(key, []) if v.memory_id == mine and v.moved_from
+    }
     if source.namespace in marked:
         return True
     return bool(marked) and await own.moved()

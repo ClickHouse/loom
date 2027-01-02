@@ -118,6 +118,26 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     return ("llm_provider", PASS, f"{provider} / {model} ({how})")
 
 
+def _doctor_token_encoder_check(ch_ok: bool) -> tuple[str, str, str]:
+    """The `token_encoder` line: FAIL where the served embedder counts its inputs with
+    cl100k and that encoding does not load, as the server then refuses to start
+    (`boot.require_embedder`). The served embedder is the saved configuration's, with its
+    own provider, where one serves and ClickHouse answered, else the environment's."""
+    from server.embedding._provider import encoder_refusal
+    from server.embedding.embedder import CL100K_PROVIDERS, served_provider
+    from server.settings import settings
+
+    saved = _doctor_models_served().saved_embedder if ch_ok else None
+    model, provider = (
+        (saved.model, saved.provider) if saved else (settings.embedding_model, served_provider())
+    )
+    if provider not in CL100K_PROVIDERS:
+        return ("token_encoder", PASS, f"not used: {model} does not count with cl100k")
+    if refusal := encoder_refusal():
+        return ("token_encoder", FAIL, str(refusal))
+    return ("token_encoder", PASS, f"cl100k loaded for {model}")
+
+
 # The erasure saga's ClickStack leg matches OTel rows by a Map
 # value (`Attributes['loom.namespace'] = …`); a `mapValues(...)` bloom filter
 # turns that from a full scan into a granule read. The collector's default
@@ -1619,28 +1639,20 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
     misconfigured, WARN when the recovery target is not met, else PASS."""
     import asyncio
 
-    from server.core import governance_journal_store as journal_store
-    from server.core import pg
     from server.workers import governance_journal_health as journal_health
 
     async def read(client: Any) -> tuple[Any, list[tuple[str, str]]]:
         h = await journal_health.health(ch=client)
         return h, await _governance_journal_setup(h)
 
-    async def go() -> tuple[Any, list[tuple[str, str]]]:
-        try:
-            return await _doctor_client_read(
+    try:
+        h, setup = asyncio.run(
+            _doctor_client_read(
                 "loom doctor reads the governance journal",
                 read,
                 timeout_s=_GOVERNANCE_JOURNAL_READ_S,
             )
-        finally:
-            # No pool keyed by this loop stays behind once it closes.
-            if journal_store.configured() == "postgres":
-                await pg.close_pool()
-
-    try:
-        h, setup = asyncio.run(go())
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("governance_journal", FAIL, f"not checked: {type(e).__name__}")
     grade = _DOCTOR_GRADE[h.status()]
@@ -1977,6 +1989,7 @@ def _doctor_problems() -> list[Any]:
                 code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
+                counts_shown=True,  # the operator's: every org's counts
                 endpoint_names="hosts",
                 egress_refusals=egress_refusals,
                 egress_names="hosts",
@@ -2149,11 +2162,15 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
-    # key is absent — the runtime then falls back to the echo client.
+    # key is absent — the runtime then falls back to the echo client. Then whether the
+    # served embedder's token count loads.
     if settings_ok:
-        checks.append(_doctor_llm_provider_check())
+        checks += [_doctor_llm_provider_check(), _doctor_token_encoder_check(ch_ok)]
     else:
-        checks.append(("llm_provider", PASS, "skipped (settings did not load)"))
+        checks += [
+            (name, PASS, "skipped (settings did not load)")
+            for name in ("llm_provider", "token_encoder")
+        ]
 
     return checks
 
@@ -2322,9 +2339,8 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
             "the content compaction is off (LOOM_ERASURE_RECLAIM_ENABLED is false): no "
             "content shard runs the compaction pass "
             "(docs/architecture/content-shards.md#the-compaction-pass): masked rows stay in "
-            "their parts until merges, and erased heads, finished hold waits, unreferenced "
-            "access groups and the centres of slices with an erased version are kept; set it "
-            "true to run the pass"
+            "their parts until merges, and erased heads, unreferenced access groups and the "
+            "centres of slices with an erased version are kept; set it true to run the pass"
         )
         return [("content_compaction", WARN, off)]
     from server.core import content_directory

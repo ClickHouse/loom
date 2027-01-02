@@ -3180,7 +3180,8 @@ class ErasureSettings(BaseModel):
     erasure_recovery_interval_seconds: int = 60
     # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
     # its rows, and their bytes stay in the part until a rewrite. False = the masked
-    # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
+    # rows wait for merges, and no erasure receipt gets `storage_clear_at`; finished hold
+    # waits still leave 90 days after they finish.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
     # applies the deleted mask of every table with masked parts. Content shards take
@@ -4263,10 +4264,10 @@ class KnowledgeSettings(BaseModel):
     # memory: each chunk's vector is read cut to the content width. The default is an
     # estimate.
     content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
-    # Members of a source's sync state the content tier's cutover copies from Postgres to a
-    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
-    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
-    # estimate.
+    # Rows the content tier's cutover copies to a namespace's shard at once from a store that
+    # holds many of them: a source's sync state members from Postgres, and a per-document
+    # table's rows from the cell (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one read and one shard insert. The default is an estimate.
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
@@ -12787,8 +12788,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # sort key. Not measured.
     "knowledge.list": {"directory": 300, "deleted": 400},
     # "decisions": a restore that also restores up to 200 decisions, 8 at a time:
-    # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
-    # measured.
+    # memory.restore's 80 ms each plus the edge, head and writer-record reads, and per
+    # decision its review lease (an insert and a release, taken without waiting, so a busy
+    # one defers the decision) and the stamp on its edge (a conditional write and its read
+    # back), then one live write. Not measured.
     "knowledge.restore": {"decisions": 3000},
     # A search of content namespaces on content shards, by the class of its scope: one
     # namespace ("content_one"), more ("content_some") or the whole org ("content_org"),

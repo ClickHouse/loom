@@ -8,7 +8,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
-import { type MiningView, ROLLING_MINING_WARNING } from "../../lib/decisionMining";
+import {
+  MINING_DISCOVERING,
+  MINING_PER_ITEM_WITHHELD,
+  MINING_WITHHELD,
+  type MiningView,
+  ROLLING_MINING_WARNING,
+} from "../../lib/decisionMining";
 import { type KnowledgeSourceDetail, PER_ITEM_MINING_LINE } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
@@ -155,6 +161,30 @@ describe("DecisionMining", () => {
     // Off, nothing is said of the documents.
     reload(source({ pending: 9 }));
     expect(screen.queryByText(/wait to be mined/)).toBeNull();
+  });
+
+  // Fails when a source whose counts the server withheld shows its 0 spend, queue or
+  // pending documents as counts, or does not say they are not shown.
+  it("says the counts are not shown in place of the spend and the documents waiting when withheld", () => {
+    const { reload } = shown(
+      source({ mine_decisions: true, pending: 0, queued: 0, spent_today_usd: 0 }, { counts_withheld: true }),
+    );
+    expect(screen.getByText(MINING_WITHHELD)).toBeInTheDocument();
+    expect(screen.getByText("Daily budget: $25 (deployment default)")).toBeInTheDocument();
+    expect(screen.queryByText(/^Spent today/)).toBeNull();
+    expect(screen.queryByText(/^Queued:/)).toBeNull();
+    reload(source({ mine_decisions: true, spent_today_usd: 0 }));
+    expect(screen.queryByText(MINING_WITHHELD)).toBeNull();
+    expect(screen.getByText("Spent today (UTC): $0")).toBeInTheDocument();
+  });
+
+  // Fails when a source whose mining is off says its mining counts are hidden: an off
+  // switch mines nothing, so only its withheld spend is left out.
+  it("says nothing of withheld counts while mining is off, and leaves the spend out", () => {
+    shown(source({ mine_decisions: false, spent_today_usd: 0 }, { counts_withheld: true }));
+    expect(screen.queryByText(MINING_WITHHELD)).toBeNull();
+    expect(screen.getByText("Daily budget: $25 (deployment default)")).toBeInTheDocument();
+    expect(screen.queryByText(/^Spent today/)).toBeNull();
   });
 
   it("says a budget of $0 pauses mining, in place of the budget and the spend", () => {
@@ -432,6 +462,38 @@ describe("DecisionMining", () => {
     cleanup();
     shown(source({ mine_decisions: true }));
     expect(screen.queryByText(PER_ITEM_MINING_LINE)).toBeNull();
+  });
+
+  // Fails when a mirrored or observed source, whose mining counts no caller is shown, shows
+  // its 0 spend, queue or pending documents as counts, or says why as for withheld labels.
+  it("says a mirrored or observed source's mining counts are not shown to anyone", () => {
+    shown(source({ mine_decisions: true, spent_today_usd: 0 }, { access: "mirrored" }));
+    expect(screen.getByText(MINING_PER_ITEM_WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(MINING_WITHHELD)).toBeNull();
+    expect(screen.queryByText(/^Spent today/)).toBeNull();
+    expect(screen.queryByText(/^Queued:/)).toBeNull();
+    cleanup();
+    shown(source({ mine_decisions: true, spent_today_usd: 0 }));
+    expect(screen.queryByText(MINING_PER_ITEM_WITHHELD)).toBeNull();
+    expect(screen.getByText("Spent today (UTC): $0")).toBeInTheDocument();
+  });
+
+  // Fails when an older server's real counts for a mirrored or observed source show: its
+  // spend, its queue, its documents waiting or its discovery.
+  it("shows none of an older server's counts for a mirrored or observed source", () => {
+    const counts = { mine_decisions: true, queued: 3, pending: 5, spent_today_usd: 1.5, discovering: true };
+    for (const access of ["mirrored", "observed"] as const) {
+      shown(source(counts, { access }));
+      expect(screen.getByText(MINING_PER_ITEM_WITHHELD)).toBeInTheDocument();
+      expect(screen.queryByText(/^Spent today/)).toBeNull();
+      expect(screen.queryByText(/^Queued:/)).toBeNull();
+      expect(screen.queryByText(/wait to be mined/)).toBeNull();
+      expect(screen.queryByText(MINING_DISCOVERING)).toBeNull();
+      cleanup();
+    }
+    shown(source({ ...counts, discovering: false }));
+    expect(screen.getByText("Spent today (UTC): $1.50")).toBeInTheDocument();
+    expect(screen.getByText(/^Queued: 3 documents wait/)).toBeInTheDocument();
   });
 
   it("shows nothing for an answer without the view", () => {

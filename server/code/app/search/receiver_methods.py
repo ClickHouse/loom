@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from server.code.app.search.python_bindings import (
     binding_counts,
@@ -24,7 +24,7 @@ _OVERRIDES = {"__new__", "__getattribute__", "__setattr__"}
 _HOOKS = _OVERRIDES | {"__init__"}
 
 
-def _method(unit: CodeUnit) -> _Function | None:
+def _method(unit: CodeUnit, *, for_writes: bool = False) -> _Function | None:
     if (
         unit.kind != "function"
         or unit.granularity != "unit"
@@ -43,18 +43,30 @@ def _method(unit: CodeUnit) -> _Function | None:
     if unit.body[: -len(source)].strip() not in source:
         return None
     fn = python_function(source)
-    if not fn or fn.decorator_list or fn.name != unit.symbol.rpartition("::")[2]:
+    if not fn or fn.name != unit.symbol.rpartition("::")[2]:
         return None
+    receiver = "self"
+    if fn.decorator_list:
+        # A class factory called by an instance can still change the class.
+        # Inspect it for writes only. It cannot establish the instance.
+        match fn.decorator_list:
+            case [ast.Name(id="classmethod")] if for_writes:
+                receiver = "cls"
+            case _:
+                return None
     # Both __name and _Owner__name can bind the same private attribute.
     if fn.name.startswith("_") and "__" in fn.name and not fn.name.endswith("__"):
         return None
     args = fn.args.posonlyargs or fn.args.args
-    if not args or args[0].arg != "self" or binding_counts(ast.walk(fn))["self"] != 1:
+    if not args or args[0].arg != receiver or binding_counts(ast.walk(fn))[receiver] != 1:
         return None
     if any(
         namespace_access(n)
         or (isinstance(n, ast.Attribute) and n.attr == "__class__")
-        or isinstance(n, (ast.Lambda, ast.ClassDef, ast.GeneratorExp))
+        or isinstance(n, (ast.Lambda, ast.ClassDef))
+        # A generator does not establish a call chain. Its writes still
+        # count when we scan a helper for changes to the receiver.
+        or (not for_writes and isinstance(n, ast.GeneratorExp))
         or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn)
         for n in ast.walk(fn)
     ):
@@ -190,6 +202,24 @@ def _overload(stmt: ast.stmt, names: set[str]) -> bool:
     )
 
 
+def _outline_class(source: str, owner: str) -> ast.ClassDef | None:
+    # Each method in a skeleton retains its first line, sometimes only
+    # a partial signature. Replace it with a stub to parse class bindings
+    # without treating parameters, calls, docstrings or comments as writes.
+    text = re.sub(
+        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*",
+        r"\1def \2(): pass",
+        source,
+    )
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+        return None
+    return cls
+
+
 def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: set[str]) -> bool:
     if (
         outline.elided
@@ -201,20 +231,8 @@ def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit], targets: se
         )
     ):
         return True
-    # Each method in a skeleton retains its first line, sometimes only
-    # a partial signature. Replace it with a stub to parse class bindings
-    # without treating parameters, calls, docstrings or comments as writes.
-    text = re.sub(
-        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*",
-        r"\1def \2(): pass",
-        _outline_source(outline),
-    )
-    try:
-        body = ast.parse(text).body
-    except (SyntaxError, ValueError, RecursionError):
-        return True
-    owner = outline.symbol.rpartition("::")[2]
-    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+    cls = _outline_class(_outline_source(outline), outline.symbol.rpartition("::")[2])
+    if cls is None:
         return True
     names = {u.symbol.rpartition("::")[2] for u in members}
     statements = [stmt for stmt in cls.body if not _overload(stmt, names)]
@@ -235,6 +253,9 @@ def _unchanged(
     methods: dict[str, list[int]],
     chain: list[_Function],
     hidden: Sequence[CodeUnit],
+    *,
+    read_method: Callable[[CodeUnit], _Function | None] = _method,
+    settings: frozenset[str] = frozenset(),
 ) -> bool:
     # An earlier method or the constructor can replace a later call's target.
     names = {f.name for f in chain}
@@ -251,6 +272,8 @@ def _unchanged(
     # A discarded result does not make a call free of side effects. Check
     # visible direct callees once, without expanding the chain recursively.
     others = set().union(*(_calls(fn, include_discarded=True) for fn in chain)) - names
+    if settings and "__init__" in others:
+        return False
     indices = [i for call in others for i in methods.get(call, ())]
     if len(indices) > 12:
         return False
@@ -262,10 +285,15 @@ def _unchanged(
     ):
         return False
     for i in indices:
-        if not (other := _method(ranked[i])):
+        if not (other := read_method(ranked[i])):
             return False
         chain = [*chain, other]
-    return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
+    # Only the initial constructor may set the options that connect two readers.
+    protected = names | settings
+    return not any(
+        writes_attribute(ast.walk(fn), names if fn.name == "__init__" else protected)
+        for fn in chain
+    )
 
 
 def _replaced(unit: CodeUnit, declarations: dict[str, dict[int, str]], targets: set[str]) -> bool:

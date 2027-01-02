@@ -52,6 +52,10 @@ from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
+# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"
@@ -1244,14 +1248,16 @@ def _same_whatever_team_b_holds(
     and the counted work are the same with and without team-b's data, and that the work
     is the ledger's read alone; the private statements name the op alone in
     `log_comment` and send no request id in a `query_id`, the ledger's both. A summary
-    that reads compute holds its store parts back as well, so its `Server-Timing` has no
-    `ch` part."""
+    that reads compute holds its store parts back as well, and so does one that may leave
+    a per-item source's mining rows out (by source or group, which totals by namespace
+    and day do not), whatever it leaves out (`cost._mining_cut`): its `Server-Timing` has
+    no `ch` part."""
     quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
     busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
     assert busy == quiet
     answer, work, timing, sent = busy
     assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
-    if case == "compute":
+    if case in ("compute", "source", "idp_group"):
         assert "ch;" not in timing, timing
     else:
         assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
@@ -1267,10 +1273,10 @@ def test_a_measure_or_a_source_name_counts_no_work_on_the_request(
     """A measure and the source names read past the viewer's scope (other namespaces'
     build units and registrations, the uploads' mining rows, each table's parts, every
     org's statements in the query log), so they are the request's private work: the
-    request's counted work, the viewer's `ch` part of `Server-Timing` (none for compute,
-    whose summary holds its store parts back) and the ledger figures count the ledger's
-    read alone, which its `(org, namespace, ...)` key bounds, the same whether team-b
-    holds anything or not. A private statement carries the op alone in `log_comment`, with
+    request's counted work, the viewer's `ch` part of `Server-Timing` (none for compute
+    and by source, whose summaries hold their store parts back) and the ledger figures
+    count the ledger's read alone, which its `(org, namespace, ...)` key bounds, the same
+    whether team-b holds anything or not. A private statement carries the op alone in `log_comment`, with
     no call tag, and no request id in a `query_id`, so no later summary's compute counts
     it. The answer holds team-a's figures alone."""
     answer, _timing, _sent = _same_whatever_team_b_holds(monkeypatch, case)

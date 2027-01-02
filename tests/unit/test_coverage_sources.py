@@ -4,9 +4,9 @@ overfull read kept nowhere and answered as unread, an overfull read not sent aga
 the same namespaces, a failed read logged once, a mirrored source listed only to a
 request that searches its mirror, a search answered as unread once its grace is out
 while the read runs on to fill the cache, the live source ids answered by the same
-read, all of them or those of the kinds asked, and the sources' documents queued for a
-mining budget, counted in the background, never waited for, and counted again only once
-the count is old."""
+read, all of them or those of the kinds asked, and the documents of the sources shown to
+every reader queued for a mining budget, counted in the background, never waited for, and
+counted again only once the count is old."""
 
 from __future__ import annotations
 
@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import utc_now
+from server.core.label_scope import LabelScope
 from server.knowledge.app import coverage_sources
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
@@ -135,7 +137,7 @@ async def test_a_source_with_documents_queued_for_its_mining_budget_lists_them(
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert _queued(got) == {"archive": None, "wiki": 7}
     assert fake.calls == ["sources", "states"]  # the states kept: the count is listed apart
-    assert fake.queued_reads == [["id-archive", "id-drive", "id-wiki"]]
+    assert fake.queued_reads == [["id-archive", "id-wiki"]]
     assert "mining_queued" not in got[0].model_dump()  # type: ignore[index]
     assert degradations.current() == []
 
@@ -313,6 +315,118 @@ async def test_a_mirrored_source_is_listed_only_when_the_caller_reads_it(fake: _
         ORG, ["team"], mirrors={("mirror-1", "id-drive"): "ops"}
     )
     assert "drive" not in {s.name for s in elsewhere}  # type: ignore[union-attr]
+
+
+async def test_a_mirrored_source_is_listed_without_a_queued_count(fake: _Store) -> None:
+    """Fails when a request that reads a mirrored source's mirror lists its documents
+    queued for its mining budget, or the count reads its mining rows: the count covers
+    every copy, and each copy is read only by the people its own list admits, so it tells
+    a caller of copies it may not read. A source shown to every reader is counted."""
+    fake.queued = {"id-drive": 4, "id-wiki": 7}
+    mirrors = {("mirror-1", "id-drive"): "team"}
+    await coverage_sources.coverage_sources(ORG, ["team"], mirrors=mirrors)
+    await _counted()
+    got = await coverage_sources.coverage_sources(ORG, ["team"], mirrors=mirrors)
+    assert _queued(got) == {"archive": None, "drive": None, "wiki": 7}
+    assert fake.queued_reads == [["id-archive", "id-wiki"]]
+
+
+# A lapsed removal entry of the namespace the caller does not hold.
+ENTRY = "ops#1:everyone"
+
+
+def _scoped(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | Exception
+) -> list[tuple[str, ...] | None]:
+    """A label scope loader that answers `scope` over the targets asked, or raises it; the
+    targets of each load."""
+    loads: list[tuple[str, ...] | None] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loads.append(targets)
+        if isinstance(scope, Exception):
+            raise scope
+        return dataclasses.replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return loads
+
+
+async def _listed_after_a_count() -> coverage_sources.Sources:
+    """The coverage of `team` once a count of what the store holds queued has landed."""
+    coverage_sources.reset()
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    await _counted()
+    return await coverage_sources.coverage_sources(ORG, ["team"])
+
+
+@pytest.mark.parametrize("hides", [False, True], ids=["hides_none", "may_hide"])
+async def test_a_queued_count_goes_only_to_a_caller_whose_labels_hide_no_document(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, hides: bool
+) -> None:
+    """The count covers every document of a source shown to every reader, one under a
+    removal entry the caller does not hold included. Two worlds differ only in such a
+    document queued for the budget (7 queued, or 8). Fails when a caller whose labels may
+    hide a document of the namespace is listed a count, which tells the worlds apart, when
+    one whose labels hide none is not listed the count, or when whether the scope is read
+    follows the count rather than the sources listed."""
+    loads = _scoped(
+        monkeypatch,
+        LabelScope(targets=("team",), unheld={"team": (ENTRY,)} if hides else {}),
+    )
+    seen = []
+    for queued in (7, 8):
+        fake.queued = {"id-wiki": queued}
+        seen.append(_queued(await _listed_after_a_count()))
+    if hides:
+        assert seen == [{"archive": None, "wiki": None}] * 2
+    else:
+        assert seen == [{"archive": None, "wiki": 7}, {"archive": None, "wiki": 8}]
+    # Read on each listing, the first ones before any count is held.
+    assert loads == [("team",)] * 4
+
+
+async def test_each_namespace_s_queued_count_follows_the_scope_of_that_namespace(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search of two namespaces lists the count of a namespace whose documents
+    the caller's labels may hide because it lists that of one whose documents they hide
+    none of, or withholds both, or reads the scope once for each namespace."""
+    loads = _scoped(monkeypatch, LabelScope(targets=(), unheld={"team": (ENTRY,)}))
+    fake.queued = {"id-wiki": 7, "id-x": 4}
+    await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    await _counted()
+    got = await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    assert _queued(got) == {"archive": None, "wiki": None, "x": 4}
+    assert loads == [("ops", "team")] * 2
+
+
+async def test_an_unread_scope_withholds_the_queued_count_and_is_noted(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label scope that cannot be read lists the count, fails the listing or
+    leaves the sources unread, or is not named in `degraded`."""
+    _scoped(monkeypatch, RuntimeError("label state unavailable"))
+    fake.queued = {"id-wiki": 7}
+    degradations.begin()
+    got = await _listed_after_a_count()
+    assert _queued(got) == {"archive": None, "wiki": None}
+    assert any(n.startswith("knowledge: label_scope_unread") for n in degradations.current())
+
+
+async def test_a_namespace_with_no_counted_source_reads_no_scope(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing whose namespaces hold no source shown to every reader, whose
+    queue is never counted, reads the caller's label scope."""
+    fake.sources.append(_src("vault", "private", access=MIRRORED_ACCESS))
+    loads = _scoped(monkeypatch, LabelScope(targets=("private",)))
+    mirrors = {("mirror-1", "id-vault"): "private"}
+    got = await coverage_sources.coverage_sources(ORG, ["private"], mirrors=mirrors)
+    await _counted()
+    assert _queued(got) == {"vault": None}
+    assert loads == []
+    assert fake.queued_reads == []
 
 
 async def test_a_reserved_namespace_holds_no_source(fake: _Store) -> None:

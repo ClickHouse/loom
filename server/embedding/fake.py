@@ -3,13 +3,15 @@
 Character trigrams of the lowercased text, each hashed (MD5) into one of
 `dim` buckets, then L2-normalised. The same text gives the same vector in
 every process; texts sharing trigrams score high cosine. It ranks nothing
-like a real model, so production sets `LOOM_EMBEDDING_MODEL`. It counts and limits
-inputs as a hosted model does (cl100k, 8,191 tokens), so a path that would send a
-provider an input past its limit fails here too.
+like a real model, so production sets `LOOM_EMBEDDING_MODEL`. It limits inputs as a
+hosted model does (8,191 tokens), so a path that would send a provider an input past its
+limit fails here too, and counts four characters a token, its own count: it reads no
+tokenizer file, which keeps it network-free.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from typing import ClassVar
@@ -44,7 +46,7 @@ class FakeNGramEmbedder:
         self.space = space
 
     def count_tokens(self, text: str) -> int:
-        return _provider.count_tokens(text)
+        return len(text) // 4 + 1
 
     def route_model(self) -> str:
         return self.model_name
@@ -69,7 +71,9 @@ class FakeNGramEmbedder:
         return (await routed.send(self, [text], self._vectors))[0]
 
     async def _vectors(self, texts: list[str]) -> list[list[float]]:
-        return [self._embed_raw(t) for t in texts]
+        # A batch of long windows hashes for seconds: off the loop, as a provider's call
+        # leaves it free.
+        return await asyncio.to_thread(lambda: [self._embed_raw(t) for t in texts])
 
     def _embed_raw(self, text: str) -> list[float]:
         text = text.lower().strip()

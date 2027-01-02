@@ -287,6 +287,14 @@ _RUNTIME_CONDITION = re.compile(
 _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
+_EXTRA_REQUEST = re.compile(
+    r"^(?:(?:please|also|then) +)*(?:(?:I|we) (?:need|want|would like)|return) +"
+    r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
+    r"source|relative|absolute) +){0,5}"
+    r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
+    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b",
+    re.I,
+)
 
 
 def result_subject(text: str) -> str:
@@ -359,6 +367,32 @@ def _runtime_request(prefix: str, text: str) -> str:
         text = re.sub(
             r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
         )
+    # A parameter named path or test supplies an input. Keep prose, argument
+    # values and any second request for evidence available to the lookup checks.
+    text = re.sub(
+        r"\b\w+\([^()\n]{1,512}\)",
+        lambda call: re.sub(r"(?<=[(,])\s*\w+\s*=(?!=)", "option=", call[0]),
+        text,
+    )
+    text = re.sub(
+        r"\b(reach(?:es)?|to) (?:my|our) caller\b(?! of\b)", r"\1 the caller", text, flags=re.I
+    )
+    text = re.sub(
+        r"\b((?:before|after|when|until) (?:I|we)) release (?=(?:a|the|my|our) \w+)",
+        r"\1 unlock ",
+        text,
+        flags=re.I,
+    )
+    if not _ASSERTION.search(text) and not re.search(
+        r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
+    ):
+        text = re.sub(
+            r"\b(holds?|gets?|sees?|receives?|returns?|prints?|emits?|happens?|contains?) "
+            r"(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
+            r"\1 in each run?",
+            text,
+            flags=re.I,
+        )
     # Keep the qualifier in "the waiting caller receives". It can name a test.
     return re.sub(
         r"\b((?:a|the) [\w-]+ )caller(?= (?:gets?|receives?|sees?|observes?)\b)",
@@ -380,10 +414,13 @@ def asks_for_behavior_source(query: str) -> bool:
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
     expanded = False
+    extra = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
     for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
         ask = _REQUEST.search(part)
+        if not ask and _EXTRA_REQUEST.search(part):
+            extra = True
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
         prefix = part[: ask.start()] if ask else ""
@@ -407,7 +444,7 @@ def asks_for_behavior_source(query: str) -> bool:
             )
     # Only expand new cases when the caller hasn't also asked for evidence.
     # A link can otherwise be an input, such as a symbolic link in a directory.
-    return behavior and not (expanded and _EVIDENCE.search(prose))
+    return behavior and not (expanded and (extra or _EVIDENCE.search(prose)))
 
 
 def _call_context(query: str, units: list[CodeUnit], *, qualified: bool) -> bool:
@@ -524,6 +561,231 @@ def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
         flags=re.I,
     )
     return bool(_LOOKUP.search(prose))
+
+
+_BLOCK_INPUT = re.compile(
+    r"(?ms)^(?P<fence>```|~~~)[\w+#.-]*[ \t]*\r?\n(?P<code>.+?)\r?\n(?P=fence)[ \t]*\r?$"
+)
+_BOUND_VALUE = re.compile(
+    r"(?m)^[ \t]*(?:(?:const|let|var|val)\s+)?(\w+)[ \t]*(?::=|=(?![=>]))[ \t]*\S"
+)
+_EXAMPLE_INPUT = re.compile(r"(?m)\b\w+[ \t]*\(|^[ \t]*\w+[ \t]*[:=]")
+_FIELD_QUESTION = re.compile(r"(?i:\bwhat is) `(\w+)(?:\.\w+|\[\d+\])+`(?:, in order)?\?")
+_CONTENTS = re.compile(
+    r"\bwhat (?:is|are) (?:the )?(?:(?:exact|final) )?"
+    r"(contents|elements|keys|entries|rows|slices|items|pairs) "
+    r"(of|in|under|for) (?:(?:the|my|our) )?(\w+|`\w+`)"
+    r"(?: and (\w+|`\w+`))?(?: afterwards?)?\?$",
+    re.I,
+)
+
+
+def _example_names_path(prefix: str, example: str) -> bool:
+    # A qualified package name can introduce the very call in the example.
+    # Only exempt an unquoted name whose last component is that receiver.
+    if "/" not in prefix and "\\" not in prefix:
+        return False
+    receivers = set(re.findall(r"`(\w+)\.\w+\s*\(", example))
+    if receivers:
+        prefix = re.sub(
+            r"(?i:\b(?:using|use|with)) (?:[\w.-]+/)+(\w+)(?=[,’'.]| with\b|$)",
+            lambda m: "package" if m[1] in receivers else m[0],
+            prefix,
+        )
+    return "/" in prefix or "\\" in prefix
+
+
+def _collection_inputs(inputs: str) -> set[str]:
+    """Plain contents are ambiguous. Require a collection operation on the target."""
+    names: set[str] = set()
+    for call in re.finditer(
+        r"\b(?:(\w+)\.)?(?:add|append|clear|delete|discard|extend|insert|merge|normalize|"
+        r"pop|push|put|remove|reset|reverse|set|sort|store|update)\s*\(([^()]*)\)",
+        inputs,
+        re.I,
+    ):
+        if call[1]:
+            names.add(call[1])
+        else:
+            names.update(re.findall(r"\b\w+\b", call[2]))
+    return names
+
+
+def _collection_result(query: str) -> str:
+    """A question about container contents needs an operation and a point in time."""
+    from server.code.app.search.script_evidence import _NON_CODE
+    from server.code.domain.extract.lang_text import _TEXT_BASENAMES
+    from server.code.domain.facets import extract_code_facets
+
+    query = query.rstrip()
+    if not (request := _CONTENTS.search(query)):
+        return ""
+    # The source object in a copy operation describes input data.
+    example = re.sub(
+        r"\bsource (struct|list|object|map|array|slice) (has|contains|holds)\b",
+        r"input \1 \2",
+        query[: request.start()],
+        flags=re.I,
+    )
+    # Mask calls and initializers, keeping quoted prose and targets visible.
+    prefix = _QUOTED_INPUT.sub(
+        lambda m: "value" if m[0].startswith("`") and re.search(r"[(){}=]", m[0]) else m[0][1:-1],
+        example,
+    )
+    subject = request[0].replace("`", "")
+    # Asking for the contents of an arbitrary noun need not refer to the
+    # operation. Require a named input or the fields of a supplied record.
+    targets = {s.strip("`") for s in request.groups()[2:] if s}
+    snippets = [
+        _NON_CODE.sub(" ", quote[0][1:-1]).partition("#")[0]
+        for quote in _QUOTED_INPUT.finditer(example)
+        if quote[0].startswith("`")
+    ]
+    if not any(re.search(r"\b\w+\s*\(.*\)", code) for code in snippets):
+        return ""
+    # An arbitrary noun in the setup need not name the affected value.
+    inputs = " ".join(s for s in snippets if re.search(r"[(){}=]", s))
+    variables = _collection_inputs(inputs)
+    if request[1].casefold() != "contents":
+        variables.update(name for code in snippets for name in _BOUND_VALUE.findall(code))
+    prose = _QUOTED_INPUT.sub(" ", example)
+    variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
+    if re.search(r"\bfields\b", prose, re.I):
+        variables.update(
+            re.findall(r"\b(\w+)\s+(?=\[\]|\*?(?:string|bool|u?int\d*|float\d+|byte)\b)", prose)
+        )
+        if (
+            request[1].casefold() == "slices"
+            and request[2].casefold() == "under"
+            and len(targets) == 2
+            and re.search(r"\bstruct\b", prose, re.I)
+        ):
+            variables.update(targets)
+    if not targets <= variables:
+        return ""
+    if (
+        query_names_file(query)
+        or extract_code_facets(query)[0]
+        or _example_names_path(prefix, example)
+        or _EVIDENCE.search(prefix.replace("-", " "))
+        or _EVIDENCE.search(inputs)
+        or re.search(
+            r"\b(?:call|dependency|reference|import)[ -](?:graph|tree|chain|hierarchy)s?\b"
+            r"|\b(?:need|want|would like|require|give|show|include|find|trace|locate|"
+            r"provide|enumerate)\b",
+            prose,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
+            r"occurrences?|matches? of|calls? to|invocations?|"
+            r"(?:its|their|all) (?:uses|invocations|callers))\b",
+            prefix,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:sub[- ]?)?(?:dirs?|director(?:y|ies)|folders?)\b", prefix + subject, re.I
+        )
+        # An argument to a constructor can itself name a path.
+        or any("/" in m[0] or "\\" in m[0] for m in _QUOTED_INPUT.finditer(example))
+        or re.search(
+            r"\b(?:path|mkdirs?|makedirs|rmdir|readdir|listdir|scandir|opendir|glob|"
+            r"copytree|rmtree|extractall)\s*\(",
+            inputs,
+            re.I,
+        )
+        or _source_lookup(prefix)
+        or _source_lookup(subject)
+        or any(
+            word in _TEXT_BASENAMES or word in {"pipfile", "repo", "repository"}
+            for word in re.findall(r"\w+", (prefix + subject).casefold())
+        )
+    ):
+        return ""
+    setup = _QUOTED_INPUT.sub("it", example)
+    # Each sentence should describe the example. An independent request
+    # can otherwise disappear when its quoted call becomes a pronoun.
+    if any(
+        not re.match(
+            r"(?i)^(?:in [\w+#.-]+,? )?(?:(?:I|we) (?:use|run|call|have|create|make|set|"
+            r"try|invoke|pass|start|assign|define|build|construct|execute|send)\b|"
+            r"after it\b|(?:the|my|our) .{0,120}\bfields?\b)",
+            part.strip(),
+        )
+        for part in re.split(r"(?<=[.!?;])\s+|\n+", setup)
+        if part.strip()
+    ):
+        return ""
+    if _LOCATION.search(prefix) or any(
+        _REQUEST.match(s)
+        or re.match(
+            r"(?i)(?:(?:please|also|then) +)*(?:return|(?:I|we) (?:need|want|would like))\b", s
+        )
+        for s in re.split(r"(?<=[.?!;,])\s+|\s+(?:and|then|also)\s+|\n+", prefix, flags=re.I)
+    ):
+        return ""
+    if "?" in setup or not (
+        re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", query, re.I)
+    ):
+        return ""
+    # Only change the observation word. A request for the contents of
+    # a module or directory still needs the ordinary lookup checks.
+    return setup + query[request.start() : request.start(1)] + "values" + query[request.end(1) :]
+
+
+def asks_for_coding_source(query: str) -> bool:
+    """A coding client can ask for the value of a field in a supplied example."""
+    if asks_for_behavior_source(query):
+        return True
+    from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+
+    if (
+        ("`" not in query and "~~~" not in query)
+        or len(query) > MAX_BODY_CHARS
+        or not query.rstrip().endswith("?")
+    ):
+        return False
+    outside = query
+    block = _BLOCK_INPUT.search(query)
+    if block:
+        setup, request = query[: block.start()], query[block.end() :]
+        # A pasted issue or a question inside a block is not the user's request.
+        if (
+            "?" in setup
+            or not _EXAMPLE_INPUT.search(block["code"])
+            or not re.search(r"\b(?:I|we)\b", setup, re.I)
+            or not re.search(r"\b(?:run|call|use|try|load|execute|pass|send|read)\b", setup, re.I)
+            or not request.strip()
+        ):
+            return False
+        outside = setup + "\n" + request
+    if any(m in outside or (block and m in block["code"]) for m in ("```", "~~~")):
+        return False
+    prose = _QUOTED_INPUT.sub("it", outside)
+    collection = "" if block else _collection_result(outside)
+    if collection:
+        prose = collection
+    if (
+        _LOOKUP.search(prose)
+        or _EVIDENCE.search(prose)
+        or _TEST_REQUEST.search(prose)
+        or any(_EXTRA_REQUEST.search(p) for p in re.split(r"(?<=[.?!;])\s+|\n+", prose))
+        or not _implementation_request(prose)
+    ):
+        return False
+
+    if collection:
+        return asks_for_behavior_source(collection)
+    snippets = re.findall(r"`([^`\n]+)`", outside)
+    if block:
+        snippets.append(block["code"])
+    names = {n for code in snippets for n in _BOUND_VALUE.findall(_QUOTED_INPUT.sub("it", code))}
+    # Standalone field names can be definition lookups. Only supply this
+    # signal for a local that the example actually assigns.
+    request = _FIELD_QUESTION.sub(
+        lambda m: "What value results?" if m[1] in names else m[0], outside
+    )
+    return (block is not None or request != query) and asks_for_behavior_source(request)
 
 
 def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:

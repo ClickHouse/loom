@@ -28,7 +28,8 @@ lease itself (`content_writer.submit`). A process without a listener holds no le
 no live holder its changes answer `writer_starting`. A synchronous write and an erasure
 step are each a batch of their own, at once, ahead of the queued changes; any other change
 waits for the bucket's next batch, `content_writer_batch_seconds` after the first change
-queued since the last one.
+queued since the last one. A change queued while a batch runs waits for the batch after it,
+`content_writer_batch_seconds` after that one, with no later change needed to start it.
 
 A call that writes documents of several buckets, or inserts vectors of several, starts the
 writer of each bucket this process runs before any bucket writes, so a `writer_starting` from
@@ -291,6 +292,20 @@ An erasure step sends two kinds of entry (`content_batch.ERASURE_OPS`): an `eras
 which keeps the version's keys, address, revision and content hashes and nothing else of
 its row, and a scrub, a head row of the version in its state that sets only the person
 columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
+
+A batch's CPU work runs off the event loop, on the process's one build thread
+(`content_writer._BUILDS`), which every bucket's batches share a step at a time: a new
+version's segments, postings, pairs, sealed rows and head, a carry's and a restore's rows,
+the batch log's payload (`content_batch.payload`), the rows' grouping into inserts, and a
+take's read of the heads of the batch it closes (`content_batch.heads_of`), which parses the
+tables before the heads a row at a time and none after them. The loop keeps the statements,
+and the client turns an insert's rows into value tuples a slice at a time
+(`ch._value_lists`), so a hundred thousand postings leave the loop free between slices. The
+thread shares the interpreter lock, so it adds no parallelism; it keeps any one step from
+holding the loop for the length of a batch. A full collection of the garbage collector holds
+the lock too, and walks every list a batch in flight keeps: the client sends the rows as
+tuples, which the collector stops tracking, and a table's list of rows reaches the client
+without a copy.
 
 ## Knowledge writes
 

@@ -3110,6 +3110,11 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         # This process builds no embedder: the job's build of it and the dependency
         # check's both meet the refusal, before anything is embedded.
         monkeypatch.setattr("server.embedding.get_embedder", builds_none)
+    elif name == "cl100k encoding does not load":
+        from server.embedding._provider import TokenEncoderUnavailable
+
+        # Raised before anything is sent, by the job's embed and the check's probe alike.
+        w.fail_embed = TokenEncoderUnavailable("the cl100k encoding did not load (OSError)")
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
@@ -3138,6 +3143,7 @@ FAULTS = [
     ("embedder down after its client's retries", "dependency_hold"),
     ("embedder without its key", "dependency_hold"),
     ("local embedder without its package", "dependency_hold"),
+    ("cl100k encoding does not load", "dependency_hold"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]

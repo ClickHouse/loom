@@ -22,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # The tables `loom cell move` copies or clears (`server/cli/cell_move_inventory.py`), which
 # leave the security mirrors to their heads' deliveries (rule `mirror`).
 _MOVE_COPIES = "the tables a move copies or clears, no security mirror among them"
+# The cell tables content shards replace (`server/core/shard_replaced_tables.py`), document
+# tables only: the cutover's copy pages and counts the per-document ones, its step 9 empties
+# each.
+_SHARD_REPLACED = "the cell tables content shards replace, no security mirror among them"
 
 # `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`, `source`),
 # or why the statement never reads a mirror's rows through the guard.
@@ -78,6 +82,7 @@ SITES = {
     "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
     "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
     "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
+    "server/cli/cell_move_remove.py::delete_stamps": "control_state, no mirror",
     "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
@@ -91,6 +96,13 @@ SITES = {
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/deployment_move.py::forget_moves": "a deployment move's own clients",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/knowledge/store/content_cutover.py::delete_documents_class": (
+        "the census tables with a `vector_class` column, no security mirror among them"
+    ),
+    "server/knowledge/store/content_cutover.py::drop_pg_tables": "a Postgres statement",
+    "server/knowledge/store/content_cutover.py::row_count": _SHARD_REPLACED,
+    "server/knowledge/store/content_cutover.py::rows_page": _SHARD_REPLACED,
+    "server/knowledge/store/content_cutover.py::truncate": _SHARD_REPLACED,
     "server/knowledge/store/content_metering.py::_table_bytes_sql": (
         "a content shard's own tables, no mirror among them"
     ),

@@ -845,6 +845,11 @@ async def test_the_user_list_marks_a_platform_admin_by_a_verified_email_only(
     client = _CH(*SETUP, ddl("audit_log"), ddl("org_admins"))
     monkeypatch.setattr(admin_users, "get_client", lambda: client)
     monkeypatch.setattr(org_admins, "get_client", lambda: client)
+
+    async def no_collection(_org: str) -> list[str]:
+        return []  # the org holds no collection, and an org admin's role opens none
+
+    monkeypatch.setattr(admin_users, "readable_collections", no_collection)
     listed = {f"{who}@corp.example" for who in ("bob", "carol", "dave", "erin")}
     monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: listed))
     set_current_auth(

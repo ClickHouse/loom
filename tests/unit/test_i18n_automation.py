@@ -770,8 +770,17 @@ def test_publisher_refuses_changes_outside_requested_batch_before_push(
 
 
 def test_rollout_scope_preserves_generic_language_capability() -> None:
-    assert a.t.ROLLOUT_LANGUAGES == ("zh-CN", "ja", "ko", "pt-BR", "es", "ru")
-    assert {lang.code for lang in a.t.LANGUAGES} == {"zh-CN", "ja", "ko", "pt-BR", "es", "ru"}
+    assert a.t.ROLLOUT_LANGUAGES == ("zh-CN", "ja", "ko", "pt-BR", "es", "ru", "hi", "ar")
+    assert {lang.code for lang in a.t.LANGUAGES} == {
+        "zh-CN",
+        "ja",
+        "ko",
+        "pt-BR",
+        "es",
+        "ru",
+        "hi",
+        "ar",
+    }
 
 
 @pytest.mark.parametrize("action", ["replace", "delete"])
@@ -794,7 +803,7 @@ def test_rollout_retains_deferred_checkpoints_while_accepting_new_preservation_c
 
 
 @pytest.mark.parametrize("source", ["README.md", "docs/removed.md"])
-@pytest.mark.parametrize("code", ["zh-CN", "ja", "ko", "pt-BR", "es", "ru"])
+@pytest.mark.parametrize("code", ["zh-CN", "ja", "ko", "pt-BR", "es", "ru", "hi", "ar"])
 def test_publisher_accepts_owned_archives_but_never_stale_publication(
     repository: Path, source: str, code: str
 ) -> None:

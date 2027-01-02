@@ -1406,6 +1406,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
     — the tables a pending migration creates that a leg tried to read and continued without;
     `out_vector_fallback`, why a vector leg read a namespace's fallback in place of its
     graph (`cold`, or the read plan's skip reason), comma-joined;
+    `out_lexical_words_dropped` and `out_lexical_words_limit`, how many of a content
+    search's words its lexical plan dropped and the statement limit that bound first;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
@@ -1471,6 +1473,11 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
+        dropped = int(getattr(work, "lexical_words_dropped", 0) or 0)
+        if dropped > 0:
+            out[RESULT_PREFIX + "lexical_words_dropped"] = str(dropped)
+            limit = str(getattr(work, "lexical_words_limit", ""))
+            out[RESULT_PREFIX + "lexical_words_limit"] = limit
         out.update(_list_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
