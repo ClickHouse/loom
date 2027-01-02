@@ -5228,6 +5228,13 @@ under no operation, worker or command.
 `server/core/ch.py`), the client caches the answers of three Python scans the driver runs
 over each statement's text, keyed by that text; `_cacheable` says which texts.
 
+**BFloat16 inserts.** On the driver release Loom locks (`_BFLOAT16_DRIVERS` in
+`server/core/ch.py`), the client writes an insert's `Array(BFloat16)` values with numpy in
+place of the driver's Python loop: the same bytes, each value's Float32 cut to its upper 16
+bits. A column numpy would read or round another way (nullable, not all numbers, long
+doubles, not finite as Float32) goes to the driver's own writer. The HTTP client and the
+driver's chDB client share the writer.
+
 ## Read-your-writes
 
 On a single self-hosted server a committed or batched insert is visible to the next read. On
@@ -5630,7 +5637,11 @@ after a Postgres restore ends a transfer by, the byte step of a user's erasure
 own originals and whose counts decide which originals and rows are deleted, and the reads
 of the keys by which four steps of a user's erasure delete the cached answers and
 precedents that list their rows (`scope_reads.user_hit_keys`,
-`steps_memory.user_copy_keys`), which no census counts again
+`steps_memory.user_copy_keys`), which no census counts again, and the plan read of a
+namespace rollback (`namespace_rollback.change_rows`), which names the version each key
+goes back to, the one an `anonymize` expiry wrote where a short answer would name a
+version a read of the past withholds, with its read of the labels its audit rows are kept
+under (`namespace_rollback.note_seen`)
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

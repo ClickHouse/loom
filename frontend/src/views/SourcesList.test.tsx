@@ -3038,6 +3038,28 @@ describe("SourcesList", () => {
     expect(other).not.toHaveTextContent("held by a suite");
   });
 
+  // Fails when the zeros the server answers in place of a shared source's turn counts read
+  // as counts, or the line that says they were withheld shows twice or on a source whose
+  // counts the server answered.
+  it("says a shared source's turn counts were withheld instead of showing its zeros", async () => {
+    const base = LISTED.sources[0]!;
+    const zeros = { ...base.sync, status: "failed", documents_seen: 0, changed: 0 };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...base, sync: zeros, counts_withheld: true },
+        { ...base, name: "handbook" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getAllByText(SOURCE_COUNTS_WITHHELD)).toHaveLength(1);
+    expect(row).not.toHaveTextContent("documents listed");
+    const other = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(within(other).getByText("4 documents listed · 4 written")).toBeInTheDocument();
+    expect(within(other).queryByText(SOURCE_COUNTS_WITHHELD)).toBeNull();
+  });
+
   it.each([
     [0, null],
     [3, "Held (3)"],

@@ -2967,9 +2967,12 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     await masking_pass(shard)
     masking_s = time.monotonic() - started
     after = await version_rows(search, entry, old)
-    compacted = await asyncio.create_task(content_compaction.run([shard]))
-    if compacted.failed or compacted.shards != 1:
-        raise RuntimeError("the compaction pass failed on the shard: its warning says why")
+    # A task of its own: the pass sets its query tag on the context it runs in. The shortest
+    # bound makes the shard's rewrite due.
+    bound = settings.content_compaction_interval_hours
+    await asyncio.create_task(
+        content_compaction.compact_shard(shard, content_compaction.Result(), bound)
+    )
     left = await version_rows(search, entry, old, patched=False)
     folded = not any([await content_passes.patched_parts(writer, t) for t in MASKED_PATCHED])
     statements, parts = await pass_logs(writer, clients, database, since)

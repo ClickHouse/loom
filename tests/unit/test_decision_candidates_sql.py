@@ -276,7 +276,7 @@ async def test_each_arm_selects_a_key_with_work_and_no_other() -> None:
         ],
         # fresh: a live edge whose document is gone
         "fresh": [edge("fresh", "10.md", "live"), head("fresh"), doc("10.md", gone=True)],
-        # retired 30 days ago, its row served again (R7)
+        # retired 30 days ago, its row served again (R8)
         "retired_served": [
             edge("retired_served", "11.md", "retired", cause="deleted", age_days=30),
             head("retired_served"),

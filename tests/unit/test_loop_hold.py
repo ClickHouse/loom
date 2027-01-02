@@ -20,12 +20,6 @@ from server.workers import loop_hold, pass_context
 BOUND = 0.05
 
 
-@pytest.fixture(autouse=True)
-def _no_watch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_hold, "_watch_started", False)
-    monkeypatch.setattr(loop_hold, "_held_at", None)
-
-
 @pytest.fixture
 async def watched() -> AsyncIterator[None]:
     """The running loop watched at BOUND, its first beats run; the watch ends with the
