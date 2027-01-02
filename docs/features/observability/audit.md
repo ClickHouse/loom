@@ -115,19 +115,26 @@ erasure's `person_sha256`. A document's removal, deferral, purge, rewrite, exclu
 listed retirement or hold wait row names it by a hash of its address keyed by the root
 secret and bound to the row's org and namespace (`address_hmac`, `address_hmacs`,
 `released_hmacs`), since an address can end in a title's words; a row an earlier build
-wrote holds the address's sha256 instead. A sync's retirement of one document
-(`source_sync.retire`) and a person's delete, move or restore name the address in
-`source_uri` ([audit rows and pass
-ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). `_HASHED_ON_PURPOSE` in
-`tests/unit/test_ledger_withheld_text.py` lists each one an op's declared `audit_subject`
-keeps, with its reason. An op whose input carries a credential (a tracker source's
-password, a repository's access token) declares an `audit_subject` that leaves it out.
-A row keeps no `source_resource_id` that cites a document (`knowledge:`), and the row of a
-write whose label carries per-item items keeps no document reference of its
-`derived_from`, since a citation can name a per-item item by an address that ends in an
-upstream title's words
-([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
-Grant `loom.audit_log` like the data it describes.
+wrote holds the address's sha256 instead. A listed retirement's row, a retirement page's
+or a released hold's, counts and names copies a reader's labels may hide, and names the
+removal entries of the namespace whose rule had lapsed when it was written
+(`label_hmacs`). So `audit.list` answers it without its count or hashes to a reader whose
+labels may hide a document of the namespace or that does not hold every entry it names,
+and to every reader with a caller where that list is null, and a document check leaves it
+out for that reader, answering `documents_withheld: true` for the first ([counts over
+every document](../../architecture/labels.md#counts-over-every-document)). A sync's
+retirement of one document (`source_sync.retire`) and a person's delete, move or restore
+name the address in `source_uri` ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)).
+`_HASHED_ON_PURPOSE` in `tests/unit/test_ledger_withheld_text.py` lists each one an op's
+declared `audit_subject` keeps, with its reason. An op whose input carries a credential (a
+tracker source's password, a repository's access token) declares an `audit_subject` that
+leaves it out. A row keeps no `source_resource_id` that cites a document (`knowledge:`),
+and the row of a write whose label carries per-item items keeps no document reference of
+its `derived_from`, since a citation can name a per-item item by an address that ends in
+an upstream title's words ([audit rows of labelled
+rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). Grant `loom.audit_log`
+like the data it describes.
 
 `namespace.register` creates a namespace or writes the settings of a registered one, and
 its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
@@ -416,11 +423,14 @@ before they are cut for its caller, whoever sent the op: `documents_pending` and
 `label_hmacs` names, by keyed hashes, each removal entry of the namespace whose rule had
 lapsed when the op counted. `audit.list` and `erasure.export` serve the counts to a reader
 whose label scope hides no row of the namespace or of its shadow and that holds every
-entry the row names, and to a request with no caller. Any other reader reads each count
-as null beside `counts_withheld: true`, without `label_hmacs`. A row whose `label_hmacs`
-is null (written with no caller, where the removals could not be read, or past 1,000
-lapsed entries) or missing (written by an earlier build) names no entry to judge: such a
-reader is served its counts only in an org that may hold no labelled row
+entry the row names, and to a request with no caller. Any other reader reads each count as
+null beside `counts_withheld: true`, without `label_hmacs`. An op a request with no caller
+sends names the entries a caller's op names. A row whose `label_hmacs` is null (written
+where the label state could not be read, where its removals went unread or past
+`label_removals_max`, or past 1,000 lapsed entries, or by an earlier build for a request
+with no caller) names an unknown set of entries and serves its counts to no reader with a
+caller. A row with no `label_hmacs`, which an earlier build wrote, names no entry to
+judge: such a reader is served its counts only in an org that may hold no labelled row
 ([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
@@ -713,6 +723,15 @@ to no caller. A
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,
 which only such a row names.
+The aggregates over the trail count only rows `audit.list` would list to their caller:
+`/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
+last activity `admin.users` and an evidence pack's `grants` file answer for each account
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
+reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
+for no caller, so an account whose only activity is such reads shows no last activity.
+Neither counts a row of a restricted namespace the caller may not read, of a namespace
+whose default label the request does not hold or of a collection it cannot read, nor an
+erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

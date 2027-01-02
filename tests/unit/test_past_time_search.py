@@ -12,12 +12,13 @@ from typing import Any
 
 import pytest
 
-from server.core import naming
+from server.core import naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
+from server.memory.domain.memory_kinds import kind_tags, of_kind
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import past_time_search as store
@@ -327,8 +328,8 @@ async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
     shared = reads.SharedSet({"other": reads.SharedCopy("other", 300, "current", None)}, 100)
     asked: list[list[reads.SharedCopy]] = []
 
-    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return [private], [private]
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate], None]:
+        return [private], [private], None
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
         return [copy], []
@@ -406,9 +407,11 @@ _WORLD = datetime(2030, 3, 1, tzinfo=UTC)
 
 def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     """The as-of set of a search of the whole namespace under `label`, about the record
-    alone, or about `world` (by default `_WORLD`) when `served` is None."""
+    alone, or about `world` (by default `_WORLD`) when `served` is None, under the
+    deployment's window `window_fallback` (by default none)."""
     served = fields.pop("served", ("active", "conflicted"))
     world = fields.pop("world", _WORLD)
+    window_fallback = fields.pop("window_fallback", 0)
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
         served=served,
@@ -428,6 +431,7 @@ def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
         label=label,
         since_s=0,
         margin_s=0,
+        today=store.HeadsToday(0, window_fallback),
     )
 
 
@@ -506,6 +510,159 @@ def test_the_as_of_set_of_a_labelled_scope_tests_the_deciding_version_in_numbers
     assert ("w_s" in labelled.params) == (served is None)
     assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
     assert "has(tags, 'consolidated') AND (version <= {k:UInt64} OR (" in labelled.sql
+
+
+@pytest.mark.parametrize("window_fallback", [None, 0, 30])
+def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
+    window_fallback: int | None,
+) -> None:
+    """Under a scope that reads label columns the set reads each key's heads today, and
+    keeps a key it leaves out for a hidden version where a readable head today is above
+    every version it reads or the window removes one: the head check answers for that key
+    before the label check, as in a namespace without the hidden version. The heads and
+    the versions it reads are judged by label in their aggregates alone, so no filter of
+    the statement tests a label column, and the window is tested only where one may
+    apply, at the second the search passes (`HeadsToday`), which the set reports
+    (`due_by_s`) for the guards' refusal. Fails when the set leaves such a key out whatever
+    its readable head today is, judges a hidden head today, or reports a second it did not
+    test at."""
+    labelled = _as_of(_LABELLED, window_fallback=window_fallback)
+    sql, params = labelled.sql, labelled.params
+    heads = sql.split("LEFT ANY JOIN (", 1)[1]
+    assert "FROM loom.memory FINAL" in heads
+    assert "maxIf(version, tombstoned_at IS NULL AND (" in heads
+    assert "OR live_head > newest_read" in sql and "maxIf(version, (" in sql
+    for gone in ("AS anonymized_read", "AS high_read", "AS consolidated_read"):
+        assert gone in sql, gone
+    for table in ("FROM loom.memory_versions\n", "FROM loom.memory FINAL\n"):
+        filters = sql.split(table, 1)[1].split("GROUP BY", 1)[0]
+        assert "reach_removed" not in filters, filters
+    assert ("AS due" in heads) == (window_fallback is not None)
+    assert ("OR due" in sql) == (window_fallback is not None)
+    assert params.get("w_fallback") == window_fallback
+    assert ("w_ns" in params) == (window_fallback is not None)
+    assert params.get("now_s") == (None if window_fallback is None else 0)
+    assert labelled.due_by_s == params.get("now_s")
+    plain = _as_of(window_fallback=window_fallback)
+    assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
+    assert plain.due_by_s is None
+
+
+def _filters(sql: str) -> list[str]:
+    """The `PREWHERE` and `WHERE` clauses of `sql`, each up to the next clause or the end
+    of its subquery."""
+    ends = ("SELECT", "FROM", "GROUP BY", "UNION ALL", "HAVING", "ORDER BY", "LIMIT", ")")
+    clauses: list[list[str]] = []
+    for line in sql.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("PREWHERE ", "WHERE ")):
+            clauses.append([stripped])
+        elif clauses and clauses[-1] and not stripped.startswith(ends):
+            clauses[-1].append(stripped)
+        elif clauses and clauses[-1]:
+            clauses.append([])
+    return [" ".join(clause) for clause in clauses if clause]
+
+
+@pytest.mark.parametrize("window_fallback", [None, 0, 30])
+def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
+    monkeypatch: pytest.MonkeyPatch, window_fallback: int | None
+) -> None:
+    """For a request that reads a shadow the statement that judges each name apart keeps
+    a key its tests leave out for a hidden version where the same tests over the versions
+    the request may read pass and a readable head today under a name is above that name's
+    readable versions, or the window removes one, with the head those tests pick. On
+    ClickHouse a row key whose stored head is another person's kept version takes its
+    head from its history (`past_time._heads_taken`), judged by label in a selected
+    column, and under the Postgres authority the stored heads are judged by label in
+    their aggregates; either way no filter tests a label column, and the window is tested
+    only where one may apply. Fails when that statement leaves such a key out whatever its
+    readable heads today are, compares one name's head with the other's versions, or
+    reads only the stored heads on ClickHouse, which gives a row key under a kept version
+    no head."""
+    shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
+    sql, params = shadowed.sql, shadowed.params
+    heads = sql.split("LEFT ANY JOIN (", 1)[1]
+    assert "FROM loom.memory FINAL" in heads and "FROM loom.memory_versions FINAL" in heads
+    assert "AS readable" in heads
+    assert "AS live_ns" in heads and "AS live_shadow" in heads
+    assert "OR (readable AND (live_ns > newest_ns OR live_shadow > newest_shadow" in sql
+    assert "HAVING named OR readable" in sql
+    assert "if(named, named_version, read_version) AS head_version" in sql
+    for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):
+        assert f"AS {read}" in sql, read
+    # About the record alone a name's newest readable version at the bound decides there in a
+    # namespace without the others; about a world time the condition is asked.
+    assert "AS n_admitted_read" not in sql
+    assert "AS n_admitted_read" in _as_of(_SHADOWED, served=None).sql
+    for clause in _filters(heads):
+        assert "reach_removed" not in clause, clause
+    assert ("AS due" in heads) == (window_fallback is not None)
+    assert params.get("w_fallback") == window_fallback
+    assert params.get("now_s") == (None if window_fallback is None else 0)
+    assert shadowed.due_by_s == params.get("now_s")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    stored = _as_of(_SHADOWED, window_fallback=window_fallback).sql.split("LEFT ANY JOIN (", 1)
+    assert "FROM loom.memory_versions FINAL" not in stored[1].split("USING", 1)[0]
+    assert "AS readable" not in stored[1]
+    for clause in _filters(stored[1]):
+        assert "reach_removed" not in clause, clause
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("namespace_days", "org_days", "fallback"),
+    [
+        (45, 10, 30),
+        (0, 10, 30),
+        (0, 0, 30),
+        (0, 0, 0),
+        (None, 10, 30),
+        (None, 0, 30),
+        (None, 0, 0),
+        (0, 0, -1),
+        (None, 10, -1),
+    ],
+)
+def test_the_window_the_as_of_set_judges_is_the_window_the_guards_judge(
+    monkeypatch: pytest.MonkeyPatch,
+    namespace_days: int | None,
+    org_days: int,
+    fallback: int,
+) -> None:
+    """On clickhouse-local: the days of the retention window the set tests a readable
+    head today by are those of the window the guards of a read judge it by
+    (`app.past_time._window`, over the namespace's directory row), 0 for none: the
+    namespace's days, else its org's default, else the deployment's, and the deployment's
+    for a namespace with no directory row; a deployment's value below 0 sets no window.
+    None (no row) for `namespace_days` registers none."""
+    from server.memory.store import past_time as store_past_time
+    from server.memory.store.past_time import Registration
+
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(reads.settings, "retention_memory_days", fallback)
+    setup = [
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("org_retention"),
+        "INSERT INTO loom.org_retention (org, retention_days, version)"
+        f" VALUES ('o', {org_days}, 1)",
+    ]
+    if namespace_days is not None:
+        setup.append(
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, retention_days,"
+            f" created_at) VALUES ('o', 'n', '', {namespace_days}, '2026-01-01 00:00:00')"
+        )
+    params: dict[str, Any] = {"org": "o", "ns": "n"}
+    deployment = reads.window_fallback()
+    assert deployment is not None
+    days = store_past_time._registered_window_sql(params, "n", deployment)
+    judged = clickhouse_local.run(setup, f"SELECT {days} AS days", params)
+    rows = clickhouse_local.run(setup, store_past_time._DIRECTORY_LEG_SQL, params)
+    registration = (
+        Registration(int(rows[0]["newest"]), datetime(2026, 1, 1, tzinfo=UTC)) if rows else None
+    )
+    window = reads._window(registration, datetime(2026, 2, 1, tzinfo=UTC))
+    assert int(judged[0]["days"]) == (0 if window is None else window.days)
 
 
 @pytest.mark.parametrize(
@@ -587,15 +744,19 @@ def _own_and_theirs(table: str) -> list[str]:
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_words_leg_at_another_time_reads_the_readers_own_version() -> None:
-    """On clickhouse-local: the as-of set and the words leg read the shadow's versions of
-    a set the reader reads on its own rows alone, and the leg returns the version the
-    reader wrote and not the other writer's. Fails when either renders its condition for
-    no table, where such a set reads as none."""
+    """On clickhouse-local: the as-of set, with the heads today it reads, and the words leg
+    read the shadow's rows of a set the reader reads on its own rows alone, and the leg
+    returns the version the reader wrote and not the other writer's. Fails when either
+    renders its condition for no table, where such a set reads as none."""
     sql, params = store.words_leg(_as_of(label=_OWN), "1", 10, label=_OWN)
     setup = [
         clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("org_retention"),
         clickhouse_local.ddl("erasure_requests"),
         *_own_and_theirs("loom.memory_versions"),
+        *_own_and_theirs("loom.memory"),
     ]
     rows = clickhouse_local.run(setup, sql, params)
     assert [(r["memory_key"], r["agent"]) for r in rows] == [("mine", "a")]
@@ -1090,6 +1251,60 @@ async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
         assert "score_components" not in newest and "explanation" not in newest
 
 
+@pytest.mark.parametrize("include_tags", [True, False])
+async def test_a_hit_without_its_text_carries_no_field_a_read_by_key_serves_only_with_it(
+    monkeypatch: pytest.MonkeyPatch, include_tags: bool
+) -> None:
+    """A hit whose text matches a deletion is served without it, with `temporal_anchor`,
+    `temporal_confidence`, `valid_at`, `source_resource_id` and `verified` at their
+    defaults and no tag, on the wire or for a later stage, which reads it as a row of no
+    kind; its `valid_from` and `valid_basis` stay, as on the marker of a read by key. A
+    hit served with its text carries each, and no hit lists tags unasked. Fails when the
+    hit without its text carries one of the first seven, or loses its `valid_from`."""
+    named = NOW - timedelta(days=40)
+    about = {
+        "tags": ["team:support", "attribute:a", "kind:runbook"],
+        "temporal_anchor": named,
+        "temporal_confidence": 0.8,
+        "source_resource_id": "doc-1",
+        "verified_by": "human:reviewer",
+        "verified_sha256": "abc",
+    }
+    stated = _days(2)
+    kept = [(key, row.model_copy(update=about)) for key, row in _session_rows(stated)]
+    _sessions_held(monkeypatch, kept)
+
+    async def _first_refused(_org: str, _ns: str, answers: dict[Any, Any], _sized: Any) -> set[Any]:
+        return set(list(answers)[:1])
+
+    monkeypatch.setattr(reads, "_refused", _first_refused)
+    asked = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="where is it", top_k=2, include_tags=include_tags
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    hits = {h.withheld: h for h in out.results}
+    assert set(hits) == {"refused", None}
+    without, served = hits["refused"], hits[None]
+    assert (without.content_excerpt, bool(served.content_excerpt)) == ("", True)
+    assert (without.temporal_anchor, served.temporal_anchor) == ("", named.isoformat())
+    assert (without.temporal_confidence, served.temporal_confidence) == (0.0, 0.8)
+    assert stated[1] is not None
+    assert stated[0] is not None
+    assert (without.valid_at, served.valid_at) == ("", stated[1].isoformat())
+    assert (without.valid_from, without.valid_basis) == (stated[0], "stated")
+    assert (without.source_resource_id, served.source_resource_id) == ("", "doc-1")
+    assert (without.verified, served.verified) == (False, True)
+    assert (without._row_tags, served._row_tags) == ((), tuple(about["tags"]))
+    runbooks = kind_tags(["runbook"])
+    assert (of_kind(without, runbooks), of_kind(served, runbooks)) == (False, True)
+    sent = next(h for h in out.model_dump(mode="json")["results"] if h["withheld"])
+    if include_tags:
+        assert (without.tags, served.tags, sent["tags"]) == ([], about["tags"], [])
+    else:
+        assert (without.tags, served.tags) == (None, None) and "tags" not in sent
+
+
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1115,6 +1330,7 @@ async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_k
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
         choose=choose,
+        horizon_s=None,
     )
     assert handed == kept
     assert list(ranked.served) == [kept[3][0], kept[2][0]]
@@ -1211,6 +1427,7 @@ async def _two_of(kept: Sequence[tuple[KeyId, MemoryRow]]) -> reads.RankedRead:
         stated_dates_only=False,
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
 
 
@@ -1644,7 +1861,9 @@ async def test_a_private_answer_that_fills_top_k_above_its_unjudged_rows_is_not_
 def test_a_candidate_past_a_full_legs_limit_that_may_reach_the_hit_is_a_cut_of_its_kind(
     unseen: tuple[float | None, float | None], score: float, cuts: tuple[bool, bool]
 ) -> None:
-    ranked = past_time._Ranked([], [], unseen_private=unseen[0], unseen_shared=unseen[1])
+    ranked = past_time._Ranked(
+        [], [], unseen_private=unseen[0], unseen_shared=unseen[1], horizon_s=None
+    )
     hit = past_time._MemorySearchHit.model_construct(rank_score=score)
     assert past_time._cuts(ranked, [hit], 1, False) == cuts
 
@@ -1665,8 +1884,8 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     below = [replace(c, measure=c.measure - 1.9) for c in rows]
     found: dict[str, list[Candidate]] = {}
 
-    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return found.get("vector", []), found["private"]
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate], None]:
+        return found.get("vector", []), found["private"], None
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
         return found.get("shared_vector", []), found["shared"]

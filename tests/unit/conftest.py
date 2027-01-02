@@ -70,6 +70,7 @@ os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
+from server.embedding import _provider  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
@@ -86,6 +87,23 @@ if TYPE_CHECKING:
 _REPO = Path(__file__).resolve().parents[2]
 _BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
 _WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Without the cl100k file the hosted embedders count with, a session stops before any
+    test, naming the fix: unit tests reach no network, so each case that counts would fail
+    on its own. pytest calls this hook only where it loads this conftest at startup (a path
+    under tests/unit, or `-p tests.unit.conftest`); a wider run such as `pytest tests` loads
+    it later and does not stop. The check hashes the file and loads nothing; under xdist the
+    controller runs it before it starts a worker."""
+    if (missing := _provider.cl100k_missing()) is None:
+        return
+    # A fetch first helps only where tiktoken keeps the file.
+    if _provider.cl100k_path() is None:
+        fix = "unset it or name a directory"
+    else:
+        fix = "run `make cl100k` to fetch it"
+    raise pytest.UsageError(f"{missing}, and unit tests reach no network: {fix}")
 
 
 @pytest.fixture
@@ -181,8 +199,6 @@ def fresh_load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list
     checks is the real load's."""
     import tiktoken.load
     import tiktoken.registry
-
-    from server.embedding import _provider
 
     fetched: list[str] = []
 
@@ -1962,8 +1978,9 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
-# the export reader's steps, the reply fit's measures, the content writers' builds, a local
-# embedder's loads and a budgeted or large one's inferences) outlive every test by design.
+# the export reader's steps, the reply fit's measures, the content writers' builds, the
+# content replays' steps, a local embedder's loads and a budgeted or large one's
+# inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1977,6 +1994,7 @@ _SHARED_THREAD_PREFIXES = (
     "loom-mail",
     "loom-reply-measure",
     "loom-content-build",
+    "loom-content-restore",
     "loom-embed-inference",
     "loom-embed-load",
 )

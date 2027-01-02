@@ -44,6 +44,11 @@ def namespace_tables() -> list[str]:
     return census.namespace_tables()
 
 
+def namespace_census() -> list[str]:
+    """The cell's ClickHouse tables the namespace scope's census counts, `loom.<table>`."""
+    return [t for t in census.census_tables("namespace") if t.startswith("loom.")]
+
+
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether Postgres holds a memory or a live repository entry of (org, namespace)
     (`steps_pg.pg_holds_namespace`)."""
