@@ -197,6 +197,23 @@ def test_the_card_text_names_each_examples_read_its_expectation_and_the_cards_pl
     ]
 
 
+@pytest.mark.parametrize(
+    ("documents", "withheld", "line"),
+    [(7, False, "- Documents: 7"), (None, True, "- Documents: withheld"), (None, False, None)],
+)
+def test_the_card_text_says_where_its_documents_are_withheld(
+    documents: int | None, withheld: bool, line: str | None
+) -> None:
+    """Fails when the card text of a card whose counts are withheld from its reader
+    (`counts_withheld`) leaves the documents line out, as for a card with no count, so an
+    agent cannot tell a withheld count from a source never counted; or when it names a
+    count or says withheld elsewhere."""
+    text = catalog_fetch.render_card(_card(documents=documents, counts_withheld=withheld))
+    assert [ln for ln in text.splitlines() if ln.startswith("- Documents:")] == (
+        [line] if line else []
+    )
+
+
 def _stored(monkeypatch: pytest.MonkeyPatch, uri: str) -> documents.DocumentRow:
     """The document an earlier build stored at `uri` in the request's namespace, the one
     document the store holds."""
