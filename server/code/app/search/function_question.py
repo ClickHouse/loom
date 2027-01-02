@@ -279,7 +279,7 @@ _SOURCE_SUBJECT = (
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
 _RUNTIME_CONDITION = re.compile(
-    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+(?:instead\s+)?"
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+"
     r"(?:call|invoke|disable|enable|restart|reload|reset|send|run)\b|\w+\s*\()|"
     r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
     re.I,
@@ -357,13 +357,15 @@ _TEST_READING = re.compile(r"\bcan (?:my|our) test (?=(?:read|observe|see|get) f
 # Apply the observation rules only when the whole question is unambiguous.
 _OTHER_TARGET = re.compile(
     r"\b(?:files?|paths?|callers?|tests?|definitions?|declarations?|signatures?|"
-    r"examples?|implementations?|(?:no|without|skip|omit) (?:the )?code)\b",
+    r"examples?|implementations?|docs?|documentation|usages?|invocations?|uses of|"
+    r"search|locate|list all|show|provide|include|omit|skip|without|no code|"
+    r"(?:all|its|the|every) (?:uses?|calls?))\b",
     re.I,
 )
 
 
-def _observation_only(prose: str) -> bool:
-    if not re.search(r"\b(?:find|test)\b", prose, re.I):
+def _observation_only(prose: str, last: str) -> bool:
+    if not last.endswith("?") or not re.search(r"\b(?:find|test)\b", last, re.I):
         return False
     rest = _TEST_READING.sub("can I ", prose)
     return not (_OTHER_TARGET.search(rest) or _LOCATION.search(rest) or _EVIDENCE.search(rest))
@@ -397,13 +399,18 @@ def _runtime_request(prefix: str, text: str, *, observation: bool) -> str:
     # An introductory phrase can request references. Expand the caller
     # and handler cases only for a direct question or a runtime condition.
     condition = _RUNTIME_CONDITION.match(prefix)
+    alternative = observation and _RUNTIME_CONDITION.match(
+        re.sub(r"\binstead +", "", prefix, flags=re.I)
+    )
     if prefix and (
-        not condition
+        not (condition or alternative)
         or _LOOKUP.search(prefix)
         or _LOCATION.search(prefix)
         or _source_lookup(prefix)
     ):
         return text
+    if alternative and not condition:
+        return _observed_result(text)
     if condition:
         text = re.sub(
             r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
@@ -455,13 +462,14 @@ def asks_for_behavior_source(query: str) -> bool:
     if command_request(query) is not None:
         return True
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
-    observation = _observation_only(prose)
+    parts = re.split(r"(?<=[.?!;])\s+|\n+", prose)
+    observation = _observation_only(prose, parts[-1])
     behavior = False
     expanded = False
     extra = False
     # Setup can come before or after the request. Keep imperative and
     # abbreviated requests like "Point me to the tests." and "Tests please."
-    for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
+    for index, part in enumerate(parts):
         ask = _REQUEST.search(part)
         if not ask and _EXTRA_REQUEST.search(part):
             extra = True
@@ -469,7 +477,10 @@ def asks_for_behavior_source(query: str) -> bool:
             continue
         prefix = part[: ask.start()] if ask else ""
         request = part[len(prefix) :].lstrip(", ")
-        text = _runtime_request(prefix, request, observation=observation)
+        # Keep the original interpretation if any follow-up remains.
+        text = _runtime_request(
+            prefix, request, observation=observation and index == len(parts) - 1
+        )
         if text != request:
             # A conditional input may already have been recognized as such.
             # Only reconsider a request that would have returned locations.
