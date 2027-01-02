@@ -1601,6 +1601,9 @@ def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> 
         ({"serving_s": 5 * 3600.0}, SHARD_TARGET),
         ({"replica_serving_s": 900.0}, SHARD_TARGET),
         ({"serving_s": 5 * 3600.0, "erased_back": 2}, f"{SHARD_TARGET}; {LOST}"),
+        # A count never measured fails as not measured and names no loss.
+        ({"acknowledged_lost": None}, ""),
+        ({"erased_back": None}, ""),
     ],
 )
 def test_restore_names_the_remedy_of_the_check_that_failed(change, then) -> None:

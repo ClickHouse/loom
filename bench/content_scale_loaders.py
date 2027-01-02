@@ -156,7 +156,8 @@ def resume_refusal(args: argparse.Namespace) -> str | None:
     rung, stack, corpus, documents, queries, seed or copies (`deal_record`), a real corpus's
     by the digest of the bytes its deal read; or its erasure leg, asked for again, ran its
     masking pass without saving its section, which the same versions cannot measure again
-    (`hosted.erasure_leg`). ValueError naming `--out` when it holds no JSON object."""
+    (`hosted.erasure_leg`). OSError or ValueError naming the file when `--out` holds no JSON
+    object or `--texts` cannot be read."""
     earlier = gates.read_object(args.out) if Path(args.out).exists() else {}
     deal = earlier.get("deal")
     if deal is None:
@@ -169,10 +170,7 @@ def resume_refusal(args: argparse.Namespace) -> str | None:
         )
     want = deal_record(args)
     if args.corpus == "real":
-        try:
-            want["texts_sha256"] = prefix_digest(Path(args.texts), deal.get("texts_bytes", 0))
-        except OSError as e:
-            return str(e)
+        want["texts_sha256"] = prefix_digest(Path(args.texts), deal.get("texts_bytes", 0))
     changed = [k for k, v in want.items() if deal.get(k) != v]
     if changed:
         return f"{args.out} holds a load of another {', '.join(changed)}"

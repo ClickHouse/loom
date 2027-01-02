@@ -106,8 +106,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. Any refusal exits 2, naming
-the input file when one is missing or holds no JSON object. It stops and drops its
+until rung L passes, so a fault rung L can find costs nothing. Any refusal exits 2, and
+names a JSON input file that is missing or holds no JSON object. It stops and drops its
 services once its spend reaches `--spend-cap-usd`. This harness runs rungs
 L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
 growth leg alone, take it whether its check passed or not, and rung L records the figures
@@ -740,16 +740,14 @@ def rung_l_refusal(args: argparse.Namespace) -> str | None:
     """Why rung H1 may not start: no rung L results (`--rung-l`) or no model file, or a gate
     of rung L that fails on them, with the sections read whole (`--rung-l-section`), judged
     as `judge --rung L` judges them. A fault found at rung L costs nothing; found at H1, it
-    costs hosted days."""
+    costs hosted days. A file it cannot read, or two that conflict, raise, naming them
+    (`read_results`)."""
     if not args.rung_l:
         return "rung H1 starts once rung L passes: --rung-l names rung L's results files"
     if not args.model:
         return "rung H1 starts once rung L passes, judged on the model file's lines: --model"
-    try:
-        model = gates.Model.read(args.model)
-        results = read_results(args.rung_l, args.rung_l_section or ())
-    except (OSError, ValueError) as e:
-        return str(e)
+    model = gates.Model.read(args.model)
+    results = read_results(args.rung_l, args.rung_l_section or ())
     failed = [
         f"{r.gate} ({_failing(r.checks)})"
         for r in gates.judge(gates.RUNGS["L"], results, model)
@@ -765,7 +763,32 @@ def _failing(checks: Sequence[gates.Check]) -> str:
     )
 
 
+def rig_refusal(args: argparse.Namespace) -> str | None:
+    """Why rung L may not run on `--rig`'s generator: a resumed run's `--out` holds no run
+    of it, or one drawn with other figures. The run being resumed saved its spec and draw
+    before loading: a stack loaded from another generator or count holds documents the
+    truth would not, and rows of other readers, queries, writer rate or lexical weight are
+    not one run with the new ones. No flag sets the weight, so a file saved at another one
+    needs a fresh run. A file missing, holding no JSON object or, for `--rig`, no spec
+    raises, naming it (`content_scale_run.rig_generator`)."""
+    from bench import content_scale_run
+
+    _, generator = content_scale_run.rig_generator(args.rig)
+    if not args.resume:
+        return None
+    earlier = gates.read_object(args.out) if Path(args.out).exists() else {}
+    if (earlier.get("load_generator") or {}).get("spec") != generator["spec"]:
+        return f"{args.out} holds no run of this rig's generator"
+    draw = content_scale_run.drawn(args)
+    changed = [k for k, v in draw.items() if (earlier.get("drawn") or {}).get(k) != v]
+    if changed:
+        return f"{args.out} holds a run drawn with other {', '.join(changed)}"
+    return None
+
+
 def _refused(args: argparse.Namespace) -> str | None:
+    """Why `run` may not start. Each check returns its reason, or raises OSError or
+    ValueError naming an input file it cannot use, which `run` refuses on too."""
     rung = gates.RUNGS[args.rung]
     endpoints = (
         {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
@@ -782,6 +805,8 @@ def _refused(args: argparse.Namespace) -> str | None:
     # The build's capabilities refuse before a hosted run's own checks, which read its
     # corpus whole.
     why = why or gates.refusal(rung)
+    if why is None and not rung.hosted:
+        why = rig_refusal(args)
     if why is None and rung.hosted:
         from bench import content_scale_hosted as hosted
 
@@ -810,7 +835,7 @@ def saver(path: Path) -> Callable[[dict[str, Any]], None]:
 def run(args: argparse.Namespace) -> int:
     try:
         why = _refused(args)
-    except (OSError, ValueError) as e:  # an input file missing, or holding no JSON object
+    except (OSError, ValueError) as e:  # an input file a check cannot use
         why = str(e)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
@@ -860,29 +885,11 @@ def _rung_l(args: argparse.Namespace) -> int:
     if args.in_flight is None:
         args.in_flight = 8
 
+    # Both files were read by its refusal (`rig_refusal`): a resumed run's `--out` holds the
+    # run it resumes.
+    spec, generator = content_scale_run.rig_generator(args.rig)
     out = Path(args.out)
-    try:
-        spec, generator = content_scale_run.rig_generator(args.rig)
-        earlier = gates.read_object(args.out) if args.resume and out.exists() else {}
-    except (OSError, ValueError) as e:
-        print(f"refused: {e}", file=sys.stderr)
-        return 2
-    if args.resume:
-        # The run being resumed saved its spec and draw before loading: a stack loaded from
-        # another generator or count holds documents the truth would not, and rows of other
-        # readers, queries, writer rate or lexical weight are not one run with the new ones.
-        # No flag sets the weight, so a file saved at another one needs a fresh run.
-        if (earlier.get("load_generator") or {}).get("spec") != generator["spec"]:
-            print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
-            return 2
-        draw = content_scale_run.drawn(args)
-        changed = [k for k, v in draw.items() if (earlier.get("drawn") or {}).get(k) != v]
-        if changed:
-            print(
-                f"refused: {args.out} holds a run drawn with other {', '.join(changed)}",
-                file=sys.stderr,
-            )
-            return 2
+    earlier = gates.read_object(args.out) if args.resume else {}
     results = asyncio.run(content_scale_run.rung_l(args, spec, generator, saver(out), earlier))
     saver(out)(results)
     print(f"wrote {args.out}")

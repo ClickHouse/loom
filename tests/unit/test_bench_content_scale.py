@@ -1279,10 +1279,12 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     del no_transitions["transitions"]
     section = ["--rung-l-section", f"transitions={transitions}"]
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions, *section)) is None
-    # The files are merged as `judge` merges them, a section read whole aside.
+    # The files are merged as `judge` merges them, a section read whole aside; two that
+    # differ raise, which `run` refuses on.
     extra = ["--rung-l", _written(tmp_path, "extra.json", {"transitions": {}})]
-    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
-    assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    why = f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
+        cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
 
 
@@ -1321,8 +1323,6 @@ def test_run_is_refused_on_an_input_file_missing_or_not_an_object_and_names_it(
         raise AssertionError("a refused rung runs nothing")
 
     monkeypatch.setattr(run, "rung_l", no_run)
-    monkeypatch.setattr(hosted, "rung", no_run)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(gates.Need, "held", lambda self: True)
     broken = tmp_path / "broken.json"
     if content is not None:

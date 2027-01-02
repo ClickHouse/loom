@@ -2117,15 +2117,15 @@ def restore(results: Results, model: Model) -> GateResult:
         section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
     )
     cold = section.get("cold_p99_ms") or {}
-    colds: list[Check] = []
+    cold_checks: list[Check] = []
     for cls in CLASSES:
         name, got, line = f"{cls} cold after the restore", cold.get(cls), TARGETS[cls].cold_p99_ms
         if got is None or line is None:
-            colds.append(
+            cold_checks.append(
                 _missing(name) if got is None else Check(name, "recorded", f"p99 {got:.0f} ms")
             )
         else:
-            colds.append(_check(name, got <= line, f"p99 {got:.0f} ms against {line:.0f}"))
+            cold_checks.append(_check(name, got <= line, f"p99 {got:.0f} ms against {line:.0f}"))
     lost = _nothing_lost(section)
     replica = _measured_against(
         section.get("replica_serving_s"),
@@ -2134,12 +2134,13 @@ def restore(results: Results, model: Model) -> GateResult:
         " s",
         above=False,
     )
-    # A smaller shard restores sooner, but brings back no write the restore lost.
-    if any(c.verdict == "fail" for c in (serving, *colds, replica)):
+    # A smaller shard restores sooner, but brings back no write the restore lost. A count
+    # never measured fails too, yet shows no loss.
+    if any(c.verdict == "fail" for c in (serving, *cold_checks, replica)):
         then.append(RESTORE_FITS)
-    if any(c.verdict == "fail" for c in lost):
+    if section.get("acknowledged_lost") or section.get("erased_back"):
         then.append(RESTORE_LOST)
-    return outcome("restore", [serving, *pooled, *colds, *lost, replica], then)
+    return outcome("restore", [serving, *pooled, *cold_checks, *lost, replica], then)
 
 
 POOLED_FIGURES = (
