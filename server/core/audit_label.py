@@ -87,6 +87,7 @@ from server.core.error_summary import error_summary
 from server.core.label_scope import LabelScope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
+from server.core.sql_literal import sql_string
 
 log = logging.getLogger(__name__)
 
@@ -190,6 +191,22 @@ def unread_entry(namespace: str) -> dict[str, Any]:
     the row is served to no reader."""
     target = naming.target_of(namespace)
     return {"namespace": naming.shadow_of(target), **_COLUMNS}
+
+
+def unread_labels_sql(namespace: str = "namespace") -> str:
+    """As a ClickHouse term over the column `namespace`, the JSON of the fields a row carries
+    to be judged by (`held_fields`) when it is to be served to no reader: under `FIELD`, the
+    `unread_entry` of its namespace. What an erasure writes over a ledger row's labels that
+    name what it erases (`steps_memory`): an empty value would serve the row to every
+    reader, as one that carries no labels."""
+    mark = "n"
+    text = json.dumps({FIELD: [unread_entry(mark)]}, sort_keys=True)
+    head, tail = text.split(json.dumps(naming.shadow_of(mark)))
+    shadow = (
+        f"if({naming.shadow_name_sql(namespace)}, {namespace}, "
+        f"concat({namespace}, {sql_string(naming.SHADOW_SUFFIX)}))"
+    )
+    return f"concat({sql_string(head)}, toJSONString({shadow}), {sql_string(tail)})"
 
 
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
@@ -365,6 +382,36 @@ def with_labels(
         if label not in field:
             field.append(label)
     return {**subject, FIELD: field}
+
+
+def held_fields(org: str, namespace: str) -> dict[str, Any] | None:
+    """The fields the rows a call leaves under (`org`, `namespace`) carry when it reached
+    that namespace through a row its readers may not all read: what
+    `request_work.note_access_item` kept for the pair (a per-item decision's key and the
+    entry of its item, or an entry no label scope admits until the item's list admits the
+    caller), else, where the pair is the namespace of the row the call acts on
+    (`request_work.row_namespace`), under `FIELD` the labels the request noted of labelled
+    rows of that namespace's target (`note`), or, for a row held in the target's shadow
+    alone or by the target with a removal entry, before any is noted
+    (`request_work.row_in_shadow`), an entry no reader is served (`unread_entry`). So the
+    call's access rows (`namespace.restricted_access`, `namespace.platform_access`) and
+    its ledger row there are served only to a reader the row is served to (`served`), and
+    those of a call that fails before its read noted the label to none. None for a call
+    that reached the pair through no such row."""
+    if kept := request_work.access_item(org, namespace):
+        return kept
+    if request_work.row_namespace() != (org, namespace):
+        return None
+    noted = request_work.row_labels() or {}
+    target = naming.target_of(namespace)
+    labels: list[dict[str, Any]] = []
+    for (o, t, _), entries in sorted(noted.items(), key=lambda kv: kv[0]):
+        for label in entries if (o, t) == (org, target) else ():
+            if label not in labels:
+                labels.append(label)
+    if not labels and request_work.row_in_shadow() == (org, namespace):
+        labels.append(unread_entry(namespace))
+    return {FIELD: labels} if labels else None
 
 
 def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:

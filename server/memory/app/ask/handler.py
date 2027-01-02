@@ -363,6 +363,9 @@ async def _handle_prepared_ask(
             update={"namespace_scope": settings.memory_search_default_namespace_scope}
         )
     search_input = _ask_search_input(input, retrieval_query, uid=uid, rid=rid, sid=sid)
+    from server.memory.app.ask.seq_filter import with_seq_filter
+
+    search_input = await with_seq_filter(search_input, input.query)
     # The probation hold is live too and read once, here: the precedent's key and every
     # leg of the ask take this value.
     held_out = bool(settings.memory_ask_exclude_unverified_external)

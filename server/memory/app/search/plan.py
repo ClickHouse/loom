@@ -19,6 +19,7 @@ from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.side_legs import _session_bounded
 from server.memory.domain import set_expansion as _set_expansion
 from server.memory.domain.rerank_names import BUILTIN_OPENAI
+from server.memory.domain.seq_ref import position_asked
 
 if TYPE_CHECKING:
     from server.memory.domain.query_intent import QueryIntent
@@ -127,7 +128,12 @@ def _plan_retrieval(
             hyde=False,
             rerank="" if search_plan.rerank.startswith(BUILTIN_OPENAI) else search_plan.rerank,
         )
-    if input.reviewed_only or date_window.asked(input) or type_check.asked(input):
+    if (
+        input.reviewed_only
+        or date_window.asked(input)
+        or type_check.asked(input)
+        or position_asked(input)
+    ):
         # A record is no memory row, which each check drops: its plane is not planned, so
         # the plan and its estimate name what runs.
         search_plan = replace(search_plan, planes=[p for p in search_plan.planes if p != "record"])

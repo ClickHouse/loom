@@ -23,7 +23,7 @@ from server.memory.app import graph_entities, served_reads
 from server.memory.domain.graph_quality import is_lexical_junk_entity
 from server.observability.budget_shape import note_costlier_budget_shape
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # The budget shape of a call whose served figure is matched to the rows the caller may read
 # (`served_reads.matches_rows`), which reads `loom.memory` and the window's ledger twice
@@ -99,6 +99,16 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
         )
 
     async def _activity() -> dict[str, Any] | None:
+        window = {**params, "win": int(input.activity_seconds)}
+        # A row filed here by a call that reached the namespace through a row the caller
+        # may not read counts only for a caller that row is served to.
+        labels = await served_labels(
+            input.org,
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND ts >= now() - INTERVAL {win:UInt32} SECOND",
+            window,
+            ch=ch,
+        )
         return await ch.query_one(
             (
                 """
@@ -123,8 +133,8 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
             """
             ).replace("{masked_events}", MASKED_EVENTS),
             params={
-                **params,
-                "win": int(input.activity_seconds),
+                **window,
+                **labels,
                 "inspectors": list(INSPECTOR_CONSUMERS),
                 "memory_changes": list(_memory_changes()),
             },

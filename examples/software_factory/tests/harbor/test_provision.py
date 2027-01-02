@@ -12,6 +12,8 @@ from unittest.mock import Mock, patch
 from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
 from examples.software_factory.harbor.provision import Provisioner
 
+ROOT = Path(__file__).resolve().parents[4]
+
 
 class ProvisioningContracts(unittest.TestCase):
     def setUp(self):
@@ -342,6 +344,16 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertNotIn(credential, self.provision.journal.read_text())
         self.assertEqual(list((self.provision.output / "private").iterdir()), [])
 
+    def test_owned_server_keeps_idle_connections_for_the_plugin_behind_the_proxy(self):
+        # The factory runtime starts uvicorn itself; its default closes an idle one after 5 s.
+        recipe = (
+            ROOT / "examples/software_factory/harbor/runtime-stage.dockerfile.inc"
+        ).read_text()
+        command = json.loads(recipe.split("\nCMD ", 1)[1].splitlines()[0])
+        self.assertEqual(command[:2], ["/opt/venv/bin/uvicorn", "server.main:app"])
+        keep_alive = command[command.index("--timeout-keep-alive") + 1]
+        self.assertGreaterEqual(int(keep_alive), 3600)
+
     def test_cleanup_never_removes_a_resource_with_another_owner(self):
         self.provision._record("created", kind="container", name="exact-owned-name", id="c" * 64)
         self.run.return_value.stdout = json.dumps(
@@ -570,19 +582,19 @@ class ProvisioningContracts(unittest.TestCase):
         import hashlib
 
         (self.provision.output / "prepare-started.json").write_text(
-            json.dumps({"inputs_sha256": digest([*inputs, "standard"])})
+            json.dumps({"inputs_sha256": digest(inputs)})
         )
         (self.provision.output / "setup.json").write_text(
             json.dumps(
                 {"files": {str(artifact): hashlib.sha256(artifact.read_bytes()).hexdigest()}}
             )
         )
-        self.provision.prepare(*inputs, loom_schema_profile="standard")
+        self.provision.prepare(*inputs)
         with self.assertRaisesRegex(PermissionError, "Setup inputs changed"):
-            self.provision.prepare(*inputs, loom_schema_profile="compact")
+            self.provision.prepare({}, [], {}, {"language": "python"})
         artifact.write_text("changed")
         with self.assertRaises(PermissionError):
-            self.provision.prepare(*inputs, loom_schema_profile="standard")
+            self.provision.prepare(*inputs)
         self.run.assert_not_called()
 
     def test_current_native_chunk_body_span_context_and_embedding_all_must_match(self):

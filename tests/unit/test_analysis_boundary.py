@@ -81,12 +81,12 @@ def test_a_table_whose_rows_carry_labels_is_read_under_them() -> None:
         assert boundary.LABEL_COLUMN not in {c.name for c in t.columns}
 
 
-def test_the_digest_is_pinned_at_version_16() -> None:
+def test_the_digest_is_pinned_at_version_17() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (16, "9e4b8983e4a5a90991fc8b94af0c246c")
+    ) == (17, "05d0eea109c444ef61c3bd528328794a")
 
 
 def _main_profile(sql: list[str]) -> list[str]:

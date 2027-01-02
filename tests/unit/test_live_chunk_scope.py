@@ -222,7 +222,7 @@ async def _drive(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         ),
         "source copy": lambda: sources.document_at("o", "a", "doc", ch=ch),
         "source copies": lambda: sources.assigned_stored_at("o", "a", "s1", ["doc"], ch=ch),
-        "source chunk count": lambda: source_documents.list_chunk_count("o", "a", "doc", 1, None),
+        "source chunk count": lambda: source_documents.list_chunk_count("o", "a", "doc", 1),
         "source chunks": lambda: source_candidates.chunks("o", MODEL, [key], ch=ch),
         "source chunk identities": lambda: _drain(
             source_documents.chunk_candidates("o", "a", "doc", MODEL)

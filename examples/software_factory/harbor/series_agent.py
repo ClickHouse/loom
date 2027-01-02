@@ -32,10 +32,8 @@ from harbor.models.agent.context import AgentContext
 from pydantic import Field
 
 from .conventions import Convention, active, added_lines, correction_message, load, violated
+from .plugin_agent import plugin_flags
 
-# The plugin checkout copied into the image. Harbor points CLAUDE_CONFIG_DIR at a
-# fresh folder per run, so a plugin installed into a home directory is never loaded.
-PLUGIN_DIR = "/opt/loom-src/integrations/claude-code-plugin"
 CORRECTION_ROUNDS = 2
 DRAIN_TIMEOUT_S = 120
 RECEIPT = "series-agent.json"
@@ -93,7 +91,7 @@ class SeriesClaudeCode(ClaudeCode):
 
     def build_cli_flags(self) -> str:
         flags = super().build_cli_flags()
-        return f"{flags} --plugin-dir {PLUGIN_DIR}".strip() if self.options.plugin else flags
+        return f"{flags} {plugin_flags()}".strip() if self.options.plugin else flags
 
     async def exec_as_agent(
         self,
