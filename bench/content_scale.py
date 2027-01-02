@@ -106,9 +106,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. Every refusal exits 2. When a
-JSON input file (`--model`, `--rig`, a resumed `--out`) is missing or holds no JSON object,
-the refusal names it. It stops and drops its services once its spend reaches
+until rung L passes, so a fault rung L can find costs nothing. `run` exits 2 on every
+refusal, and when one of its JSON input files is missing or holds no JSON object, the
+refusal names it. A hosted rung stops and drops its services once its spend reaches
 `--spend-cap-usd`. This harness runs rungs L, H1 and H2. The generator is load, not
 evidence: rung L and H1's generator run, on its growth leg alone, take it whether its check
 passed or not, and rung L records the figures that read its neighbourhoods without judging

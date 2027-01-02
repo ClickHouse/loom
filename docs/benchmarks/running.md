@@ -2632,9 +2632,9 @@ leave the run's own running. It also refuses until rung `L` passes: `--rung-l` n
 rung `L`'s results files and `--rung-l-section NAME=FILE` each section read whole, which are
 judged with `--model` as `judge --rung L` judges its `--results` and `--section`. It refuses
 without `--model`, and names each gate that fails with its failing checks and their details.
-A fault rung `L` can find costs nothing there and hosted days here. Every refusal of `run`,
-at any rung, exits 2. When a JSON input file (`--model`, `--rig`, a resumed `--out`) is
-missing or holds no JSON object, the refusal names it.
+A fault rung `L` can find costs nothing there and hosted days here. `run` exits 2 on every
+refusal, at any rung, and when one of its JSON input files is missing or holds no JSON
+object, the refusal names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
