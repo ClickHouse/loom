@@ -2100,15 +2100,18 @@ First step: the `knowledge_pg_retention_sweep` worker's status and passes in
 
 ## LoomTaskEventLateCommit
 
-Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
-after the stamp of an event it wrote, so a cursor reading 3 s behind the clock may have
-passed the event's seq before the event became visible, and skipped it. The write checks
-its oldest stamp before its COMMIT, so the time went to the COMMIT itself, most often a
-synchronous standby's acknowledgement.
+Under the Postgres authority a task write's COMMIT, or the insert of a task event that goes
+straight to ClickHouse (an inbox notice, a coverage-ready event), returned more than
+`LAG_SECONDS` (3 s) after the event's stamp, so a cursor reading 3 s behind the clock may
+have passed the event's seq before the event became visible, and skipped it. A write
+through Postgres checks its oldest stamp before its COMMIT, so the time went to the COMMIT
+itself, most often a synchronous standby's acknowledgement. The process counts the same
+inserts under the ClickHouse authority, where this alert is not loaded.
 
 First step: the process's `a task event became visible` warning, which names the org,
 inbox, task and seq of each such event, then the standby's replication lag
-(`pg_stat_replication`).
+(`pg_stat_replication`), or for an event inserted straight into ClickHouse the insert's
+`query_duration_ms` in `system.query_log`.
 
 ## LoomQuotaNear
 

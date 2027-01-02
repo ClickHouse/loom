@@ -5279,15 +5279,16 @@ def record_receipt_commit(table: str, wait_ms: float | None, *, refused: bool) -
 _task_late_commits: Any = None
 
 
-# Under the Postgres authority, task writes whose commit became visible past the cursor
-# lag after their stamp (server/tasks/store/pg_tasks.py); each is named in a log line.
+# Task events whose Postgres commit (server/tasks/store/pg_tasks.py) or ClickHouse insert
+# (`repo.count_late`) returned past the cursor lag after their stamp; each is named in a
+# log line.
 def _init_task_instruments(meter: Any) -> None:
     global _task_late_commits
     _task_late_commits = meter.create_counter(
         name="loom.task_events.late_commits_total",
         description=(
-            "Task events whose commit became visible more than the cursor lag after their"
-            " stamp, so a cursor may have passed them; each is named in a log line"
+            "Task events whose write returned more than the cursor lag after their stamp,"
+            " so a cursor may have passed them; each is named in a log line"
         ),
         unit="1",
     )

@@ -41000,29 +41000,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1503. **A task event cursor answers no seq of an event its reader is not served** (no
-      migration, no setting, no stored form, no wire field; `repo.events_since`,
-      `rows.EventPage`). N's cursor read bounds its statement by `seq <= upto`, the
-      ClickHouse server's clock less the lag read just before it (under the Postgres
-      authority no later than that lag behind Postgres's clock), where N-1 bounds it by
-      `ts` against the server's clock in the statement: the same rows, since every event's
-      `ts` is its `seq` in milliseconds. N's `task.updates` answers as `next_seq` that
-      bound when the call read every event up to it, else the last event it returns, else
-      the `since_seq` it was sent; a call reads on past events its caller is not served
-      for up to 30 seconds whatever its `wait_seconds`. N-1 answers the last event it
-      read, served or not, and moves past such events at most five pages a call. N's
-      `task.watch` sends an `id` frame with no data at the bound on its heartbeat, in
-      place of the `: keepalive` comment, and at its end; N-1 sends one at the last event
-      it read, served or not. N's webhook delivery stores that bound after a notice and
-      stores no cursor after a pass that read to the bound with nothing to send; N-1
-      stores the last event read. Either build takes the other's cursor: each is a seq,
+1503. **A task event cursor answers no seq of an event its reader is not served**
+      (`schemas/migrations/566_task_webhook_read_seq.sql`, no setting, no wire field;
+      `repo.events_since`, `rows.EventPage`, `webhook_deliver`). N's cursor read bounds
+      its statement by `seq <= upto`, the ClickHouse server's clock less the lag read just
+      before it (under the Postgres authority no later than that lag behind Postgres's
+      clock), where N-1 bounds it by `ts` against the server's clock in the statement: the
+      same rows, since every event's `ts` is its `seq` in milliseconds. N's `task.updates`
+      answers as `next_seq` that bound when the call read every event up to it, else the
+      last event it returns, else the `since_seq` it was sent; a call whose read stopped
+      at its pages reads on for up to 30 seconds whatever its `wait_seconds`, appending
+      events up to its `limit`. N-1 answers the last event it read, served or not, and
+      moves past such events at most five pages a call. N's `task.watch` sends an `id`
+      frame with no data at the bound on its heartbeat, in place of the `: keepalive`
+      comment, and at its end; N-1 sends one at the last event it read, served or not.
+      N's webhook delivery stores as `last_seq`, the next notice's `since_seq`, the
+      bound when its read read every event up to it, else the last event the notice
+      carries (the read stopped at its limit or its pages, or under the Postgres
+      authority before an event not yet sent), and as `read_seq` where the read read to;
+      its next read goes on from the greater of the two. A pass with nothing to send
+      stores `read_seq` alone when its read passed an event no notice carries. N-1 stores
+      the last event it read as `last_seq` and no `read_seq`, so its rows hold the
+      column's default 0 and N reads on from `last_seq`, reading again the events N-1
+      passed; N-1 reads on from an N row's `last_seq` and drops again the events N
+      passed. Either way the cost is reads, and no event is missed. The column exists
+      before N writes it (rule 1). Either build takes the other's cursor: each is a seq,
       and each build reads the events after it, so a client polling replicas of both
-      builds misses and repeats no event a build serves it. A cursor N-1 answered can
-      stand at an event its reader is not served, and N reads on from it. Neither build
-      stores anything the other does not read, so a rollback needs no step.
-      `tests/unit/test_task_lines.py`, `tests/unit/test_task_event_outbox.py` and
-      `tests/unit/test_task_watch.py` check N's side; the mixed-version gate does not
-      check this rule.
+      builds repeats no event and misses none that a build serves it, with one exception
+      N has alone: an event that becomes visible more than the lag after its seq. N's
+      read of a quiet scope answers its bound and so passes such an event for good, where
+      N-1 passed one only once it had read a later event. N logs and counts each insert
+      that returns that late (`repo.count_late`, `loom.task_events.late_commits_total`).
+      A cursor N-1 answered can stand at an event its reader is not served, and N reads
+      on from it. N-1 ignores `read_seq`, so a rollback needs no step.
+      `tests/unit/test_task_lines.py`, `tests/unit/test_task_event_outbox.py`,
+      `tests/unit/test_task_watch.py` and `tests/unit/test_task_webhook_deliver.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

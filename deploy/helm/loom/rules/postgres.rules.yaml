@@ -228,7 +228,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $labels.instance }}: a task event became visible after the cursor lag"
-          description: "A task write's COMMIT returned more than 3 s after its stamp, so a cursor may have passed the event; the process's log names the task and its seq."
+          description: "A task event's Postgres COMMIT or ClickHouse insert returned more than 3 s after its stamp, so a cursor may have passed the event; the process's log names the task and its seq."
           runbook_url: __RUNBOOK_URL__#loomtaskeventlatecommit
       - alert: LoomQuotaNear
         expr: max by (unit) (loom_quota_orgs_near{job="__JOB__"}) > 0
