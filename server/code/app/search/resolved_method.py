@@ -1,20 +1,29 @@
-"""Fit a resolved method before spending the page on its own type outline."""
+"""Fit requested methods before spending the page on their own type outline."""
 
 from __future__ import annotations
 
 import re
+from itertools import chain
 
 from server.code.app.search.definitions import _MAX_NAMES
+from server.code.app.search.emitted_hook import _without_arguments
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
 from server.code.app.search.rust_evidence import _scope_matches
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
-from server.code.domain.anchor import bare_name
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.test_conventions import is_test_unit_path
-from server.code.domain.units import CodeUnit, budget_units
+from server.code.domain.units import CodeUnit, budget_units, whole_for_card
+
+_TYPE_SUBJECT = re.compile(
+    r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
+    r"constructors?|classes|class|traits?|types?|interfaces?|subclasses)\b",
+    re.I,
+)
 
 
 def _qualified(method: CodeUnit, query: str) -> bool:
@@ -44,6 +53,14 @@ def _requests(query: str) -> str:
     return " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
 
 
+def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
+    # The outline may be the only source of another member or its default.
+    members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
+    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
+    others = members - targets - {bare_name(outline.symbol)}
+    return not others.isdisjoint(re.findall(r"\b\w+\b", subject))
+
+
 def _subject(query: str, page: list[CodeUnit]) -> bool:
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
@@ -65,23 +82,16 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     ):
         return False
     owner = re.escape(bare_name(page[0].symbol))
-    if re.search(rf"\b{owner}\b(?!\s*(?:\.|::){re.escape(target)}\b)", request) or re.search(
-        r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
-        r"constructors?|classes|class|traits?|types?|interfaces?|subclasses)\b",
-        request,
-        re.I,
-    ):
+    if re.search(
+        rf"\b{owner}\b(?!\s*(?:\.|::){re.escape(target)}\b)", request
+    ) or _TYPE_SUBJECT.search(request):
         return False
     # In a result question, 'do I get' does not refer to a method called get.
     subject = re.sub(r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", query, flags=re.I)
-    # The outline may be the only source of another member or its default.
-    members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
-    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", page[0].body))
-    others = members - {target, bare_name(page[0].symbol)}
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
-        and not others.intersection(re.findall(r"\b\w+\b", subject))
+        and not _other_member(subject, page[0], {target})
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 
@@ -125,5 +135,122 @@ def fit_resolved_method(
     # the outline need not pay for unrelated bodies that missed the cut.
     units, cost = budget_units([outline, method, *served[2:]], token_budget, preferred_body=1)
     if len(units) == len(served) and units[1].body and units[2:] == served[2:]:
+        return units, cost
+    return None
+
+
+def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) -> set[str]:
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+
+    # A call in an argument supplies an input. The question must ask about
+    # two different calls on the same receiver outside those arguments.
+    request = _requests(query)
+    prose = _without_arguments(request)
+    paths, _ = spelled_names(prose, 3)
+    if (
+        len(paths) != 2
+        or any(len(p) != 2 for p in paths)
+        or paths[0][0] != paths[1][0]
+        or any(
+            not re.search(rf"(?<![\w.:]){obj}(?:\.|::){name} *\(", request) for obj, name in paths
+        )
+        or _TYPE_SUBJECT.search(prose)
+        or not asks_for_implementation(request)
+        or not asks_for_behavior_source(query)
+    ):
+        return set()
+    receiver = paths[0][0]
+    owner = bare_name(outline.symbol)
+    if not owner.isidentifier():
+        return set()
+    # A namesake in another type can also rank on the page. Require the
+    # type itself or a single explicit binding before the first use.
+    if receiver != owner:
+        binding = re.search(
+            rf"(?<![\w.:]){receiver} *:?= *(?:new )?{owner}(?:(?:\.|::)(\w+))? *\(", query
+        )
+        if (
+            not binding
+            or re.search(rf"\b{receiver}\b", query[: binding.start()])
+            or re.search(rf"\b{receiver}\b(?!\.\w+ *\()", query[binding.end() :])
+            or re.search(r"\) *(?:\.|::)\w+", query[binding.end() :])
+        ):
+            return set()
+        if binding[1] and not any(
+            u.unit_id in named
+            and u.path == outline.path
+            and u.symbol in {f"{outline.symbol}::{binding[1]}", f"{outline.symbol}.{binding[1]}"}
+            for u in page
+        ):
+            return set()
+    names = {p[1] for p in paths}
+    if _other_member(prose, outline, names):
+        return set()
+    ids = tuple(u.unit_id for u in page if bare_name(u.symbol) in names)
+    return names if group_subject(prose, page, ids) else set()
+
+
+def fit_called_methods(
+    st: _SearchState, ranked: list[CodeUnit], question: str, token_budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """The second called method may use its own outline's space, and only that space."""
+    page = st.result.units
+    if (
+        not 3 <= len(page) <= _FIRST_PAGE
+        or page[0].kind != "function"
+        or not page[0].body
+        or not any(u.kind == "function" and u.elided for u in page)
+        or not st.definition_rows
+        or st.imported_id
+        or any(row.get("ambiguous_scope") for row in st.definition_rows)
+    ):
+        return None
+    named = {str(row.get("chunk_id")) for row in st.definition_rows}
+    outlines = [
+        i
+        for i, u in enumerate(page)
+        if u.kind == "class_skeleton"
+        and 0 < len(u.body) <= MAX_BODY_CHARS
+        and u.path == page[0].path
+        and u.unit_id in named
+    ]
+    query = " ".join(question.split())
+    if (
+        len(outlines) != 1
+        or not query.endswith("?")
+        or len(query) > MAX_BODY_CHARS
+        or not _eligible(st, ranked, query, fixed=len(page))
+        or _noise_path(page[0].path, prose=True)
+        or is_test_unit_path(page[0].path)
+    ):
+        return None
+    outline = page[outlines[0]]
+    names = _pair(query, outline, page, named)
+    symbols = {outline.symbol + sep + name for name in names for sep in ("::", ".")}
+    pair = [i for i, u in enumerate(page) if u.symbol in symbols and u.path == outline.path]
+    if (
+        len(pair) != 2
+        or pair[0] != 0
+        or {bare_name(page[i].symbol) for i in pair} != names
+        or sum(unnumbered(u.symbol) in symbols for u in chain(ranked, st.repeated_units)) != 2
+    ):
+        return None
+    second = pair[1]
+    source = whole_for_card(page[second], ranked[second])
+    if source is None or any(
+        not source_lines(u)
+        or u.body.startswith(continuation_prefixes())
+        or len(st.ranked_symbols.get(u.unit_id, [])) > 1
+        for u in (page[0], source)
+    ):
+        return None
+    candidates = page.copy()
+    candidates[second] = source
+    units, cost = budget_units(candidates, token_budget, body_group=(0, second))
+    if (
+        len(units) == len(page)
+        and units[second].body
+        and all(u == candidates[i] for i, u in enumerate(units) if i != outlines[0])
+    ):
         return units, cost
     return None

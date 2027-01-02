@@ -62,14 +62,16 @@ def _example(
     return st, page, budget
 
 
-async def _reply(st: _SearchState, page: list[CodeUnit], budget: int, query: str) -> list[CodeUnit]:
+async def _reply(
+    st: _SearchState, page: list[CodeUnit], budget: int, query: str, *, top_k: int = 4
+) -> list[CodeUnit]:
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
         "ns",
         st,
         page,
-        top_k=4,
+        top_k=top_k,
         bodies="auto",
         token_budget=budget,
         track_path="",
@@ -278,3 +280,142 @@ impl Queue {
         assert after == [outline, cards[1]]
     else:
         assert after[0].elided and "self.items.pop()" in after[1].body
+
+
+_PAIR = "I use q = Queue(). What does q.get() return compared with q.take_one()?"
+
+
+def _siblings(python: bool = True) -> tuple[_SearchState, list[CodeUnit], int]:
+    st, (outline, method, first, _), _ = _example(python)
+    setup = first.model_copy(
+        update={
+            "unit_id": "new",
+            "symbol": first.symbol.removesuffix("get") + "new",
+            "body": first.body.replace("get", "new"),
+            "start_line": first.start_line + 100,
+            "end_line": first.end_line + 100,
+        }
+    )
+    page = [first, outline, setup, method]
+    st.result.pool = page
+    st.definition_rows = [dict(chunk_id="type", symbol_ids=["owner"])]
+    if not python:
+        st.definition_rows.append(dict(chunk_id="new", symbol_ids=["setup"]))
+    st.work["named_definitions"] = len(st.definition_rows)
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [first, outline, setup, cards[3]]))
+    return st, page, cap
+
+
+@pytest.mark.parametrize(
+    ("python", "query"),
+    [
+        (True, _PAIR),
+        (
+            False,
+            "I start each test with `let mut q = Queue::new();`. "
+            "What does q.get(q.size()) return? What happens if I use q.take_one(q.size())?",
+        ),
+    ],
+)
+async def test_two_calls_share_their_owners_space(python: bool, query: str) -> None:
+    st, page, cap = _siblings(python)
+    original = [u.model_copy() for u in page]
+    before, _ = budget_units(page, cap)
+    assert before[:3] == page[:3] and before[3].elided
+    after = await _reply(st, page, cap, query)
+    assert after[0] == page[0] and after[1].elided and after[2:] == page[2:]
+    assert [u.unit_id for u in after] == [u.unit_id for u in before]
+    assert st.result.pool == page == original
+    assert await _reply(st, page, cap, query.replace(" ", "\n")) == after
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I use q = Queue(). What does q.get() return compared with x.take_one()?",
+        "I use q = Stack(). What does q.get() return compared with q.take_one()?",
+        "I use q = Queue(). q = Stack(). What does q.get() return compared with q.take_one()?",
+        "I use q = Queue(). What does q.get(q.take_one()) return?",
+        "I use q = Queue(). q.get = stub. What do q.get() and q.take_one() return?",
+        "I use q = Queue().items(). What do q.get() and q.take_one() return?",
+        "I use q = Queue.make(). What do q.get() and q.take_one() return?",
+        "I use q = Queue(). What do q.get() and q.take_one return?",
+        "I use q = Queue(). Where are q.get() and q.take_one() defined?",
+        "I use q = Queue(). Which tests cover q.get() and q.take_one()?",
+        "I use q = Queue(). What do q.get() and q.take_one() return? What fields does Queue have?",
+        "I use q = Queue(). What do q.get() and q.take_one() return compared with q.peek()?",
+    ],
+)
+async def test_other_subjects_keep_the_outline(query: str) -> None:
+    st, page, cap = _siblings()
+    assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
+
+
+@pytest.mark.parametrize(
+    "reason", ["size", "duplicate", "split", "ambiguous", "group", "path", "overload"]
+)
+async def test_a_pair_requires_whole_unambiguous_methods(reason: str) -> None:
+    st, page, cap = _siblings()
+    if reason == "size":
+        page[-1].body += "        # More processing.\n" * 100
+        page[-1].end_line += 100
+    elif reason == "duplicate":
+        st.repeated_units = [page[-1].model_copy(update={"unit_id": "second"})]
+    elif reason == "split":
+        page[-1].granularity = "span"
+    elif reason == "ambiguous":
+        st.definition_rows[0]["ambiguous_scope"] = True
+    elif reason == "group":
+        st.body_group = ("get", "new")
+    elif reason == "overload":
+        st.ranked_symbols[page[-1].unit_id] = ["one", "two"]
+    else:
+        page[-1].path = "another/stream.py"
+    assert await _reply(st, page, cap, _PAIR) == budget_units(page, cap)[0]
+
+
+async def test_a_cursor_retry_does_not_change_body_order() -> None:
+    st, page, cap = _siblings()
+    assert await _reply(st, page, cap, _PAIR, top_k=3) == page[:3]
+    st.result.page_offset = 1
+    prefix = page[0].model_copy(update={"unit_id": "earlier", "symbol": "stream::earlier"})
+    st.result.pool = [prefix, *page]
+    assert await _reply(st, st.result.pool, cap, _PAIR, top_k=5) == budget_units(page, cap)[0]
+
+
+async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None:
+    st, page, _ = _siblings()
+    page[-1].body += "        # Remaining steps.\n" * 90
+    page[-1].end_line += 90
+    cards, _ = budget_units(page, 0, bodies="none")
+    expected = [page[0], cards[1], *page[2:]]
+    cap = sum(map(estimate_unit_tokens, expected))
+    assert await _reply(st, page, cap, _PAIR) == expected
+    assert await _reply(st, page, cap - 1, _PAIR) == [*page[:3], cards[-1]]
+
+
+async def test_a_pair_does_not_hide_a_requested_default() -> None:
+    st, page, cap = _siblings()
+    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", "capacity = 7", 1)
+    query = _PAIR + " What is the default capacity?"
+    before, _ = budget_units(page, cap)
+    assert "capacity = 7" in before[1].body and before[-1].elided
+    assert await _reply(st, page, cap, query) == before
+
+
+async def test_another_owners_namesake_does_not_supply_the_second_method() -> None:
+    st, page, cap = _siblings()
+    page[-1].symbol = "stream::Other::take_one"
+    assert await _reply(st, page, cap, _PAIR) == budget_units(page, cap)[0]
+
+
+async def test_a_direct_pair_keeps_a_namesake_on_the_page() -> None:
+    st, page, cap = _siblings()
+    page[2].symbol = "stream::Other::get"
+    page[2].body = page[0].body
+    query = "I use Queue. What do Queue.get() and Queue.take_one() return?"
+    before, _ = budget_units(page, cap)
+    assert before[1].body and before[-1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[1].elided and after[2] == before[2] and after[-1] == page[-1]
