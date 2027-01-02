@@ -261,6 +261,52 @@ async def removed_on_day(
     return keyed, sorted(str(r["h"]) for r in rows if not r["k"])
 
 
+def _subject_filters(
+    *,
+    document: DocumentMatch | None,
+    listed_deletes: bool,
+    listed_held: Collection[str] | None,
+    purged: DocumentMatch | None,
+    term: tuple[str, str | None] | None,
+    reasons: Sequence[str],
+    per_document: bool,
+) -> tuple[str, dict[str, Any]]:
+    """The terms and parameters of `list_page`'s filters on an event's kind and subject."""
+    where = ""
+    params: dict[str, Any] = {}
+    if document is not None:
+        where += _DOCUMENT_MATCH
+        params.update(
+            doc_events=list(DOCUMENT_EVENTS),
+            doc_k=list(document.hmacs),
+            doc_h=list(document.sha256s),
+            doc_u=list(document.addresses),
+        )
+        if not listed_deletes:
+            where += _LISTED_DELETES_CUT
+        elif listed_held is not None:
+            where += _UNHELD_DELETES_CUT
+            params["listed_held"] = sorted(listed_held)
+    if purged is not None:
+        match, bound = _purge_match(purged)
+        where += match
+        params.update(bound)
+    if term is not None:
+        kind, name = term
+        where += _TERM_MATCH
+        params.update(term_events=list(ONTOLOGY_EVENTS), term_kind=kind)
+        if name is not None:
+            where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
+            params["term_name"] = name
+    if reasons:
+        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
+        params["reasons"] = list(reasons)
+    if not per_document:
+        where += " AND event_type NOT IN {per_document_events:Array(String)}"
+        params["per_document_events"] = list(PER_DOCUMENT_EVENTS)
+    return where, params
+
+
 async def list_page(
     org: str,
     *,
@@ -335,36 +381,17 @@ async def list_page(
     if write is not None:
         where += f" AND ts = {_ts_sql(write[0])} AND request_id = {{w_rid:String}}"
         params["w_rid"] = write[1]
-    if document is not None:
-        where += _DOCUMENT_MATCH
-        params.update(
-            doc_events=list(DOCUMENT_EVENTS),
-            doc_k=list(document.hmacs),
-            doc_h=list(document.sha256s),
-            doc_u=list(document.addresses),
-        )
-        if not listed_deletes:
-            where += _LISTED_DELETES_CUT
-        elif listed_held is not None:
-            where += _UNHELD_DELETES_CUT
-            params["listed_held"] = sorted(listed_held)
-    if purged is not None:
-        match, bound = _purge_match(purged)
-        where += match
-        params.update(bound)
-    if term is not None:
-        kind, name = term
-        where += _TERM_MATCH
-        params.update(term_events=list(ONTOLOGY_EVENTS), term_kind=kind)
-        if name is not None:
-            where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
-            params["term_name"] = name
-    if reasons:
-        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
-        params["reasons"] = list(reasons)
-    if not per_document:
-        where += " AND event_type NOT IN {per_document_events:Array(String)}"
-        params["per_document_events"] = list(PER_DOCUMENT_EVENTS)
+    subject_where, subject_params = _subject_filters(
+        document=document,
+        listed_deletes=listed_deletes,
+        listed_held=listed_held,
+        purged=purged,
+        term=term,
+        reasons=reasons,
+        per_document=per_document,
+    )
+    where += subject_where
+    params.update(subject_params)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,
