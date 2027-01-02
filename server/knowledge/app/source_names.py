@@ -1,5 +1,5 @@
 """Sources by name: the active source a document's `source_name` names, the names
-`cost.summary` shows beside its source rows, and the sources whose mining spend it
+`cost.summary` shows beside its source rows, and the sources whose work on their items it
 withholds."""
 
 from __future__ import annotations
@@ -42,34 +42,54 @@ async def names_of(
 
 
 def spend_marked(src: KnowledgeSource) -> bool:
-    """Whether the decision mining worker books a run of `src` as a marked row
-    (`cost_event.write_marked_cost_event_for`), whose spend goes only where a marked
-    request's goes: a source whose counts no caller is shown (`counts_shown`: a per-item
-    source, whose copies each item's list lets some readers read). A namespace's uploads,
-    which the worker mines as a source of their own, are not."""
+    """Whether work on `src`'s items books marked rows, whose spend goes only where a
+    marked request's goes: a source whose counts no caller is shown (`counts_shown`: a
+    per-item source, whose copies each item's list lets some readers read). Its decision
+    mining runs and re-derivation calls write a marked worker row
+    (`cost_event.write_marked_cost_event_for`), and a source worker's call that proves its
+    turn is marked (`request_work.mark_mirrored`). A namespace's uploads, which the mining
+    worker mines as a source of their own, are not."""
     return src.source_id != mining.uploads_source_id(src.org, src.namespace) and not (
         counts_shown(src)
     )
 
 
-async def spend_withheld(org: str, booked: Sequence[tuple[str, str]]) -> frozenset[str]:
-    """The source ids among `booked` ((namespace, source id) of the ledger rows the decision
-    mining worker booked) whose spend goes only where marked spend goes: a source whose runs
-    the worker marks (`spend_marked`: a per-item source, whose copies each item's list lets
-    some readers read), since a row booked before it marked them is unmarked, and an id the
-    registry does not hold as a source of that namespace, such as one whose name a newer
-    source took, or a row's empty id. A namespace's uploads, which the worker mines as a
-    source of their own, are not withheld. The registry is read only when `booked` names an
-    id other than an uploads id, so while it cannot be read, whether this raises turns on
-    the ledger. A failed read raises."""
-    sources = [(ns, s) for ns, s in booked if s != mining.uploads_source_id(org, ns)]
-    ids = sorted({source_id for _, source_id in sources if source_id})
-    found = {src.source_id: src for src in await store.latest_by_id(org, ids)} if ids else {}
-    return frozenset(
-        source_id
-        for namespace, source_id in sources
-        if (src := found.get(source_id)) is None or src.namespace != namespace or spend_marked(src)
-    )
+async def spend_kept(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
+    """(namespace, source id) of each source among `namespaces` whose rows of
+    `mining.ITEM_WORK_OPERATIONS` a summary reads when its caller is not an org admin: each
+    source the registry holds as one of theirs, active or not, whose counts are shown (not
+    `spend_marked`), and each namespace's uploads, which the mining worker mines as a source
+    of their own. Every other row of those operations goes only where marked spend goes:
+    one booked to a per-item source, whose copies each item's list lets some readers read,
+    since a row booked before its rows were marked is unmarked; to an id the registry does
+    not hold as that namespace's source, such as one whose name a newer source took; or to
+    no source, as a row booked before the ledger named sources and a source worker's call
+    that proved no turn are. One read of the registry, whatever the ledger holds and for no
+    namespace too (`sources.registered_in`); a failed read raises."""
+    held = await store.registered_in(org, namespaces)
+    kept = {(ns, mining.uploads_source_id(org, ns)) for ns in namespaces}
+    kept |= {(src.namespace, src.source_id) for src in held if not spend_marked(src)}
+    return sorted(kept)
+
+
+async def rederive_kept(org: str, source_ids: Sequence[str]) -> list[str]:
+    """Of `source_ids`, those the window's re-derivation rows book to, each whose rows a
+    summary reads when its caller is not an org admin: a source the registry holds,
+    wherever it is registered, whose counts are shown (not `spend_marked`), and an id the
+    registry does not hold that is a namespace's uploads id (`mining.may_be_uploads_id`:
+    a registered source's id is random). A re-derivation is booked in the decision's
+    namespace to a source of the namespace its documents are in, which may be another, so
+    its row is judged by the id alone. Every other id's rows go only where marked spend
+    goes, an empty id's included. One read of the registry over the ids, of the columns
+    a source is judged by (`judged_by_id`); a failed read raises."""
+    ids = sorted({s for s in source_ids if s})
+    found = {src.source_id: src for src in await store.judged_by_id(org, ids)} if ids else {}
+    return [
+        s
+        for s in ids
+        if ((src := found.get(s)) is not None and not spend_marked(src))
+        or (src is None and mining.may_be_uploads_id(s))
+    ]
 
 
 async def _found(
