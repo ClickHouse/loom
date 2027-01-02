@@ -9,15 +9,16 @@ rows; it lists every other row, an `sa:` subject that is no registered bot's amo
 `tenant_quota.list` lists the limits of each named org that admits the caller.
 `vector_search.report` lists the scopes of each org that admits the caller.
 `workers.status` lists under `code_doc_anchors.repositories` the repositories of the
-orgs that admit the caller, its cap counting listed rows, and serves the text a pass
-wrote only where every org of the namespace directory, and on a cell every org the cell
-holds, admits the caller. `ratelimit.set` sets a namespace's limit, which applies to that
-name in every org, only for such a caller. With no org to ask the caller is admitted. A
-decision that cannot be read in one org answers 503 for `bots.list`, `revocations`,
-`tenant_quota.list`, `vector_search.report` and the namespace limit, and leaves
-`repositories` and the pass text out of a `workers.status` that still answers. A read that
-names no org keeps the rows of a suspended org that admits the caller. With auth off
-nothing is left out."""
+orgs that admit the caller, less those `hidden_namespaces` leaves out there, its cap
+counting listed rows, and serves the text a pass wrote only where every org of the
+namespace directory, and on a cell every org the cell holds, admits the caller; the
+document anchor pass's text counts the repositories it skipped and names none.
+`ratelimit.set` sets a namespace's limit, which applies to that name in every org, only
+for such a caller. With no org to ask the caller is admitted. A decision that cannot be
+read in one org answers 503 for `bots.list`, `revocations`, `tenant_quota.list`,
+`vector_search.report` and the namespace limit, and leaves `repositories` and the pass
+text out of a `workers.status` that still answers. A read that names no org keeps the
+rows of a suspended org that admits the caller. With auth off nothing is left out."""
 
 from __future__ import annotations
 
@@ -1034,6 +1035,45 @@ def test_workers_status_lists_the_repositories_of_admitted_orgs(
     assert asked == [None, "acme", "globex", "acme", "globex"]
 
 
+def test_workers_status_leaves_out_the_repositories_hidden_from_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a trunk of an admitted org is listed, with its head, error and lag, where
+    the caller may not read its repository: a restricted one, or one whose default label it
+    does not hold (`hidden_namespaces`). The hidden pairs are asked of the admitted orgs."""
+    hidden_trunk = ("acme", "code-acme-vault")
+    _passes(monkeypatch, {**_TWO_ORGS, hidden_trunk: PassDetail(outcome="failed", head="c" * 40)})
+    _refusing(monkeypatch, "globex")
+    asked: list[list[str]] = []
+
+    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+        asked.append(sorted(orgs))
+        return [hidden_trunk]
+
+    monkeypatch.setattr(admin_routes, "hidden_namespaces", hidden)
+    entry = _anchors(_client().get("/v1/admin/workers.status", headers=_as_admin()))
+    assert [(r["org"], r["code_namespace"]) for r in entry["repositories"]] == [
+        ("acme", "code-acme-app")
+    ]
+    assert asked == [["acme"]]
+
+
+def test_a_hidden_set_that_cannot_be_read_leaves_the_repositories_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    _passes(monkeypatch, _TWO_ORGS)
+    _refusing(monkeypatch)
+
+    async def unreadable(info: Any, orgs: Any) -> list[tuple[str, str]]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(admin_routes, "hidden_namespaces", unreadable)
+    entry = _anchors(_client().get("/v1/admin/workers.status", headers=_as_admin()))
+    assert "repositories" not in entry
+
+
 def test_the_repository_cap_counts_listed_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """Failing repositories lead the list: more of them than the cap in an org that
     refuses the caller do not push out the one repository the caller may read."""
@@ -1209,7 +1249,7 @@ def test_worker_status_text_is_served_only_where_every_org_admits_the_caller(
     assert anchors["last_pass_status"] == "partial"
     kept = json.loads(anchors["detail"])
     assert (kept["repositories"], kept["rechecked"], kept["errors"]) == (2, 7, 1)
-    assert "skipped" not in kept
+    assert kept["skipped"] == 1  # a count, which the cut keeps
     gaps = workers["knowledge_gaps"]
     assert json.loads(gaps["detail"]) == {"namespaces": 4, "behind": True}
     assert (gaps["last_error_kind"], gaps["last_pass_status"]) == ("RuntimeError", "partial")
@@ -1223,7 +1263,9 @@ def _whole(workers: dict[str, dict[str, Any]]) -> None:
     anchors = workers["code_doc_anchors"]
     assert anchors["last_error"] == "code-globex-app:anchors: clone of globex/app refused"
     assert anchors["namespace"] == "code-globex-app"
-    assert "globex/code-globex-web" in json.loads(anchors["detail"])["skipped"]
+    # A skipped repository is counted: the log names it, not the text.
+    assert json.loads(anchors["detail"])["skipped"] == 1
+    assert "code-globex-web" not in json.dumps(anchors)
     assert workers["knowledge_gaps"]["namespace"] == "globex/handbook"
     assert json.loads(workers["knowledge_gaps"]["detail"])["last"] == "globex/handbook"
     reconcile = workers["identity_index_reconcile"]

@@ -392,6 +392,16 @@ async def names_served(org: str, namespace: str) -> bool:
             return await _reads_every_set(org, namespace, label, tables)
 
 
+async def reads_every_memory_set(org: str, namespace: str, label: LabelScope) -> bool:
+    """`_reads_every_set` over the shadow's memory rows (`SHADOW_ROW_TABLES["key"]`), for
+    a count of memory keys that treats `namespace` as one `label` hides no row of once
+    `label_scope.keeps_every_row` holds (`session_memory.judged_in`): the scope reads each
+    of the shadow's live label sets, read now past its cached copy, and the shadow holds no
+    memory row of any other set, in ClickHouse or, under the Postgres authority, still in
+    flight. Raises what a read raises."""
+    return await _reads_every_set(org, namespace, label, {SHADOW_ROW_TABLES["key"]})
+
+
 async def _reads_every_set(
     org: str, namespace: str, label: LabelScope, tables: Collection[str]
 ) -> bool:

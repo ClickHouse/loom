@@ -15,7 +15,11 @@ names the readers of some memory keys at one content each for a copy rule's `ser
 condition, which counts every reader, whichever client made the read. `runs_behind_keys`
 counts the runs some memory keys were served to and the grades of the newest of them,
 from the run rows of the keys' own namespace. `session_servings` lists the memories one
-coding session was served, and `served_counts` counts them for a page of sessions.
+coding session was served, and `served_counts` counts them for a page of sessions;
+where the caller's labels may hide a row, both judge each receipt by the rows of its key
+(`_EVERY_ROW_SERVED`), the count in a statement of its own (`judged_served_counts`), and
+`served_past_cap` judges whether a session's receipts lie in more namespaces than
+`receipt_namespaces` lists.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, request_work
+from server.core import label_scope, naming, request_work
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
@@ -935,6 +939,82 @@ NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
 # The answer a receipt belongs to: its request, or its second for a read that had none.
 _ANSWER = "if(request_id = '', concat('@', toString(toUnixTimestamp(ts))), request_id)"
 
+# The memory keys of the namespaces judged (`{judged}`, or the org's, `/*names*/` left
+# empty) whose every row under the namespace's own name and its derived shadow, live or
+# deleted, the caller's label condition admits (`/*served*/`), each as (namespace, key).
+# A receipt names a key and the revision it served, under the namespace's own name,
+# whichever row served it: the shared row, a person's kept version or a labelled copy. So
+# a receipt counts for the caller only where every row of its key is one it is served, and
+# a key no row holds now counts for none, since nothing tells whether the rows removed were
+# hidden from it. The rows are read at the keys the receipts name (`{keys}`, through the
+# key's bloom index), those the condition leaves out too, which are only tested. The key's
+# ngram index is not consulted: the bloom index already finds the keys' granules, and
+# testing thousands of keys against the ngram index costs more than the whole read.
+_EVERY_ROW_SERVED = """
+    SELECT target, memory_key
+    FROM (
+        SELECT {target} AS target, memory_key, /*served*/ AS served
+        FROM loom.memory FINAL
+        WHERE org = {org:String}/*names*/ AND memory_key IN ({keys})
+        SETTINGS ignore_data_skipping_indices = 'memory_key_ngram'
+    )
+    GROUP BY target, memory_key
+    HAVING min(served) = 1
+"""
+
+
+def _every_row_served(
+    scope: LabelScope, judged: Sequence[str] | None, params: dict[str, Any], keys: str
+) -> str:
+    """`_EVERY_ROW_SERVED` for the namespaces `judged` under `scope`, the caller's label
+    scope over them, with the rows read at the keys the statement `keys` names; binds
+    `judged` and the names of their rows in `params`. `judged` None judges the keys in
+    every namespace of the org under `scope`, the caller's org-wide scope, which reads no
+    derived shadow: a key with a shadow row is served in none."""
+    names = ""
+    if judged is not None:
+        params["judged"] = sorted(judged)
+        params["judged_names"] = naming.every_key_name(judged)
+        names = " AND namespace IN {judged_names:Array(String)}"
+    served = label_scope.namespaces_sql(scope, params, table="loom.memory")
+    return (
+        _EVERY_ROW_SERVED.replace("{target}", naming.target_sql())
+        .replace("/*served*/", served)
+        .replace("/*names*/", names)
+        .replace("{keys}", keys)
+    )
+
+
+# The count of a page of sessions (`{receipts}`, the receipts counted): (session,
+# namespace, memories served to everyone, to `own_subjects`), a memory counted once for
+# each answer it was in.
+_SERVED_COUNTS = f"""
+    SELECT session_id AS sid, namespace AS ns, uniqExact({_ANSWER}, item_key) AS served,
+           uniqExactIf({_ANSWER}, item_key, {own("actor")}) AS own_served
+    FROM loom.read_receipts
+    WHERE {{receipts}}
+    GROUP BY sid, ns
+    LIMIT 10000
+"""
+# The receipts of a page of sessions `_SERVED_COUNTS` counts.
+_PAGE_RECEIPTS = (
+    "org = {org:String} AND session_id IN {sids:Array(String)}"
+    " AND kind = 'memory' AND ts >= {since:DateTime}"
+)
+
+
+async def _served_counts(
+    receipts: str, params: dict[str, Any], ch: _CHClient | None
+) -> list[tuple[str, str, int, int]]:
+    """`_SERVED_COUNTS` of `receipts`, in slices of the page's sessions."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_COUNTS.replace("{receipts}", receipts),
+        params,
+        "sids",
+    )
+    return [(str(r["sid"]), str(r["ns"]), int(r["served"]), int(r["own_served"])) for r in rows]
+
 
 async def receipt_namespaces(
     org: str,
@@ -966,12 +1046,63 @@ async def receipt_namespaces(
     return [str(r["ns"]) for r in rows]
 
 
+async def served_past_cap(
+    org: str,
+    session_id: str,
+    runs: Sequence[str],
+    scope: LabelScope,
+    *,
+    since: datetime,
+    until: datetime,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether the session was served memories from more than NAMESPACES_MAX namespaces,
+    `receipt_namespaces`' cut, a receipt counting only where `scope`, the caller's
+    org-wide label scope, admits every row of its key (`_every_row_served` of no
+    namespace list): a key with a row of a derived shadow, which that scope does not read,
+    or no row now, counts in none."""
+    params: dict[str, Any] = {
+        "org": org,
+        "sid": session_id,
+        "runs": list(runs),
+        "since": since,
+        "until": until,
+    }
+    head = f"FROM loom.read_receipts WHERE org = {{org:String}} AND {WINDOW} AND kind = 'memory'"
+    receipts = (
+        f"SELECT namespace AS ns, item_key AS key {head} AND {BY_SESSION}"
+        f" UNION ALL SELECT namespace AS ns, item_key AS key {head} AND {BY_RUN}"
+    )
+    served = _every_row_served(scope, None, params, f"SELECT key FROM ({receipts})")
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT count() AS n
+        FROM (
+            SELECT DISTINCT ns FROM ({receipts})
+            WHERE (ns, key) IN ({served})
+            LIMIT {NAMESPACES_MAX + 1}
+        )
+        """,
+        params=params,
+    )
+    return bool(rows) and int(rows[0]["n"]) > NAMESPACES_MAX
+
+
 async def session_servings(
-    rows: SessionRows, *, ch: _CHClient | None = None
+    rows: SessionRows,
+    scope: LabelScope,
+    judged: Sequence[str] = (),
+    *,
+    withheld: bool = False,
+    ch: _CHClient | None = None,
 ) -> tuple[list[Serving], bool]:
     """The memories the session was served that the caller may see, one for each answer a
     memory was in, in time order, and whether there are more than SERVINGS_MAX. An answer
-    that holds several versions of a memory (`memory.history`) served its newest."""
+    that holds several versions of a memory (`memory.history`) served its newest. In the
+    namespaces of `judged`, where `scope`, the caller's label scope over the session's
+    namespaces, may hide a row, a receipt is kept only where the caller is served every
+    row of its key (`_EVERY_ROW_SERVED`), before the cut, or, `withheld`, none is kept;
+    none judged, the statement is the plain read of the receipts."""
     inner = labelled(
         "namespace AS ns, item_key AS mem_key, request_id AS rid,"
         f" {_ANSWER} AS answer, ts AS at, operation AS op, version AS ver,"
@@ -979,6 +1110,19 @@ async def session_servings(
         "loom.read_receipts",
         f"kind = 'memory' AND {seen('actor')}",
     )
+    params = rows.params()
+    kept = ""
+    if judged and withheld:
+        params["judged"] = sorted(judged)
+        kept = "WHERE ns NOT IN {judged:Array(String)}"
+    elif judged:
+        keys = labelled(
+            "item_key",
+            "loom.read_receipts",
+            "kind = 'memory' AND namespace IN {judged:Array(String)}",
+        )
+        served = _every_row_served(scope, judged, params, keys)
+        kept = f"WHERE ns NOT IN {{judged:Array(String)}} OR (ns, mem_key) IN ({served})"
     found = await (ch or _default_client()).query_all(
         f"""
         SELECT ns, mem_key, answer, any(rid) AS request, min(at) AS served_at,
@@ -986,11 +1130,12 @@ async def session_servings(
                argMax(sha, (at, ver)) AS sha_v,
                groupUniqArray(4)(run) AS runs_v, max(mine) AS own_v
         FROM ({inner})
+        {kept}
         GROUP BY ns, mem_key, answer
         ORDER BY served_at, answer, ns, mem_key
         LIMIT {SERVINGS_MAX + 1}
         """,
-        params=rows.params(),
+        params=params,
     )
     servings = [
         Serving(
@@ -1022,23 +1167,38 @@ async def served_counts(
     `session_ids` since `since`, a memory counted once for each answer it was in. A read
     that named only a run is in no count. In every namespace of the org, since where a
     session read is part of the question: the caller checks each and takes one count."""
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        f"""
-        SELECT session_id AS sid, namespace AS ns, uniqExact({_ANSWER}, item_key) AS served,
-               uniqExactIf({_ANSWER}, item_key, {own("actor")}) AS own_served
-        FROM loom.read_receipts
-        WHERE org = {{org:String}} AND session_id IN {{sids:Array(String)}}
-          AND kind = 'memory' AND ts >= {{since:DateTime}}
-        GROUP BY sid, ns
-        LIMIT 10000
-        """,
-        {
-            "org": org,
-            "sids": list(session_ids),
-            "own_subjects": list(own_subjects),
-            "since": since,
-        },
-        "sids",
+    params = {
+        "org": org,
+        "sids": list(session_ids),
+        "own_subjects": list(own_subjects),
+        "since": since,
+    }
+    return await _served_counts(_PAGE_RECEIPTS, params, ch)
+
+
+async def judged_served_counts(
+    org: str,
+    session_ids: Sequence[str],
+    namespaces: Sequence[str],
+    *,
+    scope: LabelScope,
+    own_subjects: Sequence[str],
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int, int]]:
+    """`served_counts` of `namespaces` alone, where `scope`, the caller's label scope over
+    them, may hide a row: a receipt counts only where the caller is served every row of its
+    key (`_EVERY_ROW_SERVED`). No namespace, no statement."""
+    if not namespaces:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "sids": list(session_ids),
+        "own_subjects": list(own_subjects),
+        "since": since,
+    }
+    receipts = f"{_PAGE_RECEIPTS} AND namespace IN {{judged:Array(String)}}"
+    served = _every_row_served(
+        scope, namespaces, params, f"SELECT item_key FROM loom.read_receipts WHERE {receipts}"
     )
-    return [(str(r["sid"]), str(r["ns"]), int(r["served"]), int(r["own_served"])) for r in rows]
+    return await _served_counts(f"{receipts} AND (namespace, item_key) IN ({served})", params, ch)

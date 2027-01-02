@@ -321,7 +321,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/credentials.list` | `platform_admin` | `credentials.list` of the deployment (`scope` deployment), for a platform admin: the deployment's own credentials, never an org's, which its org admins list with the op. |
 | `POST /v1/admin/embedding_endpoint.set` | `platform_admin` | An org's embedding route as the operator changes it: admit a host for the org (a private one with the address ranges approved for it), hold the route or lift the hold, or clear it, so its calls go to the deployment's embedding provider. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
-| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
+| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and the namespaces the caller may read there. |
 | `POST /v1/admin/model_calls.set` | `platform_admin` | `org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform admin also locks or unlocks the setting (`locked`), and switches a locked org back on. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
@@ -350,7 +350,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/tenant_quota.list` | `platform_admin` | Each named org's limits beside what it holds, of the orgs the caller may read (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/tenant_quota.set` | `platform_admin` | Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/token.mint` | `org_admin` | Mint a Loom JWT. |
-| `POST /v1/admin/vector_search.report` | `platform_admin` | `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. |
+| `POST /v1/admin/vector_search.report` | `platform_admin` | `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each namespace the caller cannot read, a restricted one or one whose default label it does not hold, as `fleet.cost` leaves them out; a restricted set or a label state that cannot be read answers 503. |
 | `GET /v1/admin/workers.status` | `platform_admin` | Each background worker's configuration, state and most recent pass. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: admin_routes -->

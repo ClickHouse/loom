@@ -540,7 +540,9 @@ reconcile backlog never delays the follow:
   covered, then globs, then the sweep: a name the index now resolves is anchored at the
   pass's head (a container with the names its section cites) and raises nothing, and an
   automatic one pending longer than `LOOM_MEMORY_CODE_LINKS_PENDING_DAYS` is dropped. A
-  repository with no mirror on this replica is skipped and says so.
+  repository with no mirror on this replica is skipped: its entry under `repositories` in
+  `workers.status` says why, the pass's outcome counts it in `skipped`, and the server log
+  names it.
 - **`code_doc_anchors_reconcile`**, the reconcile leg (`anchor_reconcile.reconcile`), with
   a budget of 300 seconds: turns that each serve every org one page, from
   `reconcile/{org}`, of up to `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` documents in

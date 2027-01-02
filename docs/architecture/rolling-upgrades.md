@@ -39845,6 +39845,67 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_pg_live_versions_by_ids.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1473. **What a coding session was served, the per-namespace figures no caller is known for
+      and an org's row of `fleet.cost` follow only rows the caller may read** (no
+      migration, no setting, no wire field; `session_memory.judged_counts`,
+      `session_memory.servings`, `session_memory.served_namespaces`,
+      `session_receipt._receipt`, `namespace_health._compute`,
+      `history_policy._count_rows`, `admin_fleet_cost`). Where the caller's label scope
+      may hide a row of a namespace, or the shadow holds a row of a label set the scope
+      was not built with, N counts a receipt toward `memories_served` (`session.list`,
+      `code.agent_sessions`) and lists it in `session.receipt` only where the caller is
+      served every row of its key under the namespace's own name and its derived shadow,
+      after a wait for Postgres under its authority that withholds the namespace when it
+      fails; N-1 counts and lists every receipt, those of hidden rows and of keys no row
+      holds included. N's count of a page of sessions sends a second statement, as private
+      work, for the namespaces it judges; a caller whose labels hide no row gets the same
+      answer from both builds, and the same statements where the org holds no labelled
+      row. N's `session.receipt` answers `no_such_session` to an administrator the session
+      reached only through receipts of memories hidden from it, where N-1 answers an empty
+      receipt, and in an org that may hold a labelled row N judges whether the session's
+      receipts lie in more than 512 namespaces. N counts the health summary `context.pack`
+      renders and the live-row count of a `breadth_within` fraction over the rows every
+      reader of the namespace reads, where N-1 counts every row of the namespace's own
+      name, a row under a lapsed removal entry too, so N's summary can count fewer rows
+      and N's fraction can be larger. N stores the summary under `namespace_health/2`, and
+      not at all when a read of the removals failed, and N-1 under `namespace_health/1`,
+      so neither serves the other's, and each replica serves packs from its own. N's
+      `fleet.cost` grouped by org leaves out the restricted namespaces the caller may not
+      read and answers 503 where a restricted set cannot be read; N-1 counts every
+      namespace and asks for no restricted set. A call is answered by the build of the
+      replica it reaches, so each holds for every call once every replica runs N. N-1's
+      stored summaries expire by their TTL, and a rollback needs no step.
+      `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_session_receipt.py`,
+      `tests/unit/test_namespace_counts_every_reader_local_ch.py` and
+      `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1474. **The platform-admin diagnostics leave out the namespaces whose default label the
+      caller does not hold** (no migration, no setting, no stored form, no wire field;
+      `admin_routes.hidden_namespaces`, `anchor_pass.repository_rows`,
+      `AnchorPassResult.as_dict`). N's `/v1/admin/events.tail`, `budget.violations`,
+      `consumers`, `fleet.cost`, `vector_search.report` and `audit.summary` naming a
+      namespace leave out, beside the restricted namespaces the caller may not read, each
+      namespace whose default label names a namespace the caller does not read, which in
+      another org than its token's a platform admin reads only through a platform grant
+      there, and answer 503 where an org's label state cannot be read; N-1 counts and lists
+      those namespaces and reads no label state. N's `workers.status` leaves out of
+      `code_doc_anchors.repositories` each repository those diagnostics leave out, a
+      restricted one included, and leaves the repositories out where a restricted set or a
+      label state cannot be read; N-1 lists every repository of the admitted orgs. So the
+      same call can be answered more rows, larger counts and more repositories by N-1 than
+      by N, and a 503 by N alone. A call is answered by the build of the replica it
+      reaches, so each holds for every call once every replica runs N, and a rollback needs
+      no step. N's document anchor pass stores in its outcome the number of repositories it
+      skipped, where N-1's stores up to five of them by name with why; both are served as
+      the worker's pass text, a number also to a caller whose text is cut, and the newest
+      pass's row is the one served, so a name N-1 stored is served until a pass of N
+      follows it. `tests/unit/test_admin_diagnostics_restricted_namespaces.py`,
+      `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+      `tests/unit/test_anchor_pass.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
