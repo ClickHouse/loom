@@ -246,12 +246,12 @@ async def test_the_namespaces_of_a_repository_are_paged_the_callers_own_first(
     )
     asked = (ORG, ["repo"], ["human:ana@x.io"])
     keys = [(0, ns) for ns in names]
-    assert await coding_sessions.repo_run_namespaces(*asked) == (keys, names)
+    assert await coding_sessions.repo_run_namespaces(*asked) == keys
     await store.insert_state(ch, _row("r1", 1, namespace="zz", repo_id="repo"))
     await store.insert_state(ch, _row("r1", 1, namespace="other", repo_id="elsewhere"))
-    listed, found = await coding_sessions.repo_run_namespaces(*asked)
-    assert (listed, found) == ([(1, "zz"), *keys], ["zz", *names])
-    assert await coding_sessions.repo_run_namespaces(*asked, after=(1, "zz")) == (keys, names)
-    assert await coding_sessions.repo_run_namespaces(*asked, after=listed[-1]) == ([], [])
+    listed = await coding_sessions.repo_run_namespaces(*asked)
+    assert listed == [(1, "zz"), *keys]
+    assert await coding_sessions.repo_run_namespaces(*asked, after=(1, "zz")) == keys
+    assert await coding_sessions.repo_run_namespaces(*asked, after=listed[-1]) == []
     among = await coding_sessions.repo_run_namespaces(*asked, among=["n0001", "zz", "other"])
-    assert among == ([(1, "zz"), (0, "n0001")], ["zz", "n0001"])
+    assert among == [(1, "zz"), (0, "n0001")]
