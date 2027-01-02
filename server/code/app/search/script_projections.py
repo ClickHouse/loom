@@ -534,6 +534,26 @@ def _validation_lines(
     return frozenset(fn.start + n for n in lines)
 
 
+def _reads_defaults(fn: _Procedure, defaults: bytes) -> bool:
+    """A preview can substitute the table only while its values stay unchanged."""
+    from server.code.app.search.continued_hit import _write
+
+    calls = fn.function.calls
+    returned = False
+    for ref in calls._occurrences(defaults) or []:
+        if ref.type in _SHORTHAND:
+            return False
+        if ref.type != "identifier":
+            continue
+        if calls._binding(ref) is not None:
+            return False
+        if ref.parent.type == "return_statement":
+            returned = True
+        elif not _member_read(ref) or _write(ref):
+            return False
+    return returned
+
+
 def _validation(
     fn: _Procedure,
     fields: set[bytes],
@@ -554,14 +574,7 @@ def _validation(
     returned = {k.text for k in keys}
     if len(keys) != len(returned) or not fields <= returned:
         return None
-    calls = fn.function.calls
-    if not any(
-        ref.type == "identifier"
-        and ref.parent.type == "return_statement"
-        and calls._binding(ref) is None
-        and not calls._written(ref)
-        for ref in calls._occurrences(defaults.encode()) or []
-    ):
+    if not _reads_defaults(fn, defaults.encode()):
         return None
     reads = set()
     for site in fn.uses(fn.params[0]):

@@ -324,6 +324,58 @@ async def test_a_call_can_reject_an_absent_key(statement: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        "if (isCompact) defaults.max = 1;",
+        "defaults['max'] = 1;",
+        "delete defaults.max;",
+        "defaults.max--;",
+        "const limits = defaults; limits.max = 1;",
+        "Object.assign(defaults, { max: 1 });",
+        "reset({ defaults });",
+        "defaults.reset();",
+    ],
+)
+async def test_a_mutable_limit_keeps_the_original_validator(statement: str) -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[0],
+        "if (opts.max && seed > opts.max)",
+        f"{statement}\n    if (seed > defaults.max)",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=765,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert st.result.units[0].body == rows[0].body
+    assert [u.unit_id for u in st.result.units] == [u.unit_id for u in rows[:5]]
+    assert st.result.tokens_returned <= 765
+
+
+async def test_a_guard_can_read_a_limit_from_the_options_table() -> None:
+    rows = _rows(large=True)
+    _replace(rows[0], "opts.max && seed > opts.max", "seed > defaults.max")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2, 3), 650)
+    assert page
+    check, worker, wrapper, table = page[0][:4]
+    assert check.granularity == "preview" and "if (seed > defaults.max)" in check.body
+    assert worker.body and wrapper.body and table.body == _OPTIONS
+
+
+@pytest.mark.parametrize(
     ("binding", "guard"),
     [
         ("const max = 6;", "if (isOutOfRange(opts.seed, { max })) throw RangeError();"),
