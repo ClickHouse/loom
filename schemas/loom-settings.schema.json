@@ -3457,7 +3457,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Document versions a user erasure reads from a content shard at a time, and those the release of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+          "description": "Document versions a user erasure reads from a content shard at a time, and those a label reach or the release of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
         },
         "content_exhaustive_rows": {
           "default": 1100000,
@@ -3499,6 +3499,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Released legal holds a release pass takes, the rest waiting for the next pass, and the waiting documents of a content namespace, or the finished waits of a shard the compaction pass deletes, read at a time (docs/architecture/legal-holds.md#holds-on-content-shards). Read at each page; the default is an estimate."
+        },
+        "content_label_reach_page_documents": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents a label reach reads from a content shard at a time, each with the versions it ends there (docs/architecture/content-shards.md#erasure). Read at each page; the default is an estimate."
         },
         "content_list_min_rows": {
           "default": 32,

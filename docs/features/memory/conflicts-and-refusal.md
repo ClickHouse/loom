@@ -216,7 +216,11 @@ it only when the peer is also below the conflict resolver's floor (0.60): a pair
 that floor and the conflict threshold keeps the verdict the cosine check already reaches.
 The older row becomes `superseded`, its history keeps it, and the write stays active.
 Wording that undoes the change (`undo`, `revert`, `go back to`, or `it is ... again`)
-restores the superseded row and retires the live one. The undo text is not stored.
+restores the superseded row and retires the live one. So does a write that starts with
+`restore`, `roll back`, or `put ... back`, and a write that ends with `the way it was`.
+A fact that only mentions those words later is not an undo. The undo and the stored
+subject both leave out a leading `that`, `the`, `last`, `previous` or `latest`, and a
+trailing `change`, `correction`, `update` or `edit`. The undo text is not stored.
 A pair already at the conflict threshold keeps the namespace policy's verdict.
 `LOOM_CONFLICT_SUBJECT_FLOOR=0` leaves this reach off.
 

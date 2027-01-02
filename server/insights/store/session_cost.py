@@ -23,13 +23,24 @@ from server.core.event_source import (
     unlabelled_sql,
 )
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
+from server.core.session_sql import (
+    BY_ANY_RUN,
+    BY_RUN,
+    BY_SESSION,
+    WINDOW,
+    SessionRows,
+    among_bound,
+    labelled,
+    own,
+    seen,
+)
 from server.insights.domain.session_receipt import CallFacts, LedgerSum, TurnSum
 from server.observability.run_context import RUN_ID_NAMES_RUN_READ
 from server.observability.store.event_reads import LABELS_MAX, judged
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
-# The namespaces one session is looked for in; past it the read says it is cut.
+# The namespaces a session's calls were made in that one read lists; one past it says there
+# are more.
 NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
 # A call about a session or one of its runs, to look at it, to list by it or to judge it later,
 # names it too and is no part of it: counted, a look at an id that does not exist would make
@@ -71,18 +82,23 @@ async def ledger_namespaces(
     *,
     since: datetime,
     until: datetime,
+    after: str = "",
+    among: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[LedgerNamespace]:
-    """The namespaces the session's calls were made in, at most NAMESPACES_MAX + 1. In every
-    namespace of the org, since where a session worked is the question: the caller checks
-    each. A namespace or a connection is taken from no row that carries labels, which is
-    not yet judged: the reads that judge them (`served_labels`) need the namespaces found
-    here, so a session whose only call in a namespace was filed there through a row its
-    readers may not all read is not found there."""
+    """The namespaces the session's calls were made in whose names sort after `after`, in
+    name order, at most NAMESPACES_MAX + 1: one past the bound says the next page starts
+    after the last. In every namespace of the org, or of `among` where it is given, since
+    where a session worked is the question: the caller checks each. A namespace or a
+    connection is taken from no row that carries labels, which is not yet judged: the reads
+    that judge them (`served_labels`) need the namespaces found here, so a session whose
+    only call in a namespace was filed there through a row its readers may not all read is
+    not found there."""
+    bound, bound_params = among_bound(among)
     head = (
         "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller"
-        f" FROM loom.agent_events WHERE org = {{org:String}} AND {WINDOW} AND {_NOT_A_LOOK}"
-        f" AND {unlabelled_sql()}"
+        " FROM loom.agent_events WHERE org = {org:String} AND namespace > {after:String}"
+        f"{bound} AND {WINDOW} AND {_NOT_A_LOOK} AND {unlabelled_sql()}"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -90,6 +106,7 @@ async def ledger_namespaces(
                    AS conn_of
         FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})
         GROUP BY ns
+        ORDER BY ns
         LIMIT {NAMESPACES_MAX + 1}
         """,
         params={
@@ -98,13 +115,34 @@ async def ledger_namespaces(
             "runs": list(runs),
             "since": since,
             "until": until,
+            "after": after,
             "session_form": SESSION_RUN_ID_SQL,
+            **bound_params,
         },
     )
     return [
         LedgerNamespace(str(r["ns"]), tuple((str(run), str(sub)) for run, sub in r["conn_of"]))
         for r in rows
     ]
+
+
+async def holds_own_call(
+    rows: SessionRows, *, every_run: bool = False, ch: _CHClient | None = None
+) -> bool:
+    """Whether one of `rows.namespaces` holds a call of the session the caller made: a
+    request of its own, as `ledger_cost` counts it, taken, as the namespaces are
+    (`ledger_namespaces`), from no row that carries labels. `every_run` matches a call that
+    names any run begun in the session in those namespaces, not only one of `rows.runs`."""
+    inner = labelled(
+        "1 AS one",
+        "loom.agent_events",
+        f"kind != 'worker' AND {own('subject')} AND {_NOT_A_LOOK} AND {unlabelled_sql()}",
+        by_run=BY_ANY_RUN if every_run else BY_RUN,
+    )
+    found = await (ch or _default_client()).query_all(
+        f"SELECT 1 AS own_call FROM ({inner}) LIMIT 1", params=rows.params()
+    )
+    return bool(found)
 
 
 async def served_labels(rows: SessionRows, *, ch: _CHClient | None = None) -> dict[str, list[int]]:

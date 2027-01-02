@@ -41023,7 +41023,113 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1504. **A Go module the tier moved past without building** (no migration): N's
+1504. **Where a coding session's rows lie is walked past the namespaces the caller does not
+      read, and the judged reads of what a session was served wait for every memory row
+      Postgres committed** (no migration, no setting, no stored form, no wire field;
+      `session_walk.walk`, `session_pages.runs_walk`, `session_pages.namespaces_walks`,
+      `runs.session_run_namespaces`, `runs.session_runs`, `run_state.repo_namespaces`,
+      `session_cost.ledger_namespaces`, `session_cost.holds_own_call`,
+      `receipt_reads.receipt_namespaces`, `session_memory.serves_any`,
+      `session_memory._every_row_published`, `memory_sessions._repo_reach`). For
+      `session.receipt`, N reads the namespaces the runs begun in a session lie in, then
+      those its calls were made in and those it was served from, 513 to a page by name, and
+      keeps those the caller reads that are not another person's own place, at most 512 of
+      each kind. It reads the runs among the namespaces of runs it kept, 257 in
+      `(namespace, run_id)` order, keeps 256, and takes the run ids every other read
+      matches, and the earliest start that widens their window, from those alone. Past a
+      bound it reads on and marks `coverage.truncated` only for a further namespace of runs
+      the caller administers or holds a request of its own in, one that names any run of
+      the session there included, or a further namespace it reads that holds a call it is
+      shown (any call of one it administers, a request of its own elsewhere) or a receipt
+      it is served; once the runs are cut, the walks of calls and servings read no page
+      past a full bound. The memory half of `code.agent_sessions` reads the namespaces of
+      the scope's runs 513 to a page, the caller's own first, keeps 512 it reads within
+      half of what is left of the op's budget, and notes
+      `code_index: memory_sessions_capped` only for a further one where it would list a
+      session: one the caller ran a session in, or one it administers. For a token that
+      lists the namespaces it can read, N reads the org's repository registry once a
+      request and reads every page among those names, the repositories and the collections;
+      the gate's checks in that request share the read
+      (`directory.repositories_read_once`), one read of the org's whole registry where each
+      check would read one key. Other tokens read no registry for the walks, and their
+      checks keep their key reads. The receipt checks the grants of the namespaces of runs
+      before it reads the runs, in two statements (the runs and the check of which still
+      name the session), and those of the first pages of calls and servings together,
+      checks of its own. Each page past the first runs as private work within the op's
+      budget and sends the page's read, the grant checks of the namespaces it lists, with
+      one read of the directory of namespace owners, and, where it holds a namespace the
+      caller reads past a bound, one check of it: `holds_own_call` for runs and calls, none
+      where the caller administers the namespace; `serves_any` for servings, with, where
+      the labels may hide a row, the check of the label sets of its derived shadows and,
+      under the Postgres memory authority, the wait for publication. More than 256 runs
+      send one such check, as private work, over the namespaces the runs past the bound lie
+      in. A page or check past the first that fails or runs out of time, or a check whose
+      wait fails, marks no cut and notes `session: cut_unread` (the memory half:
+      `memory_sessions_capped`). Where the receipt then shows nothing else, N answers that
+      error (a 504 `BackendTimeoutError` where the walk ran out of time, a 503 where a
+      grant check could not be verified, a 500 for a program's own error, else the failed
+      read's own), where N-1 answers `no_such_session`. N-1 reads at most 257 runs and 513
+      namespaces of each kind in no key order, whoever reads them: it marks the cut for
+      more than 256 runs or 512 namespaces of calls, and notes `memory_sessions_capped` for
+      more than 512 namespaces of the scope's runs, even where the caller reads none of
+      those past its reads; it leaves out a namespace the caller reads that it did not
+      find; it matches the run ids, and reads from the earliest start, of runs in
+      namespaces the caller does not read too; and past 512 namespaces served it marks the
+      cut only where the caller reads each of the 513 it found and is served a receipt in
+      each, with one private count statement. This replaces what rule 1484 says of
+      `session.receipt` past 512 namespaces served: N sends no count statement beside the
+      halves for that cut, and `session_memory.served_past_cap` is gone. So for a session
+      with more runs or namespaces than those bounds, the cut, the note, the window, which
+      runs a read matches and which namespaces' rows are listed can differ by the replica
+      that serves it. Under the Postgres memory authority, where the caller's labels may
+      hide a row of a namespace, `session.list`, `code.agent_sessions` and
+      `session.receipt` on N wait, as private work, for ClickHouse to hold every memory
+      row committed in the namespace and its shadow, whoever reads it, and withhold the
+      namespace while a delivery owing one is parked; N-1 waits for the revisions the
+      caller's label scope admits alone. So while a row the caller does not read is in
+      flight, N-1 counts and lists the receipts of its key, where N leaves them out, and N
+      withholds the namespace and notes `session: servings_unpublished` when that wait
+      fails, a backlog or a parked delivery of revisions the caller does not read
+      included. Neither build stores anything, so a rollback needs no step.
+      `tests/unit/test_session_receipt.py`,
+      `tests/unit/test_session_calls_cut_local_ch.py`,
+      `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1505. **The poster picker names only the namespaces its caller reads, and
+      `inbox.list` with `mine_everywhere` chooses its inboxes before its `limit`**
+      (no migration, no setting, no stored form, no wire field;
+      `inboxes._readable_named`, `inboxes._principal_book`,
+      `inboxes._postable_inboxes`, `repo.subjects_seen`). N's `inbox.principals`
+      keeps each grant and each service account's claim to the namespaces the caller
+      may read among those a grant, a claim or the inbox names, lists a `*` service
+      account only where a grant on one shows its creator, and lists a subject the
+      ledger saw calling in one in the last 30 days with a call that succeeded;
+      `last_seen` is that subject's newest such call, null past 30 days, read from
+      `agent_events` and `agent_events_private`, a call whose row carries labels
+      only for a caller served them. It counts `truncated` over the principals it
+      shows, and a namespace whose reach cannot be read is left out, and `degraded`
+      carries `identity: principals_unverified`, which names no namespace. A
+      platform grant's admission in the checks of `inbox.list` with
+      `mine_everywhere` leaves a `namespace.platform_access` row only for the owner
+      namespace of an inbox it lists. N-1 lists every live grant and service account
+      of the org and every subject of `subject_last_seen`, with every namespace and
+      role they hold and the newest call anywhere in the org. N's `inbox.list` with
+      `mine_everywhere` binds the owner namespaces the caller may write and its
+      poster subject in one statement before its `limit`; N-1 reads `limit` inboxes
+      of the org by name and filters them, so it can list fewer or none, and leaves
+      an audit row for each namespace among those it checked that a platform grant
+      admitted. So the same call can be answered more principals, namespaces and
+      roles, other `last_seen` values, and fewer inboxes, by N-1 than by N. A call
+      is answered by the build of the replica it reaches, so each holds for every
+      call once every replica runs N. Both builds read rows both builds write, and
+      the change stores nothing, so a rollback needs no step.
+      `tests/unit/test_task_inbox.py` and
+      `tests/unit/test_inbox_trust_by_subject.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1506. **A Go module the tier moved past without building** (no migration): N's
       `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
       every such file of it when the window changed its own `go.mod` or `go.sum`, a
       `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -41031,7 +41137,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
       run from that base that builds the module ends the mark, also for a file whose change
       was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-      run's target lacks: the mark then becomes the target's revision mark (rule 1505), one
+      run's target lacks: the mark then becomes the target's revision mark (rule 1507), one
       an unbuilt mark may have replaced. N-1 reads
       the mark as in force, as it reads any non-empty one, and empties it when it applies
       the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -41062,7 +41168,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lacks or the batch's read of the builds' manifests passed 100,000 names before that
       build's. It takes and
       gives up the namespace's
-      file-rows fence (rule 1505) before its first read, then inside the fence reads the rows
+      file-rows fence (rule 1507) before its first read, then inside the fence reads the rows
       stamped since and writes the
       watermark, stamped two seconds before the second it took the fence in again. N-1's
       apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -41101,7 +41207,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       module it would run from a commit, or does not run: unless a run of the pass builds
       the module in full, the pass marks each file of the module with compiler rows
       (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-      a mark that stands there other than a revision mark (rule 1505), which the move can
+      a mark that stands there other than a revision mark (rule 1507), which the move can
       end, ends none of the module's marks after the move, and leaves the module owed in
       full past it. N also keeps each other entry another pass wrote there after its read:
       a module it does not name stays owed from that entry's base past its move unless a
@@ -41207,7 +41313,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 alone, until a window N runs that changes the file or that config, or N's next
       full run. The mixed-version gate does not check this rule.
 
-1505. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+1507. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
       compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
       row, no newer than the tier's watermark, was indexed at a commit the delta's commit
       does not contain, with a blob other than the file's there, by the entry's mirror
@@ -41222,7 +41328,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
       the mark, and so does a later N move that finds the row holding the bytes of the mark's
       commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-      1504), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+      1506), and so does an uploaded Go batch for a file of a module whose `go.mod` or
       `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
       it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
       changed, and a batch past an unbuilt window for a file it marks. N's fast tier
@@ -41281,7 +41387,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse's clock, and `tests/unit/test_code_file_rows_fence.py` the rows the fence
       stamps. The mixed-version gate does not check this rule.
 
-1506. **A native pass and a batch of one compiler tier exclude each other** (no
+1508. **A native pass and a batch of one compiler tier exclude each other** (no
       migration): an N native pass, a worker's or a
       `loom code scip-full` run's, holds its tier's compiler rows of the entry from its first
       apply (a Go full run's from before its read of the files with compiler rows, after
@@ -41361,13 +41467,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a native pass that applies between a batch's apply and its move leaves its older rows,
       which read current under the batch's watermark until an apply of the file. Once no N-1
       process applies batches or runs native passes, no pass and batch of one tier overlap.
-      A rollback leaves the marks, as rule 1505 says, the lease keys, which expire, and the
+      A rollback leaves the marks, as rule 1507 says, the lease keys, which expire, and the
       `_applying` rows, which N-1 ignores.
       `tests/integration/test_code_scip_tier_watermark.py` checks the key, and
       `tests/unit/test_scip_entry_lock.py` the lease and the claim. The mixed-version gate
       does not check this rule.
 
-1507. **A late batch, or one built from another base, marks stale what it does not answer
+1509. **A late batch, or one built from another base, marks stale what it does not answer
       for** (no migration): an N batch whose commit the entry's mirror reads an ancestor of
       the commit its tier's watermark holds, or of the later commit an N late batch's move
       kept in the watermark's detail, leaves each file whose compiler rows' newest versions, a
@@ -41432,12 +41538,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       out only `scip_stale:` rows, return them too: `code.index_status`'s state on an N-1
       pod, and the reads of every configured namespace's state (`all_state_many`) behind its
       repository scope, its watches and its memory links.
-      A rollback leaves the marks, as rule 1505 says, and the `scip_dropped:` rows, which
+      A rollback leaves the marks, as rule 1507 says, and the `scip_dropped:` rows, which
       an operator deletes per tier as the marks (`code-index-operations.md`).
       `tests/integration/test_code_scip_tier_watermark.py` checks both. The mixed-version
       gate does not check this rule.
 
-1508. **A compiler batch applies only as its record names it** (no migration): N
+1510. **A compiler batch applies only as its record names it** (no migration): N
       refuses a batch's parts that are a delta of another commit than its record names,
       where N-1 applies them as that record's, and leaves a batch whose order it cannot
       read pending, where N-1 applies it as not late. An N apply under the ClickHouse
@@ -41457,7 +41563,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       past an N-1 move. An N apply reads only the parts the record counts, where N-1
       reads every part stored under the ID, and holds a batch whose parts are no delta
       of the record's commit for two minutes after its newest part before it fails it,
-      named by the tier's `_applying` key (rule 1506) or not, where N-1 fails one it
+      named by the tier's `_applying` key (rule 1508) or not, where N-1 fails one it
       cannot read at once. Its applied or failed record takes one version past the
       record it read, so a record an upload wrote meanwhile stays the newest, where
       N-1's, at its host's clock, hides it.
@@ -41498,7 +41604,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
       marked `revision:` and the commit, where N-1 retires them, and the file then reads
       current there with no compiler row.
-      A rollback leaves those marks, as rule 1505 says.
+      A rollback leaves those marks, as rule 1507 says.
       `tests/integration/test_code_scip_tier_watermark.py` checks this rule; the
       mixed-version gate does not.
 
