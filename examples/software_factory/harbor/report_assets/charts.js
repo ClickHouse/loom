@@ -74,8 +74,7 @@ function addFirstPrompt(cell, valueFor) {
   cell.append(node("small", `${read} read · ${write} written · ${uncached} uncached`));
 }
 function aggregate(rows, arm, metric) {
-  // A failed treatment tested no treatment: it is in no total, rate or mean.
-  const observed = rows.filter((row) => row.arm === arm && row.state !== "pending" && !row.failed_treatment);
+  const observed = rows.filter((row) => row.arm === arm && row.state !== "pending");
   const measured = observed.filter((row) => metric.key !== "resolved" || row.state === "complete");
   const values = measured
     .map((row) => row[metric.key])
@@ -428,7 +427,7 @@ function render() {
     .filter(Boolean)
     .join("\n\n");
   byId("notes").textContent =
-    "Cost uses Claude Code session totals, including failed attempts. Setup and judging costs are separate. " +
+    "Cost uses Claude Code session totals, including attempts that failed hidden tests. Setup and judging costs are separate. " +
     (data.blind_judge === false
       ? "No blind judge ran; hidden tests alone grade the attempts. "
       : "Blind judgments are separate from hidden tests and remain unknown until measured. ") +

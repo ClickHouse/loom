@@ -19,7 +19,7 @@ The output directory contains:
   agent time, tests, Loom calls, memory writes and tokens and total tool calls, with scenario and attempt filters.
   The matched table shows cost and time changes from No Loom, first-prompt cache activity, and solver token totals with cache reads, cache writes and output.
   The first-prompt and solver totals use Anthropic's usage counters in the Claude Code stream. Missing counters remain unknown.
-  Spend per verified solve adds Claude Code's reported session costs, including failed attempts, and divides by the number of hidden-test passes.
+  Spend per verified solve adds Claude Code's reported session costs, including attempts that failed hidden tests, and divides by the number of hidden-test passes.
 - `reporting-manifest.json`: source job, derived jobs and report locations.
 
 With three scenarios, three repeats and five arms, the primary comparison has

@@ -237,8 +237,9 @@ order does not change with the arms; the analysis keeps only the contrasts whose
 two arms ran. The corrections study's series also runs the five tasks the profile
 adds for it. Each round runs the run's arms for each issue in a fixed order,
 serially and without Harbor retries, so arm position is not randomized.
-Every failure remains included. Repeats do not create independent issues, and
-three issues do not establish a general result across repositories.
+Every failure remains included, except a failed treatment, which is counted apart
+(above). Repeats do not create independent issues, and three issues do not establish
+a general result across repositories.
 
 Native results stay immutable. Derived Harbor views align matching issue/repeat
 rows across arms and record the original identifiers and source hashes. Reports

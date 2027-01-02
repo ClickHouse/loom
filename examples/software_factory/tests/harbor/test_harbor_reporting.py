@@ -393,8 +393,8 @@ class HarborReporting(unittest.TestCase):
         comparison = (self.root / "reports/COMPARISON.md").read_text()
         self.assertIn("27/27 attempts observed across 3 distinct scenarios.", comparison)
         self.assertIn(
-            "1 of them show no loaded Loom plugin: failed treatments, which the arm tables "
-            "do not count as observed.",
+            "Failed treatments (no loaded Loom plugin): 1; the arm tables do not count them "
+            "as observed.",
             comparison,
         )
         self.assertIn("| Loom + SCIP + historical memory | 8 / 9 |", comparison)

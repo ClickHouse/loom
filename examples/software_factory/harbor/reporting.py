@@ -816,8 +816,8 @@ def _generate(
     )
     if failed:
         text += (
-            f"{failed} of them show no loaded Loom plugin: failed treatments, which the "
-            "arm tables do not count as observed.\n\n"
+            f"Failed treatments (no loaded Loom plugin): {failed}; the arm tables do not "
+            "count them as observed.\n\n"
         )
     if fairness_verified is False:
         text += "Trial configuration failed the fairness audit.\n\n"
