@@ -1228,6 +1228,9 @@ _EVERY_REVISION = {
     ("server/memory/app/record_admission.py", "_writers_published"): (
         "a record is judged by its writer's row, which hides the record only once published"
     ),
+    ("server/memory/app/decision_residue.py", "_published"): (
+        "a pass with no caller, which keeps a row a person brought back by any version of it"
+    ),
 }
 _WAITS = {"admit", "published_reads", "admit_review_rows"}
 

@@ -202,9 +202,19 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   cascade also finds and purges the copies a purge that took the namespace's name alone
   left there. Such a copy stays while a person stands behind it and loses from its
   history the other texts the extractor wrote, unless a provider's terms removed the
-  document, which takes a pinned copy too. It cannot find the copies that a purge under
-  an `erasure` cause on an earlier build left there, since that purge deleted the
-  decision's lineage outright
+  document, which takes a pinned copy too. A purge under an `erasure` cause on an
+  earlier build deleted the decision's lineage outright, so the cascade finds the copies
+  such a purge left there by the erasure's records. A completed person erasure that
+  listed the decision for its purge takes the copy whole, a pinned one too, if the copy
+  was written before the erasure started purging decisions or before it listed this one;
+  with Postgres as the memory authority, a copy written after the erasure started
+  purging decisions and before it listed this one goes only if no person stands behind
+  it. The record of a held document's release that purged the decision and the cascade's
+  own audit of the purge find copies too, and such a copy stays while a person stands
+  behind it and loses from its history the other texts the extractor wrote. A person
+  erasure's records last about 90 days after its request, a release's 90 days after the
+  release, and an audit row can be missing (its write does not fail the purge, and audit
+  retention removes rows), so a copy left by an older purge with no record stays
   ([residue in the derived shadow](../../architecture/decision-lineage.md#residue-in-the-derived-shadow)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of
