@@ -1769,7 +1769,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # the request's row already counts as the server's.
         ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
-        ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
+        ("server/tasks/app/inboxes.py", "_postable_inboxes", never),
+        # The namespaces of the org's grants and service accounts, which Loom finds itself:
+        # one whose reach cannot be read is left out of the poster picker, and `degraded`
+        # carries `identity: principals_unverified`, which names no namespace.
+        ("server/tasks/app/inboxes.py", "_readable_named", never),
         # A repository group is listed either way; this picks whether its maintainer
         # flag is set.
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),

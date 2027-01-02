@@ -305,6 +305,11 @@ def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
         capsys.readouterr().err
     )
     assert not out.exists()
+    # Rung L's rig check names the missing flag itself, whoever calls it.
+    args = cli.parser().parse_args(["run", "--out", str(out)])
+    assert cli.rig_refusal(args) == (
+        "rung L draws its corpus from the generator a rig calibrated: --rig"
+    )
 
 
 def _rig(tmp_path, checks: list[dict[str, str]], seed: int = 3) -> str:
@@ -1165,8 +1170,12 @@ def test_a_section_read_whole_is_not_merged_from_the_results_files(tmp_path) -> 
 
     with pytest.raises(ValueError, match="different embedder sections"):
         cli.read_results([a, b])
-    found = cli.read_results([a, b], [f"embedder={embedder}", f"searches={searches}"])
-    assert found == {"embedder": {"correct": True}, "searches": [9]}
+    found = cli.read_results([a, b], [f"embedder={embedder}"])
+    assert found == {"embedder": {"correct": True}, "searches": [1, 2]}
+    # A section read whole is another harness's report, a JSON object; list sections are
+    # the run's own rows, joined across its results files.
+    with pytest.raises(ValueError, match=f"^{re.escape(searches)}: not a JSON object$"):
+        cli.read_results([a, b], [f"searches={searches}"])
 
 
 def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsys) -> None:
@@ -1179,7 +1188,7 @@ def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsy
 
 
 @pytest.mark.parametrize("flag", ["--results", "--model", "--section"])
-@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff", b"[]"])
 def test_judge_refuses_a_file_missing_or_malformed_and_names_it(
     tmp_path, capsys, flag, content
 ) -> None:
@@ -1275,15 +1284,17 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     del no_transitions["transitions"]
     section = ["--rung-l-section", f"transitions={transitions}"]
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions, *section)) is None
-    # The files are merged as `judge` merges them, a section read whole aside.
+    # The files are merged as `judge` merges them, a section read whole aside; two that
+    # differ raise, which `run` refuses on.
     extra = ["--rung-l", _written(tmp_path, "extra.json", {"transitions": {}})]
-    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
-    assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    why = f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
+        cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
 
 
 @pytest.mark.parametrize("flag", ["--model", "--rung-l"])
-@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff", b"[]"])
 def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
     tmp_path, capsys, flag, content
 ) -> None:
@@ -1303,6 +1314,47 @@ def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
 
     err = capsys.readouterr().err
     assert err.startswith("refused: ") and str(path) in err
+
+
+@pytest.mark.parametrize("content", [None, b"[]"], ids=["missing", "a list"])
+@pytest.mark.parametrize(
+    ("rung", "flag"),
+    [("H2", "--model"), ("H3", "--growth"), ("H3", "--rig"), ("L", "--rig"), ("L", "--out")],
+)
+def test_run_is_refused_on_an_input_file_missing_or_not_an_object_and_names_it(
+    tmp_path, capsys, monkeypatch, rung, flag, content
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    broken = tmp_path / "broken.json"
+    if content is not None:
+        broken.write_bytes(content)
+    files = {
+        "--model": _written(tmp_path, "model.json", {"peak_rate": 300.0}),
+        "--growth": _written(tmp_path, "growth.json", {"generator": _generator_section()}),
+        "--rig": _written(tmp_path, "rig.json", {"spec": RIG_SPEC}),
+        "--out": str(tmp_path / "out.json"),
+    }
+    files[flag] = str(broken)
+    spends = ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+    by_rung = {
+        "H2": [*spends, "--leg", "latency", "--model", files["--model"]],
+        "H3": [*spends, "--corpus", "generator", "--rig", files["--rig"]],
+        # A resumed rung L reads the results it resumes.
+        "L": ["--rig", files["--rig"], "--resume"],
+    }
+    argv = ["run", "--rung", rung, "--out", files["--out"], *by_rung[rung]]
+    if rung == "H3":
+        argv += ["--growth", files["--growth"]]
+
+    # Exit 2, not the 1 of a traceback.
+    assert cli.main(argv) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(broken) in err
 
 
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(

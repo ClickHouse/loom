@@ -41097,6 +41097,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1505. **The poster picker names only the namespaces its caller reads, and
+      `inbox.list` with `mine_everywhere` chooses its inboxes before its `limit`**
+      (no migration, no setting, no stored form, no wire field;
+      `inboxes._readable_named`, `inboxes._principal_book`,
+      `inboxes._postable_inboxes`, `repo.subjects_seen`). N's `inbox.principals`
+      keeps each grant and each service account's claim to the namespaces the caller
+      may read among those a grant, a claim or the inbox names, lists a `*` service
+      account only where a grant on one shows its creator, and lists a subject the
+      ledger saw calling in one in the last 30 days with a call that succeeded;
+      `last_seen` is that subject's newest such call, null past 30 days, read from
+      `agent_events` and `agent_events_private`, a call whose row carries labels
+      only for a caller served them. It counts `truncated` over the principals it
+      shows, and a namespace whose reach cannot be read is left out, and `degraded`
+      carries `identity: principals_unverified`, which names no namespace. A
+      platform grant's admission in the checks of `inbox.list` with
+      `mine_everywhere` leaves a `namespace.platform_access` row only for the owner
+      namespace of an inbox it lists. N-1 lists every live grant and service account
+      of the org and every subject of `subject_last_seen`, with every namespace and
+      role they hold and the newest call anywhere in the org. N's `inbox.list` with
+      `mine_everywhere` binds the owner namespaces the caller may write and its
+      poster subject in one statement before its `limit`; N-1 reads `limit` inboxes
+      of the org by name and filters them, so it can list fewer or none, and leaves
+      an audit row for each namespace among those it checked that a platform grant
+      admitted. So the same call can be answered more principals, namespaces and
+      roles, other `last_seen` values, and fewer inboxes, by N-1 than by N. A call
+      is answered by the build of the replica it reaches, so each holds for every
+      call once every replica runs N. Both builds read rows both builds write, and
+      the change stores nothing, so a rollback needs no step.
+      `tests/unit/test_task_inbox.py` and
+      `tests/unit/test_inbox_trust_by_subject.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
