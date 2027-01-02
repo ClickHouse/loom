@@ -60,7 +60,7 @@ from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clock_fake import ManualClock
-from tests.unit.loop_lag import worst_lag
+from tests.unit.loop_lag import threads_of, worst_lag
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
@@ -181,13 +181,14 @@ def test_a_pick_under_tiny_weights_takes_its_share_in_as_many_steps() -> None:
 
 
 class _Base:
-    """The served embedder: a call per `embed_many`, a token a word; an input holding
-    `too_long` is refused as too long."""
+    """The served embedder: a call per `embed_many`, a token a word, and `vectors` in turn
+    when given; an input holding `too_long` is refused as too long."""
 
     model_name = "m"
     dim = 8
     max_input_tokens = None
     too_long = "enormous"
+    vectors: list[list[float]] | None = None
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -199,6 +200,8 @@ class _Base:
         if any(self.too_long in t for t in texts):
             raise EmbedderInputTooLarge("an input is past the model's limit")
         self.calls.append(list(texts))
+        if self.vectors is not None:
+            return [self.vectors[i % len(self.vectors)] for i in range(len(texts))]
         return [[float(len(t)), 1.0, -1.0, 0.5, 2.0, 0.0, 1.0, 1.0] for t in texts]
 
     def count_tokens(self, text: str) -> int:
@@ -1502,21 +1505,11 @@ async def test_a_route_part_past_the_turns_end_lands_what_its_call_brought_back(
 # -- a batch's vectors, off the event loop -------------------------------------------------
 
 
-class _Answers:
-    """The served embedder, answering a batch at once with `vectors` in turn."""
-
-    model_name = "m"
-    max_input_tokens = None
-
-    def __init__(self, vectors: list[list[float]], dim: int) -> None:
-        self.vectors = vectors
-        self.dim = dim
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        return [self.vectors[i % len(self.vectors)] for i in range(len(texts))]
-
-    def count_tokens(self, text: str) -> int:
-        return 1
+def _answering(vectors: list[list[float]], dim: int) -> Any:
+    """A prefix embedder's served base of `dim` dimensions, answering `vectors` in turn."""
+    base = _Base()
+    base.vectors, base.dim = vectors, dim
+    return base
 
 
 def _picked(world: _World, count: int, models: list[str]) -> list[embed_drain._Chunk]:
@@ -1538,14 +1531,14 @@ def _picked(world: _World, count: int, models: list[str]) -> list[embed_drain._C
     return out
 
 
-async def test_a_batchs_vectors_are_cut_and_coded_without_holding_the_event_loop(
+async def test_a_full_batch_is_cut_and_coded_without_holding_the_event_loop(
     world: _World,
 ) -> None:
     """A full batch under both models of a switch: two thousand 3,072-dimension vectors
     cut to their prefixes and coded as int8."""
     served = [math.sin(i) for i in range(3072)]
     models = [f"prefix:{CONTENT_DIMS}:m", "prefix:512:m"]
-    embedders = {m: PrefixEmbedder(base=_Answers([served], 3072), spec=m) for m in models}
+    embedders = {m: PrefixEmbedder(base=_answering([served], 3072), spec=m) for m in models}
     work = _picked(world, 1000, models)
     batch = embed_drain._Batch(_Client(world), Counter())
     start = time.perf_counter()
@@ -1555,10 +1548,10 @@ async def test_a_batchs_vectors_are_cut_and_coded_without_holding_the_event_loop
     took = time.perf_counter() - start
     assert down is None and [len(v) for v in vectors.values()] == [2000]
     # Built on the loop, the batch's vectors would stall it for as long as they took.
-    assert lag < max(0.1, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
+    assert lag < max(0.05, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
 
 
-async def test_a_batchs_vectors_are_projects_cuts_and_a_bad_one_is_refused_as_before(
+async def test_the_vectors_of_record_match_project_and_a_bad_one_is_refused(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     served = [
@@ -1566,16 +1559,10 @@ async def test_a_batchs_vectors_are_projects_cuts_and_a_bad_one_is_refused_as_be
         [3.0, -4.0, 12.0, 1.5],
         [0.0, -0.0, 0.0, 0.0],
     ]
-    threads: list[threading.Thread] = []
-
-    def cut(vec: list[float], dim: int) -> list[float]:
-        threads.append(threading.current_thread())
-        return project(vec, dim)
-
-    monkeypatch.setattr(prefix_embedder, "project", cut)
+    threads = threads_of(monkeypatch, prefix_embedder, "project")
     model = "prefix:3:m"
     work = _picked(world, 3, [model])
-    embedders = {model: PrefixEmbedder(base=_Answers(served, 4), spec=model)}
+    embedders = {model: PrefixEmbedder(base=_answering(served, 4), spec=model)}
     batch = embed_drain._Batch(_Client(world), Counter())
     vectors, down = await embed_drain._send(batch, work, embedders, embed_drain.Result())
     assert down is None
@@ -1591,6 +1578,6 @@ async def test_a_batchs_vectors_are_projects_cuts_and_a_bad_one_is_refused_as_be
         ([1.0, 2.0], "vector of 2 dims cannot be cut to a 3-prefix"),
         ([], "0 values are not a vector of 'prefix:3:m'"),
     ):
-        embedders = {model: PrefixEmbedder(base=_Answers([vector], 4), spec=model)}
+        embedders = {model: PrefixEmbedder(base=_answering([vector], 4), spec=model)}
         with pytest.raises(ValueError, match=re.escape(error)):
             await embed_drain._send(batch, work[:1], embedders, embed_drain.Result())

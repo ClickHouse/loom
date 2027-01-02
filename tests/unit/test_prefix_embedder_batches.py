@@ -14,7 +14,7 @@ import pytest
 from server.core.vectors.prefix import CONTENT_DIMS, project
 from server.embedding import prefix as prefix_embedder
 from server.embedding.prefix import PrefixEmbedder
-from tests.unit.loop_lag import worst_lag
+from tests.unit.loop_lag import threads_of, worst_lag
 
 
 class _Served:
@@ -43,10 +43,10 @@ async def test_a_batch_is_cut_without_holding_the_event_loop() -> None:
     took = time.perf_counter() - start
     assert len(got) == 2000 and _bits(got[-1:]) == _bits([project(served, CONTENT_DIMS)])
     # Cut on the loop, the batch would stall it for as long as the cuts took.
-    assert lag < max(0.1, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
+    assert lag < max(0.05, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
 
 
-async def test_each_cut_is_projects_own_and_a_short_vector_is_refused_as_before(
+async def test_the_cuts_match_project_and_a_short_vector_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     served = [
@@ -57,13 +57,7 @@ async def test_each_cut_is_projects_own_and_a_short_vector_is_refused_as_before(
         # A placeholder stays empty.
         [],
     ]
-    threads: list[threading.Thread] = []
-
-    def cut(vec: list[float], dim: int) -> list[float]:
-        threads.append(threading.current_thread())
-        return project(vec, dim)
-
-    monkeypatch.setattr(prefix_embedder, "project", cut)
+    threads = threads_of(monkeypatch, prefix_embedder, "project")
     embedder = PrefixEmbedder(base=_Served(served, 4), spec="prefix:3:served")
     got = await embedder.embed_many(["a", "b", "c", "d"])
     assert _bits(got) == _bits([project(v, 3) for v in served])

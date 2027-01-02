@@ -1,14 +1,16 @@
 """A Matryoshka-prefix twin of the chunk vectors is the
 vector leg's default shortlist. The label parses, the projection is a unit
 prefix, the prefix embedder wraps the served one, a chunk insert fans a
-projected copy out to the twin table, the fill statement is well-formed, and
-the read path uses the default with one provider call and falls back to the
-full scan when the twin has nothing."""
+projected copy out to the twin table, cut off the event loop, the fill statement
+is well-formed, and the read path uses the default with one provider call and
+falls back to the full scan when the twin has nothing."""
 
 from __future__ import annotations
 
 import asyncio
 import math
+import threading
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -23,8 +25,12 @@ from server.core.vectors import prefix
 from server.embedding import embedder as emb
 from server.embedding.prefix import PrefixEmbedder
 from server.settings import settings
+from tests.unit.loop_lag import threads_of, worst_lag
 
 _MAP = '{"prefix:2:text-embedding-3-large": {"table": "loom.code_chunks_prefix", "dim": 2}}'
+_WIDE_MAP = (
+    '{"prefix:512:text-embedding-3-large": {"table": "loom.code_chunks_prefix", "dim": 512}}'
+)
 
 
 @pytest.fixture
@@ -151,11 +157,72 @@ def test_without_a_configured_twin_the_insert_is_what_it_was(
 ) -> None:
     monkeypatch.setattr(settings, "code_vector_tables", "")
     vt.reset()
+    built = threads_of(monkeypatch, pt, "twin_rows")
     ch = _CH()
     repo = CodeRepo.__new__(CodeRepo)
     repo._ch = ch
     asyncio.run(CodeRepo.insert_rows(repo, "code_chunks", [_chunk("c1", [1.0, 0.0, 0.0, 0.0])]))
     assert [t for t, _ in ch.inserts] == ["loom.code_chunks"]
+    # No twin to build, so no hop to the twin thread.
+    assert built == []
+
+
+def _repo() -> tuple[Any, _CH]:
+    ch = _CH()
+    repo = CodeRepo.__new__(CodeRepo)
+    repo._ch = ch
+    return repo, ch
+
+
+@pytest.fixture
+def wide_twin(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(settings, "code_vector_tables", _WIDE_MAP)
+    vt.reset()
+    yield
+    vt.reset()
+
+
+async def test_a_large_insert_builds_its_twin_rows_without_holding_the_event_loop(
+    wide_twin: None,
+) -> None:
+    """An embed recovery pass's insert: two thousand 3,072-dimension rows, each cut to a
+    512-dimension twin."""
+    served = [math.sin(i) for i in range(3072)]
+    repo, ch = _repo()
+    start = time.perf_counter()
+    _, lag = await worst_lag(
+        CodeRepo.insert_rows(repo, "code_chunks", [_chunk(f"c{i}", served) for i in range(2000)])
+    )
+    took = time.perf_counter() - start
+    rows = ch.inserts[1][1]
+    assert len(rows) == 2000 and rows[-1]["embedding"] == prefix.project(served, 512)
+    # Built on the loop, the twin rows would stall it for as long as they took.
+    assert lag < max(0.05, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
+
+
+async def test_the_twin_rows_match_project_and_a_short_vector_is_refused(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = [
+        [0.6, 0.8, 0.0, 0.0],
+        [3.0, -4.0, 12.0, 1.5],
+        # A zero vector is kept as it is, signs included.
+        [0.0, -0.0, 0.0, 0.0],
+        # A placeholder stays empty.
+        [],
+    ]
+    threads = threads_of(monkeypatch, pt, "project")
+    repo, ch = _repo()
+    await CodeRepo.insert_rows(
+        repo, "code_chunks", [_chunk(f"c{i}", v) for i, v in enumerate(served)]
+    )
+    got = [r["embedding"] for r in ch.inserts[1][1]]
+    assert [[x.hex() for x in v] for v in got] == [
+        [x.hex() for x in prefix.project(v, 2)] for v in served
+    ]
+    assert len(threads) == 4 and threading.current_thread() not in threads
+    with pytest.raises(ValueError, match="vector of 1 dims cannot be cut to a 2-prefix"):
+        await CodeRepo.insert_rows(repo, "code_chunks", [_chunk("c", [1.0])])
 
 
 def test_fill_statement_has_matching_arity_and_no_column_aliases() -> None:
