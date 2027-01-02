@@ -6,9 +6,11 @@ name an owner one the caller does not review (`per_item_leg`); and only a collec
 reads how many decisions no one may review, over a view no filter of the list narrows
 (`_no_reviewer_count`). The `owner_unadmitted` leg reads the mirror's owned rows from the
 page's position, as many as its worklist entry counts, and is bounded where that read
-stopped, so the pages reach every one. A page a full leg would leave empty reads on from
-its bound, up to the mirror's bound. A per-item row serves the words of the item it
-governs from alone: its quotes, check flags and item, and a revision stated there."""
+stopped, so the pages reach every one. A first page reads the newest mirror rows its
+per-item count covers in one leg, the count every page of the list answers, and a later
+page that ends at a full leg's bound reads on from it, up to the mirror's bound. A
+per-item row serves the words of the item it governs from alone: its quotes, check flags
+and item, and a revision stated there."""
 
 from __future__ import annotations
 
@@ -444,6 +446,30 @@ async def test_a_full_page_ends_at_its_last_row_and_names_a_next_page_by_readabl
     mirror.own.append(_own(5))
     rows, last = await _reader_page(mirror, monkeypatch, limit=2, later=later)
     assert (rows, last) == (["o-50", "m-45"], _at(admitted))
+
+
+@pytest.mark.parametrize("refused", [0, 24])
+async def test_refused_rows_that_fill_a_leg_change_neither_the_page_nor_its_count(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int
+) -> None:
+    """Fails when, with a limit of 10 (a later page's leg reads 20 mirror rows), the 25
+    mirror decisions newer than the collection's own, the newest of them alone admitted,
+    cut the collection's own decisions from a first or a later page, end it at a refused
+    row, or move `total`: each page serves that decision and the 9 newest own ones, names
+    a next page after the 9th, and counts 13, as with no refused decision."""
+    _as_reader(monkeypatch)
+    mirror.own = [_own(n) for n in range(12, 0, -1)]
+    mirror.page = [_key(n) for n in range(50, 49 - refused, -1)]
+    mirror.admitted = {"m-50"}
+    mirror.reviewing = mirror.unreviewed = frozenset()
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=10)
+    served = ["m-50", *(f"o-{n:02d}" for n in range(12, 3, -1))]
+    first = await rq._waiting(inp, CALLER, IDS, None)
+    assert ([r.memory_id for r in first.rows], first.last) == (served, _at(_own(4)))
+    assert (first.total, first.counted) == (13, rq._ItemCount(1, 0, False))
+    later = await rq._waiting(inp, CALLER, IDS, rq._Resume(_later().at, first.counted))
+    assert ([r.memory_id for r in later.rows], later.last) == (served, _at(_own(4)))
+    assert (later.total, later.participant_items) == (13, 0)
 
 
 @pytest.mark.parametrize("order", ["AAAAAA", "ARRRAAAAA", "AAARAAA"])
