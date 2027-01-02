@@ -186,16 +186,24 @@ def unreplied_usd(task: Task, path: str, usage_file: str, held: Sequence[str]) -
 
 
 def _cancelled(
-    task: Task, path: str, usage_file: str, held: Sequence[str], record: Callable[[float], None]
+    task: Task,
+    path: str,
+    usage_file: str,
+    held: Sequence[str],
+    bound: float,
+    record: Callable[[float, bool], None],
 ) -> None:
-    """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`; a run
-    whose usage file prices nothing is named on stderr, as the tasks are stopping anyway."""
+    """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`: its
+    usage file's, else `bound`, the most one run's model calls cost, marked estimated and
+    named on stderr, as the tasks are stopping anyway. A run cancelled before its command
+    wrote the file cannot be told from one that lost it, so it is saved at `bound` too."""
     try:
         usd = unreplied_usd(task, path, usage_file, held)
     except ValueError as e:  # Unread or Unpriced
-        print(f"model dollars not counted: {e}", file=sys.stderr)
+        print(f"model dollars estimated at --agent-run-usd ${bound:.2f}: {e}", file=sys.stderr)
+        record(bound, True)
         return
-    record(usd)
+    record(usd, False)
 
 
 def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> dict[str, Any]:
@@ -268,7 +276,7 @@ async def paired_runs(
     served: Mapping[str, Served],
     args: argparse.Namespace,
     spent: Callable[[float], None],
-    record: Callable[[float], None],
+    record: Callable[[float, bool], None],
 ) -> dict[str, Any]:
     """The first `want` of `tasks` run by the agent command once on each path `served`,
     `--agent-concurrency` tasks at once, and the verdict of each task's pair
@@ -276,10 +284,13 @@ async def paired_runs(
     whose path left a call unanswered is broken. A task broken on either path is left out
     and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
     `want`; past it no task starts and the verdict is unresolved. Each run's model dollars
-    go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`, Unread
-    for a run with neither). A run cancelled in flight, as the others are once one raises,
-    hands its usage file's dollars to `record`, which must not raise. The usage files are in
-    a temporary directory, removed once the tasks end or stop."""
+    go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`). A run
+    cancelled in flight, as the others are once one raises, hands its usage file's dollars
+    to `record`, which must not raise. A run whose usage prices nothing stops the tasks
+    (Unread, Unpriced): it, and each cancelled run whose file prices nothing, goes to
+    `record` at `--agent-run-usd`, the most one run's model calls cost, marked estimated,
+    never as nothing. The usage files are in a temporary directory, removed once the tasks
+    end or stop."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
     unreplied = unanswered = 0
@@ -295,13 +306,19 @@ async def paired_runs(
                 result = await agent_run(tasks[i], reached, held, args, usage_file)
             except asyncio.CancelledError:
                 # The command's process group is killed by now, so its file is final.
-                _cancelled(tasks[i], path, usage_file, held, record)
+                _cancelled(tasks[i], path, usage_file, held, args.agent_run_usd, record)
                 raise
-            if result.reply is None:
-                unreplied += 1
-                spent(unreplied_usd(tasks[i], path, usage_file, held))
-            else:
-                spent(reply_usd(result.reply))
+            try:
+                if result.reply is None:
+                    unreplied += 1
+                    usd = unreplied_usd(tasks[i], path, usage_file, held)
+                else:
+                    usd = reply_usd(result.reply)
+            except (Unread, Unpriced):
+                # Saved before the stop, so the run that causes it is not lost.
+                record(args.agent_run_usd, True)
+                raise
+            spent(usd)
             found[path] = cited(result, tasks[i].relevant)
             if i in tool.unanswered:
                 unanswered += 1
