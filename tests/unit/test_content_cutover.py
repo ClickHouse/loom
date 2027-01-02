@@ -19,8 +19,8 @@ after the end backing up and leaving step 9 refused on a namespace a document he
 member of main names with no verified copy, a rebuild's replay from the copy's end, its
 refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
 going on while they hold what it replays, step 8's check of the copies after each backup,
-step 9's refusals, and its settle of main's waits, which writes done no row that names no
-hold and runs no release."""
+step 9's refusals, the cell's release it runs before it settles main's waits while main's
+tables stand, and its settle, which writes done no row that names no hold."""
 
 from __future__ import annotations
 
@@ -940,8 +940,8 @@ def _main_waits(
 ) -> list[int]:
     """Main holds the waiting rows `rows` of a namespace, of which the cell's release runs
     those at the indexes `free`, the rows no active hold covers, and ends them; the
-    namespace is not verified yet, and its placement raises `_Placed`. The number of rows
-    each release call finished."""
+    namespace is not verified yet, holds no document main gives a head to first, and its
+    placement raises `_Placed`. The number of rows each release call finished."""
     waiting = list(rows)
     calls: list[int] = []
 
@@ -957,12 +957,16 @@ def _main_waits(
         calls.append(len(ended))
         return hold_waits.Released(finished=len(ended), left=False)
 
+    async def adopted(_org: str, _namespace: str) -> int:
+        return 0
+
     async def place(*_: Any) -> Any:
         raise _Placed
 
     monkeypatch.setattr(cutover_store, "done", not_done)
     monkeypatch.setattr(cutover_store, "waiting", read)
     monkeypatch.setattr(hold_waits, "run_released", run_released)
+    monkeypatch.setattr(content_cutover, "adopt_headless", adopted)
     monkeypatch.setattr(content_cutover, "_place", place)
     return calls
 
@@ -1297,14 +1301,68 @@ async def test_step_9_deletes_a_namespaces_documents_class_rows_through_mutate_o
     ]
 
 
-async def test_step_9_writes_no_row_that_names_no_hold_done_while_its_document_stays(
+@pytest.mark.parametrize("dropped", [False, True], ids=["standing", "dropped"])
+async def test_step_9_runs_the_cells_release_before_it_settles_the_waits(
+    monkeypatch: pytest.MonkeyPatch, dropped: bool
+) -> None:
+    """Fails when step 9 settles a migrated namespace's waits before the cell's release ran
+    main's rows no active hold covers: once the drop takes the tables its call reads, the
+    release leg no longer ends such a row. A run stopped after the drop runs no release."""
+    did = _cell(monkeypatch, copied=True, backed_up=(1, 2))
+    entry = replace(_row((RUN_MODEL,)), namespace="docs")
+
+    async def heads_dropped() -> bool:
+        return dropped
+
+    async def migrated_orgs() -> list[str]:
+        return ["acme"]
+
+    async def verified(_org: str) -> set[str]:
+        return {"docs"}
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[None]:
+        yield None
+
+    async def org_rows(_conn: Any, _org: str) -> list[Entry]:
+        return [entry]
+
+    def step(name: str) -> Any:
+        async def run(*args: Any) -> None:
+            did.append(name)
+
+        return run
+
+    monkeypatch.setattr(cutover_store, "heads_dropped", heads_dropped)
+    monkeypatch.setattr(cutover_store, "migrated_orgs", migrated_orgs)
+    monkeypatch.setattr(cutover_store, "verified", verified)
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(content_directory, "org_rows", org_rows)
+    monkeypatch.setattr(content_cutover, "release_waits", step("release"))
+    monkeypatch.setattr(content_cutover_run, "_settle_waits", step("settle"))
+    monkeypatch.setattr(content_cutover_run, "_drop_originals", step("originals"))
+    monkeypatch.setattr(cutover_store, "truncate", step("truncate"))
+    monkeypatch.setattr(cutover_store, "drop_document_keys", step("keys"))
+    monkeypatch.setattr(cutover_store, "drop_pg_tables", step("drop"))
+    monkeypatch.setattr(cutover_store, "set_record", step("finished"))
+    await content_cutover_run.finish()
+    truncated = ["truncate"] * len(shard_replaced_tables.GUARDED)
+    if dropped:
+        assert did == ["class_tables", "settle", "originals", *truncated, "finished"]
+    else:
+        assert did == [
+            *("class_tables", "release", "settle", "originals", *truncated),
+            *("keys", "drop", "finished"),
+        ]
+
+
+async def test_step_9_writes_no_row_that_names_no_hold_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when step 9's settle writes done a waiting row of main's that names no hold,
-    which appeared on main after the copy: no wait of it is missing from what the shards
-    hold, so it went done with its erasure never run on the shard's copy. Nor is the cell's
-    release run for it, which ends main's copy alone and writes the row done. A carried row
-    whose wait the shard holds is written done."""
+    which has no wait missing from what the shards hold: only the cell's release, which
+    runs its erasure's steps, writes it done. Nor does the settle run that release. A
+    carried row whose wait the shard holds is written done."""
     entry = _row((RUN_MODEL,))
     carried = _wait("user_id", hold_ids=[1])
     unheld = _wait("namespace", hold_ids=[])

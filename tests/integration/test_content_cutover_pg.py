@@ -26,13 +26,15 @@ probe a namespace, a run after the copy ended copies nothing and its step 9 refu
 while the served writes and a namespace made on its shard since keep their rows, a user's, a
 namespace's and a label reach's erasure waiting on a hold are carried with their scopes and
 the versions they end, and finished by the shard's release leg once the hold is released,
-which leaves a version written on the shard since; a speaker erasure's wait or a label
-reach's drafts wait on a released hold, and one that names no hold on a document no hold
-covers, are ended by the cell's release before the copy, while such a wait on an active
-hold, or one that names no hold on a held document, refuses its namespace before it is
-placed; step 9 leaves waiting a row that names no hold made since the copy; the cutover
-check names the waits the copy refuses, no active pooled shard, a batch log without replicas
-and an unset writer port, and nothing once they are cleared; a ClickHouse-only cell keeps
+which leaves a version written on the shard since; a user's or a namespace's wait on a
+released hold or on no hold has its erasure's steps run on main by the cell's release
+before the copy, which copies the namespace without the document, and a speaker erasure's
+wait or a label reach's drafts wait on a released hold is handed to its scope's runner,
+while such a wait on an active hold, or one that names no hold on a held document, refuses
+its namespace before it is placed; step 9's release ends main's copy of a document a row
+that names no hold made since the copy names; the cutover check names the waits the copy
+refuses, no active pooled shard, a batch log without replicas and an unset writer port, and
+nothing once they are cleared; a ClickHouse-only cell keeps
 its rows, and a shard lost before its backup verified, found by a connected process or one
 that connects first, is rebuilt from main's tables with what was written since replayed,
 while a restore from its backup taken before the copy ended is refused. A hold that names a
@@ -111,6 +113,7 @@ from server.knowledge.domain.sealed_documents import name_key_id
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
+    SYNC_STATE_COPY,
     mirror_uri,
     source_id_tag,
     source_tag,
@@ -210,14 +213,15 @@ async def _main_version(
     **who: str,
 ) -> None:
     """One version of `uri` as main keeps it: its `loom.documents` row, with the title its
-    head holds by default (`_main_head`), and its chunks (`_main_chunks`)."""
+    head holds by default (`_main_head`), and its chunks (`_main_chunks`), both of the
+    writer `who` names, if any."""
     spans = []
     if hidden and hidden in text:
         start = text.index(hidden)
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
     hidden_json = spans_json(spans, checked=False)
     row = {"hidden_json": hidden_json, "revision": revision, "title": f"title of {uri}"}
-    await _document(org, ns, uri, version, text, **row)
+    await _document(org, ns, uri, version, text, **row, **who)
     await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, who=who)
 
 
@@ -295,7 +299,8 @@ async def _main_head(
     **row: Any,
 ) -> None:
     """`uri`'s head at `version` holding `text`, serving the chunks of version `chunks`
-    (None: its commit recorded none), with main's content hash of its title and text."""
+    (None: its commit recorded none), with main's content hash of its title and text, of
+    its row's writer (ana unless `row` names another `user_id`)."""
     title = row.pop("title", f"title of {uri}")
     doc = {
         "org": org,
@@ -325,13 +330,14 @@ async def _main_head(
     await pg.execute(
         "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
         "deleted, user_id, row, chunks_revision, chunks_version) "
-        "VALUES ($1, $2, $3, $4, $5, $6, 'ana', $7, $8, $9)",
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         org,
         ns,
         uri,
         version,
         revision,
         deleted,
+        doc["user_id"],
         pg_documents.encode_row(doc),
         None if chunks is None else revision,
         chunks,
@@ -2151,8 +2157,9 @@ async def test_a_wait_no_shard_step_runs_refuses_the_copy(shards: Shards, scope_
 
 
 def _release_runs(monkeypatch: pytest.MonkeyPatch, *scope_types: str) -> list[tuple[str, str]]:
-    """The cell's release runner of each of `scope_types` in this process, one that ends
-    what it is given: the (erasure, document) pairs it ran, in order."""
+    """A stand-in for the cell's release runner of each of `scope_types` in this process,
+    whose real runner needs rows of its own scope's tables: it ends what it is given and
+    records the (erasure, document) pairs it ran, in order."""
     hold_waits.load_runners()
     ran: list[tuple[str, str]] = []
 
@@ -2177,80 +2184,136 @@ async def _main_states(org: str) -> dict[str, str]:
     return {str(r["erasure"]): str(r["state"]) for r in rows}
 
 
+async def _on_main(org: str, uri: str) -> dict[str, int]:
+    """What main keeps of `uri`: its chunk rows, its vectors and its Postgres head."""
+    params = {"org": org, "ns": NS, "uri": uri}
+    where = "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    found = {t: await _count(f"SELECT count() AS n FROM loom.{t} {where}", **params) for t in _MAIN}
+    found["knowledge_heads"] = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+        "AND source_uri = $3",
+        org,
+        NS,
+        uri,
+    )
+    return found
+
+
+_MAIN = ("chunks", "chunk_ivf")
+
+
+async def _sync_states_copied() -> None:
+    """The sync states' copy into Postgres has ended, as a boot leaves it: the cell's
+    release runs an erasure's Postgres knowledge step only after it."""
+    await pg.execute(
+        "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+        "VALUES ('', $1, '', '', $2) ON CONFLICT DO NOTHING",
+        SYNC_STATE_COPY,
+        pg_cursors.DONE,
+    )
+
+
 @pytest.mark.parametrize(
     ("scope_type", "holds"),
-    [("speaker", [1]), ("label_reached_drafts", [1]), ("user_id", []), ("namespace", [])],
+    [("user_id", []), ("user_id", [1]), ("namespace", []), ("namespace", [1])],
 )
 async def test_a_wait_the_cells_release_finishes_is_ended_by_the_copy(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch, scope_type: str, holds: list[int]
+    shards: Shards, scope_type: str, holds: list[int]
 ) -> None:
-    """A speaker erasure's wait, or the drafts of a label reach's, on a hold released since,
-    and a wait that names no hold, as a restore's record writes for a document no active
-    hold covers: no served release runs before the copy, which runs the cell's release for
-    the row first, with the call the release leg makes. The erasure runs on main, its row is
-    written done, and the namespace is placed, copied and verified with no wait carried."""
+    """A user's or a namespace's erasure waiting on a hold released since, or on no hold, as
+    a restore's record writes for a document no active hold covers: no served release runs
+    before the copy, which runs the cell's release for the row first, with the release
+    leg's own call and runner. The erasure's steps end main's copy of the document and its
+    row is written done; the namespace is then placed, copied without the document and
+    verified, with no wait carried."""
+    await _sync_states_copied()
     org = unique_org("cutover-released-wait")
-    await _one_document(org)
+    v = time.time_ns()
+    await _main_version(org, "doc://only", v, "bo's notes\n", revision=1, user_id="bo")
+    await _main_head(org, "doc://only", v, "bo's notes\n", revision=1, chunks=v, user_id="bo")
     if holds:
         await _hold(org, 1, Target("document", "doc://only"), released=True)
-    ran = _release_runs(monkeypatch, scope_type)
-    erasure = await _main_wait(org, "doc://only", scope_type, holds)
+    user = {"user_id": "bo"} if scope_type == "user_id" else {}
+    erasure = await _main_wait(org, "doc://only", scope_type, holds, **user)
     assert await content_cutover.cutover_namespace(org, NS)
-    assert ran == [(str(erasure), "doc://only")]
     assert await _main_states(org) == {str(erasure): "done"}
+    assert await _on_main(org, "doc://only") == dict.fromkeys([*_MAIN, "knowledge_heads"], 0)
     assert await store.done(org, NS)
+    entry = await _entry(org)
+    got = await shard_reads.get(org, NS, "doc://only", principals())
+    assert got.document is None
     carried = await _shard_rows(
-        await _entry(org),
+        entry,
         "SELECT count() AS n FROM hold_waits FINAL "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
     )
     assert carried == [{"n": 0}]
 
 
-@pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
-async def test_a_wait_that_names_no_hold_on_a_held_document_refuses_the_copy(
+@pytest.mark.parametrize("scope_type", ["speaker", "label_reached_drafts"])
+async def test_a_wait_no_shard_step_runs_is_ended_by_the_copy_once_released(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:
+    """A speaker erasure's wait, or the drafts of a label reach's, on a hold released since:
+    the copy hands it to the cell's release runner of its scope before it judges the waits,
+    writes its row done, and places, copies and verifies the namespace with no wait
+    carried."""
+    org = unique_org("cutover-released-unrun")
+    await _one_document(org)
+    await _hold(org, 1, Target("document", "doc://only"), released=True)
+    ran = _release_runs(monkeypatch, scope_type)
+    erasure = await _main_wait(org, "doc://only", scope_type, [1])
+    assert await content_cutover.cutover_namespace(org, NS)
+    assert ran == [(str(erasure), "doc://only")]
+    assert await _main_states(org) == {str(erasure): "done"}
+    assert await store.done(org, NS)
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
+async def test_a_wait_that_names_no_hold_on_a_held_document_refuses_the_copy(
+    shards: Shards, scope_type: str
+) -> None:
     """A waiting row with no hold on a document a hold placed since covers: the cell's
-    release leaves it, and no shard row would carry it, so its erasure would never run on
-    the shard's copy. The namespace is neither placed nor copied, and main's row stays
-    waiting for the hold's release."""
+    release leaves it, and no shard row would carry it. The namespace is neither placed nor
+    copied, main keeps the document, and its row stays waiting for the hold's release."""
+    await _sync_states_copied()
     org = unique_org("cutover-unheld-wait")
     await _one_document(org)
     await _hold(org, 1, Target("document", "doc://only"))
-    ran = _release_runs(monkeypatch, scope_type)
-    erasure = await _main_wait(org, "doc://only", scope_type, [])
+    user = {"user_id": "ana"} if scope_type == "user_id" else {}
+    erasure = await _main_wait(org, "doc://only", scope_type, [], **user)
     refusal = rf"waiting on no legal hold that .* by scope: \{{'{scope_type}': 1\}}"
     with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)
-    assert ran == []
     assert NS not in (await content_directory.resolve(org, [NS])).placed
     assert not await store.done(org, NS)
     assert await _main_states(org) == {str(erasure): "waiting"}
+    assert (await _on_main(org, "doc://only"))["knowledge_heads"] == 1
 
 
-async def test_step_9_leaves_waiting_a_row_that_names_no_hold_made_since_the_copy(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+async def test_step_9_runs_the_cells_release_for_a_row_made_since_the_copy(
+    shards: Shards,
 ) -> None:
-    """After the copy carried a user's erasure waiting on a held document, main takes a row
-    of another erasure of the document that names no hold, and the hold is released. Step
-    9's settle writes the carried row done, whose wait the shard holds, and leaves the other
-    waiting: no shard row carries it and the document stays on the shard. Nor does it run
-    the cell's release for it, which would end main's copy alone and write the row done."""
+    """After the copy carried a namespace erasure waiting on a held document, main takes a
+    row that names no hold of another document, as a restore's record writes. Step 9's
+    release, with the release leg's own call, ends main's copy of that document and writes
+    its row done while main's tables stand; its settle writes the carried row done, whose
+    wait the shard holds, though its hold is still active."""
+    await _sync_states_copied()
     org = unique_org("cutover-settle-unheld")
     await _one_document(org)
+    await _one_document(org, "doc://free", "free text\n")
     await _hold(org, 1, Target("document", "doc://only"))
-    carried = await _main_wait(org, "doc://only", "user_id", [1])
+    carried = await _main_wait(org, "doc://only", "namespace", [1])
     assert await content_cutover.cutover_namespace(org, NS)
-    ran = _release_runs(monkeypatch, "user_id", "namespace")
-    unheld = await _main_wait(org, "doc://only", "namespace", [])
-    await _hold(org, 1, Target("document", "doc://only"), released=True)
+    unheld = await _main_wait(org, "doc://free", "namespace", [])
 
+    # Step 9's work for the namespace, in its order (`content_cutover_run.finish`).
+    await content_cutover.release_waits(org, NS)
     await content_cutover_run._settle_waits(await _entry(org))
-    assert ran == []
-    assert await _main_states(org) == {str(carried): "done", str(unheld): "waiting"}
-    got = await shard_reads.get(org, NS, "doc://only", principals())
-    assert got.document is not None and got.document.text == "only text\n"
+    assert await _main_states(org) == {str(carried): "done", str(unheld): "done"}
+    assert await _on_main(org, "doc://free") == dict.fromkeys([*_MAIN, "knowledge_heads"], 0)
+    assert (await _on_main(org, "doc://only"))["knowledge_heads"] == 1
 
 
 async def _pooled_state(shards: Shards, state: str) -> None:
@@ -2267,11 +2330,14 @@ async def test_the_check_names_what_the_copy_and_a_writer_would_refuse(
     a user's wait and a wait that names no hold; on a document no hold covers, a wait that
     names no hold. The check names the speaker's, the drafts' and the held wait that names
     no hold, each by erasure with the hold and the step that clears it, but neither the wait
-    the copy carries nor the one the cell's release ends, and the copy refuses the namespace
-    on the same rows. It also names no active pooled shard, the batch log on one ClickHouse
-    with no replicas and the unset writer port. Once the hold is released, a pooled shard is
-    active, the batch log replicated and the port set, it names nothing, and the copy ends
-    every row and verifies."""
+    the copy carries nor the one the cell's release ends, and it runs no release. The copy
+    refuses the namespace on the same rows, once the cell's release ended main's copy of the
+    free document. The check also names no active pooled shard, the batch log on one
+    ClickHouse with no replicas and the unset writer port. Once the hold is released, a
+    pooled shard is active, the batch log replicated and the port set, it names nothing, and
+    the copy ends every row and verifies. The speaker's and the drafts' rows run through
+    stand-in runners of their scopes; the user's and the namespace's through their own."""
+    await _sync_states_copied()
     org = unique_org("cutover-preflight")
     await _one_document(org)
     await _one_document(org, "doc://free", "free text\n")
@@ -2283,7 +2349,7 @@ async def test_the_check_names_what_the_copy_and_a_writer_would_refuse(
         "namespace": await _main_wait(org, "doc://only", "namespace", []),
         "free": await _main_wait(org, "doc://free", "namespace", []),
     }
-    ran = _release_runs(monkeypatch, "speaker", "label_reached_drafts", "user_id", "namespace")
+    ran = _release_runs(monkeypatch, "speaker", "label_reached_drafts")
     monkeypatch.setattr(settings, "content_writer_port", 0)
     await _pooled_state(shards, "closed")
 
@@ -2297,9 +2363,9 @@ async def test_the_check_names_what_the_copy_and_a_writer_would_refuse(
 
     waits = sorted(
         [
-            line("speaker", content_cutover.UNRUN),
-            line("label_reached_drafts", content_cutover.UNRUN),
-            line("namespace", content_cutover.UNHELD),
+            line("speaker", content_cutover.Refusal.UNRUN.value),
+            line("label_reached_drafts", content_cutover.Refusal.UNRUN.value),
+            line("namespace", content_cutover.Refusal.UNHELD.value),
         ]
     )
     log = (
@@ -2312,11 +2378,14 @@ async def test_the_check_names_what_the_copy_and_a_writer_would_refuse(
     # The check writes nothing: no release ran, and every row still waits.
     assert ran == []
     assert set((await _main_states(org)).values()) == {"waiting"}
+    assert (await _on_main(org, "doc://free"))["knowledge_heads"] == 1
     # The copy refuses on the same rows, once the cell's release ended the free one.
     unrun = r"by scope: \{'label_reached_drafts': 1, 'speaker': 1\}"
     with pytest.raises(content_cutover.CutoverMismatch, match=unrun):
         await content_cutover.cutover_namespace(org, NS)
-    assert ran == [(str(erasures["free"]), "doc://free")]
+    assert ran == []
+    assert (await _main_states(org))[str(erasures["free"])] == "done"
+    assert await _on_main(org, "doc://free") == dict.fromkeys([*_MAIN, "knowledge_heads"], 0)
 
     await _hold(org, 1, Target("document", "doc://only"), released=True)
     await _pooled_state(shards, "active")
@@ -2329,6 +2398,10 @@ async def test_the_check_names_what_the_copy_and_a_writer_would_refuse(
     assert await content_cutover_check.refusals() == []
     assert await content_cutover.cutover_namespace(org, NS)
     assert set((await _main_states(org)).values()) == {"done"}
+    assert sorted(ran) == sorted(
+        (str(erasures[scope_type]), "doc://only")
+        for scope_type in ("speaker", "label_reached_drafts")
+    )
 
 
 async def test_a_source_hold_wraps_the_key_sealing_its_copied_document(

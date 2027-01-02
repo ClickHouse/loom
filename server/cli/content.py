@@ -12,9 +12,9 @@ which the compaction pass waits for; `status` prints each shard's load, the orgs
 a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets where no shard
 placement draws from is under its target, the shards placement leaves out as stale and the
 shards that did not answer (`server.knowledge.app.content_capacity`,
-docs/architecture/content-directory.md); `cutover check` names what the content cutover's
-copy, or a content writer, would refuse, and exits 1 while it names anything
-(`server.knowledge.app.content_cutover_check`,
+docs/architecture/content-directory.md); `cutover check` names each waiting erasure the
+content cutover's copy would refuse and what a content writer lacks, and exits 1 while it
+names anything (`server.knowledge.app.content_cutover_check`,
 docs/operations/upgrades.md#the-content-cutover-check). Postgres mode with content shards
 only: a ClickHouse-only or Loom Lite deployment has none, and each command refuses there
 before it connects."""
@@ -282,12 +282,13 @@ def _add_cutover_parser(csub: Any) -> None:
     cutover = csub.add_parser("cutover", help=text, description=text)
     cusub = cutover.add_subparsers(dest="content_cutover_cmd", required=True, metavar="COMMAND")
     text = (
-        "Print what the content tier's cutover copy, or a content writer, would refuse, read "
-        "from the deployment's stores without serving or writing. Until the copy has ended: "
-        "each erasure waiting on a legal hold that the copy would refuse, by namespace, with "
-        "its scope, the holds that keep it and the step that clears it. Always: no active "
-        "pooled shard, a batch log table a content writer does not start on, and an unset "
-        "content_writer_port or content_writer_secret. Exits 1 while it names anything."
+        "Print each waiting erasure the content tier's cutover copy would refuse and what a "
+        "content writer lacks, read from the deployment's stores without serving or writing, "
+        "until the copy has ended: each erasure waiting on a legal hold whose rows the copy "
+        "would refuse, by namespace, with its scope, the holds that keep it and the step that "
+        "clears it; no active pooled shard; a batch log table a content writer does not start "
+        "on; and an unset content_writer_port or content_writer_secret. Exits 1 while it "
+        "names anything."
     )
     check = cusub.add_parser("check", help=text, description=text)
     check.set_defaults(func=_cmd_cutover_check)

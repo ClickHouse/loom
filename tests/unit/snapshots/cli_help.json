@@ -5028,12 +5028,12 @@
  "loom content cutover": [
   "usage: loom content cutover [-h] COMMAND ...",
   "Check the content tier's cutover copy before it runs.",
-  "positional arguments: COMMAND check Print what the content tier's cutover copy, or a content writer, would refuse, read from the deployment's stores without serving or writing. Until the copy has ended: each erasure waiting on a legal hold that the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it. Always: no active pooled shard, a batch log table a content writer does not start on, and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+  "positional arguments: COMMAND check Print each waiting erasure the content tier's cutover copy would refuse and what a content writer lacks, read from the deployment's stores without serving or writing, until the copy has ended: each erasure waiting on a legal hold whose rows the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
   "options: -h, --help show this help message and exit"
  ],
  "loom content cutover check": [
   "usage: loom content cutover check [-h]",
-  "Print what the content tier's cutover copy, or a content writer, would refuse, read from the deployment's stores without serving or writing. Until the copy has ended: each erasure waiting on a legal hold that the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it. Always: no active pooled shard, a batch log table a content writer does not start on, and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+  "Print each waiting erasure the content tier's cutover copy would refuse and what a content writer lacks, read from the deployment's stores without serving or writing, until the copy has ended: each erasure waiting on a legal hold whose rows the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
   "options: -h, --help show this help message and exit"
  ],
  "loom content status": [

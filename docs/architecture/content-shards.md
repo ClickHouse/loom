@@ -2007,17 +2007,22 @@ statement.
 9. It refuses before the copy ended for every org, while a namespace that a document head or
    a sync member of main names has no verified copy, or while a shard that holds copies has
    no verified backup. A namespace made after the copy ended holds no rows of main's and is
-   not waited for. Otherwise it writes done each of main's waiting erasure rows that names a
-   hold and whose waits the shards hold. A row that names no hold appeared on main since the
-   copy, which refuses one, and its erasure never ran on the shard's copy: it stays waiting
-   and is logged. Step 9 does not run the release leg's call for it, whose steps end main's
-   copy alone and would write the row done with the shard's copy kept. It then deletes each
-   migrated namespace's originals from main's store (`blobs.delete`), deletes their
-   documents-class rows from every census table that keeps other classes beside them (the
-   cell tables with a `vector_class` column, such as `loom.vector_centroids`), empties every
-   table of the guard, deletes each org's document content keys from `loom.content_keys` and
-   drops the Postgres tables content shards replace (`store.DROPPED_PG`). A run stopped
-   after the drop does the rest again.
+   not waited for. Otherwise, before the drop takes the tables the release leg's call reads,
+   it runs each migrated namespace's waiting rows of main's that no active hold covers with
+   that call, as the copy does: a row whose hold was released since the copy, or one that
+   names no hold, ends on main as the release leg would end it. That call ends main's copy
+   alone. The shard's copy is ended by the shard's release leg for a carried wait, and for
+   an erasure made since the copy by the erasure's own content shard step
+   (`content_shards.erase_by_user`, `content_shards.drop`), which makes a shard wait for a
+   document an active hold names. Step 9 then writes done each of main's waiting rows that
+   names a hold and whose waits the shards hold; another row stays waiting and is logged. It
+   then deletes each migrated namespace's originals from main's store (`blobs.delete`),
+   deletes their documents-class rows from every census table that keeps other classes
+   beside them (the cell tables with a `vector_class` column, such as
+   `loom.vector_centroids`), empties every table of the guard, deletes each org's document
+   content keys from `loom.content_keys` and drops the Postgres tables content shards
+   replace (`store.DROPPED_PG`). A run stopped after the drop does the rest again, but for
+   the release's call.
 
 A shard lost after the copy and before its backup verified stops step 8 with `ShardLost`:
 one that answers without its database, its `placement` table or a copied namespace's

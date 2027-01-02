@@ -789,18 +789,19 @@ async def run_released(org: str, namespace: str, *, stop_at: float | None = None
         raise run.stopped
     finished = run.finished
     if run.indexed:
-        indexed = [r for rs in finished.values() for r in rs if _key(r) in run.indexed]
+        indexed = [r for rs in finished.values() for r in rs if wait_key(r) in run.indexed]
         vectors_left = await _rebuild(org, namespace, indexed)
         run.left = run.left or bool(vectors_left)
         finished = {
-            st: [r for r in rs if _key(r) not in vectors_left] for st, rs in finished.items()
+            st: [r for r in rs if wait_key(r) not in vectors_left] for st, rs in finished.items()
         }
     made = await _mark_done(org, namespace, finished)
     await _delete_expired(org, namespace)
     return Released(finished=made, left=run.left)
 
 
-def _key(row: Mapping[str, Any]) -> tuple[str, str]:
+def wait_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """A wait row's key: its erasure id and its document's address."""
     return str(row["erasure_id"]), str(row["source_uri"])
 
 
@@ -919,7 +920,7 @@ async def _run_page(
     run.left = run.left or bool(left)
     run.finished[scope_type] += done
     if indexed:
-        run.indexed |= {_key(r) for r in done}
+        run.indexed |= {wait_key(r) for r in done}
     return True
 
 
@@ -999,12 +1000,12 @@ async def _rebuild(
         for user_id, rs in by_writer.items():
             uris = sorted({str(r["source_uri"]) for r in rs})
             counts = await store.released_vectors_left(org, namespace, uris, user_id=user_id)
-            left |= {_key(r) for r in rs if counts.get(str(r["source_uri"]))}
+            left |= {wait_key(r) for r in rs if counts.get(str(r["source_uri"]))}
     except Exception as e:  # noqa: BLE001 — the documents stay waiting and run again
         log.warning(
             "hold waits: index rebuild of %s failed: %s", log_value(namespace), type(e).__name__
         )
-        return {_key(r) for r in rows}
+        return {wait_key(r) for r in rows}
     return left
 
 

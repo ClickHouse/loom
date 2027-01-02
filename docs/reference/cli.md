@@ -1260,7 +1260,7 @@ python scripts/codegen/docs_reference.py
 | `loom content warehouse` | Change what the content directory records of a registered warehouse. |  |
 | `loom content warehouse set` | Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. | `--warehouse`, `--writer-replicas`, `--apply`, `--dry-run` |
 | `loom content cutover` | Check the content tier's cutover copy before it runs. |  |
-| `loom content cutover check` | Print what the content tier's cutover copy, or a content writer, would refuse, read from the deployment's stores without serving or writing. |  |
+| `loom content cutover check` | Print each waiting erasure the content tier's cutover copy would refuse and what a content writer lacks, read from the deployment's stores without serving or writing, until the copy has ended: each… |  |
 | `loom content status` | Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. |  |
 | `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
 | `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |

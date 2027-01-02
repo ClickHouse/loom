@@ -1,11 +1,12 @@
 """What the content cutover's copy would refuse, read without serving or writing
 (server/knowledge/app/content_cutover_check.py): of main's waiting erasure rows the cell's
 release would leave, each the copy's rule refuses, by erasure with the holds that keep its
-documents and the step that clears it, and none once the copy ended; a missing active pooled
-shard, a batch log table a content writer does not start on, and an unset writer port or
-secret. The check and the copy agree on each of the copy's refusal cases. Then
+documents and the step that clears it, read past the guard on main's document tables in one
+discovery of the namespaces that hold a waiting row; a missing active pooled shard, a batch
+log table a content writer does not start on, and an unset writer port or secret; nothing
+once the copy ended. The check and the copy agree on each of the copy's refusal cases. Then
 `loom content cutover check`'s answer and exit code, and `loom doctor`'s `content_cutover`
-line, which prints the same sentences."""
+line, which prints the same sentences as warnings."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import pytest
 
 from server.cli import content as content_cli
 from server.cli import doctor
-from server.core import ch, content_directory, pg
+from server.core import ch, content_directory, pg, shard_replaced_tables
 from server.core.content_directory import Shard
 from server.erasure.app import hold_waits
 from server.knowledge.app import content_cutover, content_cutover_check, legal_holds
@@ -66,7 +67,8 @@ def _deployment(
     rows `rows`, of which no active hold covers those at the indexes `free`, which the
     cell's release ends; `holds` the active holds of each address; the copy ended when
     `copied`; `shards` registered; the batch log table on `engine`; the writer port and
-    secret set. Main's waiting rows, as the release leaves them."""
+    secret set. A read of main's waits fails outside the guard's `migrating()`. Main's
+    waiting rows, as the release leaves them."""
     waiting = list(rows)
     ended = [rows[i] for i in free]
 
@@ -74,22 +76,29 @@ def _deployment(
         assert (name, key) == (cutover_store.COPIED, "")
         return "2026-01-01T00:00:00+00:00" if copied else ""
 
-    async def orgs() -> list[str]:
-        return [ORG]
+    async def waiting_versions() -> dict[tuple[str, str], int]:
+        # A namespace the copy does not take, with a waiting row of its own.
+        return {(ORG, NS): 1, (ORG, "elsewhere"): 1} if waiting else {}
 
     async def namespaces_of(org: str) -> list[str]:
         assert org == ORG
-        return [NS]
+        return [NS, "quiet"]
 
-    async def done(_org: str, _namespace: str) -> bool:
-        return False
+    async def verified(org: str) -> set[str]:
+        assert org == ORG
+        return set()
+
+    async def guarded() -> None:
+        await shard_replaced_tables.guard("SELECT * FROM loom.documents", None, None)
 
     async def read(org: str, namespace: str) -> list[dict[str, Any]]:
         assert (org, namespace) == (ORG, NS)
+        await guarded()
         return list(waiting)
 
     async def free_rows(org: str, namespace: str, limit: int) -> list[dict[str, Any]]:
         assert (org, namespace, limit) == (ORG, NS, len(waiting))
+        await guarded()
         # The release's read answers each erasure id as its text.
         return [{**r, "erasure_id": str(r["erasure_id"])} for r in waiting if r in ended]
 
@@ -115,9 +124,9 @@ def _deployment(
         return engine
 
     monkeypatch.setattr(cutover_store, "record", record)
-    monkeypatch.setattr(cutover_store, "orgs", orgs)
+    monkeypatch.setattr(hold_waits, "waiting_versions", waiting_versions)
     monkeypatch.setattr(content_cutover, "namespaces_of", namespaces_of)
-    monkeypatch.setattr(cutover_store, "done", done)
+    monkeypatch.setattr(cutover_store, "verified", verified)
     monkeypatch.setattr(cutover_store, "waiting", read)
     monkeypatch.setattr(hold_waits, "free_rows", free_rows)
     monkeypatch.setattr(hold_waits, "run_released", run_released)
@@ -166,17 +175,19 @@ async def test_the_check_names_each_wait_the_copy_would_refuse_with_its_holds_an
     ]
 
 
-async def test_the_check_reads_no_wait_once_the_copy_ended(
+async def test_the_check_names_nothing_once_the_copy_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the check reads main's waits after the copy ended, which copies nothing
-    more and refuses nothing."""
-    _deployment(monkeypatch, [_wait(1, "speaker", "doc://a")], copied=True)
+    """Fails when the check reads main's waits or names what a content writer lacks after
+    the copy ended, which copies nothing more and refuses nothing: the new build's boot
+    refuses a missing writer setting itself."""
+    _deployment(monkeypatch, [_wait(1, "speaker", "doc://a")], copied=True, shards=())
+    monkeypatch.setattr(settings, "content_writer_port", 0)
 
-    async def orgs() -> list[str]:
+    async def waiting_versions() -> dict[tuple[str, str], int]:
         raise AssertionError("the waits were read")
 
-    monkeypatch.setattr(cutover_store, "orgs", orgs)
+    monkeypatch.setattr(hold_waits, "waiting_versions", waiting_versions)
     assert await content_cutover_check.refusals() == []
 
 
@@ -187,11 +198,29 @@ async def test_the_check_skips_a_namespace_the_copy_verified(
     skips."""
     _deployment(monkeypatch, [_wait(1, "speaker", "doc://a")], holds={"doc://a": (1,)})
 
-    async def done(_org: str, _namespace: str) -> bool:
-        return True
+    async def verified(_org: str) -> set[str]:
+        return {NS}
 
-    monkeypatch.setattr(cutover_store, "done", done)
+    monkeypatch.setattr(cutover_store, "verified", verified)
     assert await content_cutover_check.refusals() == []
+
+
+async def test_the_check_reads_the_waits_of_namespaces_that_hold_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check reads the waits of a namespace that holds no waiting row, one
+    round trip a namespace of every org, or of one the copy does not take."""
+    _deployment(monkeypatch, [_wait(1, "speaker", "doc://a")], holds={"doc://a": (1,)})
+    read: list[tuple[str, str]] = []
+    waiting = cutover_store.waiting
+
+    async def spy(org: str, namespace: str) -> list[dict[str, Any]]:
+        read.append((org, namespace))
+        return await waiting(org, namespace)
+
+    monkeypatch.setattr(cutover_store, "waiting", spy)
+    assert len(await content_cutover_check.refusals()) == 1
+    assert read == [(ORG, NS)]
 
 
 @pytest.mark.parametrize(
@@ -294,7 +323,9 @@ async def test_the_check_and_the_copy_agree_on_each_refusal_case(
     )
     named = await content_cutover_check.refusals()
     try:
-        await content_cutover.carried_waits(ORG, NS, release=True)
+        with shard_replaced_tables.migrating():
+            await content_cutover.release_waits(ORG, NS)
+            await content_cutover.carried_waits(ORG, NS)
     except content_cutover.CutoverMismatch:
         refused = True
     else:
@@ -373,16 +404,17 @@ def _doctor_line(monkeypatch: pytest.MonkeyPatch, found: list[str]) -> list[tupl
     return doctor._content_cutover_checks()
 
 
-def test_the_doctor_line_fails_on_each_refusal_the_command_prints(
+def test_the_doctor_line_warns_of_each_refusal_the_command_prints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `loom doctor` passes a deployment the check names a refusal of, prints
-    other sentences than the command, or reads anything under ClickHouse alone."""
+    other sentences than the command, fails on one, which this build serves without, or
+    reads anything under ClickHouse alone."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     found = [content_cutover_check.NO_POOLED, content_cutover_check.NO_SECRET]
     assert _doctor_line(monkeypatch, found) == [
-        ("content_cutover", "FAIL", content_cutover_check.NO_POOLED),
-        ("content_cutover", "FAIL", content_cutover_check.NO_SECRET),
+        ("content_cutover", "WARN", content_cutover_check.NO_POOLED),
+        ("content_cutover", "WARN", content_cutover_check.NO_SECRET),
     ]
     assert _doctor_line(monkeypatch, []) == [
         ("content_cutover", "PASS", content_cutover_check.CLEAN)

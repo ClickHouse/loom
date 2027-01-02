@@ -1,26 +1,22 @@
-"""What the content tier's cutover copy would refuse, read from the deployment's stores
-without serving and without a write (docs/operations/upgrades.md#the-content-cutover-check):
-`loom content cutover check` prints it, and `loom doctor` prints it as its `content_cutover`
-line. Postgres mode only: ClickHouse-only and Loom Lite have no content shards and never
-import this module.
+"""What the content tier's cutover copy and a content writer would refuse, read from the
+deployment's stores without serving and without a write
+(docs/operations/upgrades.md#the-content-cutover-check): `loom content cutover check` prints
+it, and `loom doctor` prints it as its `content_cutover` line. Postgres mode only:
+ClickHouse-only and Loom Lite have no content shards and never import this module.
 
-Until the copy's end is recorded, for each namespace the copy takes and has not verified
-(`content_cutover.namespaces_of`), it names each of main's waiting erasure rows the copy
-would refuse: of the rows the cell's release would leave, which the copy runs first
-(`hold_waits.free_rows`, `content_cutover.carried_waits`), those the copy's own rule refuses
-(`content_cutover.refusal`), by erasure, with the holds that keep their documents and the
-step that clears them. Whether the copy ended or not, it then names what content writes
-need: an active pooled shard, a batch log table a content writer starts on
-(`batch_logs.check_replicated`), and `content_writer_port` with `content_writer_secret`.
+Until the copy's end is recorded, it names each of main's waiting erasure rows the copy
+would refuse, with the copy's own rule (`content_cutover.refusal`) over the rows its release
+would leave (`hold_waits.free_rows`), and what content writes need: an active pooled shard,
+a batch log table a writer starts on, and the writer listener's port and secret.
 """
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from typing import Final
 
-from server.core import ch, content_directory
+from server.core import ch, content_directory, shard_replaced_tables
 from server.core.listed_names import quoted_scope
 from server.erasure.app import hold_waits
 from server.knowledge.app import content_cutover, legal_holds
@@ -31,7 +27,8 @@ from server.settings import settings
 
 # What `loom doctor` says when nothing is named.
 CLEAN: Final = (
-    "the content cutover's copy refuses no namespace, or it has ended, and a content writer starts"
+    "no waiting erasure row refuses a namespace of the content cutover's copy and a content "
+    "writer lacks nothing, or the copy has ended"
 )
 NO_POOLED: Final = (
     "no active pooled content shard is registered, which the copy places an org's "
@@ -50,32 +47,45 @@ NO_SECRET: Final = (
 
 async def refusals() -> list[str]:
     """What the copy, or a content writer, would refuse: a sentence each, with the step that
-    clears it. Empty when neither would refuse anything."""
-    found = []
-    if not await store.record(store.COPIED):
-        for org in await store.orgs():
-            for namespace in await content_cutover.namespaces_of(org):
-                if not await store.done(org, namespace):
-                    found += await _waits(org, namespace)
+    clears it. Empty when neither would refuse anything, or once the copy has ended."""
+    if await store.record(store.COPIED):
+        return []
+    # The copy's reads name the tables the guard keeps every other reader from.
+    with shard_replaced_tables.migrating():
+        found = await _refused_waits()
     return found + await _needs()
 
 
-def _key(row: Mapping[str, Any]) -> tuple[str, str]:
-    return str(row["erasure_id"]), str(row["source_uri"])
+async def _refused_waits() -> list[str]:
+    """The waits the copy would refuse, of every namespace it takes and has not verified
+    that holds a waiting row."""
+    waiting: defaultdict[str, list[str]] = defaultdict(list)
+    for org, namespace in await hold_waits.waiting_versions():
+        waiting[org].append(namespace)
+    found = []
+    for org, namespaces in sorted(waiting.items()):
+        taken = set(await content_cutover.namespaces_of(org)) - await store.verified(org)
+        for namespace in sorted(taken.intersection(namespaces)):
+            found += await _waits(org, namespace)
+    return found
 
 
 async def _waits(org: str, namespace: str) -> list[str]:
     """Main's waiting rows of the namespace the copy would refuse, a sentence per erasure,
-    reason and holds: those the cell's release would leave that the copy's rule refuses."""
+    reason and holds."""
     rows = await store.waiting(org, namespace)
     if not rows:
         return []
     where = quoted_scope(org, namespace)
     try:
         # The free rows are waiting rows: every one of them fits the limit.
-        free = {_key(r) for r in await hold_waits.free_rows(org, namespace, len(rows))}
+        free = {
+            hold_waits.wait_key(r) for r in await hold_waits.free_rows(org, namespace, len(rows))
+        }
         left = [
-            (r, why) for r in rows if _key(r) not in free and (why := content_cutover.refusal(r))
+            (r, why)
+            for r in rows
+            if hold_waits.wait_key(r) not in free and (why := content_cutover.refusal(r))
         ]
         if not left:
             return []
@@ -87,29 +97,36 @@ async def _waits(org: str, namespace: str) -> list[str]:
             f"{where}: its legal holds could not be read ({e}), and the copy stops there: run "
             "the check again once they read"
         ]
-    groups: Counter[tuple[str, str, str, tuple[int, ...]]] = Counter()
+    groups: Counter[tuple[str, str, content_cutover.Refusal, tuple[int, ...]]] = Counter()
     for r, why in left:
         uri = str(r["source_uri"])
         holds = covering.get(uri) or held.covers(str(r["source_name"]) or None, uri)
         groups[(str(r["erasure_id"]), str(r["scope_type"]), why, tuple(holds))] += 1
-    return [_wait_line(where, *group, n) for group, n in sorted(groups.items())]
+    ordered = sorted(groups.items(), key=lambda g: (*g[0][:2], g[0][2].name, g[0][3]))
+    return [_wait_line(where, *group, n) for group, n in ordered]
 
 
 def _wait_line(
-    where: str, erasure: str, scope_type: str, why: str, holds: Sequence[int], documents: int
+    where: str,
+    erasure: str,
+    scope_type: str,
+    why: content_cutover.Refusal,
+    holds: Sequence[int],
+    documents: int,
 ) -> str:
     named = ", ".join(hold_label(h) for h in holds) or "an active hold"
     plural = "" if documents == 1 else "s"
     return (
         f"{where}: erasure {erasure} of scope {scope_type} waits on {named} for {documents} "
-        f"document{plural}, and {why}: release {named} (`knowledge.legal_hold.release`), and "
-        "the release leg finishes the erasure"
+        f"document{plural}, and {why.value}: release {named} "
+        "(`knowledge.legal_hold.release`), and the release leg finishes the erasure"
     )
 
 
 async def _needs() -> list[str]:
     """What content writes need and the deployment lacks: an active pooled shard, a batch
-    log table a writer starts on, and the writer listener's port and secret."""
+    log table a writer starts on (`batch_logs.check_replicated`), and the writer listener's
+    port and secret."""
     found = []
     shards = (await content_directory.registry()).shards.values()
     if not any(s.kind == "pooled" and s.state == "active" for s in shards):

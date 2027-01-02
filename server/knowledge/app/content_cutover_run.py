@@ -12,14 +12,15 @@ backup this run starts under the shard's backup lease (`content_backups.back_up`
 listing at the destination. Each verified backup is recorded. A shard lost before its backup
 verified is rebuilt from main's tables (`rebuild`). Step 9 then refuses before the copy
 ended for every org, while a namespace that a document head or a sync member of main names
-has no verified copy, or while a shard lacks a verified backup; else it writes main's
-carried waits done, deletes the migrated namespaces' originals from main's store and their
-documents-class rows from every census table that keeps other classes beside them, empties
-the guard's tables, deletes the documents' content keys and drops the Postgres tables
-content shards replace (`DROPPED_PG`). The copy's end is final: a copy or a run after it
-copies nothing and a copy takes no lease, and a namespace main names with no verified copy
-then holds step 9 alone, whose refusal names it, keeps main's tables and asks the operator
-to report it to Loom's maintainers.
+has no verified copy, or while a shard lacks a verified backup; else it runs the cell's
+release for main's waiting rows no active hold covers, writes main's carried waits done,
+deletes the migrated namespaces' originals from main's store and their documents-class rows
+from every census table that keeps other classes beside them, empties the guard's tables,
+deletes the documents' content keys and drops the Postgres tables content shards replace
+(`DROPPED_PG`). The copy's end is final: a copy or a run after it copies nothing and a copy
+takes no lease, and a namespace main names with no verified copy then holds step 9 alone,
+whose refusal names it, keeps main's tables and asks the operator to report it to Loom's
+maintainers.
 """
 
 from __future__ import annotations
@@ -399,12 +400,13 @@ async def finish() -> None:
     """Step 9: CutoverRefused before the copy ended for every org, while a namespace that a
     document head or a sync member of main names has no verified copy, or while a shard
     that holds copies lacks a verified backup (`_check_finishable`). Else, for each migrated
-    namespace, main's waits its shard holds written done and its originals deleted from
-    main's store; its documents-class rows deleted from each census table that keeps other
-    classes beside them; every table of the guard emptied; then each org's document content
-    keys deleted and the Postgres tables content shards replace dropped. A run stopped after
-    the drop does the rest again, and the refusals it checked before it are not checked
-    again."""
+    namespace, main's waiting rows no active hold covers run by the cell's release
+    (`content_cutover.release_waits`) while the tables it reads stand, the waits its shard
+    holds written done and its originals deleted from main's store; its documents-class
+    rows deleted from each census table that keeps other classes beside them; every table
+    of the guard emptied; then each org's document content keys deleted and the Postgres
+    tables content shards replace dropped. A run stopped after the drop does the rest
+    again, and the refusals it checked before it are not checked again."""
     dropped = await store.heads_dropped()
     if not dropped:
         await _check_finishable()
@@ -416,6 +418,8 @@ async def finish() -> None:
         async with pg.connection() as conn:
             entries = {e.namespace: e for e in await content_directory.org_rows(conn, org)}
         for ns in namespaces:
+            if not dropped:
+                await content_cutover.release_waits(org, ns)
             if ns in entries:
                 await _settle_waits(entries[ns])
             await _drop_originals(org, ns)
@@ -452,11 +456,7 @@ async def _check_finishable() -> None:
 async def _settle_waits(entry: Entry) -> None:
     """Write done each of main's waiting rows of `entry`'s namespace that names a hold and
     whose waits, one per hold, its shards hold; any other is left waiting and logged. A row
-    that names no hold carries no shard row: the copy refuses one, so such a row appeared on
-    main since the copy, and its erasure never ran on the shard's copy of its document. The
-    cell's release is not run for it here: its steps end main's copy alone
-    (`saga_steps.DOCUMENT_STEPS`), and it would write the row done with the shard's copy
-    kept."""
+    that names no hold has no shard wait, so only the cell's release writes it done."""
     rows = await store.waiting(entry.org, entry.namespace)
     if not rows:
         return
