@@ -1534,7 +1534,7 @@ async def test_inbox_list_everywhere_is_bound_before_its_limit(
 
     shown = ["b-team", "c-listed", "d-own"]
     assert await listed() == shown
-    assert sorted(asked) == [(ns, Role.WRITER) for ns in ("elsewhere", "public", "team")]
+    first = sorted(asked)
 
     # Inboxes the caller cannot post to, sorting before and among its own, change nothing.
     for n in range(40):
@@ -1542,6 +1542,7 @@ async def test_inbox_list_everywhere_is_bound_before_its_limit(
         fake.inboxes[(ORG, f"a-hidden-{n:02d}")]["posters"] = ["sa:other"]
     asked.clear()
     assert await listed() == shown
+    assert first == [(ns, Role.WRITER) for ns in ("elsewhere", "public", "team")]
     assert len(asked) == len(set(asked)) == 3 + 7  # each owner namespace asked once
     listing = wire.InboxListInput(**_caller("public", "x"), mine_everywhere=True, limit=2)
     assert await listed() == shown[:2]
