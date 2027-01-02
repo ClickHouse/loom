@@ -26,13 +26,23 @@ _ITERATED_PATHS = re.compile(
     r"(?:do|will|would) (?:I|we) get (?:from|by) iterating (?:over|through) \w+\(\)))",
     re.I,
 )
+_COORDINATE = (
+    r"(?:(?:a|an|the|its|their|source|code|file|relative|absolute|full|exact) ){0,4}"
+    r"(?:paths?|files?|links?|lines?(?: numbers?)?|(?:file|path) ?names?|"
+    r"locations?|citations?|references?)\b"
+)
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:file *: *line|files? (?:and|&|/) lines?|(?:code|source) (?:paths?|links?|lines?)|"
-    r"(?:with|include|show|list|need|want|like|give|provide|tell me) "
-    r"(?:(?:a|an|the|its|their|file|relative|absolute|full|exact) ){0,4}"
-    r"(?:paths?|files?|links?|lines?|(?:file|path) ?names?|locations?|citations?|references?)|"
-    r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
-    r"(?:code|snippets?|sources?|implementation))\b",
+    r"\b(?:file *: *line|files? (?:and|&|/) lines?|(?:code|source) (?:paths?|links?|lines?))\b|"
+    rf"\b(?:include|show|list|need|want|like|give|provide|tell me) {_COORDINATE}|"
+    r"\b(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
+    r"(?:code|snippets?|sources?|implementation)\b",
+    re.I,
+)
+# A clause asking for output coordinates differs from setup such as
+# "I have a directory with files" or "With paths containing spaces".
+_COORDINATE_CLAUSE = re.compile(
+    rf"(?:^|[.?!;,] *)(?:please )?(?:with|including) {_COORDINATE}"
+    r"(?=$|[.,;?!]| (?:and|or|to|for|of|please)\b)",
     re.I,
 )
 _RESULTS_ONLY = re.compile(
@@ -63,7 +73,7 @@ def asks_for_iterator_locations(query: str) -> bool:
         lambda m: m[0][1:-1] if re.fullmatch(r"file *: *line", m[0][1:-1], re.I) else "input()",
         query,
     )
-    return bool(_SOURCE_LOCATION.search(text.replace("’", "'")))
+    return bool(_SOURCE_LOCATION.search(text.replace("’", "'")) or _COORDINATE_CLAUSE.search(text))
 
 
 def iterator_request(query: str) -> _Request | None:

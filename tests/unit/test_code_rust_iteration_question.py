@@ -46,6 +46,8 @@ def _named(unit: CodeUnit) -> _SearchState:
         (_CONFIGURED, False),
         (_CONFIGURED.replace("true", "false").replace("over", "through"), False),
         (_DEFAULT, True),
+        ("I have a directory with files `a` and `b`. " + _DEFAULT, True),
+        ("With paths containing spaces, " + _DEFAULT, True),
         (_DEFAULT.replace("What paths", "Which absolute paths"), True),
     ],
 )
@@ -202,6 +204,8 @@ async def test_incomplete_or_reserved_results_keep_their_order(case: str) -> Non
         "Without showing code, " + _DEFAULT,
         "With file and line, " + _DEFAULT,
         "With source links, " + _DEFAULT,
+        "Including line numbers, " + _DEFAULT,
+        "With source file names, " + _DEFAULT,
         _DEFAULT + " No code.",
         _DEFAULT + " Please skip all code.",
         _DEFAULT + " Please don’t show code.",
