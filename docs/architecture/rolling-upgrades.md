@@ -40942,37 +40942,121 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1500. **A run's questions, open-question count and task wait hold only what the caller
+1500. **A mirrored copy whose head records no chunks for its revision serves every live
+      chunk of that revision** (no migration, no setting, no stored form, no wire field;
+      `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`).
+      Under the Postgres authority a head `loom authority migrate` copied, or one a
+      reconcile moved onto ClickHouse's row (`pg_documents.follow_clickhouse`), records no
+      chunks, and one whose revision an older build numbered records those of an earlier
+      revision. For such a head, N's reads of a mirrored copy's chunks (`knowledge.search`
+      and the reads through it, a parked search page, `knowledge.outline`,
+      `knowledge.synthesize`, `memory.stack`, the `acl_stale` and left-out counts) serve
+      every live chunk of the head's revision, as the ClickHouse authority serves a copy's
+      chunks; N-1 serves none of them. Among them N serves, under the head's list, the
+      chunks a refused write of the head's revision left live, which hold the text and
+      list that write fetched, until the source's next write that inserts chunks, as the
+      ClickHouse authority serves them: only writes that take no source claim number one
+      revision twice. Both builds serve a head that records its
+      revision's chunks alike, the recorded version's alone, serve no chunk of another
+      revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
+      reads no chunk, alike. While both serve, the same search can find a migrated copy's
+      passages or not, and the same outline can list its sections or none, by the replica
+      that answers it; a parked page cut by N and read by N-1 answers those hits as changed
+      since the page. Both builds read the same rows and the change writes nothing, so a
+      rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1501. **`inbox.register` refuses another namespace's question inbox name with one 422,
+      registered or not** (no migration, no setting, no stored form, no wire field;
+      `inboxes.handle_inbox_register`). N answers a name that starts with `questions-`,
+      is not the caller's namespace's own question inbox and is not held by the caller's
+      namespace with 422 `VALIDATION_FAILED`, whether or not another namespace registered
+      it. N-1 answers such a name another namespace registered with 409
+      `INBOX_OWNED_ELSEWHERE`, which names the owner to a caller who may read it, and a
+      free one with the same 422. During the upgrade the answer is that of the build of
+      the replica that serves the call; neither build writes an inbox for such a name, and
+      both let a namespace edit a `questions-` inbox it holds. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_task_inbox.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1502. **Under the Postgres authority the migration runner sends a mode view's variant in
+      the place of a file's statement that creates or replaces the view** (no migration,
+      no setting, no wire field, no stored form; `mode_views.defined_by`,
+      `_mode_view_variant` in `server/core/schema/migrate.py`). At a statement that
+      creates or replaces a view of `mode_views`, which holds `sql_v1_conversations`,
+      N's runner sends the view's variant and not the file's text once every table the
+      variant reads exists, so from then such a statement does not store a file's
+      ClickHouse-only text, and it sends no second statement for the view after the
+      file. While a table the variant reads does not exist it sends the file's statement
+      as written, and the end of its run puts the variant in, as the end of an N-1 run
+      does. An N-1 runner sends the file's text for such a view and puts the variant in
+      after the file. The files N adds are applied by N's runner (rule 1), which is the
+      supported order: N-1 carries none of them, and an N-1 runner handed them with
+      `--migrations-dir` applies them as N-1 does. An N-1 runner that finds a file it
+      does not know in the ledger leaves the view as N made it (rule 690). Both builds
+      hold the same variant, a file's checksum and its `_migrations` row are the same
+      from either runner, and under the ClickHouse authority the runner of either build
+      sends the file's statement for the view, so a rollback needs no step.
+      `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1503. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
+      binding serves the caller** (no migration, no setting, no stored form, no wire field;
+      `loom_reads.similar_scope`, `loom_reads._item_prefixes`, `loom_reads._read_on`). N
+      searches nothing for a binding with no container, and searches a restricted read
+      namespace only when the tracker namespace is restricted with an audience that holds
+      one of its containers. It keeps the search to the item addresses of the requested
+      families in the binding's containers (the audience's alone when every namespace
+      searched is restricted) where they fit its `uri_prefix`, and when hits that added no
+      item took places among fewer kept items than requested, sends the search again once,
+      wider by those places: at most twice the first page, within the widest page a vector
+      index's graph serves when the first page was within it, and within
+      `search_top_k_max`. It appends the new items after the first reply's, and answers
+      `tracker_unavailable` when the deadline cuts that second search. N-1 searches every
+      read namespace the caller reads, counts each in `query.namespaces_unsearched` past
+      the search's limit, sends no address prefix and keeps what its one page admits. So
+      the same call can be answered, by the replica it reaches, fewer items or `empty` by
+      N-1 and more items by N; as many items in another order, or other items, each with
+      another `search_score`, since the address prefixes change which documents rank in the
+      page; or `tracker_unavailable` by N where N-1 served its one page, when N's first
+      search served and the deadline cut its second. Each holds for every call once every
+      replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1504. **A run's questions, open-question count and task wait hold only what the caller
       reads, and the presence and contested reads leave out the runs it is not shown
       before their limits** (no migration, no setting, no stored column, no wire field;
       `questions.run_namespaces`, `questions_for_run`, `run_progress.run_waits`,
       `run_visibility.namespaces_at_none`, `run_board._presence_arm`,
       `run_state.presence_namespaces`, `run_intents.contested`). N's `run.get` reads the
-      namespaces a run's questions wait in, checks each, and binds the run's own and the
-      readable ones in its read of the 50 newest; N-1 reads the 50 newest in every
-      namespace and leaves out the unreadable ones after that limit, so it can list fewer,
-      or none. N's `run.active` `open_questions`, state and `state_since`, and N's `run.get`
-      state, count a run's open questions, and the blocked task it names, in its own
-      namespace and in those the caller reads; N-1 counts every one, so the same run can
-      read `waiting_on_person` from N-1 and `working` from N. The dashboard keeps its tip
-      for a count that names no question, which an N-1 replica can still answer. N's
-      presence read excludes the restricted namespaces the caller does not read before its
-      2,000 rows and sets `truncated` only when a run it lists lies past them; N-1's runs
-      of those namespaces take places and can set `truncated`. N's contested reads under
+      namespaces a run's questions wait in a page at a time, checks each, and binds the
+      run's own and the readable ones in its read of the 50 newest; N-1 reads the 50
+      newest in every namespace and leaves out the unreadable ones after that limit, so
+      N-1 can list fewer than N, or none. N's `run.active` `open_questions`, state and
+      `state_since`, and N's `run.get` state, count a run's open questions, and the
+      blocked task it names, in its own namespace and in those the caller reads; N-1
+      counts every one, so N-1 can count more and read `waiting_on_person` where N reads
+      `working`. The dashboard keeps its tip for a count that names no question, which an
+      N-1 replica can still answer. N's presence read excludes the restricted namespaces
+      the caller does not read before its 2,000 rows and sets `truncated` only when a run
+      it lists lies past them; N-1's runs of those namespaces take places, so N-1 can list
+      fewer runs than N and set `truncated` where N does not. N's contested reads under
       `with_intents` return only the keys a listed run shares with a live run the caller
       is shown, count a row only the code index writes only where the caller reads the
       code index, and hold another namespace's run in a repository without an audience
       only when the caller reads its namespace; N-1's 5,000 keys count every live run's,
-      so the same board can read `truncated` with fewer overlaps from N-1 and whole from
-      N. Where the restricted set cannot be read, N reads no presence, holds no other
-      namespace's run in its contested reads, and names `run_presence: restricted_unread`;
-      N-1 reads them and drops those runs. A call is answered by the build of the replica
-      it reaches, so each holds for every call once every replica runs N, and a rollback
-      needs no step. `tests/unit/test_run_active.py`, `tests/unit/test_run_progress.py`,
+      so N-1 can read `truncated` with fewer overlaps where N answers them all. Where the
+      restricted set cannot be read, N reads no presence and names
+      `run_presence: restricted_unread`, while N-1 lists the runs of the namespaces the
+      caller reads, so there N lists fewer runs than N-1; both builds' contested reads
+      then hold the runs of the namespaces the caller reads, and only N-1's can be cut by
+      runs it is not shown. A call is answered by the build of the replica it reaches, so
+      each holds for every call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_run_active.py`, `tests/unit/test_run_progress.py`,
       `tests/unit/test_run_intents_store.py` and `tests/unit/test_questions_ask.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1501. **`run.intent`'s overlap read holds only the live runs the caller is shown** (no
+1505. **`run.intent`'s overlap read holds only the live runs the caller is shown** (no
       migration, no setting, no stored column, no wire field; `run_intent._shown`,
       `run_intents.live_namespaces`, `run_intents.overlap_hits`). N reads the namespaces
       of the live runs on the call's keys first, checks each, and holds in its 5,000 rows

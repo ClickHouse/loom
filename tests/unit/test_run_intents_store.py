@@ -558,14 +558,11 @@ async def test_rows_only_the_code_index_writes_are_read_only_when_indexed(
 
 
 @pytest.mark.asyncio
-async def test_the_live_namespaces_are_every_one_a_page_at_a_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_the_live_namespaces_are_every_one_a_page_at_a_time(tmp_path: Path) -> None:
     """The namespaces of the live runs other than the caller's on the keys, but those left
     out, each with the repositories of its runs that chose presence: read two a page until
     a short one, so none is cut. A closed run, a silent one, the caller's own run and a run
     on another file name none."""
-    monkeypatch.setattr(store, "LIVE_NAMESPACES_PAGE", 2)
     idle = naive_utc_now_ms() - timedelta(minutes=90)
     states = [
         _state("mine"),
@@ -597,6 +594,7 @@ async def test_the_live_namespaces_are_every_one_a_page_at_a_time(
         ns=NS,
         run_id="mine",
         exclude_nss=["vault"],
+        limit=2,
     )
     assert found == {"ops": [], "sym": [REPO], "team": [REPO, MEMBER], "zeta": []}
 
@@ -931,7 +929,8 @@ async def test_the_presence_namespaces_are_those_of_live_runs_showing_presence(
     tmp_path: Path,
 ) -> None:
     """The namespaces of the active runs in the repositories that chose presence and
-    reported within the hour, by name, but those left out, at most the limit."""
+    reported within the hour, by name after the one given, but those left out, at most
+    the limit."""
     idle = naive_utc_now_ms() - timedelta(minutes=90)
     ch = await _kept(
         tmp_path,
@@ -948,6 +947,14 @@ async def test_the_presence_namespaces_are_those_of_live_runs_showing_presence(
     assert await state_store.presence_namespaces(ch, ORG, [REPO], exclude_nss=[NS], limit=1) == [
         "ops"
     ]
+    page = await state_store.presence_namespaces(
+        ch, ORG, [REPO], exclude_nss=[NS], after="ops", limit=1
+    )
+    assert page == ["team"]
+    page = await state_store.presence_namespaces(
+        ch, ORG, [REPO], exclude_nss=[NS], after="team", limit=1
+    )
+    assert page == []
 
 
 @pytest.mark.asyncio

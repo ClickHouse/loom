@@ -26,7 +26,7 @@ from server.observability.run_context import claimed_run_var, set_claimed_run
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_run import RunIntentInput
-from server.tasks.app import repo_ref, run_intent, run_progress, run_visibility
+from server.tasks.app import repo_ref, run_board, run_intent, run_progress, run_visibility
 from server.tasks.domain import intents
 from server.tasks.domain.repo_ref import RepoRef
 from server.tasks.domain.run_visibility import PRESENCE_OVERLAP_KEYS
@@ -198,7 +198,7 @@ class _World:
             repos = found.setdefault(h["namespace"], set())
             if state.get("presence") == "on":
                 repos.add(state["repo_id"])
-        page = sorted(found.items())[: _limit(sql)]
+        page = sorted(found.items())[: params["limit"]]
         return [{"namespace": ns, "presence_repos": sorted(repos)} for ns, repos in page]
 
     def _runs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1080,7 +1080,7 @@ async def test_the_live_namespaces_are_read_a_page_at_a_time_until_a_short_one(
 ) -> None:
     """Five namespaces of live runs on Ana's file, read two a page: every one is checked,
     and the run in the last page that she reads is answered."""
-    monkeypatch.setattr(intent_store, "LIVE_NAMESPACES_PAGE", 2)
+    monkeypatch.setattr(run_board, "PRESENCE_NAMESPACES", 2)
     world.readable = {"n", "t4"}
     for i in range(5):
         world.other(f"r{i}", _hit(f"r{i}", "src/a.py", namespace=f"t{i}"), ns=f"t{i}")

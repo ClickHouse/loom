@@ -329,9 +329,9 @@ whose row is active, what it waits on (`Waits`, read by `run_waits` in
   question's id and inbox (one tuple `argMin`, ties broken by id). A question asked with
   `to` waits in its inbox owner's namespace, so a run has a row for each namespace its
   questions wait in. `run_waits` keeps the rows of the run's own namespace and of each
-  other namespace the caller reads, checked once a request with `readable_among`
-  (`_other_reads`); one whose check cannot be verified is left out and `degraded` names
-  `identity: question_reads_unverified`. `waits_of` sums the count and takes the oldest
+  other namespace the caller reads, checked once a request with the verdicts the tiers
+  read (`_other_reads`, `run_visibility.read_verdicts`); one whose check cannot be
+  verified is left out and `degraded` names `identity: question_reads_unverified`. `waits_of` sums the count and takes the oldest
   time over the rows kept, so a question routed into a namespace the reader does not read
   counts neither in the count nor in the state. Rows are matched to runs by
   `(q_run_namespace, q_run_id)`, never by the run id alone.
@@ -342,7 +342,7 @@ whose row is active, what it waits on (`Waits`, read by `run_waits` in
   writer could not read) has no task wait. `run_waits` keeps the task when it lies in the
   run's own namespace or in another the caller reads, checked with the questions'
   namespaces; one whose check cannot be verified is left out and `degraded` names
-  `identity: task_reads_unverified`. A task in a namespace the reader does not read is no
+  `identity: task_reads_unverified`, also where a question waits in the same namespace. A task in a namespace the reader does not read is no
   wait. Never by `task_id` alone: it sits past `inbox` in the key and has no skip index,
   so that read would scan every task of the org on each poll.
 
@@ -483,11 +483,15 @@ statement reads the runs of other namespaces in the repositories whose presence 
 caller may see ([who sees a run](#who-sees-a-run)): `repo_states` reads
 `loom.run_state FINAL` with `org` and, excluded in `PREWHERE`, the namespaces already
 read and those whose every run is at tier NONE for the caller (`namespaces_at_none`: the
-restricted namespaces it does not read, each checked once a request as the tiers check
-it), and `repo_id IN`, `presence = 'on'` and `status = 'active'` in `WHERE`, after
-`FINAL`, through the `repo_id` bloom index, newest activity first, at most
-`PRESENCE_ROWS` (2,000) and one more. The excluded names bind in as many parameters as
-they need. `truncated` is set when more than 2,000 of the rows read are listed, so no run
+restricted namespaces it does not read), and `repo_id IN`, `presence = 'on'` and
+`status = 'active'` in `WHERE`, after `FINAL`, through the `repo_id` bloom index, newest
+activity first, at most `PRESENCE_ROWS` (2,000) and one more. The excluded names bind in
+as many parameters as they need. `namespaces_at_none` checks, with the verdicts the tiers
+read, only the restricted namespaces the gate can admit the caller to: those its subject
+holds a live direct grant on, which the restricted gate asks of every token, read once
+from its grant map, and the repository branches that take a trunk's readers; with auth
+off, every one. Each other one is at NONE unchecked, and a grant map that cannot be read
+puts every one there, noted as `identity: run_visibility_unverified`. `truncated` is set when more than 2,000 of the rows read are listed, so no run
 the caller is not shown takes a place or sets it. It runs beside the
 namespace read, except under `my_repos`, whose repositories come from that read. The
 request is priced as shape `presence` (`OP_SHAPE_BUDGETS_P99_MS`). Each row is tiered as
@@ -528,13 +532,15 @@ and activity within the hour that the caller is shown at a tier above NONE (the 
 arm, `_presence_arm` in `run_board.py`): in a repository where the caller has an
 audience, of any namespace but the restricted ones it does not read
 (`namespaces_at_none`); in another, of a namespace it reads, found among the live runs
-there (`run_state.presence_namespaces`, a `DISTINCT` read of at most 512 and one more)
-and checked once a request. Past 512 the arm takes none of those and notes
-`run_active: presence_namespaces_cut`; a restricted set that cannot be read leaves the
-arm out and notes `run_presence: restricted_unread`. A row only a read of the code index
-writes (`from_code_index`) counts only in a repository whose code index the caller reads,
-as `_overlaps` keeps it. So every key under the limit is one whose overlap the caller is
-shown, and no run it is not shown sets `truncated`. The excluded and read namespaces and
+there (`run_state.presence_namespaces`, a `DISTINCT` read by name, 512 a page after the
+last name of the page before, until a page comes back short) and checked a page at a
+time. Where the restricted set cannot be read, `tiers` answers every namespace the
+caller does not read at NONE, so the arm holds, in every repository, only the runs of
+the namespaces it reads, found the same way, and `run_presence: restricted_unread` is
+noted. A row only a read of the code index writes (`from_code_index`) counts only in a
+repository whose code index the caller reads, as `_overlaps` keeps it. So every key under
+the limit is held by a listed run and a run the caller is shown, and no run it is not
+shown sets `truncated` or names a note. The excluded and read namespaces and
 the listed runs bind in as many parameters as they need. The live set can outgrow one
 bound field, so each statement holds it as a subquery of `loom.run_state FINAL` rather
 than a bound list, and reads no intent row older than the oldest live run's start, so
@@ -915,8 +921,9 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
   `system:question_inbox` as its creator. The inbox's owner namespace decides who
-  answers: its writers. `inbox.register` refuses a new name starting with `questions-`
-  other than the caller namespace's own default (`reserved_for_questions`), so no
+  answers: its writers. `inbox.register` refuses any name starting with `questions-`
+  that the caller's namespace does not hold, other than its own default, with one 422
+  whether or not another namespace registered it (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its
   answer, and a poll sends it back as `to`, so the poll reads the row by the whole key
   (`fetch_task` with `inbox`); a poll without it reads the body namespace's default
@@ -965,10 +972,11 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
   (`loom.task_inboxes`, whose owner never changes), so they meet those inboxes' sort-key
   ranges rather than the org's whole question history, and the worklist counts and lists
   in one read of up to 1,001 rows. `questions_for_run` reads the namespaces the run's
-  questions wait in first (`run_namespaces`, no `FINAL`, at most 512 and one more, past
-  which the read fails and `run.get` answers `run_get: questions_failed`), checks each
-  other namespace once, and binds the run's own and the readable ones in the read of its
-  50 newest, so a question the caller cannot read takes no place in the page.
+  questions wait in first (`run_namespaces`, no `FINAL`, by name, 512 a page after the
+  last name of the page before, until a page comes back short), checks each other
+  namespace once, a page at a time (`readable_among`), and binds the run's own and the
+  readable ones in the read of its 50 newest, so a question the caller cannot read takes
+  no place in the page.
 
 ## Intents and overlaps
 
@@ -1056,9 +1064,10 @@ keys in all, without a cut. Each statement holds only the live runs the caller i
 (`_shown` in `run_intent.py`), so a run it is not shown takes no row under the limit and
 never sets `truncated`. A grant on the whole org lists no namespace, so the namespaces
 come from the keys: `live_namespaces` reads, by the same arms, the namespaces of the live
-runs other than the call's on them, a page of 512 at a time by name until a page is
-short, leaving out the restricted ones the caller does not read (`namespaces_at_none`),
-each with the repositories of its runs that chose presence. The statements then hold the
+runs other than the call's on them (by name, 512 a page after the last name of the page
+before, until a page comes back short, as the board's presence arm pages its own),
+leaving out the restricted ones the caller does not read (`namespaces_at_none`), each
+with the repositories of its runs that chose presence. The statements then hold the
 runs of the call's namespace and of the others among those the caller reads
 (`namespaces_read`), and, while the scope is not `off`, those of the board's presence
 arm (`PresenceArm`): presence on, activity within the hour, any namespace but the
@@ -1231,7 +1240,8 @@ namespace and for the audience, and is noted as `identity: run_visibility_unveri
 not read it, as a restricted namespace answers such a caller as a name that does not
 exist, and one whose classification cannot be read counts as restricted. A presence read
 whose restricted set cannot be read reads no run and notes
-`run_presence: restricted_unread`. A registry that
+`run_presence: restricted_unread`; a board's contested reads then hold only the runs of
+the namespaces the caller reads. A registry that
 cannot be read answers `none` for every repository, so no presence and no hidden
 overlap, and notes `run_presence: registry_unread`. A stored `presence` other than `on`
 reads as `off`, and an unknown scope is refused when the settings load. A run of a
@@ -1251,7 +1261,7 @@ that sees nothing, which overstates who sees the run and never understates it.
 
 Two answers are an accepted residual risk. A read that finds no run and one whose runs
 are all at tier NONE do the same statements up to the tier step, so only their timing
-can differ. And a reader of a code index who has an active run of their own in
+can differ, as can the number of pages a board reads of the live runs' namespaces. And a reader of a code index who has an active run of their own in
 the repository can send arbitrary paths with `run.intent` to learn whether some run
 touches them: each probed path is written as that run's intent, seen by its namespace
 and its repository's maintainers, each call leaves a request ledger row, and the answer

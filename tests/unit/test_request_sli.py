@@ -1574,10 +1574,13 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the trunk ledger a release-branch namespace's PR history start, for `code.why`
         # and `code.catch_up`, reads beside its own: `identity: why_trunk_unverified`)
         ("server/code/app/why.py", "_oldest_merge", never),
-        # (an inbox owner's settled questions an ask searches, and a run's questions in other
-        # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
-        # and `identity: question_reads_unverified`)
+        # (an inbox owner's settled questions an ask searches:
+        # `identity: question_precedents_unverified`)
         ("server/tasks/app/questions.py", "_reads", never),
+        # (a run's questions in the other namespaces they wait in, read a page at a time, and
+        # the decisions of their answers: `identity: question_reads_unverified`)
+        ("server/tasks/app/questions.py", "_run_readable", never),
+        ("server/tasks/app/questions.py", "questions_for_run", never),
         # (the link and recording file count of a document in another namespace that a
         # decision's quote cites: `identity: decision_source_unverified`)
         ("server/memory/app/decision_trust.py", "_reads", never),
@@ -1863,14 +1866,13 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # run and refuses nothing, and is named in `degraded`
         # (`identity: run_visibility_unverified`). The runs linked to a pull request,
         # which the caller asked for, mark: `tiers` with `hides_answer` marks after
-        # `_readable` answers.
+        # `_readable` answers. `read_verdicts` also answers a run's open questions routed
+        # into another namespace and the task it names in another, which Loom finds
+        # itself: one whose check cannot be verified is not counted, and `degraded` names
+        # `identity: question_reads_unverified` or `identity: task_reads_unverified`
+        # (`run_progress._other_reads`).
         ("server/tasks/app/run_visibility.py", "_reach", never),
-        ("server/tasks/app/run_visibility.py", "_readable", never),
-        # (a run's open questions routed into another namespace and the task it names in
-        # another, which Loom finds itself: one whose check cannot be verified is not
-        # counted, and `degraded` names `identity: question_reads_unverified` or
-        # `identity: task_reads_unverified`)
-        ("server/tasks/app/run_progress.py", "_other_reads", never),
+        ("server/tasks/app/run_visibility.py", "read_verdicts", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

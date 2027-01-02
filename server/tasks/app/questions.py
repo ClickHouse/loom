@@ -178,9 +178,9 @@ COUNT_CAP: Final = 1000
 
 # The questions run.get lists for one run, newest first.
 RUN_QUESTIONS: Final = 50  # not a setting: run.get's bound
-# The namespaces a run's questions wait in that run.get checks before it reads them. A run
-# asks into a few; past it a namespace would go unchecked, so the read fails.
-RUN_QUESTION_NAMESPACES: Final = 512  # not a setting: a bound on one request's reach checks
+# The namespaces a run's questions wait in that one page of run.get's read of them
+# returns: run.get checks each page before it reads the next.
+RUN_QUESTION_NAMESPACES: Final = 512  # not a setting: a page of one request's reach checks
 
 
 # ---------------------------------------------------------------- texts
@@ -1351,19 +1351,13 @@ async def open_questions_for(
 async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[QuestionSummary]:
     """The questions a run asked that the caller is served (`per_item.listed`), newest
     first: those whose inbox belongs to the run's namespace, and those in another
-    namespace the caller reads. The namespaces they wait in are read and checked first,
-    each once, and the read binds the readable ones before its limit, so a question the
-    caller cannot read takes no place in the page. More namespaces than
-    `RUN_QUESTION_NAMESPACES` fail the read. The answers' decisions are read once per
-    decision namespace, and the answers' item sets once. A title served notes its
-    question's item set (`per_item.note_read`), as a served answer notes its own
-    (`answer_view`)."""
-    names = await store.run_namespaces(org, run_ns, run_id, limit=RUN_QUESTION_NAMESPACES + 1)
-    if len(names) > RUN_QUESTION_NAMESPACES:
-        raise RuntimeError(
-            f"the run's questions wait in more than {RUN_QUESTION_NAMESPACES} namespaces"
-        )
-    readable = {run_ns} | await _readable_of(org, set(names) - {run_ns})
+    namespace the caller reads. The namespaces they wait in are read and checked first
+    (`_run_readable`), and the read binds the readable ones before its limit, so a
+    question the caller cannot read takes no place in the page. The answers' decisions
+    are read once per decision namespace, and the answers' item sets once. A title
+    served notes its question's item set (`per_item.note_read`), as a served answer notes
+    its own (`answer_view`)."""
+    readable = await _run_readable(org, run_ns, run_id)
     nss = sorted(readable)
     rows = await per_item.listed(
         org,
@@ -1386,7 +1380,11 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
             refs.setdefault(ns, set()).add((key, rid))
     # An answer is written in its question's namespace; a settled question's precedent
     # can be in another, read only by a reader of it.
-    readable |= await _readable_of(org, set(refs) - readable)
+    readable.update(
+        await authz.readable_among(
+            org, set(refs) - readable, unverified="question_reads_unverified"
+        )
+    )
     found = await asyncio.gather(
         *(decision_versions(org, ns, sorted(pairs)) for ns, pairs in refs.items() if ns in readable)
     )
@@ -1415,11 +1413,25 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
     return out
 
 
-async def _readable_of(org: str, namespaces: set[str]) -> set[str]:
-    """Those of `namespaces` the caller reads, each checked once."""
-    names = sorted(namespaces)
-    allowed = await asyncio.gather(*(_reads(org, ns, "question_reads_unverified") for ns in names))
-    return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
+async def _run_readable(org: str, run_ns: str, run_id: str) -> set[str]:
+    """The run's own namespace and the others its questions wait in that the caller reads
+    (`readable_among`), read `RUN_QUESTION_NAMESPACES` a page until the read is exhausted,
+    each page checked before the next is read. One whose check cannot be verified is not
+    read, and `degraded` names `identity: question_reads_unverified`."""
+    readable = {run_ns}
+    after = ""
+    while True:
+        page = await store.run_namespaces(
+            org, run_ns, run_id, after=after, limit=RUN_QUESTION_NAMESPACES
+        )
+        readable.update(
+            await authz.readable_among(
+                org, set(page) - readable, unverified="question_reads_unverified"
+            )
+        )
+        if len(page) < RUN_QUESTION_NAMESPACES:
+            return readable
+        after = page[-1]
 
 
 async def _reads(org: str, ns: str, unverified: str) -> bool:

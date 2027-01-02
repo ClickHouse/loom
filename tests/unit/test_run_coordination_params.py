@@ -366,6 +366,7 @@ async def test_the_live_namespaces_bind_their_keys_a_slice_at_a_time() -> None:
         ns="n",
         run_id="r" * 128,
         exclude_nss=INTENT_UNLISTED,
+        limit=512,
     )
     assert found == {}
     statements = ch.statements()
@@ -509,14 +510,15 @@ async def test_the_presence_read_excludes_more_namespaces_than_one_field_carries
 
 @pytest.mark.asyncio
 async def test_a_runs_questions_read_binds_every_namespace_it_checked() -> None:
-    """run.get's read of a run's questions binds the namespaces it checked, at most
-    `RUN_QUESTION_NAMESPACES` of the longest names: each parameter fits one field."""
-    names = [f"{i:04d}".ljust(128, "q") for i in range(RUN_QUESTION_NAMESPACES)]
+    """run.get's read of a run's questions binds the readable namespaces it checked, a
+    page of `RUN_QUESTION_NAMESPACES` at a time, which no wire field bounds: past one
+    field they bind in as many parameters as they need, each fitting one field."""
+    names = [f"{i:04d}".ljust(128, "q") for i in range(2 * RUN_QUESTION_NAMESPACES + 76)]
     ch = RecordingCH().on("FROM loom.tasks", [])
     await questions.for_run("o", "n" * 128, "r" * 128, nss=names, ch=ch)
     (statement,) = ch.statements()
     bound = [value for key, value in statement.params.items() if key.startswith("nss")]
-    assert [name for part in bound for name in part] == names
+    assert len(bound) > 1 and [name for part in bound for name in part] == names
     assert _widest_field(ch) <= FIELD_BYTES
 
 
@@ -532,7 +534,7 @@ async def test_the_contested_read_binds_no_live_set() -> None:
     nss = [f"{i:02d}".ljust(256, "n") for i in range(21)]
     listed = [(f"{i:03d}".ljust(256, "n"), f"{i:03d}".ljust(256, "r")) for i in range(500)]
     unlisted = [f"{i:04d}".ljust(256, "v") for i in range(600)]
-    seen = [f"{i:04d}".ljust(256, "s") for i in range(512)]
+    seen = [f"{i:04d}".ljust(256, "s") for i in range(1_100)]
     arm = run_intents.PresenceArm(repo_ids, unlisted, seen)
     await run_intents.contested(
         ch, "o", repo_ids, nss, listed=listed, indexed=repo_ids, presence=arm

@@ -610,11 +610,11 @@ def _view(
     """The whole `ActiveRun` of a run listed, before its tier's projection: its identity
     and live state, its goal, its state, its checks, its open questions (those `run_waits`
     counts and, on a run shown in full, the oldest named), whether it is the caller's
-    own, its intents when asked for, on the
-    caller's own runs shown in full its working directory and who sees it under `scope`,
-    and, with `pr_number`, the pull request it is linked to. A run with no live-state row
-    takes its identity from its run row. Its `doing` and `last_action` read as its line
-    allows (`per_item.board_row`, over the `refused` item sets)."""
+    own, its intents when asked for, on the caller's own runs shown in full its working
+    directory and who sees it under `scope`, and, with `pr_number`, the pull request it is
+    linked to. A run with no live-state row takes its identity from its run row. Its
+    `doing` and `last_action` read as its line allows (`per_item.board_row`, over the
+    `refused` item sets)."""
     stored, head, facts = per_item.board_row(run.stored, refused), run.head, run.facts
     closed = facts.status in CLOSED_STATUSES
     whole_own = run.own and run.tier is Tier.FULL

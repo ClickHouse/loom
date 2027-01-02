@@ -1385,7 +1385,9 @@ class RepoRead(BaseModel):
     # `task_filter`, `pr_filter`), which reports no audience.
     audience: Audience = "none"
     # Why no presence was read: "" (it was: the runs of other namespaces there that the
-    # call's filters keep are listed); `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
+    # call's filters keep are listed, unless `degraded` names
+    # `run_presence: restricted_unread`, where the call read no presence at all);
+    # `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
     # `registry_unread` (the code registry could not be read); `not_maintainer` (you read
     # its code index, and the scope shows presence to maintainers only); `no_access` (you
     # cannot read its code index, or the code index does not hold it); `task_filter`

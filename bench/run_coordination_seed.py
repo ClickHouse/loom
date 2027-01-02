@@ -93,7 +93,8 @@ inboxes. Each task is one row, as a merged table holds it, and each namespace's 
 are registered in `loom.task_inboxes`. Every run that asked an open question gets an active
 live-state row, and every other one of them names an ordinary task (`task_id` and its
 `task_inbox`), of every status in turn. Then it reads `--point-reads` seeded runs' open
-questions (`open_for_run`, `question.ask`'s limit) and questions (`for_run`, `run.get`),
+questions (`open_for_run`, `question.ask`'s limit) and questions (`run.get`'s first page
+of the namespaces they wait in, `run_namespaces`, then `for_run` in the run's own),
 `--point-reads` open questions by id as a poll does (`fetch_task` in the question's inbox)
 and by id alone as a poll whose inbox hint missed does, `--point-reads` times the open
 questions of 5 and of 200 runs at once and the tasks of 200 runs' rows as `run.active`
@@ -178,6 +179,7 @@ from server.core import label_scope
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
+from server.tasks.app.questions import RUN_QUESTION_NAMESPACES
 from server.tasks.domain.questions import QUESTION_INBOX_CREATOR, QUESTION_KIND, default_inbox
 from server.tasks.store import questions as question_store
 from server.tasks.store import repo as task_repo
@@ -2037,7 +2039,8 @@ async def _question_reads(
     fleet: int,
 ) -> dict[str, Any]:
     """The question reads at the seeded scale, from the query log: `n` runs' open
-    questions and questions, `n` polls by id in the question's inbox and by id alone, `n`
+    questions and questions (the namespaces they wait in, then those in the run's own),
+    `n` polls by id in the question's inbox and by id alone, `n`
     reads of the open questions of 5 and of 200 runs at once and of the tasks 200 runs'
     rows name (`named`), as `run.active` reads them, `fleet` rounds of every namespace's
     worklist read, in its own inboxes and over every question inbox of the org, and of
@@ -2061,7 +2064,14 @@ async def _question_reads(
         (
             "bench.questions_for_run",
             lambda: [
-                question_store.for_run(org, ns, rid, nss=[ns], ch=ch) for ns, rid in sample_runs
+                read
+                for ns, rid in sample_runs
+                for read in (
+                    question_store.run_namespaces(
+                        org, ns, rid, limit=RUN_QUESTION_NAMESPACES, ch=ch
+                    ),
+                    question_store.for_run(org, ns, rid, nss=[ns], ch=ch),
+                )
             ],
         ),
         (

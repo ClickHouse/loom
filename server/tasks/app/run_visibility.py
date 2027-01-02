@@ -24,7 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth.authz import may_be_restricted, row_reach
+from server.auth.authz import held_grants, may_be_restricted, row_reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified
@@ -166,14 +166,22 @@ async def _reach(org: str, repo: Repository | None) -> RepoReach:
 
 
 async def _readable(org: str, namespaces: Iterable[str]) -> dict[str, bool | None]:
+    """The caller's read of each of `namespaces` (`read_verdicts`); a verdict that could
+    not be verified answers None and is noted."""
+    verdicts = await read_verdicts(org, namespaces)
+    if None in verdicts.values():
+        degradations.partial("identity", _UNVERIFIED)
+    return verdicts
+
+
+async def read_verdicts(org: str, namespaces: Iterable[str]) -> dict[str, bool | None]:
     """The caller's read of each of `namespaces` (`row_reach`, viewer), each asked once
-    per request; a verdict that could not be verified answers None and is noted."""
+    per request whoever asks it; None for a verdict that could not be verified, which the
+    caller notes in its own words."""
     names = set(namespaces)
     memo = _memo(org)
     todo = sorted(names - memo.readable.keys())
     verdicts = await _each(todo, lambda ns: row_reach(org, ns, Role.VIEWER))
-    if None in verdicts:
-        degradations.partial("identity", _UNVERIFIED)
     memo.readable.update(zip(todo, verdicts, strict=True))
     return {ns: memo.readable[ns] for ns in names}
 
@@ -186,16 +194,36 @@ async def _restricted_names(org: str) -> set[str]:
 
 async def namespaces_at_none(org: str) -> list[str] | None:
     """The namespaces of `org` whose every run `tiers` answers at NONE, whatever its
-    repository and presence: the restricted ones the caller does not read, by name, read
-    with the verdicts `tiers` reads. A read by repository leaves them out before its
-    limit. None when the restricted set cannot be read, where `tiers` counts every
-    namespace the caller does not read as restricted."""
+    repository and presence: the restricted ones the caller does not read, by name. A
+    read by repository leaves them out before its limit. Only those the gate may admit
+    the caller to (`_may_admit`) are checked, with the verdicts `tiers` reads; every other
+    is one it does not read. None when the restricted set cannot be read, where `tiers`
+    counts every namespace the caller does not read as restricted."""
     try:
         restricted = await _restricted_names(org)
+        candidates = await _may_admit(org, restricted)
     except ClassificationUnavailable:
         return None
-    readable = await _readable(org, restricted)
-    return sorted(ns for ns, ok in readable.items() if not ok)
+    readable = await _readable(org, candidates)
+    return sorted(ns for ns in restricted if not readable.get(ns))
+
+
+async def _may_admit(org: str, restricted: set[str]) -> set[str]:
+    """Those of `restricted` the gate may admit the caller to read: every one with auth
+    off; else each its subject holds a live direct grant on, which the restricted gate
+    asks of every token (`authz._check_restricted`), and each repository branch that
+    takes its trunk's readers (`directory().trunk_of`), which the gate may admit on the
+    trunk. The subject's grant map is read once (`held_grants`); where it cannot be read,
+    none, noted as unverified. A working namespace is never restricted. Raises
+    `ClassificationUnavailable` when a trunk cannot be told."""
+    auth = current_auth()
+    if auth is None or not restricted:
+        return restricted
+    grants = await held_grants(auth, org)
+    if grants is None:
+        degradations.partial("identity", _UNVERIFIED)
+        return set()
+    return {ns for ns in restricted if grants.rank(ns) or await directory().trunk_of(org, ns)}
 
 
 async def namespaces_read(org: str, namespaces: Iterable[str]) -> list[str]:

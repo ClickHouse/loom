@@ -88,8 +88,6 @@ GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
 ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
 LIMIT {limit}
 """
-# The namespaces one page of the live namespaces' read returns, by name.
-LIVE_NAMESPACES_PAGE = 512  # not a setting: bounds one statement of the hook path's read
 # A page of the namespaces after `after`, but those bound as `unlisted`, of the live runs
 # other than the call's that hold rows on the bound keys, by name, each with the
 # repositories of its live runs that chose presence: the caller's reach on these decides
@@ -105,7 +103,7 @@ WHERE status = 'active'
   AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
 GROUP BY namespace
 ORDER BY namespace
-LIMIT {limit}
+LIMIT {{limit:UInt32}}
 """
 # Files: the exact (repo_id, path) pairs the call's rows hold, never every bound path in
 # every bound repository, whose rows could never meet the call's.
@@ -191,13 +189,14 @@ LIMIT {PATH_COUNT_ROWS}
 
 
 class PresenceArm(NamedTuple):
-    """The runs of another namespace than the call's that the board's live set holds,
-    active with presence on and recent activity: in a repository of `repo_ids`, those of
-    any namespace but `exclude_nss`; in any repository, those of `nss`."""
+    """The runs of another namespace than the call's that the board's live set, and the
+    live set of `run.intent`'s overlap read, hold, active with presence on and recent
+    activity: in a repository of `repo_ids`, those of any namespace but `exclude_nss`; in
+    any repository, those of `read_nss`, other namespaces the caller reads."""
 
     repo_ids: Sequence[str]
     exclude_nss: Sequence[str]
-    nss: Sequence[str]
+    read_nss: Sequence[str]
 
 
 def _contested_sql(axis: str, presence_arm: str, listed: str) -> str:
@@ -229,7 +228,7 @@ def _presence_terms(presence: PresenceArm | None) -> tuple[str, dict[str, Any]]:
     if presence is None:
         return "", {}
     outside, outside_params = none_of("namespace", list(presence.exclude_nss), "unlisted")
-    seen, seen_params = one_of("namespace", list(presence.nss), "seen")
+    seen, seen_params = one_of("namespace", list(presence.read_nss), "seen")
     arm = _PRESENCE_ARM.format(outside=outside, seen=seen)
     return arm, {**outside_params, **seen_params, "arm_repos": list(presence.repo_ids)}
 
@@ -275,16 +274,17 @@ async def live_namespaces(
     ns: str,
     run_id: str,
     exclude_nss: Sequence[str],
+    limit: int,
     live_s: int = 3600,
 ) -> dict[str, list[str]]:
     """The namespaces, but `exclude_nss`, of the live runs other than run `(ns, run_id)`
     that hold rows on the keys `overlap_hits` reads, by name, each with the repositories
-    of its live runs that chose presence, sorted: every one, a page of
-    `LIVE_NAMESPACES_PAGE` at a time until a page is short. The file and symbol reads run
-    concurrently, each binding its list a slice at a time. `exclude_nss` binds in as many
-    parameters as it needs (`none_of`)."""
+    of its live runs that chose presence, sorted: every one, `limit` a page, each page
+    after the last name of the one before, until a page is short. The file and symbol
+    reads run concurrently, each binding its list a slice at a time. `exclude_nss` binds
+    in as many parameters as it needs (`none_of`)."""
     outside, params = none_of("namespace", list(exclude_nss), "unlisted")
-    base = {"org": org, "ns": ns, "rid": run_id, "live_s": live_s, **params}
+    base = {"org": org, "ns": ns, "rid": run_id, "live_s": live_s, "limit": limit, **params}
     by_file = [(_live_namespaces_sql(_BY_FILE, outside), {"files": part}) for part in chunks(files)]
     by_symbol = [
         (_live_namespaces_sql(_BY_SYMBOL, outside), {"repo_id": repo_id, "symbols": part})
@@ -298,7 +298,7 @@ async def live_namespaces(
             while True:
                 page = await ch.query_all(sql, base | bound | {"after": after})
                 rows += page
-                if len(page) < LIVE_NAMESPACES_PAGE:
+                if len(page) < limit:
                     break
                 after = str(page[-1]["namespace"])
         return rows
@@ -313,7 +313,7 @@ async def live_namespaces(
 def _live_namespaces_sql(arm: str, outside: str) -> str:
     """A page of the live namespaces' statement on the keys `arm` binds, but those
     `outside` leaves out."""
-    return _LIVE_NAMESPACES_SQL.format(arm=arm, outside=outside, limit=LIVE_NAMESPACES_PAGE)
+    return _LIVE_NAMESPACES_SQL.format(arm=arm, outside=outside)
 
 
 async def overlap_hits(

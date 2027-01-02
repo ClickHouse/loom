@@ -237,18 +237,21 @@ async def presence_namespaces(
     repo_ids: Sequence[str],
     *,
     exclude_nss: Sequence[str],
+    after: str = "",
     limit: int,
     live_s: int = 3600,
 ) -> list[str]:
-    """The namespaces, but `exclude_nss`, of the active runs in `repo_ids` whose person
-    chose presence and that reported within `live_s`, by name, at most `limit`: the
-    board's live set takes those of another namespace with them (`run_intents.contested`).
-    `exclude_nss` binds in as many parameters as it needs (`none_of`)."""
+    """The namespaces after `after`, but `exclude_nss`, of the active runs in `repo_ids`
+    whose person chose presence and that reported within `live_s`, by name, at most
+    `limit`: the board's live set takes those of another namespace the caller reads with
+    them (`run_intents.contested`). A caller pages through them with the last name of a
+    page as the next `after`. `exclude_nss` binds in as many parameters as it needs
+    (`none_of`)."""
     excluded, excluded_params = none_of("namespace", list(exclude_nss), "nss")
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace FROM loom.run_state FINAL
-        PREWHERE org = {{org:String}} AND {excluded}
+        PREWHERE org = {{org:String}} AND namespace > {{after:String}} AND {excluded}
         WHERE repo_id IN {{repo_ids:Array(String)}} AND presence = 'on' AND status = 'active'
           AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
         ORDER BY namespace
@@ -257,6 +260,7 @@ async def presence_namespaces(
         params={
             "org": org,
             "repo_ids": list(repo_ids),
+            "after": after,
             "live_s": live_s,
             "limit": limit,
             **excluded_params,

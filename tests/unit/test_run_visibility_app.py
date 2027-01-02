@@ -7,11 +7,13 @@ no audience asked for a run the caller reads, and who sees the caller's own run.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import fail_closed
+from server.auth.directory import ClassificationUnavailable
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repos import RegistryUnread
 from server.core import request_work
@@ -207,6 +209,114 @@ async def test_a_run_of_a_restricted_namespace_is_shown_to_no_one_outside_it(
     }
     assert sorted(grants.classified) == (["other"] if reads else ["other", "vault"])
     assert asked == [{REPO}]
+
+
+class _Directory:
+    """The directory as `namespaces_at_none` reads it: `vault` restricted by its
+    repository config; `ledger`, `archive` and `ledger-fix`, a branch of `ledger` that
+    takes its readers, by their directory rows. `unread` when it cannot be read."""
+
+    def __init__(self) -> None:
+        self.unread = False
+
+    def restricted_code_namespaces(self, org: str) -> set[str]:
+        return {"vault"}
+
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        if self.unread:
+            raise ClassificationUnavailable(org)
+        return frozenset({"ledger", "archive", "ledger-fix"})
+
+    async def trunk_of(self, org: str, ns: str) -> str:
+        return "ledger" if ns == "ledger-fix" else ""
+
+
+class _GrantMap:
+    """A subject's grant map: the rank of its live direct grant on each namespace."""
+
+    def __init__(self, ranks: dict[str, int]) -> None:
+        self.ranks = ranks
+
+    def rank(self, ns: str) -> int | None:
+        return self.ranks.get(ns)
+
+
+@pytest.fixture
+def places(monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    """The directory above, and a caller whose subject holds direct grants on `vault`
+    and `ledger`."""
+    held = _Directory()
+    caller = SimpleNamespace(subject="human:ana")
+
+    async def held_grants(auth: Any, org: str) -> _GrantMap | None:
+        assert auth is caller
+        return _GrantMap({"vault": 2, "ledger": 2})
+
+    monkeypatch.setattr(run_visibility, "directory", lambda: held)
+    monkeypatch.setattr(run_visibility, "current_auth", lambda: caller)
+    monkeypatch.setattr(run_visibility, "held_grants", held_grants)
+    return held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("places")
+async def test_the_namespaces_at_none_are_the_restricted_ones_the_caller_does_not_read(
+    grants: _Grants,
+) -> None:
+    """A restricted namespace, by repository config or by directory row, admits a reader
+    only on a live direct grant there, or on its trunk's readers for a branch that takes
+    them: only those are checked, and every other is at NONE unchecked. `vault` and the
+    branch are read, `ledger` refuses despite the grant, and `archive`, with no grant,
+    is never asked."""
+    grants.verdicts = {("vault", Role.VIEWER): True, ("ledger-fix", Role.VIEWER): True}
+    assert await run_visibility.namespaces_at_none("o") == ["archive", "ledger"]
+    assert sorted(grants.asked) == [
+        ("ledger", Role.VIEWER),
+        ("ledger-fix", Role.VIEWER),
+        ("vault", Role.VIEWER),
+    ]
+    assert not degradations.current()
+
+
+@pytest.mark.asyncio
+async def test_with_auth_off_every_restricted_namespace_is_checked(
+    grants: _Grants, places: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_visibility, "current_auth", lambda: None)
+    grants.verdicts = {("archive", Role.VIEWER): True}
+    assert await run_visibility.namespaces_at_none("o") == ["ledger", "ledger-fix", "vault"]
+    assert sorted(ns for ns, _ in grants.asked) == ["archive", "ledger", "ledger-fix", "vault"]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_map_that_cannot_be_read_puts_every_restricted_namespace_at_none(
+    grants: _Grants, places: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail closed: no restricted namespace is taken as read, none is checked, and the
+    unverified verdicts are noted."""
+
+    async def unread(auth: Any, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(run_visibility, "held_grants", unread)
+    grants.verdicts = {("vault", Role.VIEWER): True}
+    assert await run_visibility.namespaces_at_none("o") == [
+        "archive",
+        "ledger",
+        "ledger-fix",
+        "vault",
+    ]
+    assert grants.asked == []
+    assert "identity: run_visibility_unverified" in degradations.current()
+
+
+@pytest.mark.asyncio
+async def test_a_directory_that_cannot_be_read_answers_no_namespaces_at_none(
+    grants: _Grants, places: _Directory
+) -> None:
+    places.unread = True
+    assert await run_visibility.namespaces_at_none("o") is None
+    assert grants.asked == []
 
 
 @pytest.mark.asyncio

@@ -82,6 +82,8 @@ class World:
         self.versions: dict[str, DecisionRow] = {}
         self.events: list[str] = []
         self.calls: list[str] = []
+        # The `after` of each read of a run's question namespaces (`_run_store`).
+        self.pages: list[str] = []
 
 
 @pytest.fixture
@@ -644,18 +646,25 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
             assert not fail_closed.answered_unverified()  # a listing marks nothing
 
 
-def _run_store(world: World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+def _run_store(
+    world: World, monkeypatch: pytest.MonkeyPatch, names: list[str] | None = None
+) -> list[list[str]]:
     """The run's question reads over the world's tasks, as the statements answer them:
-    the namespaces they wait in, by name, at most `limit`, and the newest first (the last
-    asked) of those waiting in `nss`, at most `limit`. Answers the `nss` each list read
-    bound."""
+    the namespaces they wait in (or `names`) after `after`, by name, at most `limit`, and
+    the newest first (the last asked) of those waiting in `nss`, at most `limit`. Answers
+    the `nss` each list read bound; `world.pages` keeps each namespace read's `after`."""
     bound: list[list[str]] = []
+    world.pages = []
 
     def asked() -> list[dict[str, Any]]:
         return [t for t in reversed(world.fake.tasks.values()) if t["kind"] == "question"]
 
-    async def run_namespaces(org: str, namespace: str, run_id: str, *, limit: int) -> list[str]:
-        return sorted({str(t["namespace"]) for t in asked()})[:limit]
+    async def run_namespaces(
+        org: str, namespace: str, run_id: str, *, after: str = "", limit: int
+    ) -> list[str]:
+        world.pages.append(after)
+        waiting = names if names is not None else {str(t["namespace"]) for t in asked()}
+        return sorted(ns for ns in waiting if ns > after)[:limit]
 
     async def for_run(
         org: str,
@@ -711,19 +720,45 @@ async def test_a_runs_newest_questions_are_those_of_the_namespaces_the_caller_re
     assert bound == [[NS]] and checked == ["ops"]
 
 
-async def test_a_run_whose_questions_wait_in_more_namespaces_than_one_check_lists_none(
+async def test_a_question_past_a_page_of_namespaces_is_listed_where_the_caller_reads_it(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A namespace past the bound would go unchecked, and its questions could be the
-    newest: the read fails, which `run.get` answers as `run_get: questions_failed`."""
+    """The namespaces a run's questions wait in are read a page at a time until the read
+    is exhausted, each page checked: a namespace past the first page is checked and
+    bound like the others, and none fails the read."""
     _ops_inbox(world)
     await ask()
-    await ask(to="questions-ops", question="Which runner for the release?")
+    away = await ask(to="questions-ops", question="Which runner for the release?")
     bound = _run_store(world, monkeypatch)
     monkeypatch.setattr(questions, "RUN_QUESTION_NAMESPACES", 1)
-    with pytest.raises(RuntimeError, match="more than 1 namespaces"):
-        await questions.questions_for_run(ORG, NS, RUN)
-    assert bound == []
+    listed = {q.question_id for q in await questions.questions_for_run(ORG, NS, RUN)}
+    assert away.question_id in listed
+    assert world.pages == ["", "ops", NS]  # the third page comes back short
+    assert bound == [["ops", NS]]
+
+
+async def test_a_run_whose_questions_wait_in_more_namespaces_than_a_page_checks_them_all(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More namespaces than one page holds: every one is checked once, a page at a time,
+    and the read binds the run's own and the readable ones alone, so no namespace the
+    caller cannot read decides the page or fails it."""
+    names = [NS, *(f"team-{i:04d}" for i in range(1_100))]
+    checked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        checked.append(ns)
+        return ns.endswith(("0", "2", "4", "6", "8"))
+
+    bound = _run_store(world, monkeypatch, names)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    size = questions.RUN_QUESTION_NAMESPACES
+    assert len(names) > 2 * size
+    assert await questions.questions_for_run(ORG, NS, RUN) == []
+    ordered = sorted(names)
+    assert world.pages == ["", ordered[size - 1], ordered[2 * size - 1]]
+    assert sorted(checked) == sorted(set(names) - {NS})
+    assert bound == [sorted({NS, *(ns for ns in names if ns.endswith(("0", "2", "4", "6", "8")))})]
 
 
 async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(

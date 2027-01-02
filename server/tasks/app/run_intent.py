@@ -34,7 +34,7 @@ from server.observability import degradations, metrics
 from server.observability.run_context import set_ledger_run
 from server.settings import settings
 from server.tasks.api.models_run import Overlap, RunIntentInput, RunIntentOutput, TrunkChange
-from server.tasks.app import per_item, repo_ref, run_text, run_visibility
+from server.tasks.app import per_item, repo_ref, run_board, run_text, run_visibility
 from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_progress import RunCaller
 from server.tasks.app.run_resolve import requested_run_id, resolve_run
@@ -434,8 +434,9 @@ async def _shown(
     above NONE under `scope`, held as the board holds its live set (`PresenceArm`). The
     namespaces of the live runs there are read first, under sequential consistency, but
     the restricted ones the caller does not read (`namespaces_at_none`), each with the
-    repositories of its runs that chose presence (`run_intents.live_namespaces`). The
-    read holds the runs of the call's namespace and of the others among them the caller
+    repositories of its runs that chose presence (`run_intents.live_namespaces`),
+    `PRESENCE_NAMESPACES` a page until a short one, as the board pages its own. The read
+    holds the runs of the call's namespace and of the others among them the caller
     reads (`namespaces_read`), and, while `scope` is not `off`, those with presence on in
     a repository where it has an audience (`audiences`). None when no run it is shown
     holds a row there. A restricted set that cannot be read holds no run by presence and
@@ -453,6 +454,7 @@ async def _shown(
             ns=ns,
             run_id=run_id,
             exclude_nss=unlisted or [],
+            limit=run_board.PRESENCE_NAMESPACES,
             live_s=LIVE_S,
         )
     if not live:
@@ -463,7 +465,7 @@ async def _shown(
         asked = {repo for name, repos in live.items() if name not in nss for repo in repos}
         reach = await run_visibility.audiences(org, asked)
         if indexed := sorted(repo for repo in asked if reach[repo].audience != "none"):
-            presence = intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, nss=[])
+            presence = intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, read_nss=[])
     if presence is None and not live.keys() & set(nss):
         return None
     return _Shown(nss, presence)

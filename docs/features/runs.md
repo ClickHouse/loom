@@ -349,13 +349,14 @@ stored. The first row that holds wins:
 | `stuck`                            | `idle`             | `turn_open` is true and nothing was reported for `LOOM_RUN_STUCK_IDLE_SECONDS` (30 minutes)            | when that window passed                         |
 | `working`                          | `""`               | otherwise                                                                                              | the last turn change, or the run's first report |
 
-The status comes from the run row, never from the live state. A question counts
-wherever it waits, one asked with `to` into another namespace's inbox included, and only
-while the run is active. A task counts only when the caller that named it, with
-`run.begin` or `run.progress`, could read it, and then for every reader of the run,
-whether or not they read the task's namespace. A run whose client reports no turns
-(`turn_open` null) never reads `turn_ended` or `idle`, only `repeated_failure`, and a
-run that never reported reads `unknown` however old it is.
+The status comes from the run row, never from the live state. A question counts only
+while the run is active, and only when it waits in the run's namespace or in one you
+read: one asked with `to` into the inbox of a namespace you do not read does not count.
+A task counts only when the caller that named it, with `run.begin` or `run.progress`,
+could read it, and then only when it lies in the run's namespace or in one you read. A
+run whose client reports no turns (`turn_open` null) never reads `turn_ended` or `idle`,
+only `repeated_failure`, and a run that never reported reads `unknown` however old it
+is.
 A check name's results are counted over its 50 newest, with `skipped` ones left out
 ([checks](#checks)). `LOOM_RUN_STUCK_IDLE_SECONDS=0` turns the idle rule off and
 `LOOM_RUN_STUCK_FAIL_STREAK=0` the failure rule. A `run.active` call's
@@ -570,9 +571,7 @@ carries only its presence fields, with `presence_only` true
   `degraded` as `run_active: contested_paths_cut` or `contested_symbols_cut`). Those keys
   are the files and symbols a listed run shares with a live run you are shown, so a run
   you are not shown takes none of them. When the restricted namespaces cannot be told,
-  that read holds no run of another namespace; past 512 namespaces of live runs in
-  repositories whose code namespace you do not read, it holds none of theirs, and
-  `degraded` names `run_active: presence_namespaces_cut`.
+  that read holds, of other namespaces, only the runs of those you read.
 - **Left out.** Runs the server opens itself (`mcp-`, `cur-` and `curq-` ids) have no
   live state and are not listed. An active run that has reported no live state reads
   `unknown` and lists no checks.
@@ -973,9 +972,10 @@ the grant on its trunk code namespace, once per request. A check that cannot be
 verified, or a code registry that cannot be read, shows nothing: the answer names the
 check under `degraded` (`identity: run_visibility_unverified`), and `run.active` names
 the registry there (`run_presence: registry_unread`) and in `repos_read`. When the
-restricted namespaces cannot be told, `run.active` reads no presence and its overlaps
-hold no run of another namespace, `run.intent` answers no run of a namespace you do not
-read, and `degraded` names `run_presence: restricted_unread`.
+restricted namespaces cannot be told, `run.active` reads no presence, its overlaps and
+those of `run.intent` hold no run of another namespace you do not read, and `degraded`
+names `run_presence: restricted_unread`; each repository's `repos_read` cause stays
+`""`, and the note says why no presence was read.
 
 Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the readers of
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is

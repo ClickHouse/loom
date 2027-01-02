@@ -23,6 +23,7 @@ from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
+from server.code.app.search.java_overloads import select_static_overload
 from server.code.app.search.java_validation import select_java_validation
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
@@ -36,6 +37,7 @@ from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.rust_iteration_question import place_iterator
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
+from server.code.app.search.script_projections import select_projection
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -390,7 +392,9 @@ def place_java_context(
         checks = select_java_validation(ranked, query, duplicates, st.java_methods)
         if checks:
             return _place(st, ranked, query, duplicates, checks)
-    if companions := select_java_companions(ranked, query, duplicates, reserved):
+    if companions := select_static_overload(
+        ranked, query, duplicates, reserved
+    ) or select_java_companions(ranked, query, duplicates, reserved):
         trial, members = companions
         order = _place(st, trial, query, [], members, reserved=reserved)
         if order is not trial:
@@ -426,20 +430,62 @@ def place_java_context(
     return _place(st, ranked, query, [], selected, reserved=reserved)
 
 
+def _named_slots(ranked: list[CodeUnit], query: str, selected: tuple[int, ...]) -> tuple[int, ...]:
+    # Keep other named hits in their original slots. A query can
+    # also name events whose documentation ranks beside the class.
+    words = set(re.findall(r"\b\w+\b", query))
+    return tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if i not in selected and bare_name(unnumbered(u.symbol)) in words
+    )
+
+
+async def _place_installed(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.api.models_search import SEARCH_MAX_RESULTS
+    from server.code.app.search.python_bound_operations import _affordable
+    from server.code.app.search.script_instances import installed_methods
+
+    if (
+        not st.definition_rows
+        or "const " not in query
+        or "new " not in query
+        or not _eligible(
+            st, ranked, query, outline_parts=_outline_declaration(ranked[0], duplicates)
+        )
+        or not (match := await installed_methods(st, ranked, duplicates, query))
+    ):
+        return ranked
+    selected, subject, protected = match
+    # A short page can already reach the worker or installer before the public wrapper.
+    early = tuple(i for i in selected if i < _FIRST_PAGE)
+    named = _named_slots(ranked, query, selected)
+    reserved = protected + early + named
+    direct = {i for i in protected + early if i < SEARCH_MAX_RESULTS}
+    direct.update(i for i in named if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function")
+    preview = _order(ranked, selected, subject, 1, reserved=reserved)
+    if not preview or (direct and not _affordable(ranked, preview, direct)):
+        return ranked
+    order = _place(
+        st, ranked, subject, duplicates, selected, priority=selected[:2], reserved=reserved
+    )
+    if order is not ranked:
+        st.group_question = subject
+        # A longer page can afford the override even before its card moves up.
+        direct.update(i for i in selected if i < SEARCH_MAX_RESULTS)
+        st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
+    return order
+
+
 async def _place_private(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     pair, subject = await private_result(st, ranked, query, duplicates)
     if not pair:
         return ranked
-    # Keep other named hits in their original slots. A query can
-    # also name events whose documentation ranks beside the class.
-    words = set(re.findall(r"\b\w+\b", query))
-    reserved = tuple(
-        i
-        for i, u in enumerate(ranked[:_POOL_KEEP])
-        if i not in pair and bare_name(unnumbered(u.symbol)) in words
-    )
+    reserved = _named_slots(ranked, query, pair)
     order = _place(st, ranked, subject, duplicates, pair, reserved=reserved)
     if order is not ranked:
         st.group_question = subject
@@ -580,6 +626,48 @@ def _place_rust(
     return include_parsed_value(st, placed, rust.duplicates, query)
 
 
+async def _place_script(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    order = await _place_private(st, ranked, query, duplicates)
+    if order is not ranked:
+        return order
+    selected = await select_factory(st, ranked, query, duplicates)
+    if not selected and (projection := await select_projection(st, ranked, query, duplicates)):
+        # A qualifier or argument can be a named hit in its own right.
+        # Moving a larger card ahead of it can also push it off a short page.
+        mentioned = set(re.findall(r"[\w$]+", query))
+        direct = tuple(
+            i
+            for i, u in enumerate(ranked[:_POOL_KEEP])
+            if bare_name(unnumbered(u.symbol)) in mentioned
+        )
+        # A deeper page may still spend its entire budget on those
+        # preceding cards. Keep every unselected direct hit in the prefix.
+        last = max(
+            (i for i in direct if i < _FIRST_PAGE or i not in projection.selected), default=0
+        )
+        if last >= _FIRST_PAGE:
+            return ranked
+        placed = _place(
+            st,
+            ranked,
+            query,
+            duplicates,
+            projection.selected,
+            priority=projection.selected[:3],
+            request=projection.request,
+            fixed=last + 1,
+        )
+        if placed is not ranked:
+            st.result_windows = projection.windows
+            st.option_table_id = ranked[projection.selected[-1]].unit_id
+            st.group_question = projection.request
+            st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
+        return placed
+    return _place(st, ranked, query, duplicates, selected) if selected else ranked
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -593,6 +681,10 @@ async def place_related(
     if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
     query = " ".join(query.split())
+    if ranked[0].path.endswith(_SCRIPT):
+        order = await _place_installed(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
     if ranked[0].path.endswith(".go"):
         order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
         if order is not ranked:
@@ -658,10 +750,7 @@ async def place_related(
         return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
     if not selected and allow_callback and ranked[0].path.endswith(_SCRIPT):
-        order = await _place_private(st, ranked, query, duplicates)
-        if order is not ranked:
-            return order
-        selected = await select_factory(st, ranked, query, duplicates)
+        return await _place_script(st, ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
         # Split helpers or pinned results can leave room for only the decorator.
@@ -698,11 +787,12 @@ def _place(
     fixed: int = 1,
     bound: str = "",
     reserved: tuple[int, ...] = (),
+    request: str = "",
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
 
-    subject = wrapper_request(query) if bound else query
+    subject = wrapper_request(query) if bound else request or query
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(subject, name) or asks_for_wrapper(subject, name):
