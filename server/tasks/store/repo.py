@@ -42,8 +42,8 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.settings import settings
-from server.tasks.domain.cursors import BACKFILLED
-from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
+from server.tasks.domain.cursors import BACKFILLED, LAG_SECONDS
+from server.tasks.store import late_events, pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
     CHECKED_COLUMNS,
     LINE_SETS_MAX,
@@ -94,8 +94,11 @@ EVENT_COLS = (
 )
 
 # The pages one cursor read takes when its reader is not served the events it reads: then
-# it answers what it has and the seq it read to, and the cursor's next read goes on from it.
+# it answers what it has, and the cursor's next read goes on from where it read to.
 EVENT_PAGES_MAX = 5  # not a setting: a bound on the statements of one read
+# The rows of a cursor read's pages after its first, which read on past the events its
+# reader is not served, so a small limit passes them as fast as a large one.
+EVENT_PAGE_ROWS = 1000  # not a setting: the largest limit `task.updates` takes
 
 # The rows a `task_waits` slice answers, one a pair: a slice holds at most about 1,400
 # pairs of an inbox name and a UUID, so a slice is never cut short.
@@ -131,11 +134,37 @@ async def server_version(floor: int = 0, *, ch: _CHClient | None = None) -> UInt
     stamped. Event cursors order by it: replicas whose clocks disagree would
     otherwise stamp a later event below a cursor that already passed it."""
     global _last_server_version
-    ch = ch or _default_client()
-    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
-    v = max(int((row or {})["v"]), int(floor) + 1, _last_server_version + 1)
+    v = max(
+        await _server_clock_us(ch or _default_client()), int(floor) + 1, _last_server_version + 1
+    )
     _last_server_version = v
     return v
+
+
+async def _server_clock_us(ch: _CHClient) -> int:
+    """The ClickHouse server's clock, in ``next_version``'s microseconds."""
+    global _server_clock_offset_us
+    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
+    v = int((row or {})["v"])
+    _server_clock_offset_us = v - time.monotonic_ns() // 1000
+    return v
+
+
+def count_late(row: TaskEventRow | dict[str, Any]) -> None:
+    """Log and count an event whose insert returned more than `LAG_SECONDS` after its seq,
+    on the server's clock (`late_events`): a cursor read of a quiet scope answers its bound,
+    so one that read before the event became visible has passed it for good. A backfilled
+    created event goes before a later event on purpose (`transitions`), so it is not
+    counted. A created event whose insert the deduplication token dropped, because a
+    retry's backfill landed first, is counted though it stored nothing: a rare false
+    count."""
+    if _server_clock_offset_us is None or _backfilled(cast(TaskEventRow, row)):
+        return
+    age = (time.monotonic_ns() // 1000 + _server_clock_offset_us - int(row["seq"])) / 1e6
+    if age > LAG_SECONDS:
+        late_events.note(
+            age, str(row["org"]), str(row["inbox"]), str(row["task_id"]), int(row["seq"])
+        )
 
 
 # JSON numbers a JavaScript client keeps exact.
@@ -145,6 +174,10 @@ JS_SAFE_INTEGER = 2**53 - 1
 UInt64 = int
 _last_version: int = 0
 _last_server_version: int = 0
+# The server's clock less this process's monotonic clock, in microseconds, as the last
+# clock statement read it: `count_late` estimates the server's clock from it when an insert
+# returns, with no statement of its own. None until the first read.
+_server_clock_offset_us: int | None = None
 
 
 def _projection(fields: list[str] | None, all_cols: str, allowed: tuple[str, ...]) -> str:
@@ -892,6 +925,7 @@ async def insert_event(row: TaskEventRow, *, ch: _CHClient | None = None) -> Non
         # first (docs/architecture/rolling-upgrades.md, rule 10).
         settings["insert_deduplication_token"] = f"task.created:{row['org']}:{row['task_id']}"
     await ch.insert("loom.task_events", [dict(row)], settings=settings)
+    count_late(row)
 
 
 async def send_heartbeat_event(row: TaskEventRow, *, ch: _CHClient | None = None) -> None:
@@ -1060,67 +1094,116 @@ async def events_since(
     an event; a read names an inbox or a poster. `keep` drops the events its reader is
     not served (`per_item.events_served` for a reader its check runs for,
     `per_item.unlabelled` for one it cannot), read on as a dropped second creation is,
-    for at most `EVENT_PAGES_MAX` pages; the page's `read_to` moves a cursor past them."""
+    for at most `EVENT_PAGES_MAX` pages. The page's `read_to` moves the server's cursor
+    past them; its `shown`, what a reader is answered, tells nothing of them."""
     ch = ch or _default_client()
-    end = None
-    if pg.enabled():
-        end = await pg_task_outbox.page_end(
-            org, inbox=inbox, from_subject=from_subject, since=since_seq, lag_s=lag_s
-        )
-    where = [
-        "org = {org:String}",
-        "seq > {since:UInt64}",
-        "ts <= now64(3) - toIntervalSecond({lag:Int32})",
-    ]
+    upto, unsent = await _read_bound(
+        org, inbox=inbox, from_subject=from_subject, since=since_seq, lag_s=lag_s, ch=ch
+    )
     params: dict[str, Any] = {
         "org": org,
         "since": int(since_seq),
-        "lag": int(lag_s),
+        "upto": upto,
         "limit": int(limit),
     }
-    if inbox:
-        where.append("inbox = {inbox:String}")
-        params["inbox"] = inbox
-    if from_subject:
-        where.append("from_subject = {subj:String}")
-        params["subj"] = from_subject
-    if end is not None:
-        where.append("seq < {end:UInt64}")
-        params["end"] = end
-    if warning_scope is None:
-        where.append("event != 'budget.warning'")
-    else:
-        warning_where = scope_where(warning_scope, params)
-        if warning_where:
-            where.append(f"(event != 'budget.warning' OR ({' AND '.join(warning_where)}))")
-    sql = (
-        f"SELECT {EVENT_COLS} FROM loom.task_events WHERE {' AND '.join(where)} "
-        "ORDER BY seq LIMIT {limit:UInt32} SETTINGS select_sequential_consistency = 1"
-    )
+    sql = _cursor_sql(params, inbox, from_subject, unsent, warning_scope)
     # A dropped second creation, or an event `keep` drops, is read but not returned. A
     # page that lost rows to them is read on from its last seq, up to `EVENT_PAGES_MAX`
-    # pages, and `read_to` is the last seq read, so a cursor that sits before one moves
-    # past it; a page cut at `limit` reads to its last row returned.
+    # pages of at least `EVENT_PAGE_ROWS` after the first. The read answers a position of
+    # an event it serves, or the bound when it read every event up to it: the seq of an
+    # event it drops would tell that the event happened, and when.
     kept: list[TaskEventRow] = []
     read_to = int(since_seq)
+    read = 0  # the stored rows read up to `read_to`
     for _ in range(EVENT_PAGES_MAX):
         rows = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
         page = await keep(await _drop_second_creations(org, rows, ch=ch))
         kept += _first_copies(page) if pg.enabled() else page
         if len(kept) >= int(limit):
             kept = kept[: int(limit)]
-            return EventPage(kept, int(kept[-1]["seq"]))
+            last = int(kept[-1]["seq"])
+            read += sum(1 for r in rows if int(r["seq"]) <= last)
+            return EventPage(kept, last, last, more=True, passed=read > len(kept))
+        read += len(rows)
         if rows:
             read_to = int(rows[-1]["seq"])
-        if len(rows) < int(limit):
+        if len(rows) < params["limit"]:
             break
         params["since"] = read_to
-    return EventPage(kept, read_to)
+        params["limit"] = max(int(limit), EVENT_PAGE_ROWS)
+    else:
+        return EventPage(kept, read_to, _last_seq(kept), more=True, passed=read > len(kept))
+    if unsent is not None:
+        return EventPage(kept, read_to, _last_seq(kept), more=False, passed=read > len(kept))
+    mark = max(int(since_seq), upto)
+    return EventPage(kept, mark, mark, more=False, passed=read > len(kept))
+
+
+async def _read_bound(
+    org: str,
+    *,
+    inbox: str | None,
+    from_subject: str | None,
+    since: int,
+    lag_s: int,
+    ch: _CHClient,
+) -> tuple[int, int | None]:
+    """The newest seq a cursor read of the scope serves, the server's clock less `lag_s`
+    (under the Postgres authority, no later than that on Postgres's clock), and the seq of
+    the scope's oldest event not yet sent that it stops before, or None. The bound is no
+    event's: a read that reads every event up to it answers it."""
+    upto = await _server_clock_us(ch) - int(lag_s) * 1_000_000
+    end = None
+    if pg.enabled():
+        end = await pg_task_outbox.page_end(
+            org, inbox=inbox, from_subject=from_subject, since=since, lag_s=lag_s
+        )
+    if end is None or (end.unsent and end.before > upto):
+        return upto, None
+    if end.unsent:
+        return upto, end.before
+    return min(upto, end.before - 1), None
+
+
+def _cursor_sql(
+    params: dict[str, Any],
+    inbox: str | None,
+    from_subject: str | None,
+    unsent: int | None,
+    warning_scope: ReadFilters | None,
+) -> str:
+    """The cursor read's statement over `params` (its org, cursor, bound and limit), which
+    it adds the scope's values to."""
+    where = ["org = {org:String}", "seq > {since:UInt64}", "seq <= {upto:UInt64}"]
+    if inbox:
+        where.append("inbox = {inbox:String}")
+        params["inbox"] = inbox
+    if from_subject:
+        where.append("from_subject = {subj:String}")
+        params["subj"] = from_subject
+    if unsent is not None:
+        where.append("seq < {end:UInt64}")
+        params["end"] = unsent
+    if warning_scope is None:
+        where.append("event != 'budget.warning'")
+    else:
+        warning_where = scope_where(warning_scope, params)
+        if warning_where:
+            where.append(f"(event != 'budget.warning' OR ({' AND '.join(warning_where)}))")
+    return (
+        f"SELECT {EVENT_COLS} FROM loom.task_events WHERE {' AND '.join(where)} "
+        "ORDER BY seq LIMIT {limit:UInt32} SETTINGS select_sequential_consistency = 1"
+    )
+
+
+def _last_seq(events: list[TaskEventRow]) -> int:
+    """The seq of the last of `events`, 0 for none."""
+    return int(events[-1]["seq"]) if events else 0
 
 
 # ---------------------------------------------------------------- webhooks
 
-WEBHOOK_CURSOR_COLS = "org, inbox, last_seq, attempts, next_try_at, last_status, version"
+WEBHOOK_CURSOR_COLS = "org, inbox, last_seq, read_seq, attempts, next_try_at, last_status, version"
 
 
 async def list_webhook_inboxes(*, ch: _CHClient | None = None) -> list[WebhookInboxRow]:

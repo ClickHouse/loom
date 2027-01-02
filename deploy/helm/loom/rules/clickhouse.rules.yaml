@@ -1,7 +1,7 @@
-# A process's ClickHouse slot gate, the cell's pool of search scan slots, and the ClickHouse
-# replicas Keeper does not count active. Each process exports its own pool gauges (by
-# instance); the pool's held rows are summed over them. The workers-lease holder reads the
-# replicas from system.replicas.
+# A process's ClickHouse slot gate, the cell's pool of search scan slots, the ClickHouse
+# replicas Keeper does not count active, and task events that became visible past the
+# cursor lag. Each process exports its own pool gauges (by instance); the pool's held rows
+# are summed over them. The workers-lease holder reads the replicas from system.replicas.
 groups:
   - name: loom-clickhouse
     rules:
@@ -48,3 +48,15 @@ groups:
           summary: "A ClickHouse replica is not active"
           description: "Inactive ClickHouse replicas: {{ $value }}. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
           runbook_url: __RUNBOOK_URL__#loomreplicadown
+      # Under both authorities: a task event whose Postgres commit or ClickHouse insert
+      # returned past the cursor lag after its seq, which a cursor may have passed. Under
+      # the ClickHouse authority nothing bounds the time from a stamp to its insert.
+      - alert: LoomTaskEventLateCommit
+        expr: sum by (instance) (increase(loom_task_events_late_commits_total{job="__JOB__"}[15m])) > 0
+        labels:
+          severity: high
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.instance }}: a task event became visible after the cursor lag"
+          description: "A task event's Postgres COMMIT or ClickHouse insert returned more than 3 s after its stamp, so a cursor may have passed the event; the process's log names the task and its seq."
+          runbook_url: __RUNBOOK_URL__#loomtaskeventlatecommit

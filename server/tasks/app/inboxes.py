@@ -64,6 +64,12 @@ async def server_version() -> int:
     return await repo.server_version()
 
 
+def count_late_event(row: dict[str, Any]) -> None:
+    """Log and count a domain's task event stored past the cursor lag after its ``seq``,
+    as the tasks plane counts its own (`repo.count_late`)."""
+    repo.count_late(row)
+
+
 async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutput:
     """Admin side: ``namespace`` is the owner namespace. Re-registering an
     existing inbox writes a new version (a settings edit); ``if_match_version``

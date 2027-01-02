@@ -36,7 +36,7 @@ from server.code.store import pg_coverage_watches as pg_repo
 from server.core import leases, org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
-from server.tasks.app.inboxes import next_version, server_version
+from server.tasks.app.inboxes import count_late_event, next_version, server_version
 
 if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
@@ -215,6 +215,8 @@ async def deliver(watch: CoverageWatch, coverage: dict[str, Any]) -> tuple[bool,
             row = _event_row(watch, task_id, tier_summary(coverage), await server_version())
             # False when a delivery whose lease ran out stored the event first.
             emitted = await repo.insert_ready_event(row)
+            if emitted:
+                count_late_event(row)
     if emitted:
         task_wakeups.notify(
             task_wakeups.inbox_key(org, inbox),

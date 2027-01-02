@@ -40,6 +40,7 @@ from server.tasks.app import per_item as lines
 from server.tasks.app import watch_routes
 from server.tasks.domain import cursors as task_cursors
 from server.tasks.store import repo
+from server.tasks.store.rows import EventPage
 from tests.integration import _mirrored_copy
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     Asking,
@@ -237,22 +238,22 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
         "xw", "task.complete", {**owned, "outcome": {"n": 1}, "per_item_outcome": "labelled"}
     )
 
-    async def read(keep: Any) -> tuple[dict[str, set[str]], int]:
-        """The events `keep` serves, by task, and where the cursor read to."""
-        rows, read_to = await repo.events_since(
+    async def read(keep: Any) -> tuple[dict[str, set[str]], EventPage]:
+        """The events `keep` serves, by task, and the page."""
+        page = await repo.events_since(
             w.org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox=INBOX, keep=keep
         )
         events: dict[str, set[str]] = {}
-        for e in rows:
+        for e in page.events:
             events.setdefault(str(e["task_id"]), set()).add(str(e["event"]))
-        return events, read_to
+        return events, page
 
     # A webhook's receiver: no check runs for it, so no event of the task whose outcome is
     # labelled reaches it, not even its claim; the kept note's event does, with no text in a
     # notice.
     notice, notice_to = await read(functools.partial(lines.unlabelled, w.org))
     assert task_id not in notice and "progress" in notice[kept_id]
-    pages: dict[str, tuple[dict[str, set[str]], int]] = {}
+    pages: dict[str, tuple[dict[str, set[str]], EventPage]] = {}
     try:
         for who in ("l", "r"):
             auth = await verify_bearer_header(f"Bearer {w.tokens[who]}")
@@ -274,8 +275,10 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     # `task.watch` stream runs the same filter in its route, which the watch case reads.
     assert {"claimed", "done"} <= pages["l"][0][task_id]
     assert task_id not in pages["r"][0] and "progress" in pages["r"][0][kept_id]
-    # Each cursor reads on past the events its reader is not served.
-    assert notice_to == pages["r"][1] == pages["l"][1]
+    # Each cursor reads on past the events its reader is not served, to its bound, which it
+    # answers: no position it answers is the seq of an event it dropped.
+    for page in (notice_to, pages["r"][1], pages["l"][1]):
+        assert not page.more and page.shown == page.read_to > 0
 
 
 async def _watched(board: Board, who: str) -> dict[str, dict[str, dict[str, Any]]]:

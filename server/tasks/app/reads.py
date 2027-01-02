@@ -9,6 +9,7 @@ from server.auth import namespace_labels
 from server.code.app.call_identity import own_actor_spellings
 from server.knowledge.app.readable import readable_subset
 from server.tasks.api.models_task import (
+    MAX_WAIT_SECONDS,
     SEQ_MAX,
     InboxCount,
     QuestionCount,
@@ -41,7 +42,7 @@ from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import questions as questions_store
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS
+from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS, TaskEventRow
 
 
 async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
@@ -205,13 +206,19 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         key = task_wakeups.poster_key(input.org, subject)
     started = time.monotonic()
     deadline = started + input.wait_seconds
+    # A read that stopped at its pages reads on at once, appending, whatever the wait, up
+    # to the longest wait: neither the answer's cursor nor its size tells of the events
+    # the caller is not served that it passed.
+    reads_until = started + MAX_WAIT_SECONDS
     warning_scope = _warning_read_filters()
-    # Past the events the caller is not served too, so a wake never reads them again.
-    cursor = input.since_seq
+    # `cursor` goes on past the events the caller is not served, so a wake never reads them
+    # again; `shown`, the answer, is a bound a read read to or an event served.
+    cursor = shown = input.since_seq
+    rows: list[TaskEventRow] = []
     while True:
         # Each pass checks the items' lists anew, not on what an earlier pass found.
         namespace_labels.renew_items_memo()
-        rows, read_to = await repo.events_since(
+        page = await repo.events_since(
             input.org,
             # No store holds a seq past `SEQ_MAX`, so the read takes a cursor past it as it:
             # no event is after either.
@@ -220,19 +227,21 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
             inbox=input.inbox,
             from_subject=subject,
             warning_scope=warning_scope,
-            limit=input.limit,
+            limit=input.limit - len(rows),
             keep=functools.partial(per_item.events_served, input.org),
         )
-        # A read that moved past only such events reads on at once: it may have stopped
-        # at its pages (`repo.EVENT_PAGES_MAX`) with served events still ahead.
-        passed, cursor = read_to > cursor, max(cursor, read_to)
-        remaining = deadline - time.monotonic()
-        if rows or remaining <= 0:
+        rows += page.events
+        cursor, shown = max(cursor, page.read_to), max(shown, page.shown)
+        now = time.monotonic()
+        if page.more:
+            if len(rows) >= input.limit or now >= reads_until:
+                break
+        elif rows or now >= deadline:
             break
-        if not passed:
-            await task_wakeups.wait(key, remaining)
+        else:
+            await task_wakeups.wait(key, deadline - now)
     return TaskUpdatesOutput(
         events=[_event_payload(r) for r in rows],
-        next_seq=cursor,
+        next_seq=shown,
         waited_ms=int((time.monotonic() - started) * 1000),
     )

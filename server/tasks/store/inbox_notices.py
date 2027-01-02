@@ -9,6 +9,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
+from server.tasks.store import repo
 
 # Under Postgres, one row per notice sent (`loom.budget_warning_claims`, which every kind
 # of notice shares: an event id names its kind). A claim also deletes the org's rows from
@@ -63,7 +64,10 @@ async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> b
         settings["insert_deduplication_token"] = f"{event_id}:{uuid.uuid4().hex}"
         await ch.insert("loom.task_events", [row], settings=settings)
         seqs = await event_seqs(row["org"], row["inbox"], event_id, row["event"], ch=ch)
-    return int(row["seq"]) in seqs
+    landed = int(row["seq"]) in seqs
+    if landed:
+        repo.count_late(row)
+    return landed
 
 
 async def remove_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:

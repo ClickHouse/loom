@@ -87,7 +87,12 @@ async def _noticed(at: Asking, monkeypatch: pytest.MonkeyPatch) -> set[str]:
         "webhook_secret_ref": ref,
     }
     done = await webhook_deliver._deliver_inbox(
-        None, inbox, None, now=datetime.now(UTC), env={ref: "a-test-secret"}
+        None,
+        inbox,
+        None,
+        now=datetime.now(UTC),
+        env={ref: "a-test-secret"},
+        may_read_on=lambda: False,
     )
     assert done == "delivered", done
     body = json.loads(sent.await_args.args[3])

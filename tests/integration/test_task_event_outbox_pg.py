@@ -149,7 +149,8 @@ async def test_a_row_refused_to_the_limit_is_parked_and_holds_no_cursor(dsn: str
     # The send it counted started before the refusal: the fence is the refusal's now.
     assert row["fenced"].total_seconds() >= 0
     end = await pg_task_outbox.page_end(ORG, inbox="work", from_subject=None, since=0, lag_s=3)
-    assert end is not None and end > 10_000  # the lag's end, not the parked row's seq
+    # The lag's end, not the parked row's seq.
+    assert end is not None and not end.unsent and end.before > 10_000
     [unsent] = await pg_task_outbox.history(ORG, str(uuid.UUID(int=10)), limit=5)
     assert unsent["seq"] == 10  # the history still serves it
     # The retry statement makes it claimable once its parked send can no longer land.

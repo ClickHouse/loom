@@ -9311,17 +9311,46 @@ tasks, so they also drop every event of a task whose row's labelled line the che
 refuses, a task the reads answer as missing, whatever line the event carries: a page's
 labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,
 whose receiver is checked against no list, drops every labelled event and every event of a
-task whose line is labelled. The cursors of `task.updates`, `task.watch` and the webhook
-delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
-delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
-no data past them, so a reconnect's `Last-Event-ID` resumes there. A cursor read whose
-item sets cannot be read fails instead (`task.updates` answers 503
-`label_state_unavailable`, and a `task.watch` stream ends), since the events it would drop
-for that reason could be served a moment later: `next_seq` and the stream's last `id` stay
-where they were. One cursor read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such
-events: a long poll or a stream whose read moved past only such events reads on at once
-rather than wait for a wake, and the next delivery pass goes on from where the last
-stopped. Each read of a long poll (`task.updates`, `task.pull`) or a stream checks the
+task whose line is labelled. A seq is the server's clock when its event was stored, so no
+cursor a reader is answered stands at an event it dropped: that would tell the event
+happened, and when. A cursor read (`rows.EventPage`) goes on past the events it dropped
+(`read_to`, which the server keeps), and answers (`shown`) the bound it read to, the
+server's clock less the lag, when it read every event up to it, else the last event it
+serves, else nothing. `task.updates` answers that as `next_seq`, or the `since_seq` it was
+sent; a `task.watch` stream frames the events it serves and, on its heartbeat and at its
+end, sends an `id` frame with no data at the bound when that is past the client's last id,
+so a reconnect's `Last-Event-ID` resumes there. The webhook delivery stores it as the next
+notice's `since_seq` (`last_seq` of `loom.task_webhook_cursor`) and where it read to as
+`read_seq`, which the next read goes on from; a pass with no event to send stores
+`read_seq` alone when its read passed an event no notice carries, and nothing when it
+passed none, so a quiet inbox writes no row a pass. A cursor read whose item sets cannot
+be read fails instead (`task.updates` answers 503 `label_state_unavailable`, and a
+`task.watch` stream ends), since the events it would drop for that reason could be served
+a moment later: `next_seq` and the stream's last `id` stay where they were. One cursor
+read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such events, those after the
+first of at least `repo.EVENT_PAGE_ROWS` (1000) rows. A read that stopped at its pages
+reads on at once rather than wait for a wake. A `task.updates` call reads on so, whatever
+its `wait_seconds`, for up to 30 seconds, and appends the events it serves up to its
+`limit`, so the answer's size tells nothing of the events it passed either; a call that
+reaches neither an event it serves nor the bound in that time answers its `since_seq`. A
+delivery pass reads on so while its deadline leaves an ack window for each notice it may
+still send and a margin for the other inboxes (`READ_MARGIN_SECONDS`), and appends up to
+the batch limit. A `task.updates` or `task.watch` cursor behind more than that much
+reading of such events does not move: each `task.updates` call answers its `since_seq`
+after 30 seconds of reads, and one with no `wait_seconds` holds one of its org's in-flight
+request slots meanwhile, since only a call with a wait moves to the long-poll pool
+(`tenant_slots.hold_long_poll`); a `task.watch` stream that reaches no event it serves and
+not the bound within its `max_seconds` sends no `id`, so each reconnect reads the same
+events again. The webhook's `read_seq` moves past such a run pass by pass. Two stops still
+show in an answer's shape. Under the Postgres authority a read stops before the scope's
+oldest event not yet sent once that event is older than the lag, whether or not the reader
+is served it: `task.updates` then answers fewer events than its `limit` with `next_seq` at
+its last event or its `since_seq`, `task.watch` sends `: keepalive` where an `id` frame
+would come, and a notice carries fewer events than the batch limit with the next
+`since_seq` at its last event. A delivery pass out of read time, whose read stopped at its
+pages, sends a notice of the same shape. The filter runs after the read, so the time a call
+takes, and `task.updates`' `waited_ms`, grow with the events it passed; that is not
+hidden. Each read of a long poll (`task.updates`, `task.pull`) or a stream checks the
 items' lists anew (`namespace_labels.renew_items_memo`), so a reader taken off a list is
 not served the line's events on what an earlier read of the request found. A create retry
 answers the poster its own task whose labelled line its check refuses with its reason and

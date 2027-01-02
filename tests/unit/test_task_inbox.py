@@ -401,8 +401,10 @@ class FakeRepo:
             rows = [e for e in rows if e["from_subject"] == from_subject]
         kept = (await keep(rows))[:limit]
         if len(kept) == limit:
-            return EventPage(kept, kept[-1]["seq"])
-        return EventPage(kept, rows[-1]["seq"] if rows else since_seq)
+            return EventPage(kept, kept[-1]["seq"], kept[-1]["seq"], more=True)
+        # The fake has no replicas: its bound is its clock, below every later stamp.
+        bound = max(since_seq, repo.next_version())
+        return EventPage(kept, bound, bound, more=False)
 
     # principals
     service_accounts: list[dict[str, Any]] = []
@@ -731,9 +733,11 @@ async def test_a_backfilled_created_event_with_nothing_after_it_reaches_cursor_r
     fake.events.clear()
     cursor = await fake.server_version()
     await _post(fake, idempotency_key="k1")
-    delivered, _ = await fake.events_since(
-        ORG, since_seq=cursor, lag_s=0, keep=functools.partial(per_item.unlabelled, ORG)
-    )
+    delivered = (
+        await fake.events_since(
+            ORG, since_seq=cursor, lag_s=0, keep=functools.partial(per_item.unlabelled, ORG)
+        )
+    ).events
     assert [(e["event"], e["task_id"]) for e in delivered] == [("created", a.task.task_id)]
 
 
@@ -1365,13 +1369,14 @@ async def test_reads_answer_found_false_out_of_scope_and_the_cursor_advances(
     upd = await reads.handle_task_updates(
         wire.TaskUpdatesInput(**_caller("public", "public-bot"), from_subject="sa:public-bot")
     )
-    assert [e.event for e in upd.events] == ["created"] and upd.next_seq == upd.events[-1].seq
+    # The cursor is the bound the read read to, past the last event.
+    assert [e.event for e in upd.events] == ["created"] and upd.next_seq > upd.events[-1].seq
     again = await reads.handle_task_updates(
         wire.TaskUpdatesInput(
             **_caller("public", "public-bot"), from_subject="sa:public-bot", since_seq=upd.next_seq
         )
     )
-    assert again.events == [] and again.next_seq == upd.next_seq
+    assert again.events == [] and again.next_seq > upd.next_seq
     # out of scope: found=false, never a 403 that confirms the id
 
     async def _no_scope(org, ns, *, write, hides_answer=True):

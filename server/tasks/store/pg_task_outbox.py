@@ -29,7 +29,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from uuid import UUID
 
 from server.core import governance_journal, org_registry, pg
@@ -172,11 +172,21 @@ async def count_refusal(c: Claimed, error: BaseException, *, max_attempts: int) 
     return bool(parked)
 
 
+class PageEnd(NamedTuple):
+    """Where a cursor page of a scope stops under the Postgres authority."""
+
+    # The seq the page stops before.
+    before: int
+    # Whether that is the scope's oldest event not yet sent rather than the lag behind
+    # Postgres's clock: the seq of an event, which no reader is answered.
+    unsent: bool
+
+
 async def page_end(
     org: str, *, inbox: str | None, from_subject: str | None, since: int, lag_s: float
-) -> int | None:
-    """The seq a cursor page of the scope (an inbox, a poster or both) stops before: its
-    oldest event past `since` not yet sent, or the cursor lag behind Postgres's clock,
+) -> PageEnd | None:
+    """Where a cursor page of the scope (an inbox, a poster or both) stops: before its
+    oldest event past `since` not yet sent, or past the cursor lag behind Postgres's clock,
     whichever is first. An event whose seq is that far behind committed before this read
     (the stamp-age check, `pg_tasks.writing`), so it is in the outbox or in ClickHouse.
     A parked row holds no cursor. None for a scope Postgres cannot store, which no row
@@ -205,7 +215,9 @@ async def page_end(
         *args,
     )
     end = int(row["now_us"]) - int(lag_s * 1_000_000) + 1
-    return end if row["oldest"] is None else min(end, int(row["oldest"]))
+    if row["oldest"] is None or int(row["oldest"]) >= end:
+        return PageEnd(end, unsent=False)
+    return PageEnd(int(row["oldest"]), unsent=True)
 
 
 async def history(org: str, task_id: str, *, since: int = 0, limit: int) -> list[TaskEventRow]:

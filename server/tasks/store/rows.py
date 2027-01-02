@@ -234,12 +234,23 @@ class TaskEventRow(TypedDict):
 
 
 class EventPage(NamedTuple):
-    """A cursor read: the events its reader is served, and the seq it read to, the last
-    event it read whether served or not (the cursor it read from when it read none), so a
-    cursor moves past events its reader is never served."""
+    """A cursor read: the events its reader is served and two positions. A seq is the
+    server's clock when its event was stored, so only `shown` is ever answered."""
 
     events: list[TaskEventRow]
+    # Where a read of the same cursor goes on from: past every event this one read, served
+    # or not, so a read never reads again what its reader is never served. It can be the
+    # seq of such an event, so the server keeps it to itself.
     read_to: int
+    # What a reader may be answered: the read's bound when it read every event up to it
+    # (the server's clock less the lag), else the last event served, else 0. It tells
+    # nothing of an event the reader is not served.
+    shown: int
+    # Whether the read stopped at its limit or its pages.
+    more: bool
+    # Whether the read passed a stored event it does not return, one its reader is not
+    # served or a second copy. The server keeps it to itself, as `read_to`.
+    passed: bool = False
 
 
 class StaleTriageRow(TypedDict):
@@ -386,7 +397,11 @@ class WebhookCursorRow(TypedDict):
 
     org: str
     inbox: str
+    # The next notice's `since_seq`: a position a notice's receiver may be told of.
     last_seq: int
+    # Where the next read goes on from, past events no notice carries; 0 on a row an older
+    # build wrote, which reads on from `last_seq`.
+    read_seq: int
     attempts: int
     next_try_at: datetime
     last_status: int

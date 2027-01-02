@@ -47,8 +47,9 @@ class FakeClock:
 
 
 def _page(rows: list[dict[str, Any]], since: int) -> EventPage:
-    """A page that read to its last row."""
-    return EventPage(rows, int(rows[-1]["seq"]) if rows else since)  # type: ignore[arg-type]
+    """A page that read every event up to its bound, here its last row or its cursor."""
+    bound = int(rows[-1]["seq"]) if rows else since
+    return EventPage(rows, bound, bound, more=False)  # type: ignore[arg-type]
 
 
 async def _collect(gen) -> list[str]:
@@ -104,11 +105,15 @@ async def test_stream_replays_after_the_cursor_then_waits_and_ends_at_the_bound(
 
 @pytest.mark.asyncio
 async def test_a_wake_reads_on_past_the_events_its_reader_is_not_served() -> None:
-    # The first read served seq 5 and read on to 8 past events it dropped: the next read
-    # starts at 8, not at 5, so a wake on the inbox never reads them again.
+    # The first read served seq 5 and stopped at its pages at 8, past events it dropped:
+    # the next read starts at 8, not at 5, so a wake never reads them again. The client
+    # is shown no id past 5 until a read reaches its bound, 20, which the end sends.
     clock = FakeClock()
     reads: list[int] = []
-    pages = [EventPage([_row(5)], 8), EventPage([], 8)]  # type: ignore[list-item]
+    pages = [
+        EventPage([_row(5)], 8, 5, more=True),  # type: ignore[list-item]
+        EventPage([], 20, 20, more=False),
+    ]
 
     async def read(since: int) -> EventPage:
         reads.append(since)
@@ -129,19 +134,21 @@ async def test_a_wake_reads_on_past_the_events_its_reader_is_not_served() -> Non
             clock=clock,
         )
     )
-    assert reads[:3] == [4, 8, 8]
-    # A reconnect resumes at 8 too: an id with no data moves the client's Last-Event-ID.
-    assert frames[1].startswith("id: 5\ndata: ") and frames[2] == "id: 8\n\n"
+    assert reads[:3] == [4, 8, 20]
+    # A reconnect resumes at 20: an id with no data moves the client's Last-Event-ID.
+    assert frames[1].startswith("id: 5\ndata: ") and frames[2:] == ["id: 20\n\n"]
 
 
 @pytest.mark.asyncio
 async def test_a_read_past_only_unserved_events_reads_on_without_waiting() -> None:
     # Two reads stopped at their pages past events the reader is not served (to 14, then
-    # 24); the stream reads on at once and frames seq 25, waiting only once caught up.
+    # 24); the stream reads on at once and frames seq 25, waiting only once caught up. No
+    # frame names 14 or 24, the seqs of events the reader is not served.
     clock = FakeClock()
     reads: list[int] = []
     waits: list[int] = []
-    pages = [EventPage([], 14), EventPage([], 24), _page([_row(25)], 24)]
+    pages = [EventPage([], 14, 0, more=True), EventPage([], 24, 0, more=True)]
+    pages.append(_page([_row(25)], 24))
 
     async def read(since: int) -> EventPage:
         reads.append(since)
@@ -164,8 +171,7 @@ async def test_a_read_past_only_unserved_events_reads_on_without_waiting() -> No
         )
     )
     assert reads[:4] == [4, 14, 24, 25]
-    assert waits[0] == 25 and frames[1:3] == ["id: 14\n\n", "id: 24\n\n"]
-    assert frames[3].startswith("id: 25\ndata: ")
+    assert waits[0] == 25 and len(frames) == 2 and frames[1].startswith("id: 25\ndata: ")
 
 
 @pytest.mark.asyncio
