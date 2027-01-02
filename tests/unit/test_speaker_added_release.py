@@ -33,6 +33,7 @@ from server.core.errors import ValidationError
 from server.erasure.app import hold_waits, speaker_added
 from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import added_rows as ar
+from server.erasure.domain import held_scope
 from server.erasure.domain.scope_sentences import ADDED_NAMESPACES_LABEL
 from server.erasure.store import hold_waits as waits_store
 from server.erasure.store import ledger as erasure_ledger
@@ -104,8 +105,8 @@ async def _left(scope_type: str, *uris: str) -> list[str]:
 
 
 def test_each_runner_is_registered_under_its_wait() -> None:
-    assert hold_waits.RELEASE_RUNNERS[speaker_added.WAIT].run is speaker_added.release_erase
-    below = hold_waits.RELEASE_RUNNERS[speaker_added.WAIT_BELOW].run
+    assert hold_waits.RELEASE_RUNNERS[held_scope.ADDED_ERASE].run is speaker_added.release_erase
+    below = hold_waits.RELEASE_RUNNERS[held_scope.ADDED_BELOW].run
     assert below is speaker_added.release_below
     assert "server.erasure.app.speaker_added" in hold_waits.RUNNER_MODULES
 
@@ -114,10 +115,10 @@ async def test_a_released_document_goes_and_one_still_held_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stores = _Release(monkeypatch, still_held={HELD})
-    assert await _left(speaker_added.WAIT, HELD, WIKI) == [HELD]
+    assert await _left(held_scope.ADDED_ERASE, HELD, WIKI) == [HELD]
     assert stores.erased == [WIKI]
     # A repository's document keeps its head, a clear one too: only the versions below go.
-    assert await _left(speaker_added.WAIT_BELOW, README, NOTES) == []
+    assert await _left(held_scope.ADDED_BELOW, README, NOTES) == []
     assert stores.purged_below == [NOTES, README] and stores.erased == [WIKI]
     # Each release that changed a document drops the namespace's cached answers; the
     # purges ask for the vector purge, and a rebuild would count the kept heads' vectors.
@@ -130,20 +131,20 @@ async def test_a_repository_document_keeps_its_head_with_its_saga_items_expired(
     """The wait row's scope type says what its release does: with no saga item left to
     read, a kept head is still purged below and never erased whole."""
     stores = _Release(monkeypatch, still_held=set())
-    assert await _left(speaker_added.WAIT_BELOW, README) == []
+    assert await _left(held_scope.ADDED_BELOW, README) == []
     assert (stores.erased, stores.purged_below) == ([], [README])
 
 
 async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     stores = _Release(monkeypatch, still_held=set())
     stores.left_by_purge = [README]
-    assert await _left(speaker_added.WAIT_BELOW, README) == [README]
+    assert await _left(held_scope.ADDED_BELOW, README) == [README]
 
     async def unfinished(*a: Any, **kw: Any) -> None:
         raise saga.SpeakerPurgeIncomplete("waits")
 
     monkeypatch.setattr(speaker_added, "_erase", unfinished)
-    assert await _left(speaker_added.WAIT, HELD, WIKI) == [HELD, WIKI]
+    assert await _left(held_scope.ADDED_ERASE, HELD, WIKI) == [HELD, WIKI]
 
 
 # ---------------------------------------------------------------- The receipt
@@ -175,7 +176,7 @@ def _recorded(
         return {key: v for n, key, v in items if n == ns and key in keys}
 
     async def done_addresses(org: str, erasure_id: str, scope_types: Any, **kw: Any) -> Any:
-        assert tuple(scope_types) == (speaker_added.WAIT, speaker_added.WAIT_BELOW)
+        assert tuple(scope_types) == (held_scope.ADDED_ERASE, held_scope.ADDED_BELOW)
         out: dict[str, list[str]] = {}
         for ns, uri in sorted(done):
             out.setdefault(ns, []).append(uri)
@@ -273,7 +274,7 @@ async def test_the_released_wait_rows_are_read_by_erasure_scope_type_and_state()
             ]
 
     client: Any = _Client()
-    scope_types = (speaker_added.WAIT, speaker_added.WAIT_BELOW)
+    scope_types = (held_scope.ADDED_ERASE, held_scope.ADDED_BELOW)
     out = await waits_store.done_addresses(ORG, ERASURE, scope_types, ch=client)
     assert out == {NS: [HELD, README], "hr": [WIKI]}
     [(sql, params)] = client.calls

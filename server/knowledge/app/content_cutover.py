@@ -40,10 +40,11 @@ For a namespace it:
    sealing subkey, or, for one no stored version or head names while a hold is active, once
    under each active hold's key with that hold's number; and carries each `waiting` row in
    `loom.erasure_hold_waits` of a scope whose step a shard's release leg runs
-   (`content_holds.SHARD_SCOPES`: a user's, a namespace's, a list's or a label reach's) as a
-   `hold_waits` row per (hold, erasure, document) naming that scope and, but for a user's,
-   the versions its release ends. A waiting row of any other scope, or one that names no
-   hold, refuses the namespace before step 1 places it;
+   (`content_holds.SHARD_SCOPES`: a user's, a namespace's, a list's, a label reach's or a
+   speaker erasure's) as a `hold_waits` row per (hold, erasure, document) naming that
+   scope, the versions its release ends where the cell's release fixed them
+   (`_carried_versions`), and a `speaker` row's decision keys. A waiting row of any other
+   scope, or one that names no hold, refuses the namespace before step 1 places it;
 7. verifies what the shard holds against what main holds, the waits by scope, and records
    the namespace done.
 
@@ -79,7 +80,8 @@ from server.core import (
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking, label_reach
+from server.erasure.app import content_masking, label_reach, speaker_derived
+from server.erasure.domain.held_scope import DERIVED_ERASE, DERIVED_SCRUB, SPEAKER_WAIT
 from server.knowledge.app import (
     content_holds,
     content_recount,
@@ -148,6 +150,9 @@ _WHO = ("agent", "user_id", "session_id")
 _NAMED = 5
 # The erasure scopes whose carried wait ends every version the copy wrote of its document.
 _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
+# Those whose carried wait names versions of the copy's, read from the heads it wrote: the
+# whole ones, and a speaker erasure's derived documents.
+_COPIED_SCOPES: Final = _WHOLE_SCOPES | {DERIVED_ERASE, DERIVED_SCRUB}
 
 
 class CutoverMismatch(RuntimeError):
@@ -965,10 +970,9 @@ async def carried_waits(org: str, namespace: str) -> list[dict[str, Any]]:
     shard's release leg would finish, which step 9 would write done with its erasure never
     run on the shard's copy: one that names no hold, which a restore's record writes for a
     document no active hold covers and the cell's release runs on its next pass; and one of
-    a scope no shard runs a step of (`content_holds.SHARD_SCOPES`), such as a speaker
-    erasure's, or a label reach's at an address with held drafts
-    (`label_reach.DRAFT_WAIT_SCOPE`): the drafts stay in main, but the row also names the
-    held versions, which move to the shard."""
+    a scope no shard runs a step of (`content_holds.SHARD_SCOPES`), such as a label reach's
+    at an address with held drafts (`label_reach.DRAFT_WAIT_SCOPE`): the drafts stay in
+    main, but the row also names the held versions, which move to the shard."""
     waiting = await store.waiting(org, namespace)
     unrun = Counter(
         str(r["scope_type"]) for r in waiting if r["scope_type"] not in content_holds.SHARD_SCOPES
@@ -1006,24 +1010,25 @@ async def _waits(
     limit = settings.content_cutover_page_documents
     for start in range(0, len(docs), limit):
         page = docs[start : start + limit]
-        whole = [k for k in page if any(r["scope_type"] in _WHOLE_SCOPES for r in by_doc[k])]
-        copied = await store.version_keys(c, entry.org_id, entry.ns_id, whole)
+        read = [k for k in page if any(r["scope_type"] in _COPIED_SCOPES for r in by_doc[k])]
+        copied = await store.version_keys(c, entry.org_id, entry.ns_id, read)
         rows = []
         for doc_key in page:
-            versions = [v.content_version for v in copied.get(doc_key, [])]
             for r in by_doc[doc_key]:
-                rows += _wait_rows(entry, doc_key, r, versions)
+                rows += _wait_rows(entry, doc_key, r, copied.get(doc_key, []))
         await shard_writes.insert(c, "hold_waits", rows)
     expected.hold_waits = await store.waiting_counts(entry.org, entry.namespace)
 
 
 def _wait_rows(
-    entry: Entry, doc_key: bytes, row: Mapping[str, Any], copied: Collection[int]
+    entry: Entry, doc_key: bytes, row: Mapping[str, Any], copied: Sequence[store.VersionKey]
 ) -> list[dict[str, Any]]:
     """The `hold_waits` rows of main's waiting row `row` of the document `doc_key`, whose
-    versions the copy wrote are `copied`: one per hold the row names."""
+    versions the copy wrote are `copied`: one per hold the row names, a `speaker` row's with
+    the decisions it records, which the shard's release purges."""
     who = {"agent": str(row["agent"]), "session_id": str(row["session_id"])}
     versions = _carried_versions(row, copied)
+    decisions = row.get("decision_keys") or () if row["scope_type"] == SPEAKER_WAIT else ()
     rows = []
     for hold in sorted({int(h) for h in row["hold_ids"]}):
         wait = content_holds.wait_row(
@@ -1035,20 +1040,31 @@ def _wait_rows(
             done=False,
             scope_type=str(row["scope_type"]),
             versions=versions,
+            decision_keys=decisions,
         )
         rows.append({**wait, **who})
     return rows
 
 
-def _carried_versions(row: Mapping[str, Any], copied: Collection[int]) -> Collection[int]:
-    """The versions the shard's release ends for main's waiting row `row`, whose document's
-    versions the copy wrote are `copied`: every one copied for a namespace's or a list's
-    (`_WHOLE_SCOPES`), which the cell's release takes whole; those a label reach's row names
-    (`label_reach.named_versions`); and none for a user's, whose step reads the heads then.
-    A version written on the shard after the copy is no erasure's and stays."""
-    if row["scope_type"] in _WHOLE_SCOPES:
-        return copied
-    if row["scope_type"] == label_reach.WAIT_SCOPE:
+def _carried_versions(
+    row: Mapping[str, Any], copied: Sequence[store.VersionKey]
+) -> Collection[int]:
+    """The versions of `copied`, those the copy wrote of the document, that the shard's
+    release ends for main's waiting row `row`, as the cell's release takes them. None for a
+    scope whose release reads the heads as they are then: a user's, and a speaker erasure's
+    own and added documents (docs/architecture/content-shards.md#erasure)."""
+    scope = row["scope_type"]
+    revision = {v.content_version: v.revision for v in copied}
+    versions = sorted(revision)
+    if scope in _WHOLE_SCOPES:
+        return versions
+    if scope == DERIVED_ERASE:
+        judged = max(speaker_derived.named_revisions(row), default=-1)
+        return [v for v in versions if revision[v] <= judged]
+    if scope == DERIVED_SCRUB:
+        named = set(speaker_derived.named_revisions(row))
+        return [v for v in versions[:-1] if revision[v] in named]
+    if scope == label_reach.WAIT_SCOPE:
         return label_reach.named_versions(row)
     return ()
 

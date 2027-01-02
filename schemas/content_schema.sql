@@ -829,7 +829,8 @@ CREATE TABLE hold_waits
     `session_id` String DEFAULT '-',
     `ins_time` DateTime64(3) DEFAULT now64(3),
     `scope_type` LowCardinality(String) DEFAULT 'user_id',
-    `versions` Array(UInt64) DEFAULT []
+    `versions` Array(UInt64) DEFAULT [],
+    `decision_keys` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, hold, erasure, doc_key)

@@ -827,6 +827,15 @@ def _wait(scope_type: str, **row: Any) -> dict[str, Any]:
         (_wait("namespace", decision_keys=["decision:d1"]), [4, 9]),
         (_wait("namespace_list"), [4, 9]),
         (_wait("label_reached", decision_keys=["version:12", "version:3", "version:12"]), [3, 12]),
+        # A speaker erasure's person's own and added documents: their release reads the
+        # heads as they are then, a version written on the shard during the hold among them.
+        (_wait("speaker"), []),
+        (_wait("speaker_added"), []),
+        (_wait("speaker_added_below"), []),
+        # A derived document erased: the versions up to the revision judged, version 4's.
+        (_wait("speaker_derived", decision_keys=["revision:1"]), [4]),
+        # One scrubbed at both revisions: the head the copy wrote stays.
+        (_wait("speaker_derived_scrub", decision_keys=["revision:1", "revision:2"]), [4]),
     ],
 )
 async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
@@ -834,9 +843,12 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
 ) -> None:
     """Fails when the copy carries a wait without its scope, so the shard runs a user
     erasure of '-' for a namespace's or a label reach's; a label reach's without the
-    versions its row names; a namespace's or a list's without the versions the copy wrote of
-    the document, or by its address alone, so its release would end versions written on the
-    shard after the copy; or when the verify counts the waits without their scope."""
+    versions its row names; a namespace's, a list's or a speaker erasure's derived
+    document's without the versions of those the copy wrote that the cell's release ends,
+    or by its address alone, so its release would end versions written on the shard after
+    the copy, or end a derived document's head the cell keeps; an added document's with
+    versions fixed at the copy, so its release would leave a version written during the
+    hold; or when the verify counts the waits without their scope."""
     inserted: list[dict[str, Any]] = []
     read: list[bytes] = []
 
@@ -850,7 +862,7 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
         _c: Any, _org_id: int, _ns_id: int, keys: Sequence[bytes]
     ) -> dict[bytes, list[cutover_store.VersionKey]]:
         read.extend(keys)
-        return {k: [_copied_version(v) for v in (9, 4)] for k in keys}
+        return {k: [_copied_version(9, revision=2), _copied_version(4)] for k in keys}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
         assert table == "hold_waits"
@@ -872,15 +884,61 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
         (hold, wait["erasure_id"], wait["user_id"], wait["scope_type"], versions, 0)
         for hold in (1, 2)
     ]
-    # Only a namespace's or a list's wait takes the versions the copy wrote: a user's step
-    # reads the heads at the release, and a label reach's row names its versions.
-    whole = wait["scope_type"] in ("namespace", "namespace_list")
-    assert read == ([KEY] if whole else [])
+    # A user's step and a speaker's own or added document's release read the heads then, and
+    # a label reach's row names its versions: the others take them from the versions the
+    # copy wrote.
+    reads_heads = wait["scope_type"] in (
+        "user_id",
+        "speaker",
+        "speaker_added",
+        "speaker_added_below",
+        "label_reached",
+    )
+    assert read == ([] if reads_heads else [KEY])
     assert expected.hold_waits == {wait["scope_type"]: 2}
 
 
-def _copied_version(version: int) -> cutover_store.VersionKey:
-    return cutover_store.VersionKey(version, 1, uuid.UUID(int=0), 0, b"")
+async def test_a_speaker_wait_is_carried_with_the_decisions_it_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy drops the decisions a `speaker` row records, which a purge left
+    unconfirmed and the shard's release must purge; another scope's keys, such as a derived
+    document's revisions, are not decisions."""
+    inserted: list[dict[str, Any]] = []
+    rows = [
+        _wait("speaker", decision_keys=['["eng","-","-","-","d1"]']),
+        _wait("speaker_derived", decision_keys=["revision:1"], source_uri="doc://b"),
+    ]
+
+    async def waiting(_org: str, _namespace: str) -> list[dict[str, Any]]:
+        return rows
+
+    async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
+        return {}
+
+    async def version_keys(_c: Any, _o: int, _n: int, keys: Sequence[bytes]) -> dict[bytes, Any]:
+        return {k: [_copied_version(4)] for k in keys}
+
+    async def insert(_c: Any, table: str, found: Sequence[dict[str, Any]]) -> None:
+        inserted.extend(found)
+
+    monkeypatch.setattr(cutover_store, "waiting", waiting)
+    monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
+    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    entry = _row((RUN_MODEL,))
+    await content_cutover._waits(None, entry, rows, content_cutover.Expected())  # type: ignore[arg-type]
+    by_scope = {(r["scope_type"], r["hold"]): r["decision_keys"] for r in inserted}
+    assert by_scope == {
+        ("speaker", 1): ['["eng","-","-","-","d1"]'],
+        ("speaker", 2): ['["eng","-","-","-","d1"]'],
+        ("speaker_derived", 1): [],
+        ("speaker_derived", 2): [],
+    }
+
+
+def _copied_version(version: int, *, revision: int = 1) -> cutover_store.VersionKey:
+    return cutover_store.VersionKey(version, revision, uuid.UUID(int=0), 0, b"")
 
 
 async def test_the_waits_are_carried_a_page_of_documents_at_a_time(
@@ -949,32 +1007,23 @@ async def _refused_before_placing(monkeypatch: pytest.MonkeyPatch, *rows: Any) -
     return str(refused.value)
 
 
-@pytest.mark.parametrize(
-    "scope_type",
-    [
-        "speaker",
-        "speaker_derived",
-        "speaker_derived_scrub",
-        "speaker_added",
-        "speaker_added_below",
-        "label_reached_drafts",
-    ],
-)
 async def test_a_wait_no_shard_step_runs_refuses_the_namespace_before_it_is_placed(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the copy carries a wait whose step no shard runs at the release, which
     step 9 would write done on main with its erasure never run on the shard's copy; or when
     the refusal comes after the namespace is placed, so every run places and copies it whole
     only to refuse it again."""
     refusal = await _refused_before_placing(
-        monkeypatch, _wait("user_id"), _wait("namespace"), _wait(scope_type)
+        monkeypatch, _wait("speaker"), _wait("namespace"), _wait("label_reached_drafts")
     )
     assert refusal.startswith("'acme/docs': erasures waiting on a legal hold")
-    assert f"by scope: {{'{scope_type}': 1}}" in refusal
+    assert "by scope: {'label_reached_drafts': 1}" in refusal
 
 
-@pytest.mark.parametrize("scope_type", ["user_id", "namespace", "namespace_list", "label_reached"])
+@pytest.mark.parametrize(
+    "scope_type", ["user_id", "namespace", "namespace_list", "label_reached", "speaker_added"]
+)
 async def test_a_wait_that_names_no_hold_refuses_the_namespace_before_it_is_placed(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:

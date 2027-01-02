@@ -19,6 +19,7 @@ import pytest
 
 from server.core.naming import is_shadow
 from server.erasure.app import hold_waits, speaker_saga
+from server.erasure.domain import held_scope
 from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store import hold_waits as waits_store
 from server.knowledge.app import speaker_documents
@@ -378,7 +379,7 @@ class DerivedWorld:
             return len(held)
 
         def erasing(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [r for r in rows if r["scope_type"] == waits_store.DERIVED_ERASE]
+            return [r for r in rows if r["scope_type"] == held_scope.DERIVED_ERASE]
 
         async def derived_wait_counts(
             org: str, erasure_ids: Sequence[str], *, kept: str, per_item: str, **kw: Any

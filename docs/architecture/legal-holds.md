@@ -1367,7 +1367,10 @@ skips a held document the same way, with the same rows on the shard
 ([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
 still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
 hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
-`erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The masking and
+`erasure_hold_waits` alone, so a wait on a shard shows in none of them. A removal request
+does read the shards: while a shard wait of an erasure's, but a derived document's, waits,
+the erasure counts as waiting on its holds (`hold_waits.erasures_waiting`) and its removal
+requests stay held, as for a wait on the cell. **The masking and
 compaction passes** read no holds, and work on a held namespace, or one whose holds cannot
 be read, as on any other: a version whose newest head is `erased` or `withdrawn` is never
 held, and a superseded or deleted version keeps its segments.
@@ -1380,12 +1383,17 @@ leases, to every content namespace the hold covered, then deletes the hold's key
 source keys under it: what the hold alone kept is erased and unreadable, and the masking
 pass removes its rows and `held_keys` rows. It then runs on each document whose `hold_waits`
 rows no active hold names any more the step of each row's scope, and writes the rows' done
-versions: the user step for a user erasure's, and an `erased` head on each version the row
-names for a namespace's, a list's or a label reach's, whose waits the [cutover
-copy](content-shards.md#the-cutover-copy) carries from the cell with the versions it copied
-or the label reach named, and the label reach step writes on the shard with the versions it
-would end ([erasure](content-shards.md#erasure)). A version written after those stays. A row
-of a scope the build has no step for stays waiting. It reads `content_hold_release_page`
+versions: the user step for a user erasure's; a speaker erasure's release, which purges the
+decisions of the person's own documents and rewrites them, and ends the versions its rule
+picks of the heads then of its derived and added documents, then resolves the erasure's
+removal requests once nothing of it waits ([speaker
+erasure](speaker-erasure.md#documents-on-content-shards)); and an `erased` head on each
+version the row names for the others: a namespace's, a list's and a label reach's. The
+[cutover copy](content-shards.md#the-cutover-copy) carries the cell's waits of every one of
+these scopes with the versions the cell's release would end, or with none where that release
+reads the heads then, and the label reach step writes its own on the shard with the versions
+it would end ([erasure](content-shards.md#erasure)). A version written after those stays. A
+row of a scope the build has no step for stays waiting. It reads `content_hold_release_page`
 waiting rows of a namespace at a time until they or its share of the pass's time run out. A
 pass takes the shards, and a shard's namespaces, in an order it draws at random, and walks
 the waiting rows of a namespace with more than a page of them from one picked at random,

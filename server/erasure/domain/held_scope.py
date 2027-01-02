@@ -23,10 +23,23 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 HELD_PARAMS = 4  # not a setting: a mutation binds at most four 64 KiB lists of a kind
 ERASABLE_PAGE = 10_000  # not a setting: addresses of one held-namespace page
+
+# The wait scopes of a speaker erasure's held documents, in `loom.erasure_hold_waits` and in
+# a content shard's `hold_waits`: the person's own document, whose release judges its head
+# again; a derived document erased, or kept with its quoting revisions deleted; and an added
+# document erased whole, or purged below its head.
+SPEAKER_WAIT: Final = "speaker"
+DERIVED_ERASE: Final = "speaker_derived"
+DERIVED_SCRUB: Final = "speaker_derived_scrub"
+ADDED_ERASE: Final = "speaker_added"
+ADDED_BELOW: Final = "speaker_added_below"
+SPEAKER_SCOPES: Final = frozenset(
+    {SPEAKER_WAIT, DERIVED_ERASE, DERIVED_SCRUB, ADDED_ERASE, ADDED_BELOW}
+)
 
 Kind = Literal["doc", "owner_doc", "version", "blob", "pending"]
 Mode = Literal["exclude", "include", "outside"]

@@ -1911,23 +1911,27 @@ path calls either yet. For a namespace it:
    with that hold's number, so the release of one hold leaves the others' copies. An
    original whose bytes main's store does not hold whole, or that no longer hash to its sha,
    raises `CutoverMismatch`. Each `waiting` row in `loom.erasure_hold_waits` of a user's, a
-   namespace's, a list's or a label reach's erasure (`content_holds.SHARD_SCOPES`) becomes a
-   `hold_waits` row per (hold, erasure, document) naming its `scope_type` and, but for a
-   user's, the versions the shard's release leg ends ([erasure](#erasure)): those a label
-   reach's row names, and for a namespace's or a list's each version the copy wrote of the
-   document, which the cell's release takes whole. A version written on the shard after the
-   copy is no erasure's and stays. The rows go in by document address,
+   namespace's, a list's or a label reach's erasure, or of a speaker erasure
+   (`content_holds.SHARD_SCOPES`) becomes a `hold_waits` row per (hold, erasure, document)
+   naming its `scope_type` and, but for a user's and a speaker erasure's person's own and
+   added documents, whose releases read the heads then, the versions the shard's release leg
+   ends ([erasure](#erasure)), as the cell's release ends them: those a label reach's row
+   names; each version the copy wrote of the document for a namespace's or a list's; and
+   for a speaker erasure's derived document, those up to the revision judged, or at the
+   revisions a scrub deletes with the head kept. A speaker erasure's row for the person's
+   own document carries the keys of the decisions its release purges. A version written on
+   the shard after the copy is no erasure's and stays. The rows go in by document address,
    `content_cutover_page_documents` documents at a time. Main's row stays `waiting` until
    step 9, so a shard rebuilt before its backup verified reads it again. A waiting row no
    shard's release leg would finish raises `CutoverMismatch` before step 1 places the
    namespace, since step 9 would write it done with its erasure never run on the shard's
    copy: a row that names no hold, which a restore's record writes for a document no active
-   hold covers; a speaker erasure's, as no content shard runs a speaker step yet; and a
-   label reach's at an address with held drafts (`label_reached_drafts`), whose drafts stay
-   in main but whose row also names the held versions, which move to the shard. The
-   namespace is copied once the cell's release has run the row on main, which for a row that
-   names no hold is its next pass and otherwise the hold's release; until then the copy's
-   end is not recorded and the deployment does not serve ([the run](#the-cutover-run));
+   hold covers; and a label reach's at an address with held drafts (`label_reached_drafts`),
+   whose drafts stay in main but whose row also names the held versions, which move to the
+   shard. The namespace is copied once the cell's release has run the row on main, which for
+   a row that names no hold is its next pass and otherwise the hold's release; until then
+   the copy's end is not recorded and the deployment does not serve
+   ([the run](#the-cutover-run));
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -2281,7 +2285,7 @@ housekeeping path: no search embeds with the space they remove. A namespace that
 
 ## Erasure
 
-Four steps of the erasure saga reach content shards, under the Postgres authority alone
+Six steps of the erasure saga reach content shards, under the Postgres authority alone
 (`server/knowledge/app/content_erasure.py`, run from `server/erasure/app/saga_steps.py` and
 `server/erasure/app/label_reach.py`, and `server/knowledge/app/content_speaker.py`, run from
 `server/erasure/app/speaker_saga.py`): a step finds a namespace's shard only through its
@@ -2379,23 +2383,31 @@ It writes no wait: once no hold keeps a version whose key it deleted, the hold r
 release runs ends it. The user step skips each document an active hold names, with a
 `hold_waits` row per hold naming the erasure's scope, `user_id`. The release leg runs each
 wait once no hold names its document, by the scope the row names: the user step for a
-user's, and for a namespace's, a list's or a label reach's, whose waits [the cutover
-copy](#the-cutover-copy) carries from the cell or the label reach step writes, an `erased`
+user's; for a speaker erasure's, its release: of the person's own documents, the purge of
+the decisions mined from them and their rewrite (`speaker_saga.release_on_shard`), and of
+its derived and added documents, the versions its rule picks of the heads then
+(`release_ends_on_shard`), after which the erasure's removal requests resolve once nothing
+of it waits; and for the others, a namespace's, a list's and a label reach's, an `erased`
 head on each version the row names, `content_erasure_page_versions` a batch; a version
 written after those stays ([holds on content
-shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
-the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
-saga runs it again without counting the attempt. A namespace step that fails after it set
-`key_step` clears it in a transaction of its own under the same claim, and so does a first
-hold read that cannot read the holds, so a hold can be placed while the step waits or after
-the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
-no read serves the namespace, and only the unheld step can finish it.
+shards](legal-holds.md#holds-on-content-shards)). [The cutover copy](#the-cutover-copy)
+carries the cell's waits of these scopes, and the label reach step writes its own. Holds
+that cannot be read hold everything: the step fails with `HOLDS_UNREADABLE` before it
+rewrites a head or deletes a key, and the saga runs it again without counting the attempt. A
+namespace step that fails after it set `key_step` clears it in a transaction of its own
+under the same claim, and so does a first hold read that cannot read the holds, so a hold
+can be placed while the step waits or after the saga stops retrying; but not once step 3
+turned the shards' rows `dropping`: from there no read serves the namespace, and only the
+unheld step can finish it.
 
 `speaker.rewrite`, a speaker erasure's step, finds the documents whose turn maps name the
 person by the HMACs of their speaker keys (`discussion_turns.speaker_keys`), writes a head
 without the person as the document's next version through its bucket's writer, and ends the
-versions that held the person's words with `erased` heads, as the user step does ([documents
-on content shards](speaker-erasure.md#documents-on-content-shards)).
+versions that held the person's words with `erased` heads, as the user step does.
+`speaker.derived` and `speaker.added` end the versions of the documents they erase or purge
+in the cell. A document an active hold names gets a wait of the step's scope per hold, which
+the release leg runs ([documents on content
+shards](speaker-erasure.md#documents-on-content-shards)).
 
 ## The masking pass
 

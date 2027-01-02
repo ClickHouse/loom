@@ -1,18 +1,19 @@
-"""The speaker erasure's rewrite on content shards of the test's own (LOOM_PG_DSN,
-LOOM_CH_*) (docs/architecture/content-shards.md#erasure): a meeting whose turn maps name the
-person by email is found by the HMACs of the stored scope, its live head rewritten through
-the content writer without her turns and participant, the other speaker's kept, and every
-version read ended with an `erased` head; a document only an older version of which names
-her keeps its head and loses that version; the masking pass and its daily step then leave
-no row of an ended version in any shard table but its `erased` head, and the census finds
-nothing left. A Slack thread that names her only by the member id the preview found from
-her email is rewritten too; a copy in an included mirror keeps its permission list; a
-document an active legal hold names is left as it is, the step writes the rest, and the
-census keeps the saga for it."""
+"""The speaker erasure on content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
+(docs/architecture/content-shards.md#erasure): a meeting whose turn maps name the person by
+email is found by the HMACs of the stored scope, its live head rewritten through the content
+writer without her turns and participant, the other speaker's kept, and every version read
+ended with an `erased` head; a document only an older version of which names her keeps its
+head and loses that version; the masking pass and its daily step then leave no row of an
+ended version in any shard table but its `erased` head, and the census finds nothing left. A
+Slack thread that names her only by the member id the preview found from her email is
+rewritten too; a copy in an included mirror keeps its permission list; a document an active
+legal hold names waits for its release, which rewrites it; and the versions the derived and
+added steps pick end, a held document's at the release."""
 
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -25,14 +26,28 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, pg
 from server.core.datetimes import naive_utc_now
-from server.erasure.app import content_masking, speaker_preview, speaker_saga
-from server.erasure.domain import scopes
+from server.erasure.app import (
+    content_masking,
+    hold_waits,
+    speaker_added,
+    speaker_derived,
+    speaker_entries,
+    speaker_preview,
+    speaker_saga,
+)
+from server.erasure.domain import held_scope, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import content_passes, speaker_items
-from server.knowledge.app import content_documents, content_speaker, embed_drain
+from server.erasure.store import content_passes, speaker_items, speaker_suppressions
+from server.knowledge.app import (
+    content_documents,
+    content_erasure,
+    content_holds,
+    content_speaker,
+    embed_drain,
+)
 from server.knowledge.app.content_documents import Text
 from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.domain import content_batch as cb
@@ -435,14 +450,8 @@ async def test_a_copy_in_an_included_mirror_keeps_its_permission_list(shards: Sh
     assert doc.loaded is not None and SHIP not in doc.loaded.text
 
 
-async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
-    shards: Shards,
-) -> None:
-    entry = await directory_cases.place(unique_org("sp-shard-held"), "docs", shards.pooled[0])
-    held = await _write(
-        entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, tags=[source_tag("zoom")]
-    )
-    await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=1)
+async def _hold(entry: content_directory.Entry) -> None:
+    """An active legal hold on the zoom source of `entry`'s namespace."""
     now = datetime.now()
     hold = Hold(
         org=entry.org,
@@ -461,16 +470,219 @@ async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
         version=time.time_ns(),
     )
     await pg_legal_holds.record([hold_row(hold)])
+
+
+async def _release(entry: content_directory.Entry) -> content_holds.Released:
+    """The hold let go and a pass of the release leg over the waits it kept."""
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND namespace = $2",
+        entry.org,
+        entry.namespace,
+    )
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, math.inf)
+    assert (result.failed, result.unreadable, result.left) == ([], 0, False)
+    return result
+
+
+async def _waits(entry: content_directory.Entry) -> list[tuple[Any, ...]]:
+    """The namespace's `hold_waits` rows on its shard: hold, erasure, address, scope,
+    versions and done."""
+    c = await content_directory.writer_client(entry.shard_ids()[0])
+    rows = await c.query_all(
+        "SELECT hold, erasure, doc_key, scope_type, versions, done FROM hold_waits FINAL "
+        "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} ORDER BY doc_key",
+        {"o": entry.org_id, "n": entry.ns_id},
+    )
+    return [
+        (
+            int(r["hold"]),
+            str(r["erasure"]),
+            bytes(r["doc_key"]),
+            r["scope_type"],
+            list(r["versions"]),
+            int(r["done"]),
+        )
+        for r in rows
+    ]
+
+
+async def test_a_held_document_waits_and_its_release_rewrites_it(shards: Shards) -> None:
+    """A document an active legal hold names is left as it is with a `speaker` wait per
+    hold on its shard, the step writes the rest and fails nothing, and the census leaves it
+    to its hold; once the hold is let go, the release leg rewrites it without her turns
+    through the content writer and ends the version read, as the step would have."""
+    entry = await directory_cases.place(unique_org("sp-shard-held"), "docs", shards.pooled[0])
+    held = await _write(
+        entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, tags=[source_tag("zoom")]
+    )
+    await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=1)
+    await _hold(entry)
     run = await _run(entry)
 
-    # The step writes the rest and completes, so main's later steps run.
     assert await speaker_saga._rewrite_shards(run) == 1
-    assert run.shards_held == 1
 
     versions = await _versions(entry, MEETING)
     assert _states(versions) == ["live"] and versions[0].content_version == held
     assert _states(await _versions(entry, STANDUP)) == ["erased", "live"]
-    # The census counts the held document apart, which keeps the saga for it.
+    wait = (1, run.erasure_id, doc_address(MEETING), held_scope.SPEAKER_WAIT, [])
+    assert await _waits(entry) == [(*wait, 0)]
+    # The erasure's removal requests stay held while the shard keeps the document.
+    assert await hold_waits.erasures_waiting(entry.org, [run.erasure_id]) == {run.erasure_id}
     residue: dict[str, int] = {}
     await speaker_saga._shard_residue(run, residue)
-    assert residue == {speaker_saga.SHARD_HELD: 1}
+    assert residue == {}
+
+    # The entry the saga's `speaker.suppress` step stores, which the release judges by.
+    await speaker_suppressions.insert_entry(
+        entry.org,
+        entry.namespace,
+        entry_id=speaker_entries.entry_id_of(run.erasure_id, entry.namespace),
+        erasure_id=run.erasure_id,
+        reference="T-1",
+        emails=sorted(run.person.emails),
+        slack_ids=[],
+        names=[],
+        title_tokens=[],
+        retitled=[],
+        kept_titles=[],
+        selected={},
+        decision_reach=[entry.namespace],
+        include_naming_decisions=False,
+        retitle_later=False,
+        counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
+    )
+    assert (await _release(entry)).waits == 1
+
+    assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
+    [doc] = (await content_speaker.load(entry, [MEETING])).values()
+    assert doc.loaded is not None
+    assert doc.loaded.text == f"[A turn was removed]\n\nBen Ode: {DEMO}"
+    head = await _head(entry, MEETING)
+    assert head is not None and head.row["actor"] == SPEAKER_ERASURE_ACTOR
+    assert await _waits(entry) == [(*wait, 1)]
+    assert await hold_waits.erasures_waiting(entry.org, [run.erasure_id]) == set()
+    assert sorted(await _named(entry, speaker_key("email", BEN.email))) == [MEETING, STANDUP]
+
+
+async def test_a_derived_documents_versions_end_and_a_held_ones_wait_for_the_release(
+    shards: Shards,
+) -> None:
+    """`speaker.derived` and `speaker.added` end the versions each document's pick names
+    on its shard, the head kept past them; a held document gets a wait of the step's scope
+    naming those versions, which the release leg ends once the hold is let go."""
+    entry = await directory_cases.place(unique_org("sp-shard-ends"), "docs", shards.pooled[0])
+    meeting = await _write(entry, MEETING, [(ANA, SHIP)], revision=1, tags=[source_tag("zoom")])
+    await _write(entry, MEETING, [(BEN, DEMO)], revision=2, tags=[source_tag("zoom")])
+    await _write(entry, STANDUP, [(ANA, LATER)], revision=1)
+    await _write(entry, STANDUP, [(BEN, DEMO)], revision=2)
+    await _hold(entry)
+    run = await _run(entry)
+    through = speaker_derived._through(1)
+    picks = {entry.namespace: {MEETING: through, STANDUP: through}}
+    scope = held_scope.DERIVED_ERASE
+    # The held document counts until its wait is written.
+    assert await speaker_saga.shard_documents_left(run, scope, picks) == 2
+
+    assert await speaker_saga.end_shard_documents(run, scope, picks) == {entry.namespace}
+
+    assert _states(await _versions(entry, STANDUP)) == ["erased", "live"]
+    assert _states(await _versions(entry, MEETING)) == ["superseded", "live"]
+    wait = (1, run.erasure_id, doc_address(MEETING), scope, [meeting])
+    assert await _waits(entry) == [(*wait, 0)]
+    assert await speaker_saga.shard_documents_left(run, scope, picks) == 0
+
+    assert (await _release(entry)).waits == 1
+    assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
+    assert await _waits(entry) == [(*wait, 1)]
+
+
+async def test_the_derived_step_ends_the_recorded_documents_versions_on_their_shard(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`speaker.derived` reads the erase and scrub of each document it recorded and ends
+    their versions on the document's shard, the head kept; the census counts the documents
+    until then, and the masking pass leaves the ended versions no row but their heads."""
+    entry = await directory_cases.place(unique_org("sp-shard-derived"), "docs", shards.pooled[0])
+    await _write(entry, MEETING, [(ANA, SHIP)], revision=1)
+    await _write(entry, MEETING, [(BEN, DEMO)], revision=2)
+    await _write(entry, STANDUP, [(ANA, LATER)], revision=1)
+    await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=2)
+    await _write(entry, STANDUP, [(BEN, DEMO)], revision=3)
+    run = await _run(entry)
+    erase = {"kind": "document", "uri": MEETING, "action": "erase", "revision": 1}
+    scrub = {"kind": "document", "uri": STANDUP, "action": "scrub", "revisions": [1, 2]}
+    items = [
+        (speaker_derived.ITEM, entry.namespace, "doc:meeting", json.dumps(erase)),
+        (speaker_derived.ITEM, entry.namespace, "doc:standup", json.dumps(scrub)),
+    ]
+
+    async def recorded(kind: str, ns: str | None, *, limit: int = 0) -> AsyncIterator[list[Any]]:
+        # The record the step's judgement writes, which needs the saga's ledger row.
+        assert kind == speaker_derived.ITEM
+        yield items
+
+    monkeypatch.setattr(run, "recorded", recorded)
+    assert (await speaker_derived.residue(run)).get(speaker_derived.SHARD_RESIDUE) == 2
+
+    assert await speaker_derived._apply_shards(run) == {entry.namespace}
+
+    assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
+    assert _states(await _versions(entry, STANDUP)) == ["erased", "erased", "live"]
+    assert speaker_derived.SHARD_RESIDUE not in await speaker_derived.residue(run)
+    assert await speaker_derived._apply_shards(run) == set()
+    ended = [(MEETING, v.content_version) for v in (await _versions(entry, MEETING))[:1]]
+    ended += [(STANDUP, v.content_version) for v in (await _versions(entry, STANDUP))[:2]]
+    await _mask(shards, monkeypatch)
+    for uri, version in ended:
+        rows = await _version_rows(entry, uri, version)
+        assert rows == {**dict.fromkeys(rows, 0), "heads": 1}, (uri, version)
+    assert await _named(entry, speaker_key("email", ANA.email)) == []
+
+
+async def test_a_held_added_documents_release_reads_the_heads_it_finds_then(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held document `speaker.added` erases, or ends the versions below the head of,
+    waits naming no version: its release ends what the rule picks on the heads it finds
+    then, a version written during the hold among them, and the masking pass leaves those
+    versions no row but their heads."""
+    entry = await directory_cases.place(unique_org("sp-shard-added"), "docs", shards.pooled[0])
+    zoom = [source_tag("zoom")]
+    await _write(entry, MEETING, [(ANA, SHIP)], revision=1, tags=zoom)
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=2, tags=zoom)
+    await _write(entry, STANDUP, [(ANA, LATER)], revision=1, tags=zoom)
+    await _hold(entry)
+    run = await _run(entry)
+    below, erase = held_scope.ADDED_BELOW, held_scope.ADDED_ERASE
+    below_picks = {entry.namespace: {MEETING: speaker_added._release_pick(below)}}
+    erase_picks = {entry.namespace: {STANDUP: speaker_added._release_pick(erase)}}
+    assert await speaker_saga.shard_documents_left(run, below, below_picks) == 1
+
+    assert await speaker_saga.end_shard_documents(run, below, below_picks) == set()
+    assert await speaker_saga.end_shard_documents(run, erase, erase_picks) == set()
+
+    assert await speaker_saga.shard_documents_left(run, below, below_picks) == 0
+    assert await speaker_saga.shard_documents_left(run, erase, erase_picks) == 0
+    meeting, standup = doc_address(MEETING), doc_address(STANDUP)
+    waits = sorted(
+        [(1, run.erasure_id, meeting, below, []), (1, run.erasure_id, standup, erase, [])]
+    )
+    assert await _waits(entry) == [(*w, 0) for w in waits]
+    # Writes go on under the hold.
+    await _write(entry, MEETING, [(BEN, DEMO)], revision=3, tags=zoom)
+    await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=2, tags=zoom)
+
+    assert (await _release(entry)).waits == 2
+
+    meetings, standups = await _versions(entry, MEETING), await _versions(entry, STANDUP)
+    assert _states(meetings) == ["erased", "erased", "live"]
+    assert _states(standups) == ["erased", "erased"]
+    assert await _waits(entry) == [(*w, 1) for w in waits]
+    await _mask(shards, monkeypatch)
+    ended = [(MEETING, v.content_version) for v in meetings[:2]]
+    ended += [(STANDUP, v.content_version) for v in standups]
+    for uri, version in ended:
+        rows = await _version_rows(entry, uri, version)
+        assert rows == {**dict.fromkeys(rows, 0), "heads": 1}, (uri, version)
+    assert await _named(entry, speaker_key("email", ANA.email)) == []

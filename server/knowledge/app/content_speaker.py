@@ -6,11 +6,12 @@ ClickHouse-only and Loom Lite never import this module.
 The speaker saga decides; this module reads and writes. It finds the documents whose turn
 maps, at any version, carry one of the person's speaker keys, by the HMACs a shard keeps of
 them under the org's speaker key (`shard_keys`, `found`); loads each with the newest head
-row of every stored version and its head's text, turn map and permission list (`load`);
-writes a head's rewrite as the document's next version through the content writer
-(`rewrite`); and ends the versions that held the person's words with `erased` heads (`end`),
-which the masking pass takes with their rows. A document an active legal hold names is
-found by `held`.
+row of every stored version and its head's text, turn map and permission list (`load`), or
+those rows alone (`stored`, `heads`); writes a head's rewrite as the document's next version
+through the content writer (`rewrite`); and ends the versions that held the person's words
+with `erased` heads (`end`), which the masking pass takes with their rows. A document an
+active legal hold names (`held`) keeps a wait per hold naming the step's scope (`wait`,
+`waited`), which the release leg runs (`content_erasure.finish_waits`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from server.core.content_directory import Entry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
 from server.core.listed_names import quoted_name
+from server.erasure.domain.held_scope import SPEAKER_WAIT
 from server.knowledge.app import (
     content_documents,
     content_erasure,
@@ -149,38 +151,105 @@ class ShardDocument:
     """A document as a speaker step reads it: the newest head row of each stored version,
     its head (None when it has none: erased or taken back), live or deleted, and that head's
     text and turn map (None when the head holds no turn map, stored or read from a
-    discussion's text)."""
+    discussion's text, or when only the heads were read)."""
 
     source_uri: str
     heads: tuple[StoredHead, ...]
     head: StoredHead | None
-    loaded: LoadedDoc | None
+    loaded: LoadedDoc | None = None
+
+    def _open(self) -> list[StoredHead]:
+        """The versions no erasure ended, oldest first."""
+        return sorted(
+            (h for h in self.heads if h.state not in _ENDED), key=lambda h: h.content_version
+        )
 
     def ends(self, keep: int | None = None) -> list[tuple[str, int]]:
         """(source_uri, content_version) of each version no erasure ended, but `keep`."""
         return [
-            (self.source_uri, h.content_version)
-            for h in sorted(self.heads, key=lambda h: h.content_version)
-            if h.state not in _ENDED and h.content_version != keep
+            (self.source_uri, h.content_version) for h in self._open() if h.content_version != keep
         ]
+
+    def _head_version(self) -> int | None:
+        return self.head.content_version if self.head is not None else None
+
+    def ends_below(self) -> list[tuple[str, int]]:
+        """`ends`, the head kept."""
+        return self.ends(keep=self._head_version())
+
+    def ends_through(self, revision: int) -> list[tuple[str, int]]:
+        """`ends` of the versions at `revision` or below: one above it is a write the
+        erasure never judged."""
+        return [
+            (self.source_uri, h.content_version) for h in self._open() if h.revision <= revision
+        ]
+
+    def ends_at(self, revisions: Collection[int]) -> list[tuple[str, int]]:
+        """`ends` of the versions at `revisions`, the head kept."""
+        return [
+            (self.source_uri, h.content_version)
+            for h in self._open()
+            if h.revision in revisions and h.content_version != self._head_version()
+        ]
+
+    def ends_of(self, versions: Collection[int]) -> list[tuple[str, int]]:
+        """`ends` of `versions`."""
+        return [
+            (self.source_uri, h.content_version)
+            for h in self._open()
+            if h.content_version in versions
+        ]
+
+    def ends_below_live(self) -> list[tuple[str, int]]:
+        """`ends_below` while the head is live, else `ends`."""
+        live = self.head is not None and self.head.state == "live"
+        return self.ends_below() if live else self.ends()
+
+    def newest(self) -> int:
+        """The newest version stored: the one a wait of the document is carried on."""
+        return max(h.content_version for h in self.heads)
+
+
+async def stored(entry: Entry, doc_keys: Collection[bytes]) -> dict[bytes, ShardDocument]:
+    """Each of `doc_keys` that has a stored version on `entry`'s shards, by key, with no
+    text: the newest head row of every version, read on the writer service of the
+    document's shard."""
+    found: list[StoredHead] = []
+    for shard_id, by_key in sorted(_by_shard(entry, doc_keys).items()):
+        c = await content_directory.writer_client(shard_id)
+        found += await shard_writes.heads_of(c, entry.org_id, entry.ns_id, list(by_key))
+    return {
+        key: ShardDocument(str(hs[0].row["source_uri"]), tuple(hs), cb.current(hs))
+        for key, hs in cb.by_document(found).items()
+    }
+
+
+def _by_shard(entry: Entry, doc_keys: Collection[bytes]) -> dict[int, list[bytes]]:
+    by_shard: dict[int, list[bytes]] = defaultdict(list)
+    for key in doc_keys:
+        by_shard[entry.shard_of(key)].append(key)
+    return by_shard
+
+
+async def heads(entry: Entry, uris: Sequence[str]) -> dict[str, ShardDocument]:
+    """`stored` of `uris`, by address."""
+    docs = await stored(entry, [doc_address(u) for u in uris])
+    return {d.source_uri: d for d in docs.values()}
 
 
 async def load(entry: Entry, uris: Sequence[str]) -> dict[str, ShardDocument]:
-    """Each of `uris` on `entry`'s shards: the newest head row of every version, read on the
-    writer service of the document's shard, and the head's text, sealed metadata and turn
-    map, and a live head's permission list. BackendUnavailableError when a live head's text
-    does not read whole, as a search replica behind the writer answers, and the step runs
-    again; a deleted head whose text no longer opens loads with no turn map."""
-    keys = {doc_address(u): u for u in uris}
-    by_shard: dict[int, list[bytes]] = defaultdict(list)
-    for key in keys:
-        by_shard[entry.shard_of(key)].append(key)
-    heads: list[StoredHead] = []
-    for shard_id, part in sorted(by_shard.items()):
-        c = await content_directory.writer_client(shard_id)
-        heads += await shard_writes.heads_of(c, entry.org_id, entry.ns_id, part)
-    by_doc = cb.by_document(heads)
-    current = {keys[k]: cb.current(by_doc.get(k, [])) for k in keys}
+    """`load_keys` of `uris`."""
+    return await load_keys(entry, [doc_address(u) for u in uris])
+
+
+async def load_keys(entry: Entry, doc_keys: Collection[bytes]) -> dict[str, ShardDocument]:
+    """Each of `doc_keys` that has a stored version on `entry`'s shards, by address: its
+    heads (`stored`) and its head's text, sealed metadata and turn map, and a live head's
+    permission list. BackendUnavailableError when a live head's text does not read whole,
+    as a search replica behind the writer answers, and the step runs again; a deleted head
+    whose text no longer opens loads with no turn map."""
+    docs = {d.source_uri: d for d in (await stored(entry, doc_keys)).values()}
+    current = {uri: d.head for uri, d in docs.items()}
     at = {uri: (h.content_version, False) for uri, h in current.items() if h is not None}
     versions = await shard_segments.versions_at(entry.org, entry.namespace, at, sealed=True)
     unread = [u for u, h in current.items() if h and h.state == "live" and u not in versions]
@@ -196,13 +265,12 @@ async def load(entry: Entry, uris: Sequence[str]) -> dict[str, ShardDocument]:
         entry, {u: h for u, h in current.items() if h and h.state == "live"}
     )
     out: dict[str, ShardDocument] = {}
-    for key, uri in keys.items():
-        head = current[uri]
+    for uri, d in docs.items():
         loaded = None
-        if head is not None and uri in versions:
-            row = _document_row(entry, uri, head, versions[uri], lists.get(uri, ""))
+        if d.head is not None and uri in versions:
+            row = _document_row(entry, uri, d.head, versions[uri], lists.get(uri, ""))
             loaded = speaker_documents.loaded_doc(row, maps.get(uri))
-        out[uri] = ShardDocument(uri, tuple(by_doc.get(key, ())), head, loaded)
+        out[uri] = replace(d, loaded=loaded)
     return out
 
 
@@ -285,22 +353,109 @@ async def _turn_maps(
     return out
 
 
-async def held(entry: Entry, docs: Collection[ShardDocument]) -> set[str]:
-    """The addresses of `docs` an active legal hold of the namespace names.
-    HoldsUnreadableError when the holds cannot be read: every document is held."""
+async def held(entry: Entry, uris: Collection[str]) -> dict[str, tuple[int, ...]]:
+    """The numbers of the namespace's active legal holds that name each of `uris` one
+    names. HoldsUnreadableError when the holds cannot be read: every document is held."""
     holds = await content_holds.read(entry)
     if not holds.any():
-        return set()
-    by_shard: dict[int, dict[bytes, str]] = defaultdict(dict)
-    for d in docs:
-        key = doc_address(d.source_uri)
-        by_shard[entry.shard_of(key)][key] = d.source_uri
-    found: set[str] = set()
-    for shard_id, uris in sorted(by_shard.items()):
+        return {}
+    address = {doc_address(u): u for u in uris}
+    found: dict[str, tuple[int, ...]] = {}
+    for shard_id, keys in sorted(_by_shard(entry, address).items()):
         c = await content_directory.writer_client(shard_id)
-        named = await shard_holds.named(c, entry.org_id, entry.ns_id, holds.shard, uris)
-        found |= {uris[k] for k in named}
+        named = await shard_holds.named(c, entry.org_id, entry.ns_id, holds.shard, keys)
+        found |= {address[k]: numbers for k, numbers in named.items()}
     return found
+
+
+async def waited(entry: Entry, erasure_id: str, scope_type: str, uris: Collection[str]) -> set[str]:
+    """Those of `uris` that a `scope_type` wait of the erasure `erasure_id` keeps on
+    `entry`'s shards for its hold's release."""
+    erasure = uuid.UUID(erasure_id)
+    address = {doc_address(u): u for u in uris}
+    found: set[str] = set()
+    for shard_id, keys in sorted(_by_shard(entry, address).items()):
+        c = await content_directory.writer_client(shard_id)
+        waits = await shard_holds.waited(c, entry.org_id, entry.ns_id, erasure, scope_type, keys)
+        found |= {address[k] for k in waits}
+    return found
+
+
+@dataclass(frozen=True)
+class Wait:
+    """A document an active legal hold keeps from a speaker erasure's step: the holds that
+    name it, and the versions the release ends (none for a scope whose release reads the
+    heads as they are then)."""
+
+    doc: ShardDocument
+    holds: tuple[int, ...]
+    versions: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class Freed:
+    """A document whose `speaker` waits no hold names any more: the holds they named, and
+    the decisions they record, which its release purges."""
+
+    holds: tuple[int, ...]
+    decision_keys: frozenset[str] = frozenset()
+
+
+async def wait(entry: Entry, erasure_id: str, scope_type: str, waits: Sequence[Wait]) -> None:
+    """A `hold_waits` row of scope `scope_type` per hold of each of `waits`, carried
+    through the writer on the document's newest version, so the batch log a restore replays
+    holds it. The release leg runs it once no hold names the document
+    (`content_erasure.finish_waits`)."""
+    erasure = uuid.UUID(erasure_id)
+    await content_erasure.write_waits(
+        entry,
+        [
+            cb.Entry(
+                w.doc.source_uri,
+                cb.Op.CARRY,
+                content_version=w.doc.newest(),
+                rows={
+                    "hold_waits": tuple(
+                        content_holds.wait_row(
+                            entry,
+                            hold,
+                            erasure,
+                            doc_address(w.doc.source_uri),
+                            "-",
+                            done=False,
+                            scope_type=scope_type,
+                            versions=w.versions,
+                        )
+                        for hold in w.holds
+                    )
+                },
+            )
+            for w in waits
+        ],
+    )
+
+
+async def note_decisions(
+    entry: Entry, erasure_id: str, doc_key: bytes, freed: Freed, keys: Collection[str]
+) -> None:
+    """The `speaker` waits of `freed` written again naming `keys` too, before the purge
+    of those decisions, which deletes their heads first: a purge left unconfirmed is tried
+    again by key, as `hold_waits.note_decision_keys` does on the cell."""
+    c = await content_directory.writer_client(entry.shard_of(doc_key))
+    rows = [
+        content_holds.wait_row(
+            entry,
+            hold,
+            uuid.UUID(erasure_id),
+            doc_key,
+            "-",
+            done=False,
+            scope_type=SPEAKER_WAIT,
+            decision_keys=keys,
+        )
+        for hold in freed.holds
+    ]
+    await shard_holds.insert_waits(c, rows)
 
 
 async def rewrite(entry: Entry, key: SpeakerKey, d: LoadedDoc, planned: PlannedRewrite) -> bool:
@@ -395,13 +550,21 @@ async def end(
 
 
 __all__ = [
+    "Freed",
     "ShardDocument",
+    "Wait",
     "end",
     "found",
+    "heads",
     "held",
     "load",
+    "load_keys",
+    "note_decisions",
     "placed",
     "rewrite",
     "shard_keys",
     "speaker_key",
+    "stored",
+    "wait",
+    "waited",
 ]

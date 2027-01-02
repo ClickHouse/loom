@@ -33,6 +33,8 @@ from server.core import (
 )
 from server.core.content_directory import Entry, ShardRange, doc_bucket
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.erasure.app import hold_waits
+from server.erasure.store import hold_waits as wait_store
 from server.knowledge.app import content_erasure, content_holds, content_writer
 from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.domain import content_seal as cs
@@ -1267,6 +1269,82 @@ async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
     assert await read(start, end) == keys and sorted(keys) != keys
     assert await read(keys[4], end) == keys[5:] and await read(start, keys[4]) == keys[:5]
     assert await read(keys[4], end, 3) == keys[5:8]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_waits_of_a_speaker_erasure_are_read_by_scope_and_by_erasure(
+    tmp_path: Path,
+) -> None:
+    """On a shard's `hold_waits` table: the documents of one erasure's scope whose newest
+    row still waits, a done row outranking its wait, and the erasures with such a row in the
+    namespaces asked, a scope set apart left out."""
+    c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
+    a, b, d = (bytes([n]) * 16 for n in (1, 2, 3))
+    rows = [
+        (11, _EARLY, a, 0, "speaker", 1),
+        (11, _EARLY, b, 0, "speaker", 1),
+        (11, _EARLY, b, 1, "speaker", 2),
+        (11, _EARLY, d, 0, "speaker_added", 1),
+        (11, _LATE, a, 0, "speaker_derived", 1),
+        (21, _LATE, b, 0, "speaker", 1),
+    ]
+    c.create(
+        "INSERT INTO hold_waits (org_id, ns_id, hold, erasure, doc_key, done, org, user_id, "
+        "scope_type, ins_time) VALUES "
+        + ", ".join(
+            f"(7, {ns_id}, 1, '{e}', unhex('{k.hex()}'), {done}, 'acme', '-', '{scope}', "
+            f"toDateTime64({at}, 3))"
+            for ns_id, e, k, done, scope, at in rows
+        )
+    )
+    assert await shard_store.waited(c, 7, 11, _EARLY, "speaker", [a, b, d]) == {a}
+    assert await shard_store.waited(c, 7, 11, _EARLY, "speaker_added", [a, b, d]) == {d}
+    assert await shard_store.waited(c, 7, 11, _LATE, "speaker", [a, b]) == set()
+    apart = ("speaker_derived", "speaker_derived_scrub")
+    both = [_EARLY, _LATE]
+    assert await shard_store.erasures_waiting(c, 7, [11], both, apart=apart) == {_EARLY}
+    assert await shard_store.erasures_waiting(c, 7, [11, 21], both, apart=apart) == set(both)
+    assert await shard_store.erasures_waiting(c, 7, [11], both, apart=()) == set(both)
+    assert await shard_store.erasures_waiting(c, 7, [], both, apart=apart) == set()
+
+
+async def test_an_erasure_waits_while_a_content_shard_keeps_one_of_its_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure whose documents wait on a content shard reads as finished, so
+    its removal requests resolve before the release runs; ClickHouse alone reads no shard,
+    and a namespace being dropped keeps nothing waiting."""
+    shards: list[tuple[int, list[int], list[uuid.UUID], tuple[str, ...]]] = []
+    dropping = Entry("acme", "old", 7, 13, (ShardRange(0, 0, 1),), "dropping", 1, 1)
+    erasure = "3f1c2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
+
+    async def hold_counts(org: str, ids: Any, **_: Any) -> list[dict[str, Any]]:
+        return [{"erasure_id": "e1", "state": "waiting"}, {"erasure_id": "e3", "state": "done"}]
+
+    async def org_entries(org: str, names: Any = None) -> list[Entry]:
+        return [TEAM, MIRROR, dropping]
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def on_shard(
+        c: str, org_id: int, ns_ids: Any, erasures: Any, *, apart: Any
+    ) -> set[uuid.UUID]:
+        shards.append((org_id, sorted(ns_ids), list(erasures), tuple(apart)))
+        return {uuid.UUID(erasure)}
+
+    monkeypatch.setattr(wait_store, "hold_counts", hold_counts)
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(shard_store, "erasures_waiting", on_shard)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await hold_waits.erasures_waiting("acme", ["e1", erasure, "e3"]) == {"e1"}
+    assert shards == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await hold_waits.erasures_waiting("acme", ["e1", erasure]) == {"e1", erasure}
+    [(org_id, ns_ids, erasures, apart)] = shards
+    assert (org_id, ns_ids, erasures) == (7, [11, 12], [uuid.UUID(erasure)])
+    assert apart == ("speaker_derived", "speaker_derived_scrub")
 
 
 # -- a version a document hold keeps -------------------------------------------------------

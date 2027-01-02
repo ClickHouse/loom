@@ -1646,7 +1646,8 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "content.hold_waits": (
         "the documents a step skipped under a legal hold, by hold, erasure and key, with the "
-        "erased user's id; ids only"
+        "erased user's id and the keys of the decisions a speaker erasure's release purges; "
+        "ids and keys only"
     ),
     "content.pass_sets": (
         "the keys a pass run's deletes name, by run, and the deleted versions restores make "
@@ -2927,8 +2928,7 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # (`derived:<table>`), and those of the rows the requester added that it erased
 # (`added:<table>`); a kept decision's scrubbed versions still holding text
 # (`decision_scrub:<table>`) and its rows still holding the person's keys
-# (`decision_people:<table>`); and the documents on content shards still holding the person
-# that a legal hold names (`held:content.heads`, `speaker_saga.SHARD_HELD`).
+# (`decision_people:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
@@ -2938,7 +2938,6 @@ SPEAKER_PREFIXES: dict[str, str] = {
     "added:": "speaker.added",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
-    "held:": "speaker.rewrite",
 }
 
 

@@ -53,6 +53,7 @@ from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.erasure.app.label_reach import WAIT_SCOPE
+from server.erasure.domain.held_scope import DERIVED_ERASE, DERIVED_SCRUB, SPEAKER_SCOPES
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
@@ -380,10 +381,32 @@ async def _rule(entry: Entry, holds: Holds, guard: str) -> tuple[str, dict[str, 
 # -- an erasure's skips ------------------------------------------------------------------
 
 # The erasure scopes whose waits a shard runs on the release
-# (`content_erasure.finish_waits`): a user's by the user step, and a namespace's, a list's
-# and a label reach's by the end of the versions its row names.
+# (`content_erasure.finish_waits`): a user's by the user step, a speaker erasure's by its
+# release on the shard (`speaker_saga.release_on_shard`, `release_ends_on_shard`), and a
+# namespace's, a list's and a label reach's by the end of the versions its row names.
 USER_SCOPE: Final = "user_id"
-SHARD_SCOPES: Final = frozenset({USER_SCOPE, "namespace", "namespace_list", WAIT_SCOPE})
+SHARD_SCOPES: Final = (
+    frozenset({USER_SCOPE, "namespace", "namespace_list", WAIT_SCOPE}) | SPEAKER_SCOPES
+)
+
+
+async def erasures_waiting(org: str, erasure_ids: Collection[str]) -> set[str]:
+    """The ids among `erasure_ids` with a wait not done in one of `org`'s namespaces on
+    content shards, of any scope but a speaker erasure's derived documents, which keep no
+    erasure waiting on the cell either (`hold_waits.DERIVED_SCOPES`)."""
+    entries = [e for e in await content_directory.org_entries(org) if e.state != "dropping"]
+    if not entries or not erasure_ids:
+        return set()
+    ns_ids = [e.ns_id for e in entries]
+    erasures = [erasure_id(e) for e in erasure_ids]
+    found: set[str] = set()
+    for shard_id in sorted({s for e in entries for s in e.shard_ids()}):
+        c = await content_directory.writer_client(shard_id)
+        waiting = await store.erasures_waiting(
+            c, entries[0].org_id, ns_ids, erasures, apart=(DERIVED_ERASE, DERIVED_SCRUB)
+        )
+        found |= {str(u) for u in waiting}
+    return found
 
 
 def wait_row(
@@ -396,10 +419,12 @@ def wait_row(
     done: bool,
     scope_type: str = USER_SCOPE,
     versions: Collection[int] = (),
+    decision_keys: Collection[str] = (),
 ) -> dict[str, Any]:
     """A `hold_waits` row: the erasure `erasure` of scope `scope_type` (of `user_id` for a
-    user's, else of `versions`) skipped `doc_key` under `hold`, or with `done` ran it once
-    no hold named it."""
+    user's, else of `versions`, and for a speaker erasure's with the decisions
+    `decision_keys` its release purges) skipped `doc_key` under `hold`, or with `done` ran
+    it once no hold named it."""
     return {
         "org_id": entry.org_id,
         "ns_id": entry.ns_id,
@@ -412,6 +437,7 @@ def wait_row(
         "user_id": user_id,
         "scope_type": scope_type,
         "versions": sorted(versions),
+        "decision_keys": sorted(decision_keys),
     }
 
 
@@ -591,6 +617,7 @@ __all__ = [
     "Released",
     "apply_rule",
     "erasure_id",
+    "erasures_waiting",
     "forget_done_waits",
     "kept_source_keys",
     "lacking_rows",
