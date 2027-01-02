@@ -118,19 +118,30 @@ def test_inline_markers_are_one_shape() -> None:
         "See [summary:week-12] and (#almanac_editor, #week-12) plus #apple_jelly_factories. "
         "Paris is in France [general knowledge]."
     )
-    keys = ["chunk:chunk-00089:2", "apple_jelly_factories", "week-12", "almanac_editor"]
+    keys = [
+        "chunk:chunk-00089:2",
+        "apple_jelly_factories",
+        "summary:week-12",
+        "week-12",
+        "almanac_editor",
+    ]
     out = format_answer_citations(text, keys, mode="inline")
     assert "[memory_key:" not in out
     assert "[turn @" not in out
-    assert "[summary:" not in out
     assert "[apple_jelly_factories]" in out
     assert "[chunk:chunk-00089:2]" in out
-    assert "[week-12]" in out
+    assert "[summary:week-12]" in out
     assert "[almanac_editor]" in out
     assert "[general knowledge]" in out
     assert "(#" not in out
     for mark in re.findall(r"\[[^\]]*\]", out):
         assert _INLINE_MARK.fullmatch(mark), mark
+
+
+def test_a_summary_key_keeps_its_prefix() -> None:
+    text = "The week is in [summary: week-12]."
+    out = format_answer_citations(text, ["summary:week-12"], mode="inline")
+    assert out == "The week is in [summary:week-12]."
 
 
 def test_an_answer_that_already_cites_keys_is_unchanged() -> None:

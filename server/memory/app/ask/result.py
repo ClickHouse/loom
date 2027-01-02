@@ -270,8 +270,10 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
 
 # A bracket the synthesizer uses for a bridged or inferred sentence, not a key.
 _GROUNDING_MARKS = frozenset({"general knowledge", "inferred"})
+# memory_key, key, and citation are labels in front of a key. summary: is the
+# key itself (a session summary is summary:<session>), the same way chunk: is.
 _LABEL_RE = re.compile(
-    r"^(?:memory[\s_-]?key|key|citation|summary)\s*:\s*(.+)$",
+    r"^(?:memory[\s_-]?key|key|citation)\s*:\s*(.+)$",
     re.IGNORECASE,
 )
 
@@ -292,6 +294,10 @@ def _marker_body(inner: str, keys: set[str]) -> str | None:
     compact = raw.strip("`").strip()
     if compact in keys:
         return compact
+    # "[summary: week-12]" is the stored key summary:week-12.
+    joined = re.sub(r"\s*:\s*", ":", compact)
+    if joined in keys and not re.search(r"\s", joined):
+        return joined
     labeled = _LABEL_RE.match(raw)
     if labeled:
         value = labeled.group(1).strip().strip("`").lstrip("#").strip()
