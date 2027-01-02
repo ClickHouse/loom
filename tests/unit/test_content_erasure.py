@@ -6,6 +6,7 @@ tests/integration/test_content_erasure_pg.py runs both steps on Postgres and Cli
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import random
 import uuid
@@ -13,6 +14,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,11 +27,17 @@ from server.core.errors import (
     HoldsUnreadableError,
     MoveHoldsWriters,
 )
-from server.erasure.app import saga, saga_steps
+from server.erasure.app import saga, saga_steps, speaker_saga
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations, steps_pg
 from server.knowledge.app import content_erasure as ce
-from server.knowledge.app import content_holds, content_move_abort, content_writer
+from server.knowledge.app import (
+    content_holds,
+    content_move_abort,
+    content_speaker,
+    content_writer,
+    removal_requests,
+)
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import ShardHolds
 from server.knowledge.store import (
@@ -1419,13 +1427,92 @@ async def test_a_wait_of_a_scope_no_step_here_runs_is_left_waiting(
 ) -> None:
     """Fails when the leg writes done a wait of a scope it has no step for: the erasure
     would end there with nothing run."""
-    waits.rows = {11: [_wait(1, b"A"), _scoped(1, b"B", "speaker")]}
+    waits.rows = {11: [_wait(1, b"A"), _scoped(1, b"B", "label_reached_drafts")]}
     waits.heads = {b"B": [(2, "live")]}
     result = content_holds.Released()
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
     assert waits.ended == [] and (result.waits, result.left) == (1, False)
-    assert "left for a build that runs their scopes: speaker" in caplog.text
+    assert "left for a build that runs their scopes: label_reached_drafts" in caplog.text
+
+
+async def test_the_release_runs_a_speaker_erasures_waits_by_their_scope(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a speaker erasure's waits are left for a build that runs them, or are run
+    as a user erasure's; when the person's own documents, with their holds and the
+    decisions their waits record, are not handed to the speaker saga's release, or its
+    derived and added ones to the release of their ends; when a wait whose release did not
+    land is written done; or when the erasure's removal requests are not finished once its
+    waits are done."""
+    released: list[tuple[int, str, dict[bytes, content_speaker.Freed]]] = []
+    ended: list[tuple[str, list[tuple[bytes, str, tuple[int, ...]]]]] = []
+    finished: list[tuple[str, list[str], list[bytes]]] = []
+
+    async def release_on_shard(entry: Directory, erasure_id: str, docs: Any) -> set[bytes]:
+        released.append((entry.ns_id, erasure_id, dict(docs)))
+        return {b"B"}  # its head moved under the rewrite
+
+    async def release_ends_on_shard(entry: Directory, erasure_id: str, rows: Any) -> None:
+        ended.append((erasure_id, sorted(rows)))
+
+    async def after_waits_done(org: str, erasure_ids: Sequence[str]) -> None:
+        finished.append((org, list(erasure_ids), sorted(k for _ns, k in waits.done)))
+
+    monkeypatch.setattr(speaker_saga, "release_on_shard", release_on_shard)
+    monkeypatch.setattr(speaker_saga, "release_ends_on_shard", release_ends_on_shard)
+    monkeypatch.setattr(removal_requests, "after_waits_done", after_waits_done)
+    recorded = dataclasses.replace(_scoped(1, b"A", "speaker"), decision_keys=("k",))
+    waits.rows = {
+        11: [
+            recorded,
+            _scoped(2, b"A", "speaker"),
+            _scoped(1, b"B", "speaker"),
+            _scoped(1, b"C", "speaker_derived", 1),
+            _scoped(1, b"D", "speaker_derived_scrub", 2),
+            _scoped(1, b"E", "speaker_added"),
+            _scoped(1, b"F", "speaker_added_below"),
+        ]
+    }
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    freed = content_speaker.Freed
+    assert released == [
+        (11, str(ERASURE), {b"A": freed((1, 2), frozenset({"k"})), b"B": freed((1,))})
+    ]
+    assert ended == [
+        (
+            str(ERASURE),
+            [
+                (b"C", "speaker_derived", (1,)),
+                (b"D", "speaker_derived_scrub", (2,)),
+                (b"E", "speaker_added", ()),
+                (b"F", "speaker_added_below", ()),
+            ],
+        )
+    ]
+    assert waits.erased == [] and waits.ended == []
+    done = [b"A", b"A", b"C", b"D", b"E", b"F"]
+    assert sorted(k for _ns, k in waits.done) == done and result.waits == 6
+    assert [r["decision_keys"] for r in waits.done_rows if r["doc_key"] == b"A"] == [["k"], []]
+    assert finished == [("acme", [str(ERASURE)], done)]
+
+
+async def test_a_removal_requests_failure_leaves_the_waits_done(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def release_ends_on_shard(entry: Directory, erasure_id: str, rows: Any) -> None:
+        return None
+
+    monkeypatch.setattr(speaker_saga, "release_ends_on_shard", release_ends_on_shard)
+    monkeypatch.setattr(
+        removal_requests, "after_waits_done", AsyncMock(side_effect=RuntimeError("down"))
+    )
+    waits.rows = {11: [_scoped(1, b"E", "speaker_added")]}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.done == [(11, b"E")] and result.failed == []
+    assert "removal requests not finished: RuntimeError" in caplog.text
 
 
 async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:

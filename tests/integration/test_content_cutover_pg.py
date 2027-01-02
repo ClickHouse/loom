@@ -72,6 +72,8 @@ from server.core.listed_names import LISTED_BYTES, quoted_name, quoted_scope
 from server.core.naming import is_mirror_name, new_mirror_name
 from server.core.vectors.prefix import parse_prefix_label, project
 from server.embedding import content as content_embedding
+from server.erasure.app import speaker_saga
+from server.erasure.store import speaker_items
 from server.knowledge.api.models_knowledge import KnowledgeOutlineInput, KnowledgeOutlineOutput
 from server.knowledge.app import (
     content_backups,
@@ -2127,16 +2129,122 @@ async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_releas
     ]
 
 
-@pytest.mark.parametrize("scope_type", ["speaker", "label_reached_drafts"])
-async def test_a_wait_no_shard_step_runs_refuses_the_copy(shards: Shards, scope_type: str) -> None:
-    """A speaker erasure's wait, or the drafts of a label reach's, on a held document: no
-    shard step runs what it keeps for the release, so the namespace is neither placed nor
-    copied, no wait is carried, and main's row stays waiting."""
+async def test_a_speaker_erasures_waits_are_carried_with_the_versions_their_release_ends(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main holds a speaker erasure's waits on held documents: a derived document erased up
+    to its first revision and a repository document purged below its head. The copy carries
+    each per hold naming its scope, the derived one's with its first revision's version and
+    the repository one's with none, as its release reads the heads then. Once the hold is
+    released, the leg ends the derived version and the version below the repository
+    document's head alone, each head still reads, and every wait is written done."""
+    _shard_writes(monkeypatch)
+    org = unique_org("cutover-speaker-waits")
+    v = time.time_ns()
+    await _main_version(org, "doc://derived", v, "first notes\n", revision=1)
+    await _main_version(org, "doc://derived", v + 10, "second notes\n", revision=2)
+    await _main_head(org, "doc://derived", v + 10, "second notes\n", revision=2, chunks=v + 10)
+    await _main_version(org, "doc://repo", v + 1, "old code\n", revision=1)
+    await _main_version(org, "doc://repo", v + 11, "new code\n", revision=2)
+    await _main_head(org, "doc://repo", v + 11, "new code\n", revision=2, chunks=v + 11)
+    await _hold(org, 1, Target("document", "doc://derived"), Target("document", "doc://repo"))
+    derived = await _main_wait(
+        org, "doc://derived", "speaker_derived", [1], decision_keys=["revision:1"]
+    )
+    below = await _main_wait(org, "doc://repo", "speaker_added_below", [1])
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    waits = "FROM hold_waits FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    carried = await _shard_rows(
+        entry, f"SELECT hold, toString(erasure) AS erasure, scope_type, versions, done {waits}"
+    )
+    assert sorted(
+        (str(r["scope_type"]), r["erasure"], int(r["hold"]), list(r["versions"]), int(r["done"]))
+        for r in carried
+    ) == [
+        ("speaker_added_below", str(below), 1, [], 0),
+        ("speaker_derived", str(derived), 1, [v], 0),
+    ]
+
+    async def states(uri: str) -> dict[int, str]:
+        c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
+        found = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, [doc_address(uri)])
+        return {h.content_version: h.state for h in found}
+
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND namespace = $2",
+        org,
+        NS,
+    )
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, math.inf)
+    assert (result.waits, result.failed, result.unreadable) == (2, [], 0)
+    assert await states("doc://derived") == {v: "erased", v + 10: "live"}
+    assert await states("doc://repo") == {v + 1: "erased", v + 11: "live"}
+    got = await shard_reads.get(org, NS, "doc://derived", principals())
+    assert got.document is not None and got.document.text == "second notes\n"
+    done = await _shard_rows(entry, f"SELECT scope_type, done {waits}")
+    assert sorted((str(r["scope_type"]), int(r["done"])) for r in done) == [
+        ("speaker_added_below", 1),
+        ("speaker_derived", 1),
+    ]
+
+
+async def test_a_speaker_waits_decision_keys_are_carried_and_purged_at_the_release(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main holds a speaker erasure's wait on a held document of the person's with the key
+    of a decision its release purges: the copy carries the key on the shard's row, and the
+    shard's release purges it once the hold is released. The erasure's entry is gone here,
+    as after a namespace erasure took it, so the release purges the recorded keys alone."""
+    _shard_writes(monkeypatch)
+    org = unique_org("cutover-speaker-keys")
+    v = time.time_ns()
+    await _main_version(org, "doc://meeting", v, "notes\n", revision=1)
+    await _main_head(org, "doc://meeting", v, "notes\n", revision=1, chunks=v)
+    await _hold(org, 1, Target("document", "doc://meeting"))
+    decision = (NS, "miner", "-", "-", "decision/ship-date")
+    key = speaker_items.key_text(decision)
+    erasure = await _main_wait(org, "doc://meeting", "speaker", [1], decision_keys=[key])
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    waits = "FROM hold_waits FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    carried = await _shard_rows(entry, f"SELECT scope_type, versions, decision_keys {waits}")
+    assert [
+        (str(r["scope_type"]), list(r["versions"]), list(r["decision_keys"])) for r in carried
+    ] == [("speaker", [], [key])]
+
+    purged: list[tuple[list[Any], str]] = []
+
+    async def purge(org_: str, keys: Sequence[Any], *, erasure_id: str) -> list[Any]:
+        purged.append((list(keys), erasure_id))
+        return []
+
+    monkeypatch.setattr(speaker_saga.speaker_decisions, "purge", purge)
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND namespace = $2",
+        org,
+        NS,
+    )
+    result = content_holds.Released()
+    await content_erasure.finish_waits(result, math.inf)
+    assert (result.waits, result.failed, result.unreadable) == (1, [], 0)
+    assert purged == [([decision], str(erasure))]
+    done = await _shard_rows(entry, f"SELECT scope_type, done {waits}")
+    assert [(str(r["scope_type"]), int(r["done"])) for r in done] == [("speaker", 1)]
+
+
+async def test_a_wait_no_shard_step_runs_refuses_the_copy(shards: Shards) -> None:
+    """The drafts of a label reach's wait on a held document: no shard step runs what it
+    keeps for the release, so the namespace is neither placed nor copied, no wait is
+    carried, and main's row stays waiting."""
     org = unique_org("cutover-unrun-wait")
     await _one_document(org)
     await _hold(org, 1, Target("document", "doc://only"))
-    erasure = await _main_wait(org, "doc://only", scope_type, [1])
-    refusal = rf"by scope: \{{'{scope_type}': 1\}}"
+    erasure = await _main_wait(org, "doc://only", "label_reached_drafts", [1])
+    refusal = r"by scope: \{'label_reached_drafts': 1\}"
     with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)
     assert NS not in (await content_directory.resolve(org, [NS])).placed

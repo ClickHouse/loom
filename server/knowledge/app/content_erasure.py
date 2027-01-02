@@ -37,10 +37,13 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   version stays. A document an active legal hold names is skipped, with a `hold_waits` row
   per hold of the scope `label_reached` that names those versions. Their originals stay, as
   the user step's do: a shard deletes an original only with its namespace's drop.
-- The speaker step (`content_speaker`) ends through the same writers the versions of a
-  document it rewrote or whose head is gone (`end_versions`).
+- A speaker erasure's steps (`content_speaker`) end the versions of the documents they
+  change through the same writers (`end_versions`), and write a held document's waits
+  through them too (`write_waits`).
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
-  the scope its row names: the user step for a user's, and for a namespace's, a list's or a
+  the scope its row names: the user step for a user's; a speaker erasure's release for
+  one of its scopes (`speaker_saga.release_on_shard`, `release_ends_on_shard`), whose
+  removal requests resolve once nothing of it waits; and for a namespace's, a list's or a
   label reach's, whose waits the cutover carries from the cell or a label reach step
   writes, an `erased` head on each version the row names. A version written after those is
   no erasure's and stays.
@@ -73,6 +76,7 @@ from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.erasure.app.label_reach import WAIT_SCOPE
+from server.erasure.domain.held_scope import SPEAKER_SCOPES, SPEAKER_WAIT
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_holds, content_move_abort, content_writer
 from server.knowledge.app.writer_client import WriterStarting
@@ -254,6 +258,16 @@ async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
         if e.state == "restoring":
             raise _restoring(f"content namespace {quoted_name(e.namespace)}")
     return [e for e in entries if e.state != "dropping"]
+
+
+async def write_waits(entry: Entry, waits: Sequence[cb.Entry]) -> None:
+    """The carries of the `hold_waits` rows of a speaker step's held documents
+    (`content_speaker.wait`) through `entry`'s writer, apart from the step's other entries,
+    checked against the placement the step read first."""
+    if not waits:
+        return
+    await _check_still_placed(entry)
+    await _submit(entry, waits)
 
 
 async def _check_still_placed(entry: Entry) -> None:
@@ -461,7 +475,8 @@ async def _finish_on(
             c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in runnable}
         )
         free = [w for w in runnable if w.doc_key not in still]
-        await _run_waits(entry, shard_id, c, free)
+        left = await _run_waits(entry, shard_id, c, free)
+        ran = [w for w in free if (w.erasure, w.doc_key) not in left]
         # A done row goes to the shard alone: a restore that loses it, or replays its wait
         # above it, leaves the wait to a later pass, whose step finds nothing left to end.
         await shard_holds.insert_waits(
@@ -476,11 +491,13 @@ async def _finish_on(
                     done=True,
                     scope_type=w.scope_type,
                     versions=w.versions,
+                    decision_keys=w.decision_keys,
                 )
-                for w in free
+                for w in ran
             ],
         )
-        result.waits += len(free)
+        await _speaker_waits_done(entry.org, ran)
+        result.waits += len(ran)
         if mine:  # an empty read, or one of another shard's waits alone, says nothing
             freeing = bool(free)
         if len(waits) == page:
@@ -497,21 +514,65 @@ async def _finish_on(
 
 async def _run_waits(
     entry: Entry, shard_id: int, c: ch.ContentShardClient, free: Sequence[shard_holds.Waiting]
-) -> None:
-    """The step of each erasure of `free`, waits no hold names any more, on their documents:
-    the user step of a user's, and the end of the versions the row of any other scope names
-    (`_end_named`)."""
-    # in-body: saga_steps imports this module
+) -> set[tuple[UUID, bytes]]:
+    """The step of each erasure of `free`, waits no hold names any more, on their documents
+    by the scope its row names: the user step of a user's; a speaker erasure's release
+    (`speaker_saga.release_on_shard` of the person's own documents, `release_ends_on_shard`
+    of its derived and added ones); and the end of the versions the row of any other scope
+    names (`_end_named`). The (erasure, document) waits left for a later pass."""
+    # in-body: saga_steps and content_speaker import this module, and the speaker saga
+    # imports saga_steps
+    from server.erasure.app import speaker_saga
     from server.erasure.app.saga_steps import folded_spellings
+    from server.knowledge.app import content_speaker
 
     by_user: dict[tuple[UUID, str], set[bytes]] = defaultdict(set)
+    own: dict[UUID, dict[bytes, list[shard_holds.Waiting]]] = defaultdict(dict)
+    ends: dict[UUID, list[shard_holds.Waiting]] = defaultdict(list)
+    named: list[shard_holds.Waiting] = []
     for w in free:
         if w.scope_type == content_holds.USER_SCOPE:
             by_user[(w.erasure, w.user_id)].add(w.doc_key)
+        elif w.scope_type == SPEAKER_WAIT:
+            own[w.erasure].setdefault(w.doc_key, []).append(w)
+        elif w.scope_type in SPEAKER_SCOPES:
+            ends[w.erasure].append(w)
+        else:
+            named.append(w)
     for (erasure, user_id), doc_keys in sorted(by_user.items()):
         names = await folded_spellings(entry.org, user_id)
         await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
-    await _end_named(entry, c, [w for w in free if w.scope_type != content_holds.USER_SCOPE])
+    left: set[tuple[UUID, bytes]] = set()
+    for erasure, by_doc in sorted(own.items()):
+        docs = {
+            k: content_speaker.Freed(
+                tuple(sorted({w.hold for w in ws})),
+                frozenset(key for w in ws for key in w.decision_keys),
+            )
+            for k, ws in by_doc.items()
+        }
+        kept = await speaker_saga.release_on_shard(entry, str(erasure), docs)
+        left |= {(erasure, k) for k in kept}
+    for erasure, ws in sorted(ends.items()):
+        waits = [(w.doc_key, w.scope_type, w.versions) for w in ws]
+        await speaker_saga.release_ends_on_shard(entry, str(erasure), waits)
+    await _end_named(entry, c, named)
+    return left
+
+
+async def _speaker_waits_done(org: str, ran: Sequence[shard_holds.Waiting]) -> None:
+    """The removal requests of the speaker erasures whose waits `ran` finished, resolved
+    once nothing of them waits, as the cell's `speaker` release hook does
+    (`removal_requests.after_waits_done`)."""
+    erasures = sorted({str(w.erasure) for w in ran if w.scope_type in SPEAKER_SCOPES})
+    if not erasures:
+        return
+    from server.knowledge.app import removal_requests  # in-body, as the speaker saga
+
+    try:
+        await removal_requests.after_waits_done(org, erasures)
+    except Exception as e:  # noqa: BLE001 — the waits stay done, as the cell's hook leaves them
+        log.warning("content erasure: removal requests not finished: %s", type(e).__name__)
 
 
 async def _end_named(

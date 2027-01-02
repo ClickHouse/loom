@@ -1,18 +1,19 @@
-"""The speaker rewrite on content shards (`speaker_saga._rewrite_shards`): what it does to a
-document by its heads (`shard_plan`), the pages it reads, a held document, a head that
-moves, the refusal of a scope stored without shard keys, the keys a confirmation stores,
-the errors a rewrite answers, and nothing at all under ClickHouse alone. The stores are
-stand-ins; tests/integration/test_content_speaker_pg.py runs the step on shards of its
-own."""
+"""A speaker erasure on content shards: the rewrite (`speaker_saga._rewrite_shards`), what it
+does to a document by its heads (`shard_plan`), the pages it reads, a held document's wait,
+a head that moves, the refusal of a scope stored without shard keys, the keys a confirmation
+stores, the errors a rewrite answers, and the census; the versions the derived and added
+steps end (`end_shard_documents`), their waits and their census; the release of each
+scope's wait; and nothing at all under ClickHouse alone. The stores are stand-ins;
+tests/integration/test_content_speaker_pg.py runs the steps on shards of its own."""
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Collection, Sequence
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -25,11 +26,18 @@ from server.core.errors import (
     MoveHoldsWriters,
     PreconditionFailedError,
 )
-from server.erasure.app import saga, saga_steps, speaker_preview, speaker_saga
-from server.erasure.domain import scopes
+from server.erasure.app import (
+    saga,
+    saga_steps,
+    speaker_added,
+    speaker_derived,
+    speaker_preview,
+    speaker_saga,
+)
+from server.erasure.domain import held_scope, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.speaker_match import label_hash
-from server.erasure.store import census, speaker_items
+from server.erasure.store import speaker_items
 from server.knowledge.app import (
     content_documents,
     content_erasure,
@@ -197,21 +205,29 @@ class Shard:
         self.rewritten: list[str] = []
         self.ended: list[tuple[list[tuple[str, int]], set[str]]] = []
         self.keys: list[Sequence[str]] = []
+        self.waits: list[tuple[str, list[tuple[str, tuple[int, ...], tuple[int, ...]]]]] = []
+        self.waited: dict[str, set[str]] = {}  # scope -> the addresses its waits keep
         self.loads = 0
         self.placed_calls = 0
+        self.applies = False  # whether `end` erases the versions it ends in `docs`
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: True)
         monkeypatch.setattr(content_erasure, "placed", self.placed)
         monkeypatch.setattr(content_speaker, "speaker_key", self.speaker_key)
         monkeypatch.setattr(content_speaker, "found", self.found)
         monkeypatch.setattr(content_speaker, "load", self.load)
+        monkeypatch.setattr(content_speaker, "load_keys", self.load_keys)
+        monkeypatch.setattr(content_speaker, "heads", self.heads)
+        monkeypatch.setattr(content_speaker, "stored", self.stored)
         monkeypatch.setattr(content_speaker, "held", self.held_of)
+        monkeypatch.setattr(content_speaker, "wait", self.wait)
+        monkeypatch.setattr(content_speaker, "waited", self.waited_of)
         monkeypatch.setattr(content_speaker, "rewrite", self.rewrite)
         monkeypatch.setattr(content_speaker, "end", self.end)
         monkeypatch.setattr(speaker_documents, "audit_rewritten", AsyncMock())
 
     async def placed(self, org: str, namespaces: Sequence[str]) -> list[Any]:
         self.placed_calls += 1
-        return [ENTRY]
+        return [SimpleNamespace(org=sw.ORG, namespace=ns) for ns in namespaces]
 
     async def speaker_key(self, org: str) -> SpeakerKey:
         return SPEAKER_KEY
@@ -227,8 +243,38 @@ class Shard:
         self.loads += 1
         return {u: self.docs[u] for u in uris if u in self.docs}
 
-    async def held_of(self, entry: Any, docs: Collection[ShardDocument]) -> set[str]:
-        return {d.source_uri for d in docs} & self.held
+    async def load_keys(self, entry: Any, doc_keys: Collection[bytes]) -> dict[str, ShardDocument]:
+        self.loads += 1
+        return {u: d for u, d in self.docs.items() if doc_address(u) in doc_keys}
+
+    async def heads(self, entry: Any, uris: Sequence[str]) -> dict[str, ShardDocument]:
+        self.loads += 1
+        return {u: replace(self.docs[u], loaded=None) for u in uris if u in self.docs}
+
+    async def stored(self, entry: Any, doc_keys: Collection[bytes]) -> dict[bytes, ShardDocument]:
+        self.loads += 1
+        return {
+            doc_address(u): replace(d, loaded=None)
+            for u, d in self.docs.items()
+            if doc_address(u) in doc_keys
+        }
+
+    async def held_of(self, entry: Any, uris: Collection[str]) -> dict[str, tuple[int, ...]]:
+        return {u: (7,) for u in uris if u in self.held}
+
+    async def wait(
+        self, entry: Any, erasure_id: str, scope_type: str, waits: Sequence[content_speaker.Wait]
+    ) -> None:
+        if waits:
+            found = [(w.doc.source_uri, w.holds, w.versions) for w in waits]
+            self.waits.append((scope_type, found))
+            self.waited.setdefault(scope_type, set()).update(w.doc.source_uri for w in waits)
+
+    async def waited_of(
+        self, entry: Any, erasure_id: str, scope_type: str, uris: Collection[str]
+    ) -> set[str]:
+        assert erasure_id == sw.ERASURE_ID
+        return set(uris) & self.waited.get(scope_type, set())
 
     async def rewrite(
         self, entry: Any, key: SpeakerKey, d: LoadedDoc, planned: PlannedRewrite
@@ -250,6 +296,17 @@ class Shard:
         actor: str,
     ) -> None:
         self.ended.append((list(ends), set(kept)))
+        if self.applies:
+            for uri, version in ends:
+                self.docs[uri] = _erased(self.docs[uri], version)
+
+
+def _erased(d: ShardDocument, version: int) -> ShardDocument:
+    heads = tuple(
+        replace(h, state="erased") if h.content_version == version else h for h in d.heads
+    )
+    head = cb.current(heads)
+    return replace(d, heads=heads, head=head, loaded=d.loaded if head is not None else None)
 
 
 async def test_the_step_rewrites_and_ends_what_each_plan_names(
@@ -266,110 +323,19 @@ async def test_the_step_rewrites_and_ends_what_each_plan_names(
     speaker_documents.audit_rewritten.assert_awaited_once()  # type: ignore[attr-defined]
 
 
-async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
+async def test_a_held_document_waits_for_its_hold_and_the_rest_are_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The step writes the rest and completes, so main's later steps run, and the run keeps
-    the held count (`shards_held`). The census counts the held document apart
-    (`SHARD_HELD`), whose step it reopens, and a census with nothing else left fails the
-    saga with SpeakerShardsHeld, which spends no attempt."""
+    """The wait names no versions: its release judges the document as it is then."""
     shard = Shard(
         monkeypatch,
         {URI: _doc(["live"], ANAS), OTHER: _doc(["live", "live"], ANAS_OTHER, uri=OTHER)},
     )
     shard.held = {URI}
-    run = _run()
-    assert await speaker_saga._rewrite_shards(run) == 1
-    assert run.shards_held == 1
+    assert await speaker_saga._rewrite_shards(_run()) == 1
+    assert shard.waits == [(held_scope.SPEAKER_WAIT, [(URI, (7,), ())])]
     assert shard.rewritten == [OTHER]
     assert shard.ended == [([(OTHER, 1), (OTHER, 2)], {OTHER})]
-    # The census after it: the rewritten document is done, the held one counted apart.
-    shard.docs[OTHER] = _doc(["erased", "erased", "live"], BENS, uri=OTHER)
-    out: dict[str, int] = {}
-    await speaker_saga._shard_residue(_run(), out)
-    assert out == {speaker_saga.SHARD_HELD: 1}
-    assert census.steps_to_reopen(out, "speaker") == {"speaker.rewrite"}
-
-
-async def test_a_replay_runs_every_step_past_a_held_shard_document_then_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A restore's replay runs no census: main's later steps run, then the replay fails at
-    `speaker.rewrite` with SpeakerShardsHeld, and the step writes no Postgres mark, so a
-    later replay runs it again. With nothing held the step is marked and the replay ends."""
-    shard = Shard(
-        monkeypatch,
-        {URI: _doc(["live"], ANAS), OTHER: _doc(["live", "live"], ANAS_OTHER, uri=OTHER)},
-    )
-    shard.held = {URI}
-    marks: list[str] = []
-    after: list[str] = []
-
-    async def mark(run: speaker_saga.SpeakerRun, name: str) -> None:
-        marks.append(name)
-
-    async def purge_versions(run: speaker_saga.SpeakerRun) -> None:
-        after.append("speaker.purge_versions")
-
-    @contextlib.asynccontextmanager
-    async def claim(org: str, erasure_id: str) -> AsyncIterator[None]:
-        yield
-
-    run = _run(restored=True)
-    run.namespaces = ()  # the shards' part of the step alone
-
-    async def start_run(*_a: Any, **_kw: Any) -> speaker_saga.SpeakerRun:
-        return run
-
-    monkeypatch.setattr(speaker_saga, "_mark_pg_step", mark)
-    monkeypatch.setattr(speaker_saga, "saga_claim", claim)
-    monkeypatch.setattr(speaker_saga, "start_run", start_run)
-    steps = [
-        ("speaker.rewrite", speaker_saga.step_rewrite),
-        ("speaker.purge_versions", purge_versions),
-    ]
-    with pytest.raises(saga_steps.ErasureStepError) as failed:
-        await speaker_saga.replay_steps(sw.ORG, sw.ERASURE_ID, "{}", {}, steps)  # type: ignore[arg-type]
-    assert failed.value.step == "speaker.rewrite"
-    assert isinstance(failed.value.cause, saga_steps.SpeakerShardsHeld)
-    assert "names 1 of the documents" in str(failed.value)
-    assert shard.rewritten == [OTHER] and after == ["speaker.purge_versions"]
-    assert marks == []
-
-    shard.held, shard.rewritten = set(), []
-    await speaker_saga.replay_steps(sw.ORG, sw.ERASURE_ID, "{}", {}, steps)  # type: ignore[arg-type]
-    assert URI in shard.rewritten and run.shards_held == 0
-    assert marks == ["speaker.rewrite"]
-
-
-async def test_a_census_that_finds_only_held_shard_documents_gives_the_attempt_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    left = {speaker_saga.SHARD_HELD: 2, "loom.discussion_turns": 0}
-
-    async def residue(run: speaker_saga.SpeakerRun) -> dict[str, int]:
-        return dict(left)
-
-    async def nothing(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(speaker_saga, "speaker_residue", residue)
-    monkeypatch.setattr(speaker_saga, "_wait_for_turns", nothing)
-    monkeypatch.setattr(saga_steps, "every_replica_done", nothing)
-    holder: dict[str, Any] = {}
-    with pytest.raises(saga_steps.SpeakerShardsHeld) as held:
-        await speaker_saga.step_verify(_run(), holder)
-    assert holder["per_table"] == left and holder["count"] == 2
-    step = saga_steps.ErasureStepError("verify.residue", held.value)
-    assert saga._gives_back_attempt(step)
-    assert isinstance(step.cause, saga._TRANSIENT_FAILURES)  # one warning line a retry
-    assert str(step).startswith("verify.residue: SpeakerShardsHeld: an active legal hold names 2")
-    # Anything else left is residue, whose attempt counts.
-    left["loom.discussion_turns"] = 1
-    with pytest.raises(saga_steps.ErasureResidueError) as found:
-        await speaker_saga.step_verify(_run(), {})
-    assert not isinstance(found.value, saga_steps.SpeakerShardsHeld)
-    assert not saga._gives_back_attempt(saga_steps.ErasureStepError("verify.residue", found.value))
 
 
 async def test_a_head_that_moves_is_planned_again_once_then_fails_the_step(
@@ -403,9 +369,11 @@ async def test_a_scope_stored_without_shard_keys_is_refused_once_a_namespace_is_
     assert await speaker_saga._rewrite_shards(_run(shard_keys=None)) == 0
 
 
-async def test_the_census_counts_the_documents_the_step_still_changes(
+async def test_the_census_counts_what_the_step_still_changes_but_what_a_wait_keeps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A held document no wait keeps counts, as on the cell: the step runs again and writes
+    its wait."""
     shard = Shard(
         monkeypatch,
         {
@@ -418,7 +386,16 @@ async def test_the_census_counts_the_documents_the_step_still_changes(
     shard.held = {"kb://eng/held"}
     out: dict[str, int] = {}
     await speaker_saga._shard_residue(_run(), out)
-    assert out == {speaker_saga.SHARD_RESIDUE: 2, speaker_saga.SHARD_HELD: 1}
+    assert out == {speaker_saga.SHARD_RESIDUE: 3}
+    shard.waited = {held_scope.SPEAKER_WAIT: {"kb://eng/held"}}
+    out = {}
+    await speaker_saga._shard_residue(_run(), out)
+    assert out == {speaker_saga.SHARD_RESIDUE: 2}
+    # A wait of another scope keeps nothing of this step's.
+    shard.waited = {held_scope.ADDED_ERASE: {"kb://eng/held"}}
+    out = {}
+    await speaker_saga._shard_residue(_run(), out)
+    assert out == {speaker_saga.SHARD_RESIDUE: 3}
 
 
 async def test_clickhouse_alone_reads_and_writes_no_shard(
@@ -594,3 +571,403 @@ async def test_a_rewrite_answers_a_move_a_hold_read_and_a_head_gone_as_the_saga_
     assert saga._gives_back_attempt(saga_steps.ErasureStepError("speaker.rewrite", holds.value))
     with pytest.raises(BackendUnavailableError, match="refused a speaker erasure's rewrite"):
         await rewrite()
+
+
+# -- the versions a step ends --------------------------------------------------------------
+
+
+def test_a_pick_names_the_versions_no_erasure_ended() -> None:
+    """A version's revision is its number here."""
+    d = _doc(["deleted", "erased", "deleted", "live"])
+    assert d.ends() == [(URI, 1), (URI, 3), (URI, 4)]
+    assert d.ends_below() == d.ends_below_live() == [(URI, 1), (URI, 3)]
+    assert d.ends_through(3) == [(URI, 1), (URI, 3)]
+    # A scrub keeps the head, even when it names the head's revision.
+    assert d.ends_at({2, 3, 4}) == [(URI, 3)]
+    assert d.ends_of({2, 3, 4}) == [(URI, 3), (URI, 4)]
+    assert d.newest() == 4
+    gone = _doc(["deleted", "erased"])
+    assert gone.ends_below() == gone.ends() == [(URI, 1)]
+    # A repository's document whose head is deleted goes whole.
+    deleted = _doc(["live", "deleted"])
+    assert deleted.ends_below_live() == [(URI, 1), (URI, 2)]
+
+
+def _every(d: ShardDocument) -> list[tuple[str, int]]:
+    return d.ends()
+
+
+def _through(revision: int) -> speaker_saga.ShardPick:
+    return lambda d: d.ends_through(revision)
+
+
+async def test_a_derived_documents_ends_wait_for_a_hold_with_the_versions_they_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document its pick names nothing of is left alone, one whose head stays is audited
+    with its older versions, and the census counts a held document until its wait is
+    written."""
+    done = "kb://eng/done"
+    shard = Shard(
+        monkeypatch,
+        {
+            URI: _doc(["deleted", "live"]),
+            OTHER: _doc(["deleted", "live"], uri=OTHER),
+            done: _doc(["erased", "live"], uri=done),
+        },
+    )
+    shard.held = {OTHER}
+    picks = {sw.NS: {URI: _every, OTHER: _through(1), done: _through(1)}}
+    scope = held_scope.DERIVED_ERASE
+    assert await speaker_saga.shard_documents_left(_run(), scope, picks) == 2
+    assert await speaker_saga.end_shard_documents(_run(), scope, picks) == {sw.NS}
+    assert shard.waits == [(scope, [(OTHER, (7,), (1,))])]
+    assert shard.ended == [([(URI, 1), (URI, 2)], set())]
+    assert await speaker_saga.shard_documents_left(_run(), scope, picks) == 1  # URI's stand-in
+
+    shard.ended, shard.waits = [], []
+    assert await speaker_saga.end_shard_documents(_run(), scope, {sw.NS: {done: _every}}) == {sw.NS}
+    assert shard.ended == [([(done, 2)], set())]
+    # Nothing to end: no namespace changed.
+    shard.docs[done] = _doc(["erased", "erased"], uri=done)
+    assert await speaker_saga.end_shard_documents(_run(), scope, {sw.NS: {done: _every}}) == set()
+
+
+async def test_a_held_added_documents_wait_names_no_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its release reads the heads as they are then, as the cell's release of a held added
+    document does."""
+    shard = Shard(monkeypatch, {URI: _doc(["deleted", "live"]), OTHER: _doc(["live"], uri=OTHER)})
+    shard.held = {URI, OTHER}
+    for scope in (held_scope.ADDED_ERASE, held_scope.ADDED_BELOW):
+        pick = speaker_added._release_pick(scope)
+        await speaker_saga.end_shard_documents(_run(), scope, {sw.NS: {URI: pick, OTHER: pick}})
+    assert shard.waits == [
+        (held_scope.ADDED_ERASE, [(URI, (7,), ()), (OTHER, (7,), ())]),
+        (held_scope.ADDED_BELOW, [(URI, (7,), ())]),
+    ]
+    assert shard.ended == [([], set())] * 2
+
+
+def _entry(selected: frozenset[str] | None = None) -> Any:
+    scope = sw.stored(sw.request())
+    return sw.entry_of(scope, selected=None if selected is None else {"x": selected})
+
+
+def test_the_release_plan_judges_a_head_as_the_cells_release_does() -> None:
+    se = _entry()
+    plan = speaker_saga.released_shard_plan(
+        se, _doc(["deleted", "live"], ANAS), mirror=False, erased=False, erasure_id=sw.ERASURE_ID
+    )
+    assert plan is not None
+    planned, ends = plan
+    assert planned is not None and sw.SHIP not in planned.rewrite.text
+    assert ends == [(URI, 1), (URI, 2)]
+    # A live head that no longer holds her stays, and the versions below it end.
+    assert speaker_saga.released_shard_plan(
+        se, _doc(["deleted", "live"], BENS), mirror=False, erased=False, erasure_id=""
+    ) == (None, [(URI, 1)])
+    # A deleted head that holds her ends with every version, as one the saga recorded
+    # erased; another deleted head stays.
+    for doc, erased in ((ANAS, False), (BENS, True)):
+        assert speaker_saga.released_shard_plan(
+            se, _doc(["live", "deleted"], doc), mirror=False, erased=erased, erasure_id=""
+        ) == (None, [(URI, 1), (URI, 2)])
+    assert speaker_saga.released_shard_plan(
+        se, _doc(["live", "deleted"], BENS), mirror=False, erased=False, erasure_id=""
+    ) == (None, [(URI, 1)])
+    # No head: every version left ends.
+    assert speaker_saga.released_shard_plan(
+        se, _doc(["deleted", "erased"]), mirror=False, erased=False, erasure_id=""
+    ) == (None, [(URI, 1)])
+
+
+def test_a_release_whose_rewrite_would_leak_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
+    plan = speaker_saga.released_shard_plan(
+        _entry(), _doc(["live"], ANAS), mirror=False, erased=False, erasure_id=""
+    )
+    assert plan is None
+
+
+class Release(Shard):
+    """A shard whose namespace's entry is `entry`, the saga's `erased` records, and the
+    decisions each document's head quotes, purged unless `unconfirmed`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, docs: dict[str, ShardDocument]) -> None:
+        super().__init__(monkeypatch, docs)
+        self.entry: Any = _entry()
+        self.erased: dict[str, str] = {}
+        self.decisions: dict[str, set[Any]] = {}
+        self.unconfirmed: set[Any] = set()
+        self.purged: list[set[Any]] = []
+        self.noted: list[tuple[bytes, list[str]]] = []
+        self.dropped: list[set[str]] = []
+        monkeypatch.setattr(speaker_saga.mirrors, "home_of", self.home_of)
+        monkeypatch.setattr(speaker_saga.speaker_entries, "entry", self.entry_of)
+        monkeypatch.setattr(speaker_saga.speaker_items, "values", self.values)
+        monkeypatch.setattr(speaker_saga, "_in_reach", self.in_reach)
+        monkeypatch.setattr(speaker_saga, "_purge_keys", self.purge)
+        monkeypatch.setattr(speaker_saga, "drop_answer_caches", self.drop)
+        monkeypatch.setattr(content_speaker, "note_decisions", self.note)
+
+    async def home_of(self, org: str, ns: str) -> str:
+        return ns
+
+    async def entry_of(self, org: str, ns: str, entry_id: str) -> Any:
+        assert entry_id == speaker_saga.speaker_entries.entry_id_of(sw.ERASURE_ID, ns)
+        return self.entry
+
+    async def values(
+        self, org: str, erasure_id: str, kind: str, ns: str, keys: Sequence[str]
+    ) -> dict[str, str]:
+        assert kind == "erased"
+        return {k: v for k, v in self.erased.items() if k in keys}
+
+    async def in_reach(self, org: str, ns: str, d: LoadedDoc, *a: Any, **k: Any) -> set[Any]:
+        return self.decisions.get(d.source_uri, set())
+
+    async def purge(self, org: str, ns: str, keys: set[Any], *, erasure_id: str) -> set[Any]:
+        if keys:
+            self.purged.append(set(keys))
+        return keys & self.unconfirmed
+
+    async def drop(self, org: str, namespaces: Collection[str]) -> None:
+        self.dropped.append(set(namespaces))
+
+    async def note(
+        self, entry: Any, erasure_id: str, key: bytes, freed: Any, keys: Collection[str]
+    ) -> None:
+        self.noted.append((key, sorted(keys)))
+
+
+def _freed(*uris: str, keys: Collection[str] = ()) -> dict[bytes, content_speaker.Freed]:
+    return {doc_address(u): content_speaker.Freed((7,), frozenset(keys)) for u in uris}
+
+
+DECISION = ("eng", "-", "-", "-", "decisions/ship")
+RECORDED = ("eng", "-", "-", "-", "decisions/demo")
+
+
+async def test_the_release_rewrites_the_held_documents_and_ends_their_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rewrite whose head moved keeps its wait for a later pass, with nothing of it
+    ended; so does one that would leak."""
+    shard = Release(
+        monkeypatch,
+        {URI: _doc(["deleted", "live"], ANAS), OTHER: _doc(["live", "live"], BENS, uri=OTHER)},
+    )
+    docs = _freed(URI, OTHER)
+    left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
+    assert left == set() and shard.rewritten == [URI]
+    assert shard.ended == [([(URI, 1), (URI, 2), (OTHER, 1)], {OTHER, URI})]
+    speaker_documents.audit_rewritten.assert_awaited_once()  # type: ignore[attr-defined]
+
+    shard.ended, shard.rewritten, shard.moves = [], [], 1
+    left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
+    assert left == {doc_address(URI)} and shard.ended == [([(OTHER, 1)], {OTHER})]
+
+    shard.ended = []
+    monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
+    left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
+    assert left == {doc_address(URI)} and shard.rewritten == []
+
+
+async def test_the_release_purges_the_decisions_first_and_waits_while_one_is_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Those its head quotes and those its waits record, the new ones named on the waits
+    before the purge, as `erase_released` does on the cell."""
+    shard = Release(monkeypatch, {URI: _doc(["deleted", "live"], ANAS)})
+    shard.decisions = {URI: {DECISION}}
+    shard.unconfirmed = {DECISION}
+    recorded = [speaker_saga.key_text(RECORDED)]
+    docs = _freed(URI, keys=recorded)
+    left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
+    assert left == {doc_address(URI)}
+    assert shard.purged == [{DECISION, RECORDED}]
+    noted = sorted([*recorded, speaker_saga.key_text(DECISION)])
+    assert shard.noted == [(doc_address(URI), noted)]
+    assert shard.rewritten == [] and shard.ended == [([], set())]
+
+    shard.unconfirmed, shard.purged = set(), []
+    left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
+    assert left == set() and shard.rewritten == [URI]
+    assert shard.purged == [{DECISION, RECORDED}]
+
+
+async def test_a_release_whose_entry_is_gone_purges_only_the_recorded_decisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace erasure removed the entry with the namespace's documents; the keys the
+    waits record may lie in other namespaces of the entry's reach."""
+    shard = Release(monkeypatch, {URI: _doc(["live"], ANAS)})
+    shard.entry = None
+    docs = _freed(URI, keys=[speaker_saga.key_text(RECORDED)])
+    assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs) == set()  # type: ignore[arg-type]
+    assert shard.purged == [{RECORDED}] and shard.loads == 0 and shard.ended == []
+
+
+async def test_the_release_of_an_added_wait_reads_the_heads_as_they_are_then(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version written during the hold is taken too, by the rule the wait's scope names;
+    a derived document's wait ends only the versions it names. The namespace's cached
+    answers go once anything ended."""
+    erased, below, derived = "kb://eng/a", "kb://eng/b", "kb://eng/c"
+    shard = Release(
+        monkeypatch,
+        {
+            erased: _doc(["deleted", "live", "live"], uri=erased),
+            below: _doc(["deleted", "live", "live"], uri=below),
+            derived: _doc(["deleted", "live", "live"], uri=derived),
+        },
+    )
+    waits = [
+        (doc_address(erased), held_scope.ADDED_ERASE, ()),
+        (doc_address(below), held_scope.ADDED_BELOW, ()),
+        (doc_address(derived), held_scope.DERIVED_ERASE, (1,)),
+    ]
+    await speaker_saga.release_ends_on_shard(ENTRY, sw.ERASURE_ID, waits)  # type: ignore[arg-type]
+    [(ended, kept)] = shard.ended
+    assert sorted(ended) == [
+        (erased, 1),
+        (erased, 2),
+        (erased, 3),
+        (below, 1),
+        (below, 2),
+        (derived, 1),
+    ]
+    assert kept == {below, derived} and shard.dropped == [{sw.NS}]
+
+    shard.ended, shard.dropped = [], []
+    shard.docs = {erased: _doc(["erased", "erased"], uri=erased)}
+    await speaker_saga.release_ends_on_shard(ENTRY, sw.ERASURE_ID, waits[:1])  # type: ignore[arg-type]
+    assert shard.ended == [([], set())] and shard.dropped == []
+
+
+# -- the derived and added steps -----------------------------------------------------------
+
+
+def test_the_derived_picks_end_what_each_recorded_document_decision_names() -> None:
+    erase = json.dumps({"kind": "document", "action": "erase", "uri": URI, "revision": 3})
+    scrub = json.dumps({"kind": "document", "action": "scrub", "uri": OTHER, "revisions": [1]})
+    kept = json.dumps({"kind": "document", "action": "keep", "uri": "kb://eng/k"})
+    memory = json.dumps({"kind": "memory", "action": "erase", "head": 2})
+    rows = [
+        ("derived", sw.NS, k, v)
+        for k, v in (("a", erase), ("b", scrub), ("c", kept), ("d", memory))
+    ]
+    picks = speaker_derived._shard_picks(rows)
+    assert {scope: {ns: sorted(p) for ns, p in by.items()} for scope, by in picks.items()} == {
+        held_scope.DERIVED_ERASE: {sw.NS: [URI]},
+        held_scope.DERIVED_SCRUB: {sw.NS: [OTHER]},
+    }
+    d = _doc(["deleted", "deleted", "live", "live"])
+    assert picks[held_scope.DERIVED_ERASE][sw.NS][URI](d) == [(URI, 1), (URI, 2), (URI, 3)]
+    other = _doc(["deleted", "live"], uri=OTHER)
+    assert picks[held_scope.DERIVED_SCRUB][sw.NS][OTHER](other) == [(OTHER, 1)]
+
+
+def _added(**v: Any) -> dict[str, Any]:
+    return {"kind": "document", **v}
+
+
+def test_the_added_picks_follow_each_outcome_and_the_one_a_hold_keeps_for_its_release() -> None:
+    rows = [
+        (sw.NS, "kb://eng/a", _added(outcome="erased", label="erased_whole")),
+        (sw.NS, "kb://eng/b", _added(outcome="erased", label="head_clear")),
+        (sw.NS, "kb://eng/c", _added(outcome="head_kept")),
+        (sw.NS, "kb://eng/d", _added(outcome="held", released="erased", label="erased_whole")),
+        (sw.NS, "kb://eng/e", _added(outcome="units_removed")),  # the rewrite's, searched
+        ("other", "kb://other/f", _added(outcome="units_removed")),
+        ("other", "kb://other/g", _added(outcome="held", released="units_removed")),
+        # Main holds it no more: its copy on the shard takes what its label applies.
+        (sw.NS, "kb://eng/h", _added(outcome="already_removed", label="head_kept")),
+        (sw.NS, "m1", {"kind": "memory", "outcome": "erased"}),
+    ]
+    picks, units = speaker_added._shard_picks(_run(), rows)
+    assert {scope: sorted(by[sw.NS]) for scope, by in picks.items()} == {
+        held_scope.ADDED_ERASE: ["kb://eng/a", "kb://eng/d"],
+        held_scope.ADDED_BELOW: ["kb://eng/b", "kb://eng/c", "kb://eng/h"],
+    }
+    assert units == {"other": ["kb://other/f", "kb://other/g"]}
+    # A repository's document keeps its head on the shard while that head is live.
+    below = picks[held_scope.ADDED_BELOW][sw.NS]["kb://eng/c"]
+    assert below(_doc(["deleted", "live"])) == [(URI, 1)]
+    assert below(_doc(["live", "deleted"])) == [(URI, 1), (URI, 2)]
+    whole = picks[held_scope.ADDED_ERASE][sw.NS]["kb://eng/a"]
+    assert whole(_doc(["deleted", "live"])) == [(URI, 1), (URI, 2)]
+
+
+def _recorded(rows: Sequence[tuple[str, str, str, str]]) -> Any:
+    async def recorded(kind: str, ns: Any, *, limit: int) -> AsyncIterator[list[Any]]:
+        yield [r for r in rows if r[0] == kind]
+
+    return recorded
+
+
+async def test_the_derived_step_ends_its_documents_on_shards_and_drops_their_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever main's copies were judged; the census counts what the shard still holds."""
+    shard = Release(monkeypatch, {URI: _doc(["live", "live", "live"])})
+    erase = json.dumps({"kind": "document", "action": "erase", "uri": URI, "revision": 2})
+    run = _run()
+    run.recorded = _recorded([("derived", sw.NS, "a", erase)])  # type: ignore[method-assign]
+    run.save = AsyncMock()  # type: ignore[method-assign]
+    monkeypatch.setattr(speaker_derived, "_judge", AsyncMock())
+    monkeypatch.setattr(speaker_derived, "_apply", AsyncMock(return_value=(set(), 0)))
+    monkeypatch.setattr(speaker_derived, "_counts", AsyncMock(return_value=({}, set())))
+    monkeypatch.setattr(speaker_derived.speaker_outside, "note_recorded", AsyncMock())
+    monkeypatch.setattr(speaker_derived.speaker_outside, "mark", AsyncMock())
+    monkeypatch.setattr(speaker_derived.speaker_outside, "note_reached", lambda *a: None)
+    scope = held_scope.DERIVED_ERASE
+    picks = speaker_derived._shard_picks([("derived", sw.NS, "a", erase)])[scope]
+    assert await speaker_saga.shard_documents_left(run, scope, picks) == 1
+    shard.applies = True
+    await speaker_derived.step(run)
+    assert shard.ended == [([(URI, 1), (URI, 2)], {URI})]
+    assert shard.dropped == [{sw.NS}]
+    assert await speaker_saga.shard_documents_left(run, scope, picks) == 0
+
+
+async def test_the_added_step_ends_and_rewrites_its_documents_on_shards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document main holds no more takes what its label applies on the shard; the
+    person's item in a namespace the preview did not search is rewritten there."""
+    item = "kb://other/item"
+    meeting = sw.meeting(item, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    shard = Release(
+        monkeypatch, {URI: _doc(["deleted", "live"]), item: _doc(["live"], meeting, uri=item)}
+    )
+    gone = "already_removed"
+    rows = [
+        ("added", sw.NS, URI, json.dumps(_added(outcome=gone, label="erased_whole"))),
+        ("added", "other", item, json.dumps(_added(outcome=gone, label="matched_item"))),
+    ]
+    run = _run()
+    run.recorded = _recorded(rows)  # type: ignore[method-assign]
+    run.save = AsyncMock()  # type: ignore[method-assign]
+    assert await speaker_added.residue(run) == {speaker_added.SHARD_RESIDUE: 2}
+    shard.applies = True
+    await speaker_added.step(run)
+    assert shard.rewritten == [item]
+    assert ([(URI, 1), (URI, 2)], set()) in shard.ended
+    assert shard.dropped == [{sw.NS, "other"}]
+
+
+async def test_the_derived_and_added_steps_read_no_record_for_shards_under_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(speaker_derived.pg, "enabled", lambda: False)
+    monkeypatch.setattr(speaker_added.pg, "enabled", lambda: False)
+    run = _run()
+    run.recorded = None  # type: ignore[assignment,method-assign]  # a read would fail
+    await speaker_derived._apply_shards(run)
+    await speaker_added._apply_shards(run)

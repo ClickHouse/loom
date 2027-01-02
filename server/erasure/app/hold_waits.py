@@ -24,7 +24,7 @@ from server.auth import authz, machines
 from server.auth import context as auth_context
 from server.auth.aliases import WHOLE_TIE_ROWS, TooManySpellings
 from server.auth.jwt import AuthInfo
-from server.core import ch, governance_journal, label_scope
+from server.core import ch, governance_journal, label_scope, pg
 from server.core.ch_params import chunks
 from server.core.errors import HoldsUnreadableError, OverloadedError, PreconditionFailedError
 from server.core.logging_config import log_value
@@ -506,12 +506,18 @@ async def waiting_on_holds(
 
 async def erasures_waiting(org: str, erasure_ids: Sequence[str]) -> set[str]:
     """The ids among `erasure_ids` with a document still waiting on a hold, in any
-    namespace and whoever asks: what decides whether an erasure has finished its work.
-    Read with sequential consistency: the decision follows a write of the saga's
-    completed row or of its last waits done, on any replica."""
+    namespace and on any content shard, whoever asks: what decides whether an erasure has
+    finished its work. Read with sequential consistency: the decision follows a write of
+    the saga's completed row or of its last waits done, on any replica."""
     with ch.sequential_reads():
         rows = await store.hold_counts(org, erasure_ids)
-    return {str(r["erasure_id"]) for r in rows if r["state"] == WAITING}
+    found = {str(r["erasure_id"]) for r in rows if r["state"] == WAITING}
+    if pg.enabled() and (rest := [e for e in erasure_ids if e not in found]):
+        # Under the Postgres authority a content shard holds the waits of its documents.
+        from server.knowledge.app import content_holds  # Postgres mode only
+
+        found |= await content_holds.erasures_waiting(org, rest)
+    return found
 
 
 async def held_skipped(org: str, erasure_id: str, scope_type: str, scope_value: str) -> int | None:

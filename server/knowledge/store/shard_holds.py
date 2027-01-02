@@ -35,12 +35,27 @@ _WAIT_KEY = "Tuple(UInt32, UUID, FixedString(16))"
 # one's newest row: a done row outranks its wait. The shard compares the keys: it orders a
 # UUID by its second half first, which a comparison in Python does not.
 _WAITING = (
-    f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id, scope_type, versions "
-    "FROM hold_waits FINAL "
+    f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id, scope_type, versions, "
+    "decision_keys FROM hold_waits FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
     f"AND (hold, erasure, doc_key) > {{after:{_WAIT_KEY}}} "
     f"AND (hold, erasure, doc_key) <= {{upto:{_WAIT_KEY}}} "
     "ORDER BY hold, erasure, doc_key LIMIT {limit:UInt32}"
+)
+# Those of the documents whose newest row of the erasure's scope still waits.
+_WAITED = (
+    f"{WAITS} SELECT DISTINCT hex(doc_key) AS doc_key_hex FROM hold_waits FINAL "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND erasure = {erasure:UUID} "
+    "AND doc_key IN {doc_keys:Array(FixedString(16))} AND done = 0 "
+    "AND scope_type = {scope_type:String}"
+)
+# Those of the erasures with a wait still waiting in one of the org's namespaces, of a scope
+# that keeps its erasure waiting.
+_ERASURES_WAITING = (
+    f"{WAITS} SELECT DISTINCT erasure FROM hold_waits FINAL "
+    "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)} "
+    "AND erasure IN {erasures:Array(UUID)} AND done = 0 "
+    "AND scope_type NOT IN {apart:Array(String)}"
 )
 # Before every wait's key, and the last key a wait can have.
 WAIT_START: Final = (0, UUID(int=0), bytes(16))
@@ -90,7 +105,8 @@ class Lacking:
 class Waiting:
     """A `hold_waits` row not done: the erasure `erasure` of scope `scope_type` skipped
     `doc_key` under `hold`; a user erasure's for the user `user_id`, another's for the
-    versions `versions`."""
+    versions `versions`, and a speaker erasure's with the decisions `decision_keys` its
+    release purges."""
 
     hold: int
     erasure: UUID
@@ -98,6 +114,7 @@ class Waiting:
     user_id: str
     scope_type: str
     versions: tuple[int, ...]
+    decision_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -237,9 +254,49 @@ async def waiting(
             str(r["user_id"]),
             str(r["scope_type"]),
             tuple(int(v) for v in r["versions"]),
+            tuple(str(k) for k in r["decision_keys"]),
         )
         for r in rows
     ]
+
+
+async def waited(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    erasure: UUID,
+    scope_type: str,
+    doc_keys: Collection[bytes],
+) -> set[bytes]:
+    """Those of `doc_keys` with a `scope_type` row of `erasure` still waiting on the shard
+    behind `c`."""
+    found: set[bytes] = set()
+    for part in ch_params.chunks(sorted(set(doc_keys))):
+        params = {**_ids(org_id, ns_id), "erasure": erasure, "scope_type": scope_type}
+        rows = await c.query_all(_WAITED, {**params, "doc_keys": part})
+        found |= {bytes.fromhex(str(r["doc_key_hex"])) for r in rows}
+    return found
+
+
+async def erasures_waiting(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_ids: Collection[int],
+    erasures: Collection[UUID],
+    *,
+    apart: Collection[str],
+) -> set[UUID]:
+    """Those of `erasures` with a row still waiting in one of the namespaces `ns_ids` on the
+    shard behind `c`, of any scope but those of `apart`."""
+    if not ns_ids or not erasures:
+        return set()
+    params = {
+        "org_id": org_id,
+        "ns_ids": sorted(ns_ids),
+        "erasures": sorted(erasures),
+        "apart": sorted(apart),
+    }
+    return {_uuid(r["erasure"]) for r in await c.query_all(_ERASURES_WAITING, params)}
 
 
 async def waiting_namespaces(c: ch.ContentShardClient, salt: int) -> list[WaitingNamespace]:

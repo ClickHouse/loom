@@ -14,6 +14,7 @@ from typing import Any, Final
 from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.held_scope import DERIVED_ERASE, DERIVED_SCRUB
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of, vector_rows_sql
 from server.erasure.store.steps_index_vectors import CHUNK_COPIES
@@ -37,8 +38,7 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 # receipt names or counts them, and they keep no erasure or removal request waiting. A
 # hold's own view lists them among the erasures waiting on it, since its release runs
 # them.
-DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
-DERIVED_ERASE, DERIVED_SCRUB = DERIVED_SCOPES
+DERIVED_SCOPES: Final = (DERIVED_ERASE, DERIVED_SCRUB)
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
