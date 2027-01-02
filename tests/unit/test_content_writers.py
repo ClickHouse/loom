@@ -489,6 +489,7 @@ def _forwarded_write() -> Entry:
         head={"title": "t", "tags": ["a"]},
         sync=({"entry": "e"},),
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
+        retiring=1,
     )
     return replace(entry, segments=(segment,))
 
@@ -2316,6 +2317,18 @@ async def test_a_sync_entries_insert_that_fails_after_the_commit_answers_the_bat
     fakes.calls.clear()
     assert await cw.run(b, [_write("doc://b")]) == [None]
     assert [log.kind for log in _logs(fakes)] == ["batch"] and "pass_marks" not in _tables(fakes)
+
+
+async def test_a_batch_of_sync_entries_alone_raises_when_their_insert_fails(
+    fakes: _Fakes,
+) -> None:
+    """Fails when the failure is only logged: a turn that changed only its maps writes its
+    cursor head once the batch answers (`content_documents.put_sync`), and nothing else of
+    the batch landed."""
+    fakes.fail = "sync_entries"
+    turn = ({"source_id": DIRECT, "entry": "e", "member": "m"},)
+    with pytest.raises(RuntimeError, match="sync_entries insert failed"):
+        await cw.run(_bucket(), [Entry("sync:s", Op.SYNC, sync=turn)])
 
 
 async def test_a_release_and_a_renewal_that_fail_log_the_errors_type_and_message(

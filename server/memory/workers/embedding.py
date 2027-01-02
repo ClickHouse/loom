@@ -200,6 +200,9 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "created_at": r.get("created_at"),
         "entities": list(r.get("entities") or []),
         "tags": list(r.get("tags") or []),
+        # Search filters this column. Omitting it stores [] and hides the row
+        # from the readers the memory names.
+        "readers": list(r.get("readers") or []),
         "valid_at": r.get("valid_at"),
         "expires_at": r.get("expires_at"),
         "valid_to": r.get("valid_to"),

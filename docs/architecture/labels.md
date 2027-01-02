@@ -12045,7 +12045,8 @@ rows of each table the step erases from and the change requests' asks it takes a
 their label, read in a statement of their own (`steps_labels.count_reached`), the document
 versions at an address no hold covers, the document drafts at such an address, by their
 ids, outside a derived shadow, which stores none (`label_reach._reached_drafts`), and
-under the Postgres authority the heads (`steps_pg.count_pg_reached`), each as
+under the Postgres authority the heads (`steps_pg.count_pg_reached`) and the versions on
+content shards no hold names (`content_erasure.left_on_shards`), each as
 `label_reached:<table>`. A count fails the erasure's try and reopens
 `label_reached.erase`, whose next run erases them. An episode is not counted, since a
 version that stays may still carry its label. A row of such a write or derivation stored
@@ -12060,13 +12061,18 @@ request is outside it: the step, its census and the re-verify leave the row, whi
 `derived_outside_scope`, counted by the step before it landed, does not count either, and
 it stays until an erasure whose plan admits its set.
 
-A document a content shard holds is reached by neither the step nor its census, though
-its head carries the label (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`): the
-step's document legs take a cell document through the document steps, and a shard's
-document leaves only through that shard's own steps, under its namespace's writer leases
-and document keys ([content shards](content-shards.md)), which an erasure of another
-namespace does not take. Such a document stays, served to no one once the incarnation
-moved, until an erasure of its own namespace drops it.
+Under the Postgres authority the step reaches the documents a content shard holds by the
+label their heads carry (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`), right after
+the namespace's cell documents, through the namespace's writers
+(`content_erasure.end_label_reached_on_shards`, [content
+shards](content-shards.md#erasure)): a document whose latest version the plan takes has
+every version ended with an `erased` head, and one whose latest version stays has the taken
+versions alone ended. Their originals stay on the shard until the namespace is dropped. A
+document an active hold names waits on its shard, with a `hold_waits` row of the scope
+`label_reached` per hold that names those versions, which the shard's release leg ends. Its
+drafts go as a cell document's do. The versions the plan leaves count into `label_outside`,
+less those a held document's waits name, and the census counts those the step would end now
+as `label_reached:content.heads`.
 
 A capture's turns stored apart go with the facts it stored beside them. Their evidence
 rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds

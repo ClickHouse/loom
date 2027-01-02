@@ -2763,9 +2763,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
     `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
     user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
-    the services and their backups, with which the gate finds the writer's service and the
-    servers read its backup configuration. It is not the ladder's key, which stops and
-    deletes the services, and no server gets that one.
+    the services and their backups, with which the gate finds the writer's service, matched
+    by the host's first DNS label as the run matches it, and the servers read its backup
+    configuration. It is not the ladder's key, which stops and deletes the services, and no
+    server gets that one.
 - The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
   under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
   `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
@@ -2868,6 +2869,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   about 42 hours, with the loaders' peak RSS about 81 GB in all. Below 54 the busiest holds
   more: 2 million documents at 50 to 53 loaders, about 51 hours of real text, and 2.5
   million at 40 to 46, about 64 hours.
+- Each loader keeps at most two glibc malloc arenas. Without that cap glibc gives a thread
+  an arena of its own, up to eight a core, and an arena keeps what was freed in it: on
+  documents of about 10 windows, one loader's peak RSS while a batch landed grew from about
+  1.5 GB at 400 documents to 2.1 GB at 2,000. With the cap it stayed about 1.3 to 1.4 GB at
+  both.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
@@ -2899,7 +2905,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
   A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
   another; a deal that fails removes the files it wrote.
-- A loader exits once the run's process is gone. Stop a run by killing its process group
+- A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
+  process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
   before `--resume`, or a loader finds its bucket still held.
 - `--resume` continues a load that stopped with its services standing, as when the run was
@@ -2918,8 +2925,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services, at their prices, or, when it was killed before it
-  logged its spend, the hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it logged
+  its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the
+  resumed run's when it recorded none.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2994,16 +3002,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   namespace, in a group no reader is granted, placed once the latency leg is done.
 - `visibility`: this process starts a writer listener and the embedding drain runs in a
   process of its own, a pass every `content_embed_drain_interval_seconds`, as its worker
-  runs. The leg writes 2,000 documents, a synchronous write each and 8 at once, with their
-  chunks queued for embedding as a product write queues them. Each document's time runs from
-  its write's answer until a read of the search service finds a code row for each of its
-  chunks (`vector_p99_s`); a document still unread 10 minutes after the last answer counts
-  the time waited, and their count is recorded. The writes' batches are timed as rung `L`'s
-  write chain times one (`write_p99_ms`). Then a process of its own takes the lease of a
-  directory namespace bucket by writing to it, and is killed with SIGKILL: a write to that
-  bucket is timed to its first answer, `writer_starting` when the lease still names the dead
-  holder, and sent again until taken (`holder_killed`), for as long as a take of a dead
-  holder's lease runs and a minute more.
+  runs: a pass that fails is counted (`drain_failed_passes`) and the next one runs, and a
+  drain process that exits ends the leg as a harness failure. The leg writes 2,000
+  documents, a synchronous write each and 8 at once, with their chunks queued for embedding
+  as a product write queues them. Each document's time runs from its write's answer until a
+  read of the search service finds a code row for each of its chunks (`vector_p99_s`); a
+  document still unread 10 minutes after the last answer counts the time waited, and their
+  count is recorded (`unseen`). With documents unseen and a drain pass failed, the gate
+  names the drain as the cause of a vector p99 over its line, not the embedder's share; a
+  slow write or a failed holder check still names the embedder's share and the writer's
+  batch. The writes' batches are timed as rung `L`'s write chain times one (`write_p99_ms`).
+  Then a process of its own takes the lease of a directory namespace bucket by writing to
+  it, and is killed with SIGKILL: a write to that bucket is timed to its first answer,
+  `writer_starting` when the lease still names the dead holder, and sent again until taken
+  (`holder_killed`), for as long as a take of a dead holder's lease runs and a minute more.
 - `statements`: rung `L`'s counter on the rung's shard. It runs complete searches of each
   class, gets of documents the load landed in the first namespace and writes to the `ingest`
   namespace, each call under a tag of its own. A call's statements are counted from the
@@ -3013,45 +3025,69 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   recount's settle time ago, where a masking run that had just run would leave it, so the
   timed run stages the leg's own window as an hourly run stages its hour, not every version
   of the load. Then one document in 1,000 of the directory namespace has its live version
-  ended, half deleted and half superseded by a new version. Once they are past the recount's
-  settle time, the masking pass runs on the shard, then the compaction pass, and the leg
-  reads every replica's query and part logs. The hourly masking run and the daily posting
-  step are timed apart. A lightweight delete on `postings` or `pair_postings`, under either
-  pass's tag, is the daily step's: its CPU is `daily_mask_cpu_s` and its time
-  `daily_mask_s`, judged against the model's line for a shard-day. Every other statement of
-  the masking pass is the hourly run's: its CPU over the tables it deleted from is
-  `masking_cpu_s`, a (shard, table)-hour, and its time `masking_s`. A delete's CPU counts
-  its statement and its mutation's rewrites. Each table's new part versions come from the
-  parts it gained in its delete's span. The patch parts on `vectors` and `chunk_terms` count
-  as written from the part log; as applied when a read finds the superseded versions' rows
-  before the masking pass and none after; and as folded when no patch part masks a part
-  after the compaction. A read that applies no patch part after the compaction gives the
-  rows left (`compacted_left`). Once `old_parts_lifetime` and a minute have passed, the leg
-  counts the cached keys whose file segments no object names on every replica
-  (`stale_cache_keys`), then drops one cached key (`cache_drop_accepted`). The merge rates
-  of `heads` and `postings` are rows read a thread-second over every merge the part log
-  holds.
+  ended, half deleted and half superseded by a new version. A supersede counts once a new
+  version of its document is live (`superseded`), and only those versions' rows are read for
+  the patch parts; one whose write was refused leaves its old version live and is counted
+  apart (`refused`), and the leg fails when no supersede landed. The gate records a refused
+  count above 0. For a masking or daily posting step CPU that fails under its line it names
+  the refusals first and the compaction bound's cost after them: the passes masked fewer
+  versions than the model's lines price, though a few refusals move the CPU little. Any
+  other fail names the bound's cost, and a cached key that outlives its part adds the
+  support path. Once the ended versions are past the recount's settle time, the masking pass
+  runs on the shard, then the compaction pass, and the leg reads every replica's query and
+  part logs. The hourly masking run and the daily posting step are timed apart. A
+  lightweight delete on `postings` or `pair_postings`, under either pass's tag, is the daily
+  step's: its CPU is `daily_mask_cpu_s` and its time `daily_mask_s`, judged against the
+  model's line for a shard-day. Every other statement of the masking pass is the hourly
+  run's: its CPU over the tables it deleted from is `masking_cpu_s`, a (shard, table)-hour,
+  and its time `masking_s`. A delete's CPU counts its statement and its mutation's rewrites.
+  Each table's new part versions come from the parts it gained in its delete's span. The
+  patch parts on `vectors` and `chunk_terms` count as written from the part log; as applied
+  when a read finds the superseded versions' rows before the masking pass and none after;
+  and as folded when no patch part masks a part after the compaction. A read that applies no
+  patch part after the compaction gives the rows left (`compacted_left`). Once
+  `old_parts_lifetime` and a minute have passed, the leg counts the cached keys whose file
+  segments no object names on every replica (`stale_cache_keys`), then drops one cached key
+  (`cache_drop_accepted`). The merge rates of `heads` and `postings` are rows read a
+  thread-second over every merge the part log holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
-  run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them one at a time in the reverse
-  of the order `--service` names them, each gone before the next, since Cloud deletes a
-  service after the call answers and a warehouse's first service only once its others are
-  gone; a delete it refuses is tried again once another is gone. The insert service, the
-  warehouse's first, is named first: the delete order and `drop --service`'s refusal below
-  take the first service named to be the warehouse's first. A drop counts a service the API
-  no longer finds as gone, as when Cloud finished its delete after the drop stopped waiting:
-  the run read each service before it started. A service left standing is named and recorded
-  as kept, with no endpoints, so `drop` and `guard` find it. With `--keep-services` it keeps
-  them instead, so the leakage suite, the fault gate's cases that act on the ClickHouse
-  service and the other gates that need the loaded rung run on them; `drop` then stops and
-  deletes them, and adds the hours since the run kept them to the results' spend at their
-  prices. `drop --service <id>` drops that service alone and leaves the others kept with
-  their endpoints, so the search service goes before the migration suite, which needs the
-  writer alone; it refuses the first service the run recorded while another stays kept. A
-  drop that takes a service adds the hours since the last one to the spend at the prices of
-  every service kept over them, so no two entries hold the same hour. A service a drop
-  leaves standing stays kept for the next `drop`. A drop acts only on the service ids the
-  run recorded, never on a name or a prefix, and refuses an id they do not hold.
+  run that fails keeps what it measured, and the results once before the run spends, with
+  its start and what it runs on (`running`: `--cloud-org`, each `--service` at its price and
+  `--hourly-usd`). On the way out, whether the run ended or failed, it logs its spend,
+  records its services as kept from then, with no endpoints, until its drop takes them, and
+  stops them, then deletes them one at a time in the reverse of the order `--service` names
+  them, each gone before the next, since Cloud deletes a service after the call answers and
+  a warehouse's first service only once its others are gone; a delete it refuses is tried
+  again once another is gone. The insert service, the warehouse's first, is named first: the
+  delete order and `drop --service`'s refusal below take the first service named to be the
+  warehouse's first. A drop counts a service the API no longer finds as gone, as when Cloud
+  finished its delete after the drop stopped waiting: the run read each service before it
+  started. A service left standing is named and stays kept, as do all of them when the run
+  is killed in its drop's waits, so `drop` and `guard` find them. Every id, `--cloud-org`'s
+  too, reaches the Cloud API quoted as one path segment, so an id such as `abc/backups` or
+  `..` addresses no other resource. With `--keep-services` it keeps them instead, so the
+  leakage suite, the fault gate's cases that act on the ClickHouse service and the other
+  gates that need the loaded rung run on them; `drop` then stops and deletes them, and adds
+  the hours since the run kept them to the results' spend at their prices.
+  `drop --service <id>` drops that service alone and leaves the others kept with their
+  endpoints, so the search service goes before the migration suite, which needs the writer
+  alone; it refuses the first service the run recorded while another stays kept. A drop that
+  takes a service adds the hours since the last one to the spend at the prices of every
+  service kept over them, so no two entries hold the same hour. A service a drop leaves
+  standing stays kept for the next `drop`. A drop acts only on the service ids the run
+  recorded, never on a name or a prefix, and refuses an id they do not hold.
+- A run killed before it logged its spend (with `SIGKILL`, by the out-of-memory killer or
+  with its host) leaves its start and `running` in the results. `drop` and `guard` take
+  those services: they add the hours since the run started to the spend at its
+  `--hourly-usd` (`services of a run killed before its spend, until dropped`, which counts
+  the embedder and the hours past the kill, as a resumed run counts them) and keep the
+  services from then, at their prices, then drop or meter them as kept ones. A run holds a
+  lock on its results (`<out>.run`) while it lives, which the kernel lets go of however it
+  dies. `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
+  `run` on the same `--out`. `drop`, and each reading of a guard, hold the lock too, over
+  the drop, so no run resumes on services being deleted. A guard's reading skips while a
+  resumed run holds the lock, as that run meters itself, and takes the services of a run
+  killed since.
 - The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
   results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
   reaching the cap it stops its work, saves its results, drops its services even with

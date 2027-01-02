@@ -13,18 +13,25 @@ from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
-from server.code.app.search.result_windows import field_group, fit_result_windows
+from server.code.app.search.result_windows import _excerpt, field_group, fit_result_windows
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
 from server.code.app.search.script_evidence import factory_page
+from server.code.app.search.script_projections import ValidationLines
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _FIRST_PAGE, DeferredSource, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.symbol_body import retained_source_lines
-from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
+from server.code.domain.units import (
+    CodeUnit,
+    _card_of,
+    budget_units,
+    estimate_unit_tokens,
+    whole_for_card,
+)
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -121,8 +128,18 @@ def _preserve_direct_sources(
     if not st.direct_sources:
         return
     original, direct = st.direct_sources
+    direct = direct.intersection(u.unit_id for u in original[:top_k])
     result = st.result
-    visible = {u.unit_id for u in result.units if u.body and not u.elided}
+    # A window or a numbered preview keeps the full unit's id.
+    visible = {
+        u.unit_id
+        for u in result.units
+        if u.body
+        and not u.elided
+        and (
+            not st.option_table_id or u.unit_id not in st.result_windows or u.granularity == "unit"
+        )
+    }
     if direct <= visible:
         return
     before, _ = budget_search_page(
@@ -156,6 +173,21 @@ def _preserve_direct_sources(
             return
 
 
+def _option_table(st: _SearchState, card: CodeUnit, original: CodeUnit) -> bool:
+    # An options table is an outline. Restore the entire ranked
+    # declaration, without treating it as consecutive source lines.
+    return (
+        bool(st.option_table_id)
+        and card.unit_id == st.option_table_id
+        and card.unit_id in st.supporting_ids
+        and original.kind == "class_skeleton"
+        and original.granularity == "unit"
+        and not original.elided
+        and bool(original.body)
+        and _card_of(original) == card
+    )
+
+
 def _deferred_body(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -183,15 +215,21 @@ def _deferred_body(
         return None
     # Check the exact card and price the change before annotations alter its metadata.
     card = page[index]
-    source = whole_for_card(card, ranked[index])
+    original = ranked[index]
+    source = (
+        original if group and _option_table(st, card, original) else whole_for_card(card, original)
+    )
     if (
         source is None
         or source.body.startswith(continuation_prefixes())
         or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
-        or retained_source_lines(
-            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        or (
+            source.kind == "function"
+            and retained_source_lines(
+                dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+            )
+            is None
         )
-        is None
         or not asks_for_behavior_source(" ".join(question.split()))
     ):
         return None
@@ -200,14 +238,54 @@ def _deferred_body(
     )
 
 
+def _fit_option_checks(
+    st: _SearchState,
+    page: list[CodeUnit],
+    selection: tuple[list[CodeUnit], int],
+    budget: int,
+    *,
+    defer: bool,
+) -> tuple[list[CodeUnit], int] | None:
+    """A short page needs the assignments that a visible table can replace."""
+    selected, _ = selection
+    checks = st.result_windows.get(page[0].unit_id)
+    if not isinstance(checks, ValidationLines) or selected[0].granularity != "preview":
+        return selection
+    table = next((i for i, u in enumerate(selected) if u.unit_id == st.option_table_id), None)
+    if table is not None and selected[table].body:
+        return selection
+    standalone = _excerpt(page[0], checks.without_table)
+    if not standalone:
+        return None
+    validator = min((page[0], standalone), key=estimate_unit_tokens)
+    units, used = budget_units([validator, *selected[1:]], budget, body_group=(0,))
+    if len(units) != len(selected) or not units[0].body:
+        return None
+    if defer and table is not None and _option_table(st, selected[table], page[table]):
+        # Price the table and its shorter validator together. A failed
+        # annotation or an exhausted reserve leaves the assignments intact.
+        target = selected.copy()
+        target[table] = page[table]
+        changes = tuple(
+            (unit, source) for unit, source in zip(units, target, strict=True) if unit != source
+        )
+        st.result.deferred_source = DeferredSource(
+            changes, sum(map(estimate_unit_tokens, target)) - used
+        )
+    return units, used
+
+
 async def _fit_group(
-    st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int
+    st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int, *, defer: bool
 ) -> tuple[list[CodeUnit], int] | None:
     """Try smaller source ranges when the complete bodies do not fit."""
     deadline = st.result.budget
     if deadline is None or deadline.left_ms():
         if st.result_windows:
-            return fit_result_windows(page, st.result_windows, group, budget)
+            selection = fit_result_windows(page, st.result_windows, group, budget)
+            if selection and st.option_table_id:
+                return _fit_option_checks(st, page, selection, budget, defer=defer)
+            return selection
         if st.group_question:
             if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
                 return fit_documentation(page, group, budget)
@@ -324,7 +402,9 @@ async def _serve_page(
                 for i, unit in enumerate(result.units)
             )
         ):
-            if alternative := await _fit_group(st, ranked[:top_k], group, token_budget):
+            if alternative := await _fit_group(
+                st, ranked[:top_k], group, token_budget, defer=defer_body
+            ):
                 result.units, result.tokens_returned = alternative
         elif prefer and preferred is None and not group:
             if (
@@ -339,7 +419,9 @@ async def _serve_page(
         if prefer and st.direct_sources:
             _preserve_direct_sources(st, ranked, top_k, token_budget, question)
         if defer_body and (group or preferred is not None):
-            result.deferred_source = _deferred_body(st, ranked, question, preferred, group, top_k)
+            result.deferred_source = result.deferred_source or _deferred_body(
+                st, ranked, question, preferred, group, top_k
+            )
         elif prefer and defer_body and result.deferred_source is None:
             result.deferred_source = await defer_private_fields(
                 st, ranked, question, top_k, token_budget
