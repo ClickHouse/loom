@@ -414,6 +414,8 @@ async def test_no_caller_bound_with_sign_in_on_reads_nothing(
     assert set(got.values()) == {entity_read.UNRESOLVED}
     assert world.alias_reads == [[]]
     assert all(nss == [] for nss, _kind, _keys in world.key_reads)
+    # nor are the kind's namespaces read: none of them could be kept
+    assert world.kind_reads == []
 
 
 def _namespaces(n: int) -> tuple[str, ...]:

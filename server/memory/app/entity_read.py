@@ -188,11 +188,16 @@ class RecordView:
     live: LiveCall | None = None
 
 
+def nothing_readable() -> bool:
+    """Whether no caller is bound while sign-in is on, so that no namespace is readable."""
+    return current_auth() is None and settings.auth_actually_required()
+
+
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
     """The namespaces among `namespaces` the caller may read, by name; none when no
     caller is bound while sign-in is on. One whose grant could not be verified is left
     out and noted, naming no namespace."""
-    if current_auth() is None and settings.auth_actually_required():
+    if nothing_readable():
         return []
     with keeping_unverified():
         return await readable_among(org, namespaces, unverified="entity_reach_unverified")
@@ -200,7 +205,10 @@ async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
 
 async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]:
     """kind -> the namespaces that hold the kind the caller may read, by name, the cap
-    applied after the reach (`namespace_ontology.readable_kind_namespaces`)."""
+    applied after the reach (`namespace_ontology.readable_kind_namespaces`); none, with
+    no read of them, when no namespace is readable."""
+    if nothing_readable():
+        return {k: [] for k in kinds}
     held = await readable_kind_namespaces(org, kinds, partial(readable_namespaces, org))
     return {k: list(names) for k, names in held.items()}
 

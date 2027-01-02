@@ -350,11 +350,19 @@ async def test_a_retired_holder_stays_the_address_until_it_leaves_the_window(
     assert [read["history_days"] for read in people.holders_reads()] == [window, 30]
 
 
-async def test_no_caller_bound_reads_nothing(people: People) -> None:
+async def test_no_caller_bound_reads_nothing(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
     people.records.append(Rec("people", "ana", "stream:chat", 0, ("k-ana",)))
     with acting_as(None):
         assert await _addresses(("k-ana",)) == [None]
     assert people.ch.calls == []
+    # with sign-in on, not even the org's person kinds are read: none could be kept
+    people.kind_reads.clear()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    with acting_as(None):
+        assert await _addresses(("k-ana",)) == [None]
+    assert people.ch.calls == [] and people.kind_reads == []
 
 
 @pytest.fixture

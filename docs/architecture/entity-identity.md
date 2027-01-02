@@ -479,8 +479,8 @@ The reads it binds:
    left out and noted `entity_reach_unverified`. A record, alias, decision
    or suggestion row outside the readable namespaces is never read or counted, so an unreadable
    namespace changes neither the targets nor the outcome. With sign-in on and no caller bound,
-   no namespace is readable and nothing resolves; with sign-in off, every namespace of the kind
-   is. The link target check, which asks with no caller and whose answer reaches none
+   no namespace is readable, the namespaces of the kind are not read and nothing resolves; with
+   sign-in off, every namespace of the kind is readable. The link target check, which asks with no caller and whose answer reaches none
    (`holders`), reads the first 100 namespaces of the kind (`kind_namespaces`), past which it
    notes `entity_namespaces_capped`.
 2. One read of `loom.address_aliases` by the addresses' keys finds the entity alias rows in
