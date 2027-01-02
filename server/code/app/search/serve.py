@@ -24,7 +24,7 @@ from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.symbol_body import retained_source_lines
-from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
+from server.code.domain.units import CodeUnit, _card_of, estimate_unit_tokens, whole_for_card
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -121,8 +121,18 @@ def _preserve_direct_sources(
     if not st.direct_sources:
         return
     original, direct = st.direct_sources
+    direct = direct.intersection(u.unit_id for u in original[:top_k])
     result = st.result
-    visible = {u.unit_id for u in result.units if u.body and not u.elided}
+    # A window or a numbered preview keeps the full unit's id.
+    visible = {
+        u.unit_id
+        for u in result.units
+        if u.body
+        and not u.elided
+        and (
+            not st.option_table_id or u.unit_id not in st.result_windows or u.granularity == "unit"
+        )
+    }
     if direct <= visible:
         return
     before, _ = budget_search_page(
@@ -183,15 +193,35 @@ def _deferred_body(
         return None
     # Check the exact card and price the change before annotations alter its metadata.
     card = page[index]
-    source = whole_for_card(card, ranked[index])
+    original = ranked[index]
+    source: CodeUnit | None
+    if (
+        group
+        and st.option_table_id
+        and card.unit_id == st.option_table_id
+        and card.unit_id in st.supporting_ids
+        and original.kind == "class_skeleton"
+        and original.granularity == "unit"
+        and not original.elided
+        and original.body
+        and _card_of(original) == card
+    ):
+        # An options table is an outline. Restore the entire ranked
+        # declaration, without treating it as consecutive source lines.
+        source = original
+    else:
+        source = whole_for_card(card, original)
     if (
         source is None
         or source.body.startswith(continuation_prefixes())
         or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
-        or retained_source_lines(
-            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        or (
+            source.kind == "function"
+            and retained_source_lines(
+                dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+            )
+            is None
         )
-        is None
         or not asks_for_behavior_source(" ".join(question.split()))
     ):
         return None
