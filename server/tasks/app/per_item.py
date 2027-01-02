@@ -379,33 +379,52 @@ async def counts(
     leave it out and the labelled lines its check refuses, a group that holds no other row
     left out. Those rows are read after the count, per group and item set, or, past
     `LINE_SETS_MAX` pairs, by a second read of every labelled line of each group: a line
-    stored between the two reads lowers the count, never shows in it unchecked. A kept
-    line is counted: its state shows. With auth off no check runs, and the count is read
-    alone."""
+    stored between the two reads lowers the count, never shows in it unchecked. A group
+    that loses rows takes its `oldest` from a read of the groups again over the rows the
+    request is served: a labelled line is in it only when the check admitted its item set,
+    so one whose set the check never saw sets no group's oldest. A kept line is counted:
+    its state shows. With auth off no check runs, and the count is read alone."""
     scope: dict[str, Any] = {"namespace": namespace, "inbox": inbox, "me": me}
     rows = await repo.inbox_counts(org, **scope)
     mine = identities()
     if not rows or mine is None:
         return rows
-    scope["readers"] = mine
-    pairs = await repo.labelled_counts(org, **scope)
+    pairs = await repo.labelled_counts(org, **scope, readers=mine)
     if not pairs:
         return rows
+    admitted: tuple[int, ...] = ()
     if len(pairs) > LINE_SETS_MAX:
-        refused_pairs = await repo.labelled_counts(org, **scope, per_set=False)
+        refused_pairs = await repo.labelled_counts(org, **scope, readers=mine, per_set=False)
     else:
-        refused = await refused_sets(org, [p for p in pairs if not p["hidden"]])
+        lines = [p for p in pairs if not p["hidden"]]
+        refused = await refused_sets(org, lines)
         refused_pairs = [p for p in pairs if p["hidden"] or p["item_set_id"] in refused]
+        admitted = tuple(sorted({p["item_set_id"] for p in lines} - refused))
     minus: dict[tuple[str, str, str, int], int] = {}
     for p in refused_pairs:
-        group = (p["inbox"], p["status"], p["blocked_on"], int(p["for_me"]))
+        group = _group(p)
         minus[group] = minus.get(group, 0) + int(p["n"])
+    if not minus:
+        return rows
+    served = await repo.inbox_counts(org, **scope, readers=mine, admitted=admitted)
+    oldest = {_group(r): r.get("oldest") for r in served}
     out = []
     for r in rows:
-        group = (r["inbox"], str(r["status"]), str(r.get("blocked_on") or ""), int(r["for_me"]))
+        group = _group(r)
         if (n := int(r["n"]) - minus.get(group, 0)) > 0:
-            out.append(InboxCountRow(**{**r, "n": n}))
+            first = oldest.get(group) if group in minus else r.get("oldest")
+            out.append(InboxCountRow(**{**r, "n": n, "oldest": first}))
     return out
+
+
+def _group(row: Mapping[str, Any]) -> tuple[str, str, str, int]:
+    """The (inbox, status, blocked_on, for_me) group of a count's row."""
+    return (
+        str(row["inbox"]),
+        str(row["status"]),
+        str(row.get("blocked_on") or ""),
+        int(row["for_me"]),
+    )
 
 
 async def counted_groups(org: str, rows: Sequence[OpenCountRow]) -> list[OpenCountRow]:

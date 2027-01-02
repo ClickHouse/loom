@@ -284,14 +284,15 @@ class SweepCandidates(TypedDict):
 
 
 class InboxCountRow(TypedDict):
-    """Tasks per (inbox, status, blocked_on, for_me) and the oldest one's age."""
+    """Tasks per (inbox, status, blocked_on, for_me) and the oldest one's age: None when
+    the caller is served none of them."""
 
     inbox: str
     status: str
     blocked_on: str
     for_me: int
     n: int
-    oldest: datetime
+    oldest: datetime | None
 
 
 class LabelledCountRow(TypedDict):

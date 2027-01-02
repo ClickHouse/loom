@@ -308,7 +308,10 @@ class FakeRepo:
         ]
         return missing[:limit], []
 
-    async def inbox_counts(self, org, *, namespace=None, inbox=None, me=()):
+    async def inbox_counts(
+        self, org, *, namespace=None, inbox=None, me=(), readers=None, admitted=()
+    ):
+        # The fake keeps no oldest: None for every group, served or not.
         out: dict[tuple[str, str, str, int], int] = {}
         for r in self.tasks.values():
             if r["org"] != org or r.get("is_deleted"):

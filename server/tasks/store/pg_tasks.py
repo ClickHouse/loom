@@ -420,6 +420,8 @@ async def inbox_counts(
     namespace: str | None = None,
     inbox: str | None = None,
     me: Sequence[str] = (),
+    readers: Sequence[str] | None = None,
+    admitted: Sequence[int] = (),
 ) -> list[InboxCountRow]:
     """Tasks per (inbox, status, blocked_on, for_me) and each group's oldest, as
     ClickHouse-only's GROUP BY returns them: task_counts summed, the groups above 0 alone,
@@ -427,7 +429,8 @@ async def inbox_counts(
     own (`for_me` 0) read through tasks_addressed_inbox or tasks_addressed_namespace. Each
     group's oldest is one backward probe of tasks_age that steps over the open questions
     split off, and none is sent for a group they fill. One statement, so the two counts are
-    of one snapshot."""
+    of one snapshot. With `readers`, each oldest is that of the rows `repo.inbox_counts`
+    serves (the probe steps over the others), and `n` still counts every row."""
     if pg.unstorable((org, namespace, inbox)):
         return []
     args = _Args(org)
@@ -452,11 +455,22 @@ async def inbox_counts(
         f"(t.kind <> 'question' OR t.status <> 'blocked' OR t.q_addressed_to = '' "
         f"OR t.q_addressed_to = ANY({mine}))"
     )
+    others_oldest = "min(created_at)"
+    if readers is not None:
+        # The rows the caller is served; the columns are the probe's and `o`'s alike.
+        mine_read = args.add(_stored(readers))
+        sets = args.add([set_ids.pg_int64(i) for i in admitted])
+        served = (
+            f"(cardinality(readers) = 0 OR readers && {mine_read}::text[]) AND (item_set_id = 0 "
+            f"OR kept_person <> '' OR item_set_id = ANY({sets}::bigint[]))"
+        )
+        probe.append(served)
+        others_oldest = f"min(created_at) FILTER (WHERE {served})"
     filters = " AND ".join(where)
     rows = await pg.fetch(
         "WITH g AS (SELECT inbox, status, blocked_on, sum(n)::bigint AS n FROM loom.task_counts "
         f"WHERE {filters} GROUP BY inbox, status, blocked_on HAVING sum(n) > 0), "
-        "o AS (SELECT inbox, status, blocked_on, count(*) AS n, min(created_at) AS oldest "
+        f"o AS (SELECT inbox, status, blocked_on, count(*) AS n, {others_oldest} AS oldest "
         f"FROM loom.tasks WHERE {filters} AND kind = 'question' AND status = 'blocked' "
         f"AND q_addressed_to <> '' AND q_addressed_to <> ALL({mine}::text[]) "
         "GROUP BY inbox, status, blocked_on) "
@@ -469,7 +483,8 @@ async def inbox_counts(
     )
     counts = []
     for r in rows:
-        # A group with no task of `me` has no oldest and no row of its own.
+        # A group with no task of `me`, or with `readers` none served, has no oldest and
+        # no row of its own.
         if r["n"] > 0 and r["oldest"] is not None:
             counts.append(_inbox_count(r, 1, r["n"], r["oldest"]))
         if r["others"]:
@@ -477,14 +492,16 @@ async def inbox_counts(
     return counts
 
 
-def _inbox_count(group: Mapping[str, Any], for_me: int, n: int, oldest: datetime) -> InboxCountRow:
+def _inbox_count(
+    group: Mapping[str, Any], for_me: int, n: int, oldest: datetime | None
+) -> InboxCountRow:
     return InboxCountRow(
         inbox=str(group["inbox"]),
         status=str(group["status"]),
         blocked_on=str(group["blocked_on"]),
         for_me=for_me,
         n=int(n),
-        oldest=_naive(oldest),
+        oldest=None if oldest is None else _naive(oldest),
     )
 
 

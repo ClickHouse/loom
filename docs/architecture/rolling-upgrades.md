@@ -40966,6 +40966,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **A `task.counts` group's `oldest` is the creation time of the oldest task its
+      caller is served** (no migration, no setting, no stored form, no wire field;
+      `per_item.counts`, `repo.inbox_counts`, `pg_tasks.inbox_counts`). When a group
+      loses rows to the caller's check or to rows whose readers leave the caller out, N
+      reads the groups once more, under either authority, with each `oldest` over the
+      rows the caller is served, and answers it in place of the group's first; N-1
+      answers the oldest of every row of the group, so its `oldest` can be the creation
+      time of a task the count leaves out. Both builds answer the same `n`. During the
+      upgrade a group's `oldest` is that of the build of the replica that serves the
+      count, so the same count can answer an older `oldest` from N-1 than from N. Both
+      builds read the same rows and the change stores nothing, so a rollback needs no
+      step. `tests/unit/test_task_lines.py` and `tests/unit/test_pg_tasks_store.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

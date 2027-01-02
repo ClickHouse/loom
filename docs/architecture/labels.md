@@ -9255,8 +9255,12 @@ at most `LINE_SETS_MAX` + 1 (group, item set) pairs; past the bound a second sta
 which reads every group as the count does, subtracts every labelled line of each group. A
 labelled line stored between the two reads lowers the count rather than show in it, but
 one whose status moved between them is counted, for that one answer, in the group it
-left. `task.updates`, `task.watch` and `task.history` drop the events whose labelled line
-the reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
+left. A group that loses rows takes its `oldest` from one more statement, which reads
+the groups again with each oldest over the rows the caller is served: rows whose readers
+name the caller or no one, and labelled lines only of the item sets the check admitted
+(none past the bound), so a line whose set the check never saw sets no oldest.
+`task.updates`, `task.watch` and `task.history` drop the events whose labelled line the
+reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
 tasks, so they also drop every event of a task whose row's labelled line the check
 refuses, a task the reads answer as missing, whatever line the event carries: a page's
 labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,

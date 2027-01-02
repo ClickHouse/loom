@@ -787,12 +787,20 @@ async def inbox_counts(
     namespace: str | None = None,
     inbox: str | None = None,
     me: Sequence[str] = (),
+    readers: Sequence[str] | None = None,
+    admitted: Sequence[int] = (),
     ch: _CHClient | None = None,
 ) -> list[InboxCountRow]:
     """Depth per inbox and status — the bell and the board header. `for_me` splits off the
-    open questions addressed to a person other than `me` (the caller's principal spellings)."""
+    open questions addressed to a person other than `me` (the caller's principal spellings).
+    With `readers` (the caller's identities), each group's `oldest` is that of its rows the
+    caller is served: those whose readers name one of `readers` or none, and whose line is
+    not labelled or is of an item set among `admitted`; None for a group it is served no
+    row of. `n` counts every row either way."""
     if pg.enabled():
-        return await pg_tasks.inbox_counts(org, namespace=namespace, inbox=inbox, me=me)
+        return await pg_tasks.inbox_counts(
+            org, namespace=namespace, inbox=inbox, me=me, readers=readers, admitted=admitted
+        )
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "me": list(me)}
@@ -802,12 +810,21 @@ async def inbox_counts(
     if inbox:
         where.append("inbox = {inbox:String}")
         params["inbox"] = inbox
+    oldest = "min(created_at)"
+    if readers is not None:
+        params["line_readers"] = list(readers)
+        params["admitted_sets"] = list(admitted)
+        oldest = (
+            "minIfOrNull(created_at, (empty(readers) OR hasAny(readers, "
+            "{line_readers:Array(String)})) AND (item_set_id = 0 OR kept_person != '' "
+            "OR has({admitted_sets:Array(UInt64)}, item_set_id)))"
+        )
     return cast(
         "list[InboxCountRow]",
         await ch.query_all(
             "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
             "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"
-            " AS for_me, count() AS n, min(created_at) AS oldest "
+            f" AS for_me, count() AS n, {oldest} AS oldest "
             f"FROM loom.tasks FINAL WHERE {' AND '.join(where)} "
             "GROUP BY inbox, status, blocked_on, for_me",
             params=params,

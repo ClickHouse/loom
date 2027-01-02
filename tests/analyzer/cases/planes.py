@@ -2871,6 +2871,7 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     for left in (NONE_LEFT_OUT, LeftOut((7, 9)), LeftOut(every=True)):
         await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch, left_out=left)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await repo.inbox_counts(ORG, namespace=NS, me=me, readers=me, admitted=[7], ch=ch)
     await repo.labelled_counts(ORG, namespace=NS, me=me, ch=ch)
     await repo.labelled_counts(ORG, inbox=f"questions-{NS}", me=me, per_set=False, ch=ch)
     await records.decision_record_versions(

@@ -6,12 +6,14 @@ A labelled line the check refuses is in no list or pull, and a count leaves it o
 kept line is listed, pulled and counted with its text kept; a pull claims only the labelled
 lines its check admitted, so one that reaches todo after the check is left out; past
 `LINE_SETS_MAX` sets a count leaves out every labelled line of a group, admitted or
-not; a kept line's event reaches the outbox with its holder, which the send carries into
-loom.task_events (server/tasks/app/per_item.py, server/tasks/store/pg_tasks.py)."""
+not; a count's oldest is that of the tasks its caller is served; a kept line's event
+reaches the outbox with its holder, which the send carries into loom.task_events
+(server/tasks/app/per_item.py, server/tasks/store/pg_tasks.py)."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -128,6 +130,34 @@ async def test_past_the_bound_a_count_leaves_out_every_labelled_line(
     assert [(r["status"], r["n"]) for r in rows] == [("todo", 2)]
     # Two sets past a bound of one: the admitted line is left out with the refused one.
     assert await per_item.counts(ORG, inbox=INBOX) == []
+
+
+async def test_a_counts_oldest_is_the_oldest_task_its_caller_is_served(
+    fake: _Tasks,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two oldest todo tasks are one whose readers leave the caller out and a refused
+    labelled line: the count's oldest is the admitted labelled line's, as on ClickHouse
+    (tests/unit/test_task_lines.py)."""
+    await _register(fake)
+    hidden, refused, admitted, plain = [(await _todo(fake)).task_id for _ in range(4)]
+    for day, (task_id, item_set_id) in enumerate(
+        [(hidden, 1), (refused, 2), (admitted, 1), (plain, 0)], start=1
+    ):
+        await _lined(task_id, item_set_id)
+        await pg.execute(
+            "UPDATE loom.tasks SET created_at = $3, readers = $4 WHERE org = $1 AND task_id = $2",
+            ORG,
+            uuid.UUID(task_id),
+            datetime(2026, 1, day, tzinfo=UTC),
+            ["sub:someone-else"] if task_id == hidden else [],
+        )
+    _checked(monkeypatch)
+    monkeypatch.setattr(per_item, "identities", lambda: ("sub:caller",))
+    counts = await per_item.counts(ORG, inbox=INBOX)
+    assert [(c["status"], c["n"], c["oldest"]) for c in counts] == [
+        ("todo", 2, datetime(2026, 1, 3))
+    ]
 
 
 async def test_a_kept_lines_event_reaches_the_outbox_with_its_holder(
