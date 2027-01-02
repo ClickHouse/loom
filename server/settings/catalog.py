@@ -12089,7 +12089,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.suggest_change": 600,
     # The FINAL read of every pending suggestion the filters keep, 5,000 a read, each
     # beside the reads of their ends by id, then the kind suggestions an evidence link
-    # needs: one read at the table's bound of 14 days at 300 a day.
+    # needs: one read for the most pending suggestions the list is sized for in a
+    # namespace, 14 days at 300 a day.
     "memory.suggestions": 300,
     # For up to 50 ids: the suggestions and their ends by id, the live edges, one kind write,
     # two edge inserts and one status recompute (about 10 sequential statements), then the
