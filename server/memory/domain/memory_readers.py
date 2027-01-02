@@ -125,7 +125,8 @@ def kept_caller(principals: Collection[str]) -> str | None:
 
     A colon-free user id when the caller has one. The spelling after `agent:`
     or `group:` is that agent, not a user. With no user id the prefixed agent
-    id is kept, so it does not collide with a person of the same spelling."""
+    id is kept, and with neither, the remaining subject, so the caller can
+    still read and revoke."""
     real = [ident for ident in principals if ident and ident not in _OPEN]
     derived: set[str] = set()
     for ident in real:
@@ -136,7 +137,11 @@ def kept_caller(principals: Collection[str]) -> str | None:
     if plain:
         return plain[0]
     agents = sorted(ident for ident in real if ident.startswith("agent:"))
-    return agents[0] if agents else None
+    if agents:
+        return agents[0]
+    # A subject with no user id and no agent principal, such as a service account.
+    rest = sorted(ident for ident in real if ident not in derived)
+    return rest[0] if rest else None
 
 
 def grant_list(

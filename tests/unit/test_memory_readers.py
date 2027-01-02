@@ -57,6 +57,7 @@ def test_grant_seeds_the_row_user_and_revoke_clears() -> None:
 
 def test_grant_on_a_shared_row_keeps_the_caller() -> None:
     assert kept_caller(["sa:bot", "zoe", "agent:clinic", "clinic"]) == "zoe"
+    assert kept_caller(["sa:bot"]) == "sa:bot"
     assert kept_caller(["user:zoe", "zoe", "agent:clinic", "clinic"]) == "zoe"
     assert kept_caller(["agent:clinic", "clinic"]) == "agent:clinic"
     assert kept_caller(["alice"]) == "alice"
