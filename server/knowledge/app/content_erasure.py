@@ -541,7 +541,6 @@ async def end_label_reached_on_shards(
     (`_check_still_placed`), or while a move holds its writers (`_submit`). The versions
     ended, and the versions each held document's waits name, by document key."""
     erasure = content_holds.erasure_id(saga)
-    batch = int(settings.content_erasure_page_versions)
     ended = 0
     held: dict[bytes, tuple[int, ...]] = {}
     async for page, named in _reached_pages(entry, Reach.of(sets, entries, admitted)):
@@ -557,6 +556,7 @@ async def end_label_reached_on_shards(
         ]
         # The waits go apart: an erasure step's batch holds only its own.
         await _submit(entry, waits)
+        batch = int(settings.content_erasure_page_versions)
         for at in range(0, len(ends), batch):
             await _submit(entry, ends[at : at + batch])
         ended += len(ends)

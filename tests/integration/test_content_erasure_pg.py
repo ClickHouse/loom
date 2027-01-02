@@ -12,9 +12,9 @@ write of an erased revision is refused, a new one that read no head lands; an ac
 keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
 its key step cleared; a step that fails after its key step clears it; and a label reach
 ends every version of a document whose latest version it takes and the taken ones alone of
-another, whose rows the masking pass then deletes, leaves a held document a wait of its
-scope whose release ends those versions, and counts the versions its plan leaves and those
-stored after its read."""
+another, whose rows the masking pass then deletes, strips a withdrawn version it reaches,
+leaves a held document a wait of its scope whose release ends those versions, and counts
+the versions its plan leaves and those stored after its read."""
 
 from __future__ import annotations
 
@@ -478,6 +478,40 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
         assert {k: head.row[k] for k in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
     assert await _content_rows(entry, THEIRS, kept)
     assert await _text(org, THEIRS) == "v2 " + THEIRS
+
+
+async def test_a_label_reach_strips_a_withdrawn_version_so_the_census_finds_it_ended(
+    shards: Shards,
+) -> None:
+    """A labelled withdrawn version above a live one the reach does not take is ended by its
+    writer as a `withdrawn` head that keeps no key, which the census and a second run no
+    longer read as reached; the live version stays."""
+    entry = await _namespace("ce-label-withdrawn")
+    assert await cw.submit(entry, [_write(entry, THEIRS, "bob's report")]) == [None]
+    # A batch over the document that did not land: its labelled `withdrawn` head, a content
+    # version above the live one.
+    [live] = await _heads(entry, THEIRS)
+    withdrawn = {
+        **live.row,
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "content_version": live.content_version + 1,
+        "state": "withdrawn",
+        "label_set_id": REACHED,
+    }
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    await shard_writes.insert(shard, "heads", [cb.head_row(withdrawn)])
+
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (1, {})
+    newest = (await _heads(entry, THEIRS))[-1]
+    assert (newest.content_version, newest.state) == (live.content_version + 1, "withdrawn")
+    assert {k: newest.row[k] for k in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
+    assert await _versions(entry, THEIRS) == [
+        (live.content_version, "live"),
+        (live.content_version + 1, "withdrawn"),
+    ]
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (0, {})
 
 
 async def test_a_label_reach_waits_on_a_held_document_until_the_release_ends_its_versions(

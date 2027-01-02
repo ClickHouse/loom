@@ -52,7 +52,6 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from types import ModuleType
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import machines
@@ -188,7 +187,9 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
             taken, waiting[n] = await _erase_documents_of(org, erasure_id, n, r, a, reference)
             erased += taken
             if n in placed:
-                taken, shard_waiting[n] = await _content_erasure().end_label_reached_on_shards(
+                from server.knowledge.app import content_erasure  # it imports this module
+
+                taken, shard_waiting[n] = await content_erasure.end_label_reached_on_shards(
                     placed[n], r.label_set_ids, r.entries, a, saga=erasure_id
                 )
                 erased += taken
@@ -199,7 +200,9 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
                 org, n, r.label_set_ids, r.entries, a, waiting=waiting.get(n, {})
             )
             if n in placed:
-                left += await _content_erasure().outside_on_shards(
+                from server.knowledge.app import content_erasure  # it imports this module
+
+                left += await content_erasure.outside_on_shards(
                     placed[n], r.label_set_ids, r.entries, a, held=shard_waiting.get(n, {})
                 )
     detail[OUTSIDE_KEY] = left
@@ -251,25 +254,17 @@ async def residue(org: str, namespace: str | Sequence[str], row: RequestRow) -> 
                 kept = None if admitted is None else tuple(admitted)
                 reach = pg_steps.LabelReach(sets, entries, kept)
                 counts.update(await pg_steps.count_pg_reached(org, n, reach))
-            if n in placed and (
-                versions := await _content_erasure().left_on_shards(
+            if n in placed:
+                from server.knowledge.app import content_erasure  # it imports this module
+
+                if versions := await content_erasure.left_on_shards(
                     placed[n], sets, entries, admitted
-                )
-            ):
-                counts[SHARD_VERSIONS] = versions
+                ):
+                    counts[SHARD_VERSIONS] = versions
             for table, count in counts.items():
                 key = f"{REACHED_RESIDUE}{table}"
                 out[key] = out.get(key, 0) + count
     return out
-
-
-def _content_erasure() -> ModuleType:
-    """`server.knowledge.app.content_erasure`, the step's part on content shards, imported
-    at first use: only the Postgres authority has shards, and that module imports this
-    one."""
-    from server.knowledge.app import content_erasure
-
-    return content_erasure
 
 
 async def _placed(org: str, names: Sequence[str]) -> dict[str, Entry]:
@@ -279,8 +274,9 @@ async def _placed(org: str, names: Sequence[str]) -> dict[str, Entry]:
     shard."""
     if not pg.enabled():
         return {}
-    placed: dict[str, Entry] = await _content_erasure().label_reach_placed(org, names)
-    return placed
+    from server.knowledge.app import content_erasure  # Postgres only; it imports this module
+
+    return await content_erasure.label_reach_placed(org, names)
 
 
 async def admitted_reach(
