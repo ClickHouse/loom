@@ -281,6 +281,8 @@ class PublicLauncher(unittest.TestCase):
             self.assertEqual(launch.main(run), 0)
             self.assertIsNone(execute.call_args.kwargs["arms"])
             self.assertIsNone(execute.call_args.kwargs["blind_judge"])
+            self.assertEqual(launch.main([*run, "--arms", "baseline, loom-scip,"]), 0)
+            self.assertEqual(execute.call_args.kwargs["arms"], ("baseline", "loom-scip"))
             cohort = "loom-scip-memory,baseline,loom-scip"
             self.assertEqual(launch.main([*run, "--arms", cohort, "--blind-judge", "off"]), 0)
             self.assertEqual(
@@ -293,7 +295,7 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual((record["arms"], record["blind_judge"]), (list(PRIMARY), "on"))
 
     def test_run_freezes_the_arms_and_judge_it_names(self):
-        docker = FakeDocker(interrupt=True)
+        docker = FakeDocker()
         cohort = ["baseline", "loom-scip", "loom-scip-memory"]
         launch.execute(
             "run",
@@ -306,6 +308,29 @@ class PublicLauncher(unittest.TestCase):
         )
         record = launch.read(self.output / "launch.json")
         self.assertEqual((record["arms"], record["blind_judge"]), (cohort, "off"))
+
+    def test_a_workspace_run_qualifies_one_workspace_per_scheduled_attempt(self):
+        cohort = ["baseline", "loom-scip", "loom-scip-memory"]
+        stop = launch.LaunchError("qualified")
+        manifest = {launch.MANIFEST_ENV: str(self.root / "workspaces.json")}
+        with (
+            patch.dict(os.environ, manifest),
+            patch.object(launch, "Docker", FakeDocker),
+            patch.object(launch, "workspace_manifest", return_value=[]),
+            patch.object(launch, "qualify_workspaces", side_effect=stop) as qualify,
+            self.assertRaisesRegex(launch.LaunchError, "qualified"),
+        ):
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=FakeDocker(),
+                max_spend_usd="5",
+                arms=cohort,
+            )
+        # One workspace per attempt of the named arms, not of all five.
+        five = launch.plan(root=self.root)["primary_attempts"]
+        self.assertEqual(qualify.call_args.kwargs["expected"], five * 3 // 5)
 
     def test_run_is_one_command_with_owned_images_and_identical_readonly_paths(self):
         docker = FakeDocker()

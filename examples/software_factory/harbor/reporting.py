@@ -16,7 +16,7 @@ from statistics import fmean
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid5
 
-from .arms import PRIMARY, schedule_arms
+from .arms import PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 
 PRIMARY_VIEWS = {name: "no-loom" if name == "baseline" else name for name in PRIMARY}
@@ -550,10 +550,7 @@ def _generate(
         "complete": len(observed) == len(schedule),
         "evaluation_complete": len(observed) == len(schedule)
         and (output / "provider-costs.json").exists()
-        and (
-            not protocol.get("judge", {}).get("enabled")
-            or (output / "judgements/summary.json").exists()
-        ),
+        and (not judge_enabled(protocol) or (output / "judgements/summary.json").exists()),
         "report": str(output / "reports" / "comparison.json"),
     }
     charts = generate_charts(protocol, list(observed.values()), views_manifest)
@@ -725,7 +722,7 @@ def _generate(
         "prompt_cache_isolation": views_manifest["prompt_cache_isolation"],
         "prompt_cache_verified": views_manifest["prompt_cache_verified"],
         "attempt_budget_usd": protocol["attempt_budget_usd"],
-        "blind_judge": protocol.get("judge", {}).get("enabled") is not False,
+        "blind_judge": judge_enabled(protocol),
         "pending_orders": sorted(set(slots_by_order) - set(observed)),
         "scenario_count": len(scenarios),
         "expected_primary_pair_rows": len(rows),

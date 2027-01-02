@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from .arms import EFFICIENCY_TARGET, PRIMARY, schedule_arms
+from .arms import EFFICIENCY_TARGET, PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 from .source import reporting_identity
 
@@ -85,7 +85,7 @@ def chart_data(protocol, entries, views_manifest):
     base = protocol.get("reporting", {}).get("viewer_base_url", "http://127.0.0.1:8080")
     arms = {name: PRIMARY[name].label for name in schedule_arms(protocol["schedule"])}
     # A run with the judge off has no blind judgments to chart; hidden tests grade it.
-    judge_off = protocol.get("judge", {}).get("enabled") is False
+    judge_off = not judge_enabled(protocol)
     rows = []
     for slot in protocol["schedule"]:
         if slot["arm"] not in arms:

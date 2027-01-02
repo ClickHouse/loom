@@ -29,7 +29,7 @@ from examples.software_factory.harbor.paired import analyze, analyze_cohorts
 from examples.software_factory.harbor.reporting import generate_reports
 from examples.software_factory.harbor.runtime import read, task_inputs, tree_sha256, verify, write
 
-from .arms import schedule_arms
+from .arms import judge_enabled, schedule_arms
 from .billing import FIELDS as BILLING_FIELDS
 from .billing import audit_provider_costs
 from .cache_start import (
@@ -766,7 +766,7 @@ def export(protocol: dict, job_name="live") -> dict:
         "scheduled": len(protocol["schedule"]),
         cache_field: cache_verified,
         "attempt_budget_usd": protocol["attempt_budget_usd"],
-        "blind_judge": protocol.get("judge", {}).get("enabled") is not False,
+        "blind_judge": judge_enabled(protocol),
         "arms": {},
     }
     if protocol.get("anthropic_workspace_ids"):
@@ -1000,7 +1000,7 @@ def main():
             costs = audit_provider_costs(protocol, entries)
             audit_fairness(protocol, entries, billing=costs)
         else:
-            if protocol.get("judge", {}).get("enabled") is False:
+            if not judge_enabled(protocol):
                 raise PermissionError(
                     "This study froze the blind judge off; hidden tests alone grade it."
                 )

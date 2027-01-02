@@ -17,7 +17,7 @@ from examples.software_factory.harbor.live_support import schedule
 
 
 class TreatmentContracts(unittest.TestCase):
-    def test_explicit_pilot_requires_exactly_one_task_and_all_five_arms(self):
+    def test_explicit_pilot_requires_one_task_the_baseline_and_a_loom_arm(self):
         full = schedule(["a", "b", "c"], seed=741)
         rows = [
             {**row, "order": i, "pilot": True}

@@ -13,6 +13,7 @@ import sys
 import traceback
 from pathlib import Path
 
+from .arms import judge_enabled
 from .catalog import load_evaluation
 from .gateway import Gateway
 from .launch import native_model
@@ -138,7 +139,7 @@ def spending_summary(meter, output):
     expected = len(protocol["schedule"]) if protocol else None
     complete = expected is not None and len(costs) == expected and len(known) == expected
     judge = _judge_spending(output / "study/judgements")
-    if protocol and protocol.get("judge", {}).get("enabled") is False:
+    if protocol and not judge_enabled(protocol):
         # No judgment is planned, so none counts toward the cap.
         judge["status"] = "disabled"
     known_cost = gateway["spent_usd"] + sum(known) + (judge["reported_cost_usd"] or 0)

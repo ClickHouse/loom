@@ -14,7 +14,7 @@ from pathlib import Path
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.runtime import read, task_inputs, verify, write
 
-from .arms import PRIMARY, schedule_arms
+from .arms import PRIMARY, judge_enabled, schedule_arms
 from .native_judge import judge as native_judge
 from .profiles import load_profile
 from .scopes import frozen_json
@@ -203,8 +203,7 @@ def apply_verdict(record, verdicts, path):
 
 
 def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None, before_pair=None):
-    settings = protocol.get("judge") or {}
-    if settings.get("enabled") is not True:
+    if not judge_enabled(protocol):
         return {"status": "disabled", "attempts": {}}
     observed = {entry["order"]: entry["result"] for entry in entries}
     if set(observed) != {slot["order"] for slot in protocol["schedule"]}:
@@ -244,7 +243,7 @@ def run_judging(protocol, entries, *, meter=None, judge=None, on_update=None, be
         visible, mapping = blind_input(
             task,
             candidates,
-            seed=settings["seed"] + ordinal,
+            seed=protocol["judge"]["seed"] + ordinal,
             validate_candidate=load_profile(protocol).validate_candidate,
             public_documents=public_documents,
         )

@@ -79,9 +79,9 @@ def budget(value):
 
 
 def arm_list(value):
-    """`--arms`: comma-separated primary arm names."""
+    """`--arms`: comma-separated primary arm names; an empty part names none."""
     try:
-        return select_arms(part.strip() for part in value.split(","))
+        return select_arms(part.strip() for part in value.split(",") if part.strip())
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
 

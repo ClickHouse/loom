@@ -235,6 +235,8 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual(report["primary_arms"]["baseline"]["pending"], 9)
         self.assertTrue((self.root / "reports/charts.html").exists())
         self.assertEqual(hashes(self.source), before)
+        self.protocol["judge"] = {"enabled": False}
+        self.assertIs(export(self.protocol)["blind_judge"], False)
 
     def test_historical_primary_keeps_authored_results_separate(self):
         manifest = read(self.root / "historical.json")

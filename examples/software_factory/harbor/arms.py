@@ -37,6 +37,12 @@ PRIMARY = {
 EFFICIENCY_TARGET = 0.20
 
 
+def judge_enabled(protocol) -> bool:
+    """Whether a run's attempts get the blind judgment: every plan freezes
+    `judge.enabled`, and only a plan that froze it off runs without it."""
+    return protocol.get("judge", {}).get("enabled") is not False
+
+
 def select_arms(names):
     """The primary arms a run compares, in PRIMARY order: known, each once, the baseline
     and at least one Loom arm, since every comparison is against the baseline."""
