@@ -223,7 +223,8 @@ export function UpstreamChangesPanel() {
       outcomes.flatMap((o) => {
         // Only an edge settle answers more than the settle.
         if (!("result" in o) || !("linked" in o.result)) return [];
-        const line = U.behindLine(o.result, c.key) ?? U.repointLine(o.result, c.key);
+        const line =
+          U.behindLine(o.result, c.key) ?? U.repointLine(o.result, c.key) ?? U.otherAuthorsLine(o.result, c.key);
         if (!line) return [];
         const change = rows.find((e) => e.target_key === o.call.from_key)?.upstream ?? c;
         return [{ from: o.call.from_key, line, also: otherSuccessors(o.result), change }];

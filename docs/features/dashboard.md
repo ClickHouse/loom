@@ -1627,7 +1627,9 @@ settles its entry offers, **Edit** and **Open**:
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
   the row that replaced it.
 - **Still holds; keep resting on {key}** re-affirms a replaced upstream where it is.
-- **No longer rests on {key}** removes the link.
+- **No longer rests on {key}** retracts your row of the link (`memory.link` with
+  `tombstone: true`); if another author still holds the edge (`other_authors` above 0),
+  the link stays and the dashboard says so.
 - **Set this aside too**, on a requirement, hypothesis, experiment or decision that is
   neither refuted nor set aside, sets the memory aside (`memory.set_aside`) with the reason
   premise, "a premise changed", and the upstream's key as its note. The memories that rest
@@ -1670,7 +1672,8 @@ notes could not be read says "Could not check what this rests on." A superseded 
 status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
-confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
+confirmed and **No longer rests on {key}**, which asks first and retracts your row of the
+link (saying when another author still holds it so the link stays). **Rests on…** searches the
 namespace's memories and links the one picked with `depends_on`; a key the memory already
 rests on cannot be picked, and when that key changed, a link leads to its line in the
 Upstream changes section.

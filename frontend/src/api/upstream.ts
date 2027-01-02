@@ -110,6 +110,8 @@ export interface LinkResult {
   repointed_to?: string | null;
   /** Why a re-point kept the edge to the old key, re-affirmed. */
   kept_old_edge?: { reason: "live_rows_remain" | "other_successors"; other_successors: string[] } | null;
+  /** On a tombstone, how many other authors' live rows still hold the edge. */
+  other_authors?: number;
   /** The fields a server a release behind did not know. */
   ignored_args?: string[];
 }
