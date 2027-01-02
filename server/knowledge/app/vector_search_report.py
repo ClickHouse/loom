@@ -20,7 +20,9 @@ the scope's share of the deployment's scan CPU. The report and its incidents
 `org_whole_read`), and a scope's status carries them for an admin of its namespace
 (`scope_threshold`). A platform admin reads every org's report on
 `/v1/admin/vector_search.report` (`server.insights.app.admin_routes`), less the orgs that
-refuse it and each restricted namespace it cannot read.
+refuse it and each namespace it cannot read. Both leave out, beside the restricted
+namespaces hidden from the caller, the repositories its reach does not cover and the
+namespaces whose default label it does not hold.
 """
 
 from __future__ import annotations
@@ -32,7 +34,8 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.auth.context import current_auth, restricted_hidden
+from server.auth import namespace_labels
+from server.auth.context import current_auth, repositories_hidden, restricted_hidden
 from server.auth.jwt import AuthInfo
 from server.code.app.index import repo_registry
 from server.core import naming
@@ -40,7 +43,7 @@ from server.core.ch import set_query_tag
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import subject_in
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import thresholds
@@ -323,9 +326,11 @@ def paged(
 async def handle_vector_search_report(
     input: VectorSearchReportInput,
 ) -> VectorSearchReportOutput:
-    """One org's report, for an org admin of it, less each restricted namespace hidden from
-    the caller. Every org's is a platform admin's read on `/v1/admin/vector_search.report`:
-    the op refuses a call that names no org."""
+    """One org's report, for an org admin of it, less each namespace an org-wide read by
+    the caller leaves out: a restricted one hidden from it, and those `_hidden_unrestricted`
+    names. Every org's is a platform admin's read on `/v1/admin/vector_search.report`: the
+    op refuses a call that names no org. A restricted set or a grant that cannot be read
+    answers no entry, noted `knowledge: restricted_unread`."""
     set_query_tag(OP)
     if input.org is None:
         raise AuthInsufficientError(EVERY_ORG_REFUSED)
@@ -334,6 +339,22 @@ async def handle_vector_search_report(
     if found == ["*"] or unverified:
         degradations.partial("knowledge", "restricted_unread")
         return VectorSearchReportOutput(**summary)
-    hidden = set(found)
+    hidden = {*found, *await _hidden_unrestricted(input.org)}
     listed = [e for e in await rows(input.org, input.vector_class) if e.namespace not in hidden]
     return paged(input, listed, summary, current_auth())
+
+
+async def _hidden_unrestricted(org: str) -> list[str]:
+    """The namespaces of `org` the report leaves out beside the restricted ones: each
+    repository the caller's reach does not cover (`repositories_hidden`), as an org admin's
+    reach covers none, and each namespace whose default label the caller does not hold
+    (`namespace_labels.hidden_names`), which the gate answers as missing. Empty with auth
+    off. Raises BackendUnavailableError (503) when the repository registry cannot be read
+    and `LabelStateUnavailable` (503) when the label state cannot."""
+    auth = current_auth()
+    if auth is None:
+        return []
+    repositories = await repositories_hidden(auth, org)
+    if repositories == ["*"]:
+        raise BackendUnavailableError("the repositories of the org cannot be read yet")
+    return [*repositories, *await namespace_labels.hidden_names(auth, org)]

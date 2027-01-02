@@ -1801,7 +1801,7 @@ def test_a_platform_admin_reads_every_orgs_report_on_its_route(
         assert info is operator
         return sorted(set(orgs) - {"x"})
 
-    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+    async def hidden(info: Any, orgs: Any, **_: Any) -> list[tuple[str, str]]:
         asked.append(sorted(orgs))
         return [("acme", "secret")]
 

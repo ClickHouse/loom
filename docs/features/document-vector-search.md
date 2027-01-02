@@ -995,6 +995,16 @@ Where to read it:
   `loom.vector.not_helping_scopes`
   ([telemetry](observability/telemetry.md)).
 
+The op and the platform route list no scope of a namespace the caller cannot read: a
+restricted one hidden from it, a repository its reach does not cover (an org admin reads a
+repository only through its claim, a grant or the repository's org-wide readability, and in
+another org a platform admin only through a
+[platform grant](../guides/tokens-and-grants.md#platform-grants)) or one whose default
+label it does not hold, which the gate answers as missing. A label state or a repository
+registry that cannot be read answers 503. A restricted set that cannot be read answers the
+op with no entry and `knowledge: restricted_unread` in `degraded`, and the platform route
+with 503.
+
 ## Settings
 
 All are live settings ([configuration](../reference/configuration.md)).

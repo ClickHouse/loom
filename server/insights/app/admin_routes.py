@@ -589,10 +589,10 @@ async def admin_events_tail(
     namespaces the caller may read.
 
     The rows of a namespace `hidden_namespaces` leaves out, a restricted one the caller
-    may not read or one whose default label it does not hold, are left out before `limit`
-    is applied, so a call that names one answers as for a namespace with no events. A
-    restricted set or a label state that cannot be read in an org the call reads answers
-    503."""
+    may not read, one whose default label it does not hold or a repository its reach does
+    not cover, are left out before `limit` is applied, so a call that names one answers as
+    for a namespace with no events. A restricted set, a label state or a repository
+    registry that cannot be read in an org the call reads answers 503."""
     _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
@@ -608,7 +608,7 @@ async def admin_events_tail(
         input.since_seconds,
         input.limit,
         orgs=orgs,
-        hidden=await hidden_namespaces(auth, orgs),
+        hidden=await hidden_namespaces(auth, orgs, repositories=True),
         filters=filters,
         operator=_raw_event_diagnostics(auth),
     )
@@ -650,9 +650,10 @@ async def admin_budget_violations(
     namespaces the caller may read.
 
     The events of a namespace `hidden_namespaces` leaves out, a restricted one the caller
-    may not read or one whose default label it does not hold, are left out before they are
-    counted or `limit` is applied. A restricted set or a label state that cannot be read in
-    an org the call reads answers 503."""
+    may not read, one whose default label it does not hold or a repository its reach does
+    not cover, are left out before they are counted or `limit` is applied. A restricted
+    set, a label state or a repository registry that cannot be read in an org the call
+    reads answers 503."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -660,9 +661,8 @@ async def admin_budget_violations(
         "read the budget violations of",
         lambda: admin_repo.budget_violation_orgs(since_seconds),
     )
-    rows = await admin_repo.budget_violations(
-        since_seconds, input.limit, orgs=orgs, hidden=await hidden_namespaces(auth, orgs)
-    )
+    hidden = await hidden_namespaces(auth, orgs, repositories=True)
+    rows = await admin_repo.budget_violations(since_seconds, input.limit, orgs=orgs, hidden=hidden)
 
     total = sum(int(r["violations"]) for r in rows)
     out_rows = [
@@ -713,9 +713,10 @@ async def admin_consumers(
     namespaces the caller may read.
 
     The requests, outcome feedback and tagging of a namespace `hidden_namespaces` leaves
-    out, a restricted one the caller may not read or one whose default label it does not
-    hold, are left out before they are counted. A restricted set or a label state that
-    cannot be read in an org the call reads answers 503."""
+    out, a restricted one the caller may not read, one whose default label it does not
+    hold or a repository its reach does not cover, are left out before they are counted. A
+    restricted set, a label state or a repository registry that cannot be read in an org
+    the call reads answers 503."""
     from server.observability.budgets import get_overrides
 
     # The longest window reads every org a shorter one does.
@@ -725,7 +726,7 @@ async def admin_consumers(
         "read the consumers of",
         lambda: admin_repo.consumer_orgs(max(input.windows_seconds)),
     )
-    hidden = await hidden_namespaces(auth, orgs)
+    hidden = await hidden_namespaces(auth, orgs, repositories=True)
     operator = _raw_event_diagnostics(auth)
     windows: list[ConsumersWindow] = []
     for since in input.windows_seconds:
@@ -1381,18 +1382,18 @@ async def admin_fleet_cost(
     and the namespaces the caller may read there.
 
     In every grouping the events of a namespace `hidden_namespaces` leaves out, a
-    restricted one the caller may not read or one whose default label it does not hold,
-    are left out before any sum or `top_n`, and a restricted set or a label state that
-    cannot be read in an org the call reads answers 503. An org's row is the cost of its
-    namespaces the caller may read: one that took the others would tell their cost beside
-    its namespace rows."""
+    restricted one the caller may not read, one whose default label it does not hold or a
+    repository its reach does not cover, are left out before any sum or `top_n`, and a
+    restricted set, a label state or a repository registry that cannot be read in an org
+    the call reads answers 503. An org's row is the cost of its namespaces the caller may
+    read: one that took the others would tell their cost beside its namespace rows."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
     # An org's agents and namespaces, with their cost, are its data as much as its own
     # row, so a refused org's events are left out before any grouping.
     orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
-    hidden = await hidden_namespaces(auth, orgs)
+    hidden = await hidden_namespaces(auth, orgs, repositories=True)
     rows = await admin_repo.fleet_cost(
         since_seconds,
         top_n,
@@ -1430,11 +1431,11 @@ async def admin_vector_search_report(
 ) -> dict[str, Any]:
     """`knowledge.vector_search_report` of every org, or of the one `org` names, for a
     platform admin: the orgs that refuse the subject the token acts for are left out, and
-    each namespace the caller cannot read, a restricted one or one whose default label it
-    does not hold, as `fleet.cost` leaves them out; a restricted set or a label state that
-    cannot be read answers 503. An org admin reads its own org's with the op. Answered as a
-    plain object, the op's fields with its `degraded` notes, which the op's transport would
-    add."""
+    each namespace the caller cannot read, a restricted one, a repository its reach does
+    not cover or one whose default label it does not hold, as `fleet.cost` leaves them out;
+    a restricted set, a repository registry or a label state that cannot be read answers
+    503. An org admin reads its own org's with the op. Answered as a plain object, the op's
+    fields with its `degraded` notes, which the op's transport would add."""
     from server.knowledge.app import vector_search_report as report
 
     set_query_tag("admin.vector_search_report")  # this route is not under the transports
@@ -1446,7 +1447,7 @@ async def admin_vector_search_report(
         listed = await report.rows(org, input.vector_class)
         if info is not None:
             readable = set(await admitted_orgs(info, (e.org for e in listed)))
-            hidden = set(await hidden_namespaces(info, readable))
+            hidden = set(await hidden_namespaces(info, readable, repositories=True))
             listed = [e for e in listed if e.org in readable and (e.org, e.namespace) not in hidden]
         answer = report.paged(input, listed, summary, info).model_dump(mode="json")
         noted = degradations.current()
@@ -1875,18 +1876,22 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
 
 
 async def hidden_namespaces(
-    info: AuthInfo | None, orgs: Iterable[str] | None
+    info: AuthInfo | None, orgs: Iterable[str] | None, *, repositories: bool = False
 ) -> list[tuple[str, str]]:
     """The `(org, namespace)` pairs a platform-admin diagnostic leaves out of `orgs`, sorted:
     each restricted namespace, by its directory row or its repository configuration, that
     the restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose
     grant could not be read included, and each namespace whose default label `info` does
     not hold (`namespace_labels.hidden_names`), which in another org it holds only through
-    platform grants there. Empty with auth off and for no org. The restricted rows of the
-    orgs are read together, before any check: a set that cannot be read raises a 503 with
-    no check started, so the read never answers for part of its orgs. The gate is then
-    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time, and an org's label state
-    that cannot be read raises its 503 and ends the others."""
+    platform grants there. With `repositories`, also each repository the gate does not
+    show `info` at viewer (`context.repositories_hidden`): in another org than its token's,
+    every one no platform grant there admits it to; in its own, one its claim, a grant or
+    org-wide readability does not admit. Empty with auth off and for no org. The
+    restricted rows of the orgs are read together, before any check: a set that cannot be
+    read raises a 503 with no check started, so the read never answers for part of its
+    orgs. The gate is then asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time, and
+    an org's label state or repository registry that cannot be read raises its 503 and
+    ends the others."""
     from server.auth import namespace_labels
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
@@ -1906,6 +1911,8 @@ async def hidden_namespaces(
         async with at_once:
             names = directory().restricted_code_namespaces(org) | restricted[org]
             hidden = set(await namespace_labels.hidden_names(info, org))
+            if repositories:
+                hidden.update(await _repositories_out_of_reach(info, org))
             for name in names - hidden:
                 if not await authz.restricted_verdict(info, Role.VIEWER, org, name):
                     hidden.add(name)
@@ -1919,6 +1926,20 @@ async def hidden_namespaces(
             for check in checks:  # a done check ignores it
                 check.cancel()
     return [pair for pairs in found for pair in pairs]
+
+
+async def _repositories_out_of_reach(info: AuthInfo, org: str) -> list[str]:
+    """The repositories of `org` the gate does not show `info` at viewer
+    (`context.repositories_hidden`), each check answered from one read of the org's
+    registry. Raises BackendUnavailableError (503) when the registry cannot be read."""
+    from server.auth.context import repositories_hidden
+    from server.auth.directory import repositories_read_once
+
+    with repositories_read_once():
+        names = await repositories_hidden(info, org)
+    if names == ["*"]:
+        raise BackendUnavailableError("the repositories of an org cannot be read yet")
+    return names
 
 
 async def _orgs_to_read(

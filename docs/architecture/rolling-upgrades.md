@@ -40348,6 +40348,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_anchor_pass.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1487. **The platform-admin feeds and the vector search report leave out the repositories
+      the caller's reach does not cover** (no migration, no setting, no wire field;
+      `admin_routes.hidden_namespaces`, `vector_search_report.handle_vector_search_report`).
+      N's `/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
+      `vector_search.report` leave out, beside the restricted and labelled namespaces,
+      each repository the gate would not show the caller at viewer: in another org than
+      its token's, every one no platform grant there admits it to, and in its own, every
+      one its claim, a grant or the repository's org-wide readability does not admit. N's
+      `knowledge.vector_search_report` leaves out such a repository of the org admin's and
+      each namespace whose default label it does not hold. Each answers 503 where an org's
+      repository registry, or for the op its label state, cannot be read. N-1 lists,
+      counts and sums those rows and reads no registry for them, and its op reads no label
+      state. So the same call can be answered more rows, larger counts and larger spend by
+      N-1 than by N, and a 503 by N alone. A call is answered by the build of the replica
+      it reaches, so this holds for every call once every replica runs N. A report's
+      cursor holds the last entry's rank key alone, so a page that either build serves
+      after the other's lists the entries it serves past that key. A rollback needs no
+      step. `tests/unit/test_admin_diagnostics_restricted_namespaces.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

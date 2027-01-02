@@ -17,7 +17,15 @@ A namespace whose default label names a namespace the caller does not read is le
 the same way, by `events.tail`, `budget.violations`, `consumers`, `fleet.cost`,
 `vector_search.report` and `audit.summary`, named or not, and an org whose label state
 cannot be read answers 503. The repositories of `workers.status` leave out a registered
-restricted repository the caller may not read."""
+restricted repository the caller may not read.
+
+A repository the gate would not show the caller at viewer is left out the same way, by
+`events.tail`, `budget.violations`, `consumers`, `fleet.cost` and `vector_search.report`,
+in the one pair list their statements bind: in another org, one no platform grant admits
+the caller to; in its own, one its claim does not cover. An org whose repository registry
+cannot be read answers 503. An org admin's `knowledge.vector_search_report` leaves out such
+a repository and a labelled namespace, and answers 503 when either state cannot be
+read."""
 
 from __future__ import annotations
 
@@ -35,6 +43,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth import aliases, authz, namespace_labels, scim, tenancy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
+from server.code.app.index import repo_registry
 from server.core import grant_cache
 from server.core.ch_params import fits
 from server.core.errors import (
@@ -107,8 +116,10 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     inputs: `restricted` by org, `unread` the orgs whose restricted set cannot be read,
     `asked` the orgs it was read for, `grants` by (org, namespace, subject),
     `grants_unread` to fail the grant read, `repositories` the configured code entries,
-    `held` what the cell check raises for an org, and `sent` the parameters of each
-    statement the admin store sent."""
+    `registered` the registry's repositories by org, `registry_unread` the orgs whose
+    registry cannot be read, `registry_asked` the orgs it was read for, `held` what the cell
+    check raises for an org, and `sent` the parameters of each statement the admin store
+    sent."""
     client = _Recording(KeptCH(tmp_path, *(ddl(t) for t in _TABLES), *_inserts()))
     state: dict[str, Any] = {
         "restricted": dict(_RESTRICTED),
@@ -117,6 +128,9 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         "grants": {},
         "grants_unread": False,
         "repositories": [],
+        "registered": {},
+        "registry_unread": set(),
+        "registry_asked": [],
         "held": {},
         "sent": client.sent,
     }
@@ -149,6 +163,15 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         found = (c for c in state["repositories"] if (c.org, c.namespace) == (org, namespace))
         return next(found, None)
 
+    async def registered_namespaces(org: str, **_: Any) -> frozenset[str]:
+        state["registry_asked"].append(org)
+        if org in state["registry_unread"]:
+            raise RuntimeError("the registry cannot be read")
+        return frozenset(state["registered"].get(org, ()))
+
+    async def registered(org: str, namespace: str, **_: Any) -> bool:
+        return namespace in await registered_namespaces(org)
+
     monkeypatch.setattr(admin_repo, "_default_client", lambda: client)
     monkeypatch.setattr(nc, "restricted_set", restricted_set)
     monkeypatch.setattr(nc, "restricted_sets", restricted_sets)
@@ -156,6 +179,8 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.setattr(nc, "_read_began", {})
     monkeypatch.setattr(repos, "config_entries", lambda: list(state["repositories"]))
     monkeypatch.setattr(repos, "config_entry", entry)
+    monkeypatch.setattr(repo_registry, "registered_namespaces", registered_namespaces)
+    monkeypatch.setattr(repo_registry, "registered", registered)
     monkeypatch.setattr(authz, "read_grant_role", read_grant)
     monkeypatch.setattr(aliases, "subject_aliases", spellings)
     monkeypatch.setattr(scim, "refuses_auth", admits)
@@ -813,3 +838,219 @@ def test_a_label_state_unread_in_one_org_answers_503(
     answer = _post(route, body)
     assert answer.status_code == 503, answer.text
     assert not {"rows", "windows", "entries"} & set(answer.json())
+
+
+# ---- a repository the caller's reach does not cover ---------------------------------
+
+# globex's `web` is a registered repository: the `*` platform admin of acme reads a
+# repository of another org only through a platform grant there, and holds none.
+_REPOSITORY = ("globex", "web")
+_IN_REACH = sorted(set(_READABLE) - {_REPOSITORY})
+# Each feed, in every grouping.
+_FEEDS = [
+    ("events.tail", _HOUR),
+    ("budget.violations", _HOUR),
+    ("consumers", {"windows_seconds": [3600]}),
+    ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
+    ("fleet.cost", {**_HOUR, "group_by": "agent"}),
+    ("fleet.cost", {**_HOUR, "group_by": "org"}),
+]
+
+
+@pytest.fixture
+def repository(state, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`state` with globex's `web` registered as a repository, and the platform grants of
+    `platform_grants` by (org, namespace), none to start with."""
+    state["registered"] = {"globex": {"web"}}
+    state["platform_grants"] = set()
+
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        held = {ns for o, ns in state["platform_grants"] if o == org}
+        return grant_cache.GrantMap(
+            ranks=dict.fromkeys(held, 1) if subject == "platform:ops" else {}
+        )
+
+    monkeypatch.setattr(grant_cache, "_read", read)
+    grant_cache.clear()
+    return state
+
+
+def test_every_feed_leaves_out_a_repository_the_callers_reach_does_not_cover(repository) -> None:
+    """Fails when a feed lists, counts or sums the rows of a repository of another org that
+    no platform grant there admits the caller to: its requests, violations, spend, outcome
+    feedback and tagging."""
+    assert sorted(_tail({})) == _IN_REACH
+    assert _tail({"org": "globex", "namespace": "web"}) == []
+    answer = _post("budget.violations", _HOUR)
+    assert answer.status_code == 200, answer.text
+    assert {r["namespace"]: r["violations"] for r in answer.json()["rows"]} == {
+        "triage": 1,
+        "vault": 1,
+    }
+    assert answer.json()["total_violations"] == 2
+    for group_by, keys in (
+        ("org", {"acme", "globex"}),
+        ("namespace", {"triage", "vault"}),
+        ("agent", {"acme-triage-agent", "globex-vault-agent"}),
+    ):
+        rows = _rows("fleet.cost", {**_HOUR, "group_by": group_by})
+        assert {r["key"]: (r["total_cost_usd"], r["total_calls"]) for r in rows} == {
+            key: (1.25, 1) for key in keys
+        }, group_by
+    answer = _post("consumers", {"windows_seconds": [3600]})
+    assert answer.status_code == 200, answer.text
+    (window,) = answer.json()["windows"]
+    names = [f"{org}-{ns}" for org, ns in _IN_REACH]
+    assert sorted(r["consumer"] for r in window["rows"]) == sorted(
+        [*(f"{name}-bot" for name in names), *(f"{name}-hook" for name in names)]
+    )
+    assert sorted((t["org"], t["agent"]) for t in window["tagging"]) == sorted(
+        (org, f"{org}-{ns}-agent") for org, ns in _IN_REACH
+    )
+    # Only the other org's registry is read: a `*` claim covers every repository of the
+    # token's own org it does not name.
+    assert set(repository["registry_asked"]) == {"globex"}
+
+
+def test_the_platform_report_leaves_out_the_repository(
+    repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `/v1/admin/vector_search.report` lists the scopes of a repository of
+    another org that no platform grant there admits the caller to."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+    from server.knowledge.app import vector_search_report as report
+
+    async def rows(org: str | None, cls: str | None, **_: Any) -> list[VectorSearchReportEntry]:
+        return [
+            VectorSearchReportEntry.model_validate({**_REPORTED, "org": o, "namespace": ns})
+            for o, ns in _PLACES
+        ]
+
+    async def summary() -> dict[str, Any]:
+        return {"last_pass_at": None, "report_share": 0.8}
+
+    monkeypatch.setattr(report, "rows", rows)
+    monkeypatch.setattr(report, "watch_summary", summary)
+    assert _reported() == _IN_REACH
+    repository["registry_unread"].add("globex")
+    assert _post("vector_search.report", {}).status_code == 503
+
+
+def test_a_platform_grant_on_the_repository_admits_its_rows(repository) -> None:
+    repository["platform_grants"].add(_REPOSITORY)
+    assert sorted(_tail({})) == _READABLE
+    rows = _rows("fleet.cost", {**_HOUR, "group_by": "org"})
+    assert {r["key"]: r["total_calls"] for r in rows} == {"acme": 1, "globex": 2}
+
+
+def test_a_repository_of_its_own_org_its_claim_does_not_cover_is_left_out(repository) -> None:
+    """In its token's own org, a `*` claim reads every repository; a claim that names other
+    namespaces reads none it does not name and holds no grant on."""
+    repository["registered"] = {"acme": {"triage"}}
+    assert sorted(_tail({})) == _READABLE
+    assert sorted(_tail({}, _token("ops"))) == sorted(set(_READABLE) - {("acme", "triage")})
+
+
+def test_every_statement_binds_the_repository_in_the_one_hidden_pair_list(repository) -> None:
+    for route, body in _FEEDS:
+        repository["sent"].clear()
+        assert _post(route, body).status_code == 200
+        scoped = [p for p in repository["sent"] if "orgs" in p]
+        assert scoped, route
+        for params in scoped:
+            assert sorted(map(tuple, params["ns_hidden"])) == sorted({*_HIDDEN, _REPOSITORY})
+
+
+@pytest.mark.parametrize(("route", "body"), _FEEDS)
+def test_a_repository_registry_unread_in_one_org_answers_503(
+    repository, route: str, body: dict[str, Any]
+) -> None:
+    """Fails when a feed answers as if an org held no repository while its registry cannot
+    be read."""
+    repository["registry_unread"].add("globex")
+    answer = _post(route, body)
+    assert answer.status_code == 503, answer.text
+    assert not {"rows", "windows"} & set(answer.json())
+
+
+def test_with_auth_off_no_registry_is_read(repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    assert sorted(_tail({}, None)) == sorted(_PLACES)
+    assert repository["registry_asked"] == []
+
+
+# ---- an org admin's report ------------------------------------------------------------
+
+# acme's scopes in the report: `triage`, whose default label names `vault`; `vault`, which is
+# restricted; `code-acme-app`, a registered repository; and `docs`.
+_ORG_SCOPES = ("triage", "vault", "code-acme-app", "docs")
+
+
+@pytest.fixture
+def org_report(labelled, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`labelled` with acme's `_ORG_SCOPES` in the vector search report, `code-acme-app`
+    registered as a repository, and no grant stored for anyone."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+    from server.knowledge.app import vector_search_report as report
+
+    async def rows(org: str | None, cls: str | None, **_: Any) -> list[VectorSearchReportEntry]:
+        assert org == "acme"
+        return [
+            VectorSearchReportEntry.model_validate({**_REPORTED, "org": org, "namespace": ns})
+            for ns in _ORG_SCOPES
+        ]
+
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={})
+
+    monkeypatch.setattr(report, "rows", rows)
+    monkeypatch.setattr(grant_cache, "_read", read)
+    grant_cache.clear()
+    labelled["registered"] = {"acme": {"code-acme-app"}}
+    return labelled
+
+
+def _org_admin(*namespaces: str) -> Any:
+    """An org admin of acme named `ada`, on a claim that names `namespaces`, as a sign-in's
+    does."""
+    token = mint_token(subject="ada", org="acme", namespaces=list(namespaces), roles=["org_admin"])
+    return verify_token(token)
+
+
+async def _org_reported(caller: Any) -> list[str]:
+    """The namespaces of acme's report, by the op, for `caller`."""
+    from server.auth.context import set_current_auth
+    from server.knowledge.api.models_vector_search import VectorSearchReportInput
+    from server.knowledge.app import vector_search_report as report
+
+    set_current_auth(caller)
+    answer = await report.handle_vector_search_report(VectorSearchReportInput(org="acme"))
+    return sorted(e.namespace for e in answer.entries)
+
+
+async def test_the_org_admins_report_leaves_out_a_labelled_namespace_and_an_unread_repository(
+    org_report,
+) -> None:
+    """Fails when the op lists the scopes of a namespace whose default label names one the
+    org admin may not read, which the gate answers as missing, or of a repository its claim
+    and grants do not admit, which an org admin's reach does not cover."""
+    assert await _org_reported(_org_admin("docs")) == ["docs"]
+
+
+async def test_an_org_admin_whose_claim_covers_the_repository_reads_its_scopes(
+    org_report,
+) -> None:
+    """A `*` claim covers every repository of its org it does not name."""
+    assert await _org_reported(_org_admin("*")) == ["code-acme-app", "docs"]
+
+
+async def test_the_org_admins_report_answers_503_where_a_label_state_or_registry_is_unread(
+    org_report,
+) -> None:
+    org_report["labels_unread"].add("acme")
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await _org_reported(_org_admin("docs"))
+    org_report["labels_unread"].clear()
+    org_report["registry_unread"].add("acme")
+    with pytest.raises(BackendUnavailableError):
+        await _org_reported(_org_admin("docs"))

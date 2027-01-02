@@ -2040,7 +2040,16 @@ exist:
   `fleet.cost`, `vector_search.report` and the repositories of `workers.status` leave
   out a namespace whose default label the caller does not hold the same way, and answer
   503, or leave the repositories out, when an org's label state cannot be read
-  ([labels](labels.md)). `audit.summary` also leaves out, as an org-wide `audit.list`
+  ([labels](labels.md)). `events.tail`, `budget.violations`, `consumers` and `fleet.cost`
+  also leave out, in the same term of their statements, each repository the gate would
+  not show the caller at viewer (`context.repositories_hidden`): in another org than its
+  token's, every repository no platform grant there admits it to, and in its own, every
+  one its claim, a grant or the repository's org-wide readability does not admit. They
+  answer 503 when an org's repository registry cannot be read. `vector_search.report`
+  leaves such a repository out too, and so does the org admin's
+  `knowledge.vector_search_report`, beside each namespace whose default label its caller
+  does not hold, answering 503 when the registry or the label state cannot be read.
+  `audit.summary` also leaves out, as an org-wide `audit.list`
   does, the rows of a namespace whose default label the request does not hold and of a
   collection the caller cannot read, an erasure row under `-` that names one, and a row
   that names a labelled row the caller's label scope does not admit. Such a row counts
@@ -3380,7 +3389,9 @@ operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a ro
 org's whose bot its key or its revoker names. An `sa:` subject that is no registered
 bot's, such as a person's own token, names no org and is listed. A decision it cannot
 read in one org answers 503 for the whole read, and so does a restricted set or a label
-state a diagnostic cannot read in an org it reads; `workers.status` leaves its
+state a diagnostic cannot read in an org it reads, and a repository registry that
+`budget.violations`, `consumers`, `events.tail` or `fleet.cost` cannot read there;
+`workers.status` leaves its
 repositories out instead and answers the rest. It also leaves out the repositories a
 diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
 whose default label it does not hold. The document anchor worker's pass outcome counts the

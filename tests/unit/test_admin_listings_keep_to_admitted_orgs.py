@@ -248,7 +248,7 @@ def _reported(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     async def summary() -> dict[str, Any]:
         return {"last_pass_at": None, "report_share": 0.8}
 
-    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+    async def hidden(info: Any, orgs: Any, **_: Any) -> list[tuple[str, str]]:
         asked.append(sorted(orgs))
         return [("acme", "payroll")]
 
@@ -1781,7 +1781,7 @@ def test_a_read_naming_no_org_keeps_a_suspended_orgs_rows(
         row |= {"trace_id": "", "pack_tokens": None, "pack_sections": {}}
         return [{**row, "org": org} for org in orgs]
 
-    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+    async def hidden(info: Any, orgs: Any, **_: Any) -> list[tuple[str, str]]:
         return []
 
     async def local_states() -> dict[str, str]:

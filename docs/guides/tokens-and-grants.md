@@ -328,6 +328,9 @@ subject with the `platform:` prefix, which no account, sign-up or token takes:
 A platform admin with no platform grant on a namespace of another org does not reach it, and
 in its own org it reaches what its member role and grants reach: the role reaches no tenant
 ([operators and tenant content](../architecture/security.md#operators-and-tenant-content)).
+Its reports across orgs (`/v1/admin/events.tail`, `budget.violations`, `consumers`,
+`fleet.cost` and `vector_search.report`) leave out the rows of each repository it does not
+reach this way.
 In another org a call that names no namespace passes only for the platform ops and the few
 ops whose handler asks the gate for each namespace (`memory.get_by_id`,
 `memory.update_by_id`, `namespace.list_accessible`, `search.query`). A namespace snapshot's

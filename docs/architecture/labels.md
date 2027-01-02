@@ -640,7 +640,8 @@ admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 `namespace.list`, `admin.users` and the unread sources an erasure's status names
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
 included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
-namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
+namespace; `namespace.browse`, before its page's `LIMIT`; an org admin's
+`knowledge.vector_search_report`, before its page; and the platform-admin
 diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
 `/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
 `vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
