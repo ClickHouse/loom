@@ -4350,6 +4350,52 @@ def test_questions_of_another_tenant_answer_as_missing(control_plane_url, seed, 
     assert found.status_code == 200 and found.json()["precedents"] == [], found.text[:300]
 
 
+def test_registering_an_inbox_name_of_namespace_a_tells_b_nothing_of_a(
+    control_plane_url, seed, tokens
+) -> None:
+    """B's admin registers, from namespace B, A's question inbox, which A's first question
+    registered, and a question inbox name nobody holds: both answer the same 422, so the
+    answer tells nothing of whether A exists or asks questions. An ordinary inbox A holds
+    answers 409 INBOX_OWNED_ELSEWHERE without A's name (inbox names are unique in the org),
+    and no call writes an inbox."""
+    assert seed.question_inbox and seed.inbox, "the seed registered no inbox"
+    ident = {"org": seed.org, "namespace": seed.ns_b, "agent": "b"}
+    free = f"questions-tenant-z-{uuid.uuid4().hex[:6]}"
+    refusals = []
+    for name in (seed.question_inbox, free):
+        r = _post(
+            control_plane_url,
+            tokens["b_admin"],
+            "inbox.register",
+            {**ident, "inbox": name, "owner_agent": "b"},
+        )
+        assert r.status_code == 422, (name, r.status_code, r.text[:300])
+        refusals.append(_missing(r, name))
+    assert refusals[0] == refusals[1]
+    r = _post(
+        control_plane_url,
+        tokens["b_admin"],
+        "inbox.register",
+        {**ident, "inbox": seed.inbox, "owner_agent": "b"},
+    )
+    assert r.status_code == 409, r.text[:300]
+    assert r.json()["detail"]["code"] == "INBOX_OWNED_ELSEWHERE", r.text[:300]
+    assert seed.ns_a not in r.text and not seed.leaked(r.text), r.text[:300]
+    listed = _post(control_plane_url, tokens["b_admin"], "inbox.list", ident)
+    assert listed.status_code == 200, listed.text[:300]
+    names = {i["inbox"] for i in listed.json()["inboxes"]}
+    assert names.isdisjoint({seed.question_inbox, free, seed.inbox}), names
+    held = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "inbox.list",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a"},
+    )
+    assert held.status_code == 200, held.text[:300]
+    owners = {i["inbox"]: i["owner_namespace"] for i in held.json()["inboxes"]}
+    assert owners.get(seed.question_inbox) == seed.ns_a and owners.get(seed.inbox) == seed.ns_a
+
+
 def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     control_plane_url, seed, tokens
 ) -> None:
