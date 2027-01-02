@@ -108,25 +108,24 @@ def _runs(
 
 
 SERVED = {"shard": agents.Served("shard", "s"), "today": agents.Served("today", "t")}
-# The most one run's model calls cost (`--agent-run-usd`), which no priced run here reaches,
-# so an estimate cannot be mistaken for a run's own dollars.
+# The most one run's model calls cost (`--agent-run-usd`), which no priced run here reaches.
 BOUND = 7.5
 ARGS: Any = SimpleNamespace(agent_concurrency=2, agent_run_usd=BOUND)
 
 
 @dataclass
 class Saved:
-    """What paired_runs hands `record`, runs' dollars, and `estimated`, runs at the
-    bound."""
+    """The runs' dollars paired_runs hands `record`, and how many runs it hands
+    `estimated`."""
 
     dollars: list[float] = field(default_factory=list)
-    estimated: int = 0
+    unpriced: int = 0
 
     def record(self, usd: float) -> None:
         self.dollars.append(usd)
 
-    def estimate(self) -> None:
-        self.estimated += 1
+    def estimated(self) -> None:
+        self.unpriced += 1
 
 
 async def test_a_task_broken_on_either_path_is_replaced_by_the_next_query(monkeypatch) -> None:
@@ -235,16 +234,16 @@ async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
     run = "task arguana/q0's run on the today path ended with no reply"
     with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$"):
         await agents.paired_runs(
-            _tasks(1), 1, SERVED, ARGS, spent.append, saved.record, saved.estimate
+            _tasks(1), 1, SERVED, ARGS, spent.append, saved.record, saved.estimated
         )
     assert len(spent) == 1  # the shard run's reply
-    # The run that stops the tasks is saved at the bound before the stop, and named.
-    assert (saved.dollars, saved.estimated) == ([], 1)
+    # The run that stops the tasks is handed to `estimated` before the stop, and named.
+    assert (saved.dollars, saved.unpriced) == ([], 1)
     err = capsys.readouterr().err
-    assert re.fullmatch(f"model dollars estimated at --agent-run-usd 7.5: {run}{why}: .+\n", err)
+    assert re.fullmatch(f"model dollars estimated: {run}{why}: .+\n", err)
 
 
-async def test_a_reply_whose_usage_has_no_price_stops_the_tasks_saved_at_the_bound(
+async def test_a_reply_whose_usage_has_no_price_stops_the_tasks_and_is_estimated(
     monkeypatch,
 ) -> None:
     async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
@@ -256,8 +255,10 @@ async def test_a_reply_whose_usage_has_no_price_stops_the_tasks_saved_at_the_bou
 
     unpriced = r"^task arguana/q0's run on the shard path: no price for the agent's models \['no-"
     with pytest.raises(agents.Unpriced, match=unpriced):
-        await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, _unspent, saved.record, saved.estimate)
-    assert (saved.dollars, saved.estimated) == ([], 1)
+        await agents.paired_runs(
+            _tasks(1), 1, SERVED, ARGS, _unspent, saved.record, saved.estimated
+        )
+    assert (saved.dollars, saved.unpriced) == ([], 1)
 
 
 async def test_a_run_that_cost_more_than_the_bound_stops_the_tasks_with_its_dollars_saved(
@@ -273,15 +274,15 @@ async def test_a_run_that_cost_more_than_the_bound_stops_the_tasks_with_its_doll
     saved = Saved()
 
     over = (
-        f"^task arguana/q0's run on the shard path cost \\${one:g}, more than --agent-run-usd "
-        f"{one / 2}: the spend cap's margin is too small$"
+        f"^task arguana/q0's run on the shard path cost {re.escape(f'${one}')}, more than "
+        f"--agent-run-usd {re.escape(str(one / 2))}: the spend cap's margin is too small$"
     )
     with pytest.raises(agents.OverBound, match=over):
         await agents.paired_runs(
-            _tasks(1), 1, SERVED, below, _unspent, saved.record, saved.estimate
+            _tasks(1), 1, SERVED, below, _unspent, saved.record, saved.estimated
         )
     # Saved before the stop; at the bound, a run passes.
-    assert (saved.dollars, saved.estimated) == ([pytest.approx(one)], 0)
+    assert (saved.dollars, saved.unpriced) == ([pytest.approx(one)], 0)
     spent: list[float] = []
     at: Any = SimpleNamespace(agent_concurrency=1, agent_run_usd=one)
     await agents.paired_runs(_tasks(1), 1, SERVED, at, spent.append, _unrecorded, _unestimated)
@@ -320,16 +321,16 @@ async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_
 
     with pytest.raises(Stop):
         await agents.paired_runs(
-            _tasks(4), 4, SERVED, four_at_once, spent, saved.record, saved.estimate
+            _tasks(4), 4, SERVED, four_at_once, spent, saved.record, saved.estimated
         )
 
     two = cost_accumulator.turn_cost_usd(MODEL, input_tokens=20, output_tokens=2)
     # q3, cancelled before it wrote its usage file, cannot be told from a run that lost it:
-    # it is saved at the bound.
-    assert (saved.dollars, saved.estimated) == (pytest.approx([two, two]), 1)
+    # it is estimated.
+    assert (saved.dollars, saved.unpriced) == (pytest.approx([two, two]), 1)
     assert capsys.readouterr().err == (
-        "model dollars estimated at --agent-run-usd 7.5: task arguana/q3's run on the shard "
-        "path ended with no reply and no usage file: its spend cannot be counted\n"
+        "model dollars estimated: task arguana/q3's run on the shard path ended with no reply "
+        "and no usage file: its spend cannot be counted\n"
     )
 
 
@@ -338,7 +339,7 @@ async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_
     ["{", "directory", json.dumps({"models": ["no-such-model"], "usage": USED})],
     ids=["not-json", "unreadable", "unpriced"],
 )
-async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_bound(
+async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_estimated(
     kept, monkeypatch, capsys
 ) -> None:
     both_in_flight = asyncio.Event()
@@ -370,15 +371,14 @@ async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_b
 
     with pytest.raises(RuntimeError, match="^the stop$"):
         await agents.paired_runs(
-            _tasks(3), 3, SERVED, three_at_once, _unspent, saved.record, saved.estimate
+            _tasks(3), 3, SERVED, three_at_once, _unspent, saved.record, saved.estimated
         )
 
-    # q1's file prices its call; q2's prices nothing, so it is saved at the bound, the one
-    # run named.
+    # q1's file prices its call; q2's prices nothing, so it is estimated, the one run named.
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
-    assert (saved.dollars, saved.estimated) == ([pytest.approx(one)], 1)
+    assert (saved.dollars, saved.unpriced) == ([pytest.approx(one)], 1)
     q2 = "task arguana/q2's run on the shard path ended with no reply: "
-    line = f"model dollars estimated at --agent-run-usd 7.5: {q2}"
+    line = f"model dollars estimated: {q2}"
     assert re.fullmatch(
         f"{re.escape(line)}.+: its spend cannot be counted\n", capsys.readouterr().err
     )
@@ -405,12 +405,12 @@ async def test_a_cancelled_run_that_cost_more_than_the_bound_is_named_on_stderr(
 
     with pytest.raises(RuntimeError, match="^the stop$"):
         await agents.paired_runs(
-            _tasks(2), 2, SERVED, two_at_once, _unspent, saved.record, saved.estimate
+            _tasks(2), 2, SERVED, two_at_once, _unspent, saved.record, saved.estimated
         )
 
-    assert (saved.dollars, saved.estimated) == ([pytest.approx(three)], 0)
+    assert (saved.dollars, saved.unpriced) == ([pytest.approx(three)], 0)
     assert capsys.readouterr().err == (
-        f"task arguana/q1's run on the shard path cost ${three:g}, more than --agent-run-usd "
+        f"task arguana/q1's run on the shard path cost ${three}, more than --agent-run-usd "
         f"{three / 2}: the spend cap's margin is too small\n"
     )
 

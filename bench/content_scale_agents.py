@@ -170,7 +170,7 @@ class Unread(ValueError):
     spend could not be counted."""
 
 
-def _run(task: Task, path: str) -> str:
+def _run_name(task: Task, path: str) -> str:
     return f"task {task.set}/{task.query_id}'s run on the {path} path"
 
 
@@ -183,7 +183,7 @@ def run_usd(
     replaced). Unread when it kept none, or one outside the contract, since under the
     contract every command writes it first, before anything else; Unpriced for usage the
     price table cannot price. Both name the run."""
-    run = _run(task, path)
+    run = _run_name(task, path)
     if reply is None:
         run += " ended with no reply"
         try:
@@ -204,17 +204,15 @@ class OverBound(ValueError):
 
     def __init__(self, task: Task, path: str, usd: float, bound: float) -> None:
         super().__init__(
-            f"{_run(task, path)} cost ${usd:g}, more than --agent-run-usd {bound}: the spend "
-            "cap's margin is too small"
+            f"{_run_name(task, path)} cost ${usd}, more than --agent-run-usd {bound}: the "
+            "spend cap's margin is too small"
         )
 
 
-def _estimated(why: ValueError, args: argparse.Namespace, estimated: Callable[[], None]) -> None:
-    """One run at `--agent-run-usd` handed to `estimated`, named on stderr with `why`
-    nothing prices it."""
-    print(
-        f"model dollars estimated at --agent-run-usd {args.agent_run_usd}: {why}", file=sys.stderr
-    )
+def _estimate(why: ValueError, estimated: Callable[[], None]) -> None:
+    """A run no usage prices handed to `estimated`, named on stderr with the reason
+    (`why`)."""
+    print(f"model dollars estimated: {why}", file=sys.stderr)
     estimated()
 
 
@@ -223,23 +221,23 @@ def _cancelled(
     path: str,
     usage_file: str,
     held: Sequence[str],
-    args: argparse.Namespace,
+    bound: float,
     record: Callable[[float], None],
     estimated: Callable[[], None],
 ) -> None:
     """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`: its
-    usage file's, else one run at `--agent-run-usd` handed to `estimated` (`_estimated`). A
-    run cancelled before its command wrote the file cannot be told from one that lost it, so
-    it is estimated too. A run past the bound is named on stderr, as the tasks are stopping
-    anyway."""
+    usage file's, else the run is handed to `estimated` (`_estimate`). A run cancelled
+    before its command wrote the file cannot be told from one that lost it, so it is
+    estimated too. A run that cost more than `bound` is named on stderr, as the tasks are
+    stopping anyway."""
     try:
         usd = run_usd(task, path, None, usage_file, held)
     except (Unread, Unpriced) as e:
-        _estimated(e, args, estimated)
+        _estimate(e, estimated)
         return
     record(usd)
-    if usd > args.agent_run_usd:
-        print(OverBound(task, path, usd, args.agent_run_usd), file=sys.stderr)
+    if usd > bound:
+        print(OverBound(task, path, usd, bound), file=sys.stderr)
 
 
 def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> dict[str, Any]:
@@ -324,9 +322,9 @@ async def paired_runs(
     go to `spent` as it ends: its reply's, else its usage file's (`run_usd`). A run
     cancelled in flight, as the others are once one raises, hands its usage file's dollars
     to `record`. A run with no priced usage stops the tasks (Unread, Unpriced): it, and each
-    cancelled run whose file prices nothing, is one run at `--agent-run-usd`, the most one
-    run's model calls cost, handed to `estimated`, never as nothing. A run that cost more
-    than that bound hands its dollars to `record` and stops the tasks (OverBound). Neither
+    cancelled run whose file prices nothing, is handed to `estimated`, which prices it,
+    never as nothing. A run that cost more than `--agent-run-usd`, the most one run's model
+    calls cost, hands its dollars to `record` and stops the tasks (OverBound). Neither
     `record` nor `estimated` may raise. The usage files are in a temporary directory,
     removed once the tasks end or stop."""
     held = [s.token for s in served.values()]
@@ -344,7 +342,7 @@ async def paired_runs(
                 result = await agent_run(tasks[i], reached, held, args, usage_file)
             except asyncio.CancelledError:
                 # The command's process group is killed by now, so its file is final.
-                _cancelled(tasks[i], path, usage_file, held, args, record, estimated)
+                _cancelled(tasks[i], path, usage_file, held, args.agent_run_usd, record, estimated)
                 raise
             if result.reply is None:
                 unreplied += 1
@@ -352,7 +350,7 @@ async def paired_runs(
                 usd = run_usd(tasks[i], path, result.reply, usage_file, held)
             except (Unread, Unpriced) as e:
                 # Saved before the stop, so the run that causes it is not lost.
-                _estimated(e, args, estimated)
+                _estimate(e, estimated)
                 raise
             if usd > args.agent_run_usd:
                 record(usd)

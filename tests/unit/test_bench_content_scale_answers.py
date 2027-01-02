@@ -1252,12 +1252,13 @@ ONE_CALL = {"calls": 1, "input_tokens": 1000, "output_tokens": 100}
 
 
 async def _stopped(
-    monkeypatch, tmp_path: Path, cancelled: str, replied: bool = True
+    monkeypatch, tmp_path: Path, cancelled: str, replied: bool = True, bound: float = BOUND
 ) -> tuple[list[dict[str, Any]], str]:
     """The spend h1_agents saved last, and why it stopped, when the first task's shard run
     ends while the second task's is in flight, which the stop cancels with `cancelled` in
-    its usage file. The first run replies with one call, whose dollars reach the cap; not
-    `replied`, it ends with no reply and no usage file, which stops the tasks (Unread)."""
+    its usage file. The first run replies with one call, whose dollars reach the cap, or
+    stop the tasks when they pass `bound` (OverBound); not `replied`, it ends with no reply
+    and no usage file, which stops the tasks (Unread)."""
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
     second_in_flight = asyncio.Event()
 
@@ -1279,6 +1280,7 @@ async def _stopped(
     monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 0.0))
     # The run's $80 and no hour kept: the first reply's dollars reach the cap.
     args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=80.0 + one / 2))
+    args.agent_run_usd = bound
     results: dict[str, Any] = {"answers": {}, "spend": []}
     saved: list[dict[str, Any]] = []
     today = agents.Served("http://answers.invalid", "today-token")
@@ -1311,7 +1313,9 @@ async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_sav
     assert [e["dollars"] for e in spend] == pytest.approx([2 * one])
 
 
-ESTIMATED = "agent runs with no priced usage, at --agent-run-usd 7.5 each"
+ESTIMATED = (
+    "agent runs with no priced usage, each at --agent-run-usd 7.5 or the most a run cost, if more"
+)
 
 
 async def test_a_cancelled_run_whose_usage_file_prices_nothing_is_saved_at_the_bound(
@@ -1354,9 +1358,23 @@ async def test_each_run_with_no_priced_usage_is_counted_in_the_one_estimated_ent
     assert hosted.metered({}, [{"spend": spend}], 0.0) == 2 * BOUND
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 2
-    assert all(
-        line.startswith("model dollars estimated at --agent-run-usd 7.5: ") for line in lines
-    )
+    assert all(line.startswith("model dollars estimated: ") for line in lines)
+
+
+async def test_a_run_that_cost_more_than_the_bound_stops_the_agents_and_sets_the_estimates(
+    monkeypatch, tmp_path
+) -> None:
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
+
+    spend, why = await _stopped(monkeypatch, tmp_path, "{", bound=one / 2)
+
+    # The reply is measured and stops the agents; the run its stop cancels is estimated at
+    # what the reply cost, as the bound is shown too small.
+    over = f"cost ${one}, more than --agent-run-usd {one / 2}: the spend cap's margin is too small"
+    assert why.endswith(f"'s run on the shard path {over}")
+    measured, estimate = spend
+    assert measured["dollars"] == pytest.approx(one)
+    assert (estimate["runs"], estimate["dollars"]) == (1, pytest.approx(one))
 
 
 async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_on(
