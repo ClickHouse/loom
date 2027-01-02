@@ -249,6 +249,9 @@ async def test_a_name_single_sign_on_gives_is_refused_where_it_gives_names(
 
 
 async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
+    """The refusal names the namespace the caller sent and offers no join: its holder may
+    be one the caller does not read, a closed repository included, which `namespace.join`
+    answers as a missing name."""
     receiving.ch.taken.add("widgets-main")
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add(_external())
@@ -257,8 +260,8 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
     # Another namespace here alone would fit no shipment: the sentence says the condition.
     assert detail["message"] == (
         "the namespace 'widgets-main' is taken in this org; a shipment fits an entry only "
-        "under the namespace of the indexer's own entry, so give both entries the same "
-        "other namespace"
+        "under the namespace of the indexer's own entry, so give both entries the same other "
+        "namespace"
     )
     assert _registered(receiving) == []
 

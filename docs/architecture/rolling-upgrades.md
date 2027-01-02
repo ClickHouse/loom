@@ -41359,6 +41359,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1510. **An add refuses a branch already indexed naming no namespace, and a namespace taken
+      naming it alone, offering no join** (no migration, no setting, no stored form, no
+      wire field; `repo_admin._indexed_refusal`, `repo_admin._taken_refusal`). N's
+      `code.repo.add` and `code.repo.add_branch` refuse a branch the org indexes with
+      `REPO_EXISTS` and the words `'<repo>' @ '<branch>' is already indexed here`, and a
+      namespace in use with `the namespace '<namespace>' is taken in this org`, then the
+      way to another name where the add has one; an extra branch of the add is skipped
+      with the sentence the add would refuse it with, whether found before its
+      registration or under its claims. N-1's `code.repo.add` ends its refusal of an
+      indexed branch with `; join it instead`, refuses a namespace in use, but for an
+      external entry, as
+      `the namespace <namespace> that <repo> @ <branch> would get is taken in this org`,
+      and skips an extra branch found before its registration as `already indexed here`
+      or `the namespace <namespace> is taken`. N-1's `code.repo.add_branch` refuses an
+      indexed branch as `<repo> @ <branch> is already indexed here`, and with
+      `; join it instead` where it finds it under the branch's claim, and a namespace in
+      use in the add's words with no way to another name. Under the account claim N-1
+      refuses a namespace in use, for either op, as
+      `<repo> @ <branch> is <namespace>, already in use here (join it if it is indexed)`.
+      The code and the status are the same in both builds; during the upgrade the words
+      are those of the build of the replica that serves the add. Nothing is stored, so a
+      rollback needs no step. `tests/unit/test_code_repo_self_service.py`,
+      `tests/unit/test_code_repo_add_claim.py`,
+      `tests/unit/test_code_repo_add_external.py` and
+      `tests/unit/test_code_repo_remote_branches.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
