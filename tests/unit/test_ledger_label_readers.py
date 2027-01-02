@@ -259,11 +259,12 @@ def test_an_erasure_export_loses_no_served_call_past_the_labels_a_page_judges(
     assert asyncio.run(walk()) == [(["a", "b"], "c"), (["d", "e"], "f"), (["g"], None)]
 
 
-def _decision(agent: str, detail: dict[str, Any]) -> str:
-    """The insert of a decision row whose detail is stored as `policy.decision_row` stores it."""
+def _decision(agent: str, detail: dict[str, Any], *, at: str = "now()") -> str:
+    """The insert of a decision row filed at `at` whose detail is stored as
+    `policy.decision_row` stores it."""
     return (
         "INSERT INTO loom.policy_decisions (ts, org, namespace, agent, operation, request_id, "
-        f"decision, detail) VALUES (now(), '{ORG}', '{NS}', '{agent}', 'memory.get_by_id', "
+        f"decision, detail) VALUES ({at}, '{ORG}', '{NS}', '{agent}', 'memory.get_by_id', "
         f"'r-{agent}', 'allow', {sql_string(json.dumps(detail, default=str))})"
     )
 
@@ -335,6 +336,49 @@ def test_policy_decisions_lists_a_labelled_decision_only_to_a_caller_it_serves(
         served.update(shown)
         rows = asyncio.run(policy.list_decisions(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch))
         assert sorted(r["agent"] for r in rows) == agents
+
+
+def test_policy_decisions_list_none_past_the_labelled_decisions_a_page_judges(
+    served: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page of `policy.decisions` lists a decision older than a labelled one it
+    did not judge, so that what it lists turns on decisions its caller cannot read, or
+    stops short of its size there with no note in `degraded`: the page judges the newest
+    labelled decisions, as many as it judges at once, and lists none past them."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.identity.store import policy
+    from server.observability import degradations
+
+    ch = LocalCH(
+        ddl("policy_decisions"),
+        *(
+            _decision(agent, detail, at=f"{AT} - INTERVAL {age} SECOND")
+            for age, (agent, detail) in enumerate(
+                [
+                    ("a", {"rules": []}),
+                    ("b", {ROW_LABELS: LABEL}),
+                    ("c", {ROW_LABELS: OTHER}),
+                    ("d", {ROW_LABELS: LABEL}),
+                    ("e", {"rules": []}),
+                ]
+            )
+        ),
+    )
+    served.add(LABEL)
+    for bound, limit, agents, notes in (
+        (4, 10, ["a", "b", "d", "e"], []),
+        (2, 10, ["a", "b"], ["policy"]),
+        (2, 2, ["a", "b"], []),
+    ):
+        monkeypatch.setattr(policy, "LABELS_MAX", bound)
+        with degradations.scoped():
+            rows = asyncio.run(
+                policy.list_decisions(ORG, NS, limit=limit, scope=WHOLE_NAMESPACE, ch=ch)
+            )
+            noted = degradations.current()
+        assert [r["agent"] for r in rows] == agents
+        assert [note.split(":")[0] for note in noted] == notes
+        assert all("decisions_left_out" in note for note in noted)
 
 
 @pytest.mark.parametrize(

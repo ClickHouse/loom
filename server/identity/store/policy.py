@@ -24,7 +24,8 @@ from server.core.event_source import (
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.policy_rules import PolicyRule, parse_rule
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.observability.store.event_reads import LABELS_MAX, judged
+from server.observability import degradations
+from server.observability.store.event_reads import LABELS_MAX, judged_rows
 
 _RULE_COLUMNS = (
     "org",
@@ -187,6 +188,9 @@ _DECISION_COLUMNS = (
 # which no caller is served.
 _LABELLED = f"startsWith(detail, '{{\"{ROW_LABELS}\": ')"
 _DECISION_LABELS = f"JSONExtractString(detail, '{ROW_LABELS}')"
+# The note a page of decisions carries when it lists none past the labelled decisions it
+# judged and holds fewer than it was asked for: older decisions may be left out.
+_PAST_REACH = ("policy", "decisions_left_out")
 
 
 def decision_row(
@@ -246,24 +250,24 @@ async def list_decisions(
     clause = " AND decision = {dec:String}" if decision else ""
     clause += scope_and(scope, params)
     # A decision filed with labels (`policy_gate._record`) is listed, before the LIMIT, only
-    # to a caller the row it was reached through is served to (`event_reads.judged`). The
-    # labels judged are those of the newest rows a page can reach past `LABELS_MAX` rows it
-    # leaves out, read in the table's order, every one of them however many they are; a
-    # row past them is left out unjudged.
-    reach = int(limit) + LABELS_MAX
-    params[SERVED_PARAM] = await judged(
+    # to a caller the row it was reached through is served to. The page judges the labels
+    # of the newest `LABELS_MAX` labelled decisions, with those of the same instant as the
+    # last (`event_reads.judged_rows`), and lists none older than the last of them when
+    # there are that many (its reach), so every labelled decision it lists was judged and
+    # the hashes fit one parameter. A page the reach cuts short says so.
+    judged, params[SERVED_PARAM] = await judged_rows(
         org,
-        f"SELECT DISTINCT row_labels, {label_hash_sql()} AS {LABEL_HASH} "
-        f"FROM (SELECT {_DECISION_LABELS} AS row_labels, "
-        f"{_LABELLED} AS labelled FROM loom.policy_decisions "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause} "
-        f"ORDER BY ts DESC LIMIT {{lim:UInt32}} + {LABELS_MAX}) "
-        f"WHERE labelled ORDER BY row_labels",
+        f"SELECT ts, {_DECISION_LABELS} AS {ROW_LABELS}, "
+        f"{label_hash_sql(_DECISION_LABELS)} AS {LABEL_HASH} FROM loom.policy_decisions "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{clause} AND {_LABELLED} "
+        f"ORDER BY ts DESC LIMIT {LABELS_MAX} WITH TIES",
         params,
-        cap=reach,
         ch=ch,
     )
-    return await ch.query_all(
+    if len(judged) >= LABELS_MAX:
+        params["reach"] = judged[-1]["ts"]
+        clause += " AND ts >= {reach:DateTime64(3)}"
+    rows = await ch.query_all(
         f"""
         SELECT {", ".join(_DECISION_COLUMNS)}
         FROM loom.policy_decisions
@@ -274,6 +278,9 @@ async def list_decisions(
         """,
         params,
     )
+    if "reach" in params and len(rows) < int(limit):
+        degradations.partial(*_PAST_REACH, f"older than the newest {LABELS_MAX} labelled ones")
+    return list(rows)
 
 
 __all__ = [

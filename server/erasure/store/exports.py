@@ -20,10 +20,9 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any, cast
 
-from server.core import pg, request_work
+from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.event_source import (
     LABEL_HASH,
     LABELLED_EVENTS,
@@ -55,7 +54,7 @@ from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store import event_reads
 from server.observability.store.erasure_audit import erasure_rows_shown
-from server.observability.store.event_reads import LABELS_MAX, MASKED_EVENTS, none_served
+from server.observability.store.event_reads import LABELS_MAX, MASKED_EVENTS
 
 # Export-side reads (data subject access request).
 
@@ -721,25 +720,22 @@ async def _page_reach(
 ) -> tuple[tuple[Any, ...] | None, dict[str, list[int]]]:
     """How far a ledger page reads and the labels it serves: the labelled rows under
     `where` (past the page's position), at most `LABELS_MAX` in `LEDGER_KEY` order with
-    those that tie with the last, their labels judged at once (`event_reads.judge`), and
-    the key of the last of them when there are that many (None when the page judged every
-    labelled row past its position). However many label sets lie ahead, the page judges
-    every labelled row it can reach, so none it is served drops out and the cursor never
-    passes one unjudged. The read holds the store figures back and runs as private work;
-    outside a request no labelled row is served and nothing is read."""
-    if not request_work.bound():
-        return None, none_served()
-    event_reads.judging()
-    with private_work():
-        rows = await ch.query_all(
-            f"SELECT {LEDGER_KEY.order()}, {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
-            f"FROM {LABELLED_EVENTS} AS raw "
-            f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} "
-            f"AND ({where}) ORDER BY {LEDGER_KEY.order()} LIMIT {LABELS_MAX} WITH TIES",
-            dict(params),
-        )
+    those that tie with the last, their labels judged at once (`event_reads.judged_rows`),
+    and the key of the last of them when there are that many (None when the page judged
+    every labelled row past its position). However many label sets lie ahead, the page
+    judges every labelled row it can reach, so none it is served drops out and the cursor
+    never passes one unjudged. Outside a request no labelled row is served and nothing is
+    read."""
+    rows, served = await event_reads.judged_rows(
+        org,
+        f"SELECT {LEDGER_KEY.order()}, {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
+        f"FROM {LABELLED_EVENTS} AS raw "
+        f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} "
+        f"AND ({where}) ORDER BY {LEDGER_KEY.order()} LIMIT {LABELS_MAX} WITH TIES",
+        params,
+        ch=ch,
+    )
     reach = LEDGER_KEY.of(rows[-1]) if len(rows) >= LABELS_MAX else None
-    served = await event_reads.judged_hashes(org, rows, cap=len(rows))
     return reach, {SERVED_PARAM: served}
 
 

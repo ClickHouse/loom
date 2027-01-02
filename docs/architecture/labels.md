@@ -7807,7 +7807,7 @@ after the judgement is served to nobody until the next read. The readers that do
 through `MASKED_EVENTS` judge the rows the same way: `session.receipt` over the session's
 rows, which takes no namespace from a row that carries labels; `policy.check` over the
 window of the rule (`policy_rules.CallContext.served_labels`); the admin route's alert
-counts; and `policy.decisions`, over the newest rows a page can reach, whose decision rows
+counts; and `policy.decisions`, over the newest labelled decisions, whose decision rows
 carry the same labels as the first key of their detail (`policy_gate._record`) less a
 per-item decision's key, which a table with no erasure step does not keep, so the decision
 row of a per-item call is listed to nobody, as is one whose detail was cut. The gate's
@@ -7834,7 +7834,11 @@ such bound: each page reads the first 2,000 labelled rows past its cursor with t
 tie with the last, judges their labels, and reads no row past the last of them (its
 reach); a page that ends before its reach takes the reach as its cursor, so the next
 page goes on past it. A page holds fewer rows than asked only while more than 2,000
-labelled rows lie within it, and every row its caller is served is listed.
+labelled rows lie within it, and every row its caller is served is listed. A page of
+`policy.decisions`, which takes no cursor, judges the newest 2,000 labelled decisions
+and those of the same instant as the last, and lists none older than the last of them
+when there are that many; a page that stops there short of its size notes in `degraded`
+that older decisions may be left out (`policy: decisions_left_out`).
 
 Measured on clickhouse-local (8 threads, median of 5 runs after a warm-up): in a window
 of 2.4M ledger rows of an org, 18,750 of them labelled under 2,000 distinct per-item

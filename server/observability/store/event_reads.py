@@ -142,25 +142,37 @@ def _labels_sql(where: str) -> str:
 
 
 async def judged(
-    org: str,
-    sql: str,
-    params: Mapping[str, Any],
-    *,
-    cap: int | None = None,
-    ch: _CHClient | None = None,
+    org: str, sql: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
 ) -> list[int]:
     """Of the labels `sql` reads (a `row_labels` column and its `label_hash`, one row each,
-    at most one past `cap`) for rows of `org`, the hashes of those the request is served
-    (`judge`), for a statement to bind (`SERVED_PARAM`). The request's store figures are
-    held back first (`judging`), and the read runs as private work; none is read outside a
-    request. For `served_labels`, and a reader of another table whose rows carry such
-    labels (a policy decision's)."""
+    at most one past `LABELS_MAX`) for rows of `org`, the hashes of those the request is
+    served (`judge`), for a statement to bind (`SERVED_PARAM`). The request's store figures
+    are held back first (`judging`), and the read runs as private work; none is read
+    outside a request. For `served_labels`, and a reader of the session's rows
+    (`session_cost`)."""
     if not request_work.bound():
         return []
     judging()
     with private_work():
         rows = await (ch or _default_client()).query_all(sql, dict(params))
-    return await judged_hashes(org, rows, cap=cap)
+    return await judged_hashes(org, rows)
+
+
+async def judged_rows(
+    org: str, sql: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """The rows `sql` reads, each with a `row_labels` column and its `label_hash`, and the
+    hashes of their labels the request is served, every one of them judged: for a listing
+    whose `sql` reads its first `LABELS_MAX` labelled rows with those that tie with the
+    last, and which reads no row past the last of them when there are that many, so every
+    row it lists was judged and the hashes fit one parameter. As `judged`, the figures are
+    held back first, the read runs as private work, and none is read outside a request."""
+    if not request_work.bound():
+        return [], []
+    judging()
+    with private_work():
+        rows = await (ch or _default_client()).query_all(sql, dict(params))
+    return rows, await judged_hashes(org, rows, cap=len(rows))
 
 
 async def judged_hashes(
