@@ -731,9 +731,9 @@ def test_each_call_of_a_mirrored_source_s_turn_is_marked(
             )
         ),
     }
-    for name, call in calls.items():
+    for op, call in calls.items():
         answer, marked, args = _booked(call)
-        assert (name, marked, args) == (name, mirrored, {"source_id": src.source_id})
-        if name == "put":
+        assert (op, marked, args) == (op, mirrored, {"source_id": src.source_id})
+        if op == "put":
             assert answer.status == ("access_missing" if mirrored else "stored")
     assert mirror.made == 0

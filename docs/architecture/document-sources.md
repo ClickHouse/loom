@@ -4459,10 +4459,10 @@ the public fallback. No reranking provider receives the provisional pools.
   `agent_events`; marked requests (a source worker's calls of a per-item source's turn
   among them), mirror workers, and the decision mining worker's runs and the
   re-derivation worker's calls booked to a per-item source, each a marked row in the
-  namespace it books to, write `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
-  namespaces. Analysts read ordinary events through a signed, namespace-scoped view.
-  Their grants cover neither physical event table, so its storage metadata is also
-  private.
+  namespace it books to, write `agent_events_private`. The ordinary table's CHECK
+  excludes marked rows and mirror namespaces. Analysts read ordinary events through a
+  signed, namespace-scoped view. Their grants cover neither physical event table, so its
+  storage metadata is also private.
   `loom ch-setup --apply-analyst-sql` verifies the native policy definitions in
   Loom's database before granting access to the views.
 - **Private event reads are folded and masked.** The analytics export and
