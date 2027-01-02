@@ -27,7 +27,13 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   being moved has its move aborted first, and what the target holds of it dropped; after
   the flip, until the move drops its source copy, both copies turn `dropping`, and the
   transaction that gives the fresh id ends the move `dropped`
-  (docs/architecture/content-shards.md#moving-a-namespace).
+  (docs/architecture/content-shards.md#moving-a-namespace). It writes no wait: the hold rule
+  the release runs ends each version whose key it deleted once no hold keeps it
+  (`content_holds.release_holds`).
+- The release leg (`finish_waits`) runs a wait once no active hold names its document, by
+  the scope its row names: the user step for a user's, and for a namespace's, a list's or a
+  label reach's, whose waits the cutover carries from the cell, an `erased` head on each
+  version the row names. A version written after those is no erasure's and stays.
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
 saga runs it again without counting the attempt.
@@ -64,6 +70,7 @@ from server.knowledge.store import (
     permission_feeds,
     shard_erasure,
     shard_holds,
+    shard_writes,
     source_keys,
 )
 from server.settings import settings
@@ -171,28 +178,34 @@ async def _erase_versions(
     await _check_still_placed(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
-    # A version refused would stay unerased, and a wait refused would never run: the step
-    # fails and runs again. The waits go apart: an erasure step's batch holds only its own.
-    for part in (waits, changes):
-        if not part:
-            continue
-        try:
-            refused = await content_writer.submit(entry, part)
-        except WriterStarting as e:
-            if not await _moving(entry):
-                raise
-            # A move holds the moved buckets' writers from its step 4 to its flip, a split
-            # for its range's recount, longer than the attempts a saga has.
-            raise MoveHoldsWriters(
-                f"content namespace {quoted_name(entry.namespace)} is being moved: the "
-                "erasure runs again once the move hands its writers back"
-            ) from e
-        if any(refused):
-            raise BackendUnavailableError(
-                "a content writer refused an erasure entry: the erasure runs again",
-                retry_after_s=5,
-            )
+    # The waits go apart: an erasure step's batch holds only its own.
+    await _submit(entry, waits)
+    await _submit(entry, changes)
     return len(changes)
+
+
+async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
+    """`entries` of an erasure step through `entry`'s writer. A version refused would stay
+    unerased, and a wait refused would never run: BackendUnavailableError for a refusal,
+    and the step runs again; MoveHoldsWriters while a move holds the writers."""
+    if not entries:
+        return
+    try:
+        refused = await content_writer.submit(entry, entries)
+    except WriterStarting as e:
+        if not await _moving(entry):
+            raise
+        # A move holds the moved buckets' writers from its step 4 to its flip, a split for
+        # its range's recount, longer than the attempts a saga has.
+        raise MoveHoldsWriters(
+            f"content namespace {quoted_name(entry.namespace)} is being moved: the "
+            "erasure runs again once the move hands its writers back"
+        ) from e
+    if any(refused):
+        raise BackendUnavailableError(
+            "a content writer refused an erasure entry: the erasure runs again",
+            retry_after_s=5,
+        )
 
 
 async def _check_still_placed(entry: Entry) -> None:
@@ -271,20 +284,20 @@ def _user_entry(v: shard_erasure.Naming) -> cb.Entry:
 
 
 async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
-    """The release leg's run of the user erasures a hold kept documents from: on each shard
-    no restore replaced, each namespace with waiting rows, the step run on each waiting
-    document no active hold names any more, and its rows written done, until `stop_at`
-    (monotonic). A shard that cannot be read, or a namespace whose holds cannot be read or
-    whose run fails, is left for a later pass; a shard's or a run's failure is noted on the
-    pass. A pass takes the shards, and a shard's namespaces, in an order it draws whole at
-    random, and walks the waits of a namespace with more than a page of them from one drawn
-    at random and round once. Every pass reads the waits a hold still names again, so each
-    shard has a share of the time left, and each namespace a share of its shard's
-    (`_share`): a walk stops after the page that passes its share, so the waits that outlast
-    one take no more than that page from the walks after theirs, and a walk from a fixed
-    start would never reach the waits after them. `left` is set for a shard the time ran out
-    before, for a namespace its shard's share ran out before, and by a walk its share cuts
-    over waits no hold names (`_finish_on`)."""
+    """The release leg's run of the erasures a hold kept documents from: on each shard no
+    restore replaced, each namespace with waiting rows, the step of each wait's scope run on
+    each waiting document no active hold names any more (`_run_waits`), and its rows written
+    done, until `stop_at` (monotonic). A shard that cannot be read, or a namespace whose
+    holds cannot be read or whose run fails, is left for a later pass; a shard's or a run's
+    failure is noted on the pass. A pass takes the shards, and a shard's namespaces, in an
+    order it draws whole at random, and walks the waits of a namespace with more than a page
+    of them from one drawn at random and round once. Every pass reads the waits a hold still
+    names again, so each shard has a share of the time left, and each namespace a share of
+    its shard's (`_share`): a walk stops after the page that passes its share, so the waits
+    that outlast one take no more than that page from the walks after theirs, and a walk
+    from a fixed start would never reach the waits after them. `left` is set for a shard the
+    time ran out before, for a namespace its shard's share ran out before, and by a walk its
+    share cuts over waits no hold names (`_finish_on`)."""
     shards = _drawn_order(await content_directory.serving_shards())
     for at, shard_id in enumerate(shards):
         if (share := _share(stop_at, len(shards) - at)) is None:
@@ -367,9 +380,6 @@ async def _finish_on(
     the shard's own waits it read last held one no hold names, which those after them in key
     order may too: waits a hold still names are no work a pass can do at once, and those
     another shard owns are run by its walk."""
-    # in-body: saga_steps imports this module
-    from server.erasure.app.saga_steps import folded_spellings
-
     holds = await content_holds.read(entry)
     after, upto = shard_holds.WAIT_START, shard_holds.WAIT_END
     round_to: tuple[int, UUID, bytes] | None = None
@@ -384,22 +394,41 @@ async def _finish_on(
         # A split's source copy keeps the moved buckets' waits: the shard that owns a
         # document runs its waits (`Entry.owned`).
         mine = [w for w in waits if entry.shard_of(w.doc_key) == shard_id]
+        # A wait of a scope this build has no step for waits for a build that has one: its
+        # done row would end an erasure that never ran.
+        runnable: list[shard_holds.Waiting] = []
+        unrun: set[str] = set()
+        for w in mine:
+            if w.scope_type in content_holds.SHARD_SCOPES:
+                runnable.append(w)
+            else:
+                unrun.add(w.scope_type)
+        if unrun:
+            log.warning(
+                "content erasure: waits of %s left for a build that runs their scopes: %s",
+                entry.quoted(),
+                log_value(", ".join(sorted(unrun))),
+            )
         still = await shard_holds.named(
-            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in mine}
+            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in runnable}
         )
-        free = [w for w in mine if w.doc_key not in still]
-        by_run: dict[tuple[UUID, str], set[bytes]] = defaultdict(set)
-        for w in free:
-            by_run[(w.erasure, w.user_id)].add(w.doc_key)
-        for (erasure, user_id), doc_keys in sorted(by_run.items()):
-            names = await folded_spellings(entry.org, user_id)
-            await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
+        free = [w for w in runnable if w.doc_key not in still]
+        await _run_waits(entry, shard_id, c, free)
         # A done row goes to the shard alone: a restore that loses it, or replays its wait
         # above it, leaves the wait to a later pass, whose step finds nothing left to end.
         await shard_holds.insert_waits(
             c,
             [
-                content_holds.wait_row(entry, w.hold, w.erasure, w.doc_key, w.user_id, done=True)
+                content_holds.wait_row(
+                    entry,
+                    w.hold,
+                    w.erasure,
+                    w.doc_key,
+                    w.user_id,
+                    done=True,
+                    scope_type=w.scope_type,
+                    versions=w.versions,
+                )
                 for w in free
             ],
         )
@@ -416,6 +445,52 @@ async def _finish_on(
         if time.monotonic() >= stop_at:
             result.left |= freeing
             return
+
+
+async def _run_waits(
+    entry: Entry, shard_id: int, c: ch.ContentShardClient, free: Sequence[shard_holds.Waiting]
+) -> None:
+    """The step of each erasure of `free`, waits no hold names any more, on their documents:
+    the user step of a user's, and the end of the versions the row of any other scope names
+    (`_end_named`)."""
+    # in-body: saga_steps imports this module
+    from server.erasure.app.saga_steps import folded_spellings
+
+    by_user: dict[tuple[UUID, str], set[bytes]] = defaultdict(set)
+    for w in free:
+        if w.scope_type == content_holds.USER_SCOPE:
+            by_user[(w.erasure, w.user_id)].add(w.doc_key)
+    for (erasure, user_id), doc_keys in sorted(by_user.items()):
+        names = await folded_spellings(entry.org, user_id)
+        await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
+    await _end_named(entry, c, [w for w in free if w.scope_type != content_holds.USER_SCOPE])
+
+
+async def _end_named(
+    entry: Entry, c: ch.ContentShardClient, waits: Sequence[shard_holds.Waiting]
+) -> None:
+    """An `erased` head, through the writer, on each version the rows of `waits` name whose
+    newest head is not `erased` already, `content_erasure_page_versions` a batch, as the
+    user step's pages."""
+    named: dict[bytes, set[int]] = defaultdict(set)
+    for w in waits:
+        if w.versions:
+            named[w.doc_key].update(w.versions)
+    heads = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, named)
+    ends = [
+        cb.Entry(
+            str(h.row["source_uri"]), cb.Op.ERASE, content_version=h.content_version, erasure=True
+        )
+        for h in sorted(heads, key=lambda h: (h.doc_key, h.content_version))
+        if h.state != "erased" and h.content_version in named[h.doc_key]
+    ]
+    if not ends:
+        return
+    # After the reads and before the writes, so what they read was the owner's.
+    await _check_still_placed(entry)
+    page = int(settings.content_erasure_page_versions)
+    for at in range(0, len(ends), page):
+        await _submit(entry, ends[at : at + page])
 
 
 # -- the namespace step ------------------------------------------------------------------
