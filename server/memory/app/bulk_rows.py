@@ -1109,6 +1109,7 @@ _REFUSAL_OUTCOMES: dict[str, str] = {
 # wrote a row is `created` or `updated`.
 _VERDICT_OUTCOMES: dict[str, str] = {
     "merge": "merged",
+    "reverts": "merged",
     "duplicate": "duplicate",
     "conflict": "conflicted",
 }
