@@ -97,19 +97,27 @@ async def open_for_run(
 
 
 async def run_namespaces(
-    org: str, run_ns: str, run_id: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    run_ns: str,
+    run_id: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[str]:
-    """The namespaces a run's questions wait in, at most `limit`, by name: its own, and
-    each one a question asked with `to` waits in. A question's namespace is the same in
-    every version of its row, so the read needs no FINAL."""
+    """The namespaces after `after` that a run's questions wait in, at most `limit`, by
+    name: its own, and each one a question asked with `to` waits in. A caller pages
+    through them with the last name of a page as the next `after`. A question's namespace
+    is the same in every version of its row, so the read needs no FINAL."""
     if pg.enabled():
-        return await pg_tasks.run_question_namespaces(org, run_ns, run_id, limit=limit)
+        return await pg_tasks.run_question_namespaces(org, run_ns, run_id, after=after, limit=limit)
     ch = ch or _default_client()
     rows = await ch.query_all(
         "SELECT DISTINCT namespace FROM loom.tasks "
         f"{_RUN_FILTER}"
+        "WHERE namespace > {after:String} "
         "ORDER BY namespace LIMIT {limit:UInt32}",
-        params={"org": org, "run_ns": run_ns, "rid": run_id, "limit": int(limit)},
+        params={"org": org, "run_ns": run_ns, "rid": run_id, "after": after, "limit": int(limit)},
     )
     return [str(r["namespace"]) for r in rows]
 

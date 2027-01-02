@@ -171,11 +171,12 @@ LIMIT {PATH_COUNT_ROWS}
 class PresenceArm(NamedTuple):
     """The runs of another namespace than the call's that the board's live set holds,
     active with presence on and recent activity: in a repository of `repo_ids`, those of
-    any namespace but `exclude_nss`; in any repository, those of `nss`."""
+    any namespace but `exclude_nss`; in any repository, those of `read_nss`, other
+    namespaces the caller reads."""
 
     repo_ids: Sequence[str]
     exclude_nss: Sequence[str]
-    nss: Sequence[str]
+    read_nss: Sequence[str]
 
 
 def _contested_sql(axis: str, presence_arm: str, listed: str) -> str:
@@ -210,7 +211,7 @@ def _board_terms(
     if presence is None:
         return "", held, dict(params)
     outside, outside_params = none_of("namespace", list(presence.exclude_nss), "unlisted")
-    seen, seen_params = one_of("namespace", list(presence.nss), "seen")
+    seen, seen_params = one_of("namespace", list(presence.read_nss), "seen")
     arm = _PRESENCE_ARM.format(outside=outside, seen=seen)
     return (
         arm,

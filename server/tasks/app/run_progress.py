@@ -26,7 +26,6 @@ from typing import Any, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter
 
-from server.auth import authz
 from server.code.app import run_links
 from server.code.app.call_identity import own_actor_spellings
 from server.code.domain.run_links import SUBJECT_CHARS, CommitRef, RunRef, commit_time
@@ -704,15 +703,19 @@ async def run_waits(
 
 async def _other_reads(org: str, questions: set[str], tasks: set[str]) -> set[str]:
     """Which of the namespaces other than their runs' own that `questions` wait in and
-    `tasks` lie in the caller reads, each checked once (`readable_among`). A question asked
-    with `to` waits in its inbox owner's namespace, and a run may name another
-    namespace's task. One whose check cannot be verified is not read, and `degraded`
-    names `identity: question_reads_unverified` or `task_reads_unverified`."""
-    asked, tasked = await asyncio.gather(
-        authz.readable_among(org, questions, unverified="question_reads_unverified"),
-        authz.readable_among(org, tasks - questions, unverified="task_reads_unverified"),
-    )
-    return {*asked, *tasked}
+    `tasks` lie in the caller reads, each checked once a request with the verdicts
+    `run_visibility.tiers` reads (`read_verdicts`). A question asked with `to` waits in
+    its inbox owner's namespace, and a run may name another namespace's task. One whose
+    check cannot be verified is not read, and `degraded` names
+    `identity: question_reads_unverified` where a question waits there and
+    `identity: task_reads_unverified` where a task lies there."""
+    verdicts = await run_visibility.read_verdicts(org, questions | tasks)
+    unverified = {ns for ns, ok in verdicts.items() if ok is None}
+    if unverified & questions:
+        degradations.partial("identity", "question_reads_unverified")
+    if unverified & tasks:
+        degradations.partial("identity", "task_reads_unverified")
+    return {ns for ns, ok in verdicts.items() if ok}
 
 
 async def write_begin_state(

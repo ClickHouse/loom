@@ -8,11 +8,12 @@ is shown at some tier (`_presence_arm`). Only the keys a listed run and another 
 hold are read (`run_intents.contested`), never every intent row, and only from the oldest
 live run's start on, so a board that polls reads what changes; a row only a read of the
 code index writes counts only in a repository whose code index the caller reads. So
-every key the read's limit counts is one whose overlap the caller is shown. Each overlap is
-classified as `run.intent` classifies one (`shared_pairs`), with the listed run as the
-caller, and projected to the other run's tier: a run the viewer does not read is shown as
-presence, as a hidden overlap naming only the listed run's own file or symbol, or not at
-all. No overlap carries the other run's declared summary: the board reads none.
+every key the read's limit counts is held by a listed run and a run the caller is shown.
+Each overlap is classified as `run.intent` classifies one (`shared_pairs`), with the
+listed run as the caller, and projected to the other run's tier: a run the viewer does
+not read is shown as presence, as a hidden overlap naming only the listed run's own file
+or symbol, or not at all. No overlap carries the other run's declared summary: the board
+reads none.
 """
 
 from __future__ import annotations
@@ -37,10 +38,9 @@ type Pair = tuple[str, str]
 
 # A time no row holds, for a run with no start or activity read.
 _EPOCH = datetime(1970, 1, 1)
-# The namespaces of the live runs with presence on in the repositories where the caller has
-# no audience that one board call checks: it reads runs of those it reads alone. Past it a
-# namespace would go unchecked, so the call takes none of them.
-PRESENCE_NAMESPACES: Final = 512  # not a setting: a bound on one request's reach checks
+# The namespaces of live runs with presence on that one page of the board's read of them
+# returns: the board checks each page before it reads the next.
+PRESENCE_NAMESPACES: Final = 512  # not a setting: a page of one request's reach checks
 
 
 class BoardRun(NamedTuple):
@@ -144,30 +144,43 @@ async def _contested(
 
 async def _presence_arm(
     ch: Any, org: str, repo_ids: Sequence[str], indexed: Sequence[str], namespaces: Sequence[str]
-) -> intent_store.PresenceArm | None:
+) -> intent_store.PresenceArm:
     """The runs of other namespaces than `namespaces` that the live set holds: those
     `tiers` answers at a tier above NONE, so none the caller is not shown takes a place
     under the read's limit. In a repository of `indexed`, where the caller has an
     audience, any but those of the restricted namespaces it does not read
-    (`namespaces_at_none`); in another, those of the namespaces it reads alone, found
-    among the live runs there (`presence_namespaces`) and checked once a request. None
-    when the restricted set cannot be read (`run_presence: restricted_unread`). Past
-    `PRESENCE_NAMESPACES` of the latter it takes none of them and notes
-    `run_active: presence_namespaces_cut`."""
+    (`namespaces_at_none`); in another, those of the namespaces it reads alone
+    (`_read_among_live`). Where the restricted set cannot be read, `tiers` answers every
+    namespace the caller does not read at NONE, so the arm holds, in every repository,
+    the runs of those it reads alone, and `run_presence: restricted_unread` is noted."""
     unlisted = await run_visibility.namespaces_at_none(org)
     if unlisted is None:
         degradations.partial("run_presence", "restricted_unread")
-        return None
-    seen: list[str] = []
-    if bare := [rid for rid in repo_ids if rid not in indexed]:
-        found = await state_store.presence_namespaces(
-            ch, org, bare, exclude_nss=[*namespaces, *unlisted], limit=PRESENCE_NAMESPACES + 1
+        read = await _read_among_live(ch, org, repo_ids, exclude_nss=namespaces)
+        return intent_store.PresenceArm(repo_ids=[], exclude_nss=[], read_nss=read)
+    bare = [rid for rid in repo_ids if rid not in indexed]
+    excluded = [*namespaces, *unlisted]
+    read = await _read_among_live(ch, org, bare, exclude_nss=excluded) if bare else []
+    return intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, read_nss=read)
+
+
+async def _read_among_live(
+    ch: Any, org: str, repo_ids: Sequence[str], *, exclude_nss: Sequence[str]
+) -> list[str]:
+    """The namespaces the caller reads, with the verdicts `tiers` reads
+    (`namespaces_read`), among those but `exclude_nss` of the live runs with presence on
+    in `repo_ids` (`presence_namespaces`), read `PRESENCE_NAMESPACES` a page until the
+    read is exhausted, each page checked before the next is read."""
+    read: list[str] = []
+    after = ""
+    while True:
+        page = await state_store.presence_namespaces(
+            ch, org, repo_ids, exclude_nss=exclude_nss, after=after, limit=PRESENCE_NAMESPACES
         )
-        if len(found) > PRESENCE_NAMESPACES:
-            degradations.partial("run_active", "presence_namespaces_cut")
-        else:
-            seen = await run_visibility.namespaces_read(org, found)
-    return intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, nss=seen)
+        read += await run_visibility.namespaces_read(org, page)
+        if len(page) < PRESENCE_NAMESPACES:
+            return read
+        after = page[-1]
 
 
 def _entries(

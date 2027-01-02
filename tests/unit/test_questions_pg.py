@@ -170,10 +170,12 @@ async def test_a_runs_questions_read_by_its_run_id(sent: _Sent) -> None:
     assert args == (ORG, "team", "run-1", 50, ["team", "ops"])
     sent.clear()
     sent.answer = [{"namespace": "ops"}, {"namespace": "team"}]
-    assert await store.run_namespaces(ORG, "team", "run-1", limit=513, ch=ch) == ["ops", "team"]  # type: ignore[arg-type]
+    names = await store.run_namespaces(ORG, "team", "run-1", after="alpha", limit=512, ch=ch)  # type: ignore[arg-type]
+    assert names == ["ops", "team"]
     ((sql, args),) = sent
-    assert "SELECT DISTINCT namespace" in sql and "ORDER BY namespace LIMIT $4" in sql
-    assert args == (ORG, "team", "run-1", 513)
+    assert "SELECT DISTINCT namespace" in sql and "AND namespace > $5" in sql
+    assert "ORDER BY namespace LIMIT $4" in sql
+    assert args == (ORG, "team", "run-1", 512, "alpha")
 
 
 async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:

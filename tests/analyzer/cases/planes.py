@@ -2794,8 +2794,8 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run's live-state reads: one run's row, as run.progress and run.get read it
     (their handlers stop at a missing run row), the rows of several runs, with and
     without the liveness window, run.active's read of several namespaces, bare and with
-    every filter it binds, its presence read of other namespaces by repository, the
-    namespaces of the live runs with presence a board checks, and the read of the
+    every filter it binds, its presence read of other namespaces by repository, a page of
+    the namespaces of the live runs with presence a board checks, and the read of the
     caller's runs on one branch."""
     from server.tasks.store import run_state
 
@@ -2832,7 +2832,7 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         actors=["human:ana@x.io"],
     )
     await run_state.presence_namespaces(
-        ch, ORG, ["0123456789"], exclude_nss=[NS, "vault"], limit=513
+        ch, ORG, ["0123456789"], exclude_nss=[NS, "vault"], after="alpha", limit=512
     )
 
 
@@ -2860,20 +2860,21 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The question statements: a run's open questions, the namespaces its questions wait
-    in and its questions in those (the `q_run_id` bloom reads), the open questions of the
-    runs `run.active` lists, a namespace's open questions for its caller and the counts of
-    several namespaces (both by the question inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
-    wait on a person and the labelled lines of a cursor page's tasks (each by the whole
-    key), `task.list` with `for_me` and with refused labelled lines left out by set and
-    every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
-    set and per group, and the decision record versions a served answer reads."""
+    """The question statements: a run's open questions, a page of the namespaces its
+    questions wait in and its questions in those (the `q_run_id` bloom reads), the open
+    questions of the runs `run.active` lists, a namespace's open questions for its caller
+    and the counts of several namespaces (both by the question inboxes they own), a poll's
+    read by the whole sort key, the tasks of listed runs that wait on a person and the
+    labelled lines of a cursor page's tasks (each by the whole key), `task.list` with
+    `for_me` and with refused labelled lines left out by set and every one, `task.counts`
+    with `for_me` and the labelled lines it subtracts per item set and per group, and the
+    decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
     me = ["human:ana@x.io"]
     await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
-    await questions.run_namespaces(ORG, NS, "r1", limit=513, ch=ch)
+    await questions.run_namespaces(ORG, NS, "r1", after="alpha", limit=512, ch=ch)
     await questions.for_run(ORG, NS, "r1", nss=[NS, "team"], ch=ch)
     await questions.open_counts_by_run(ORG, ["r1", "r2"], ch=ch)
     await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)

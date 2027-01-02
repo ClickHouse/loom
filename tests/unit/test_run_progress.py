@@ -22,7 +22,7 @@ from server.memory.app import blacklist_guard, labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
 from server.tasks.api.models_run import CheckIn, RunBeginInput, RunGetInput, RunProgressInput
-from server.tasks.app import run_progress
+from server.tasks.app import run_progress, run_visibility
 from server.tasks.domain.run_states import RUN_CHECKS_MAX, derived_check_id
 from tests.unit.ch_fake import RecordingCH, server_error
 
@@ -500,7 +500,7 @@ async def test_run_get_counts_the_open_questions_the_caller_reads(
         checked.append(ns)
         return ns != "secret"
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(run_visibility, "row_reach", row_reach)
     questions = [
         _asked_in("n", ago_min=5),
         _asked_in("team", ago_min=20),
@@ -556,12 +556,42 @@ async def test_run_get_waits_on_a_blocked_task_only_where_the_caller_reads(
         asked.append(ns)
         return ns != "secret"
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(run_visibility, "row_reach", row_reach)
     blocked = {"inbox": "triage", "tid": READABLE_TASK, "namespace": namespace, "updated_at": START}
     stored = _state(task_id=READABLE_TASK, task_inbox="triage")
     view, _ = await _state_of_run(monkeypatch, _ledger(), [stored], questions=[], tasks=[blocked])
     assert (view.state, view.reason) == state
     assert asked == checked
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_holding_a_question_and_the_task_unverified_names_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One check of a namespace where both a question and the run's task wait: when it
+    cannot be verified, neither counts, and `degraded` names both the question reads and
+    the task reads."""
+    from server.observability import degradations
+
+    asked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        asked.append(ns)
+        return None
+
+    degradations.begin()
+    monkeypatch.setattr(run_visibility, "row_reach", row_reach)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    blocked = {"inbox": "triage", "tid": READABLE_TASK, "namespace": "ops", "updated_at": START}
+    stored = _state(task_id=READABLE_TASK, task_inbox="triage")
+    view, _ = await _state_of_run(
+        monkeypatch, _ledger(), [stored], questions=[_asked_in("ops", ago_min=5)], tasks=[blocked]
+    )
+    assert (view.state, view.reason) == ("working", "")
+    assert asked == ["ops"]
+    noted = degradations.current()
+    assert "identity: question_reads_unverified" in noted
+    assert "identity: task_reads_unverified" in noted
 
 
 @pytest.mark.asyncio

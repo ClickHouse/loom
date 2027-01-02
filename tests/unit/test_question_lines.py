@@ -125,8 +125,10 @@ def _events(world: World, question_id: str) -> list[dict[str, Any]]:  # noqa: F8
 def _run_store(for_run: Any) -> SimpleNamespace:
     """The run's question reads: `for_run`'s rows, which wait in the run's namespace."""
 
-    async def run_namespaces(org: str, namespace: str, run_id: str, *, limit: int) -> list[str]:
-        return [namespace]
+    async def run_namespaces(
+        org: str, namespace: str, run_id: str, *, after: str = "", limit: int
+    ) -> list[str]:
+        return [namespace] if namespace > after else []
 
     return SimpleNamespace(run_namespaces=run_namespaces, for_run=for_run)
 

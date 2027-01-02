@@ -1118,17 +1118,21 @@ async def run_open_questions(
     ]
 
 
-async def run_question_namespaces(org: str, run_ns: str, run_id: str, *, limit: int) -> list[str]:
-    """`questions.run_namespaces`: the namespaces a run's questions wait in, at most
-    `limit`, by name."""
-    if pg.unstorable((org, run_ns, run_id)):
+async def run_question_namespaces(
+    org: str, run_ns: str, run_id: str, *, after: str, limit: int
+) -> list[str]:
+    """`questions.run_namespaces`: the namespaces after `after` that a run's questions
+    wait in, at most `limit`, by name."""
+    if pg.unstorable((org, run_ns, run_id, after)):
         return []
     rows = await pg.fetch(
-        f"SELECT DISTINCT namespace FROM loom.tasks WHERE {_OF_RUN} ORDER BY namespace LIMIT $4",
+        f"SELECT DISTINCT namespace FROM loom.tasks WHERE {_OF_RUN} AND namespace > $5"
+        " ORDER BY namespace LIMIT $4",
         org,
         run_ns,
         run_id,
         int(limit),
+        after,
     )
     return [str(r["namespace"]) for r in rows]
 

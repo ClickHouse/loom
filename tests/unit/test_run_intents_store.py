@@ -784,7 +784,8 @@ async def test_the_presence_namespaces_are_those_of_live_runs_showing_presence(
     tmp_path: Path,
 ) -> None:
     """The namespaces of the active runs in the repositories that chose presence and
-    reported within the hour, by name, but those left out, at most the limit."""
+    reported within the hour, by name after the one given, but those left out, at most
+    the limit."""
     idle = naive_utc_now_ms() - timedelta(minutes=90)
     ch = await _kept(
         tmp_path,
@@ -801,6 +802,14 @@ async def test_the_presence_namespaces_are_those_of_live_runs_showing_presence(
     assert await state_store.presence_namespaces(ch, ORG, [REPO], exclude_nss=[NS], limit=1) == [
         "ops"
     ]
+    page = await state_store.presence_namespaces(
+        ch, ORG, [REPO], exclude_nss=[NS], after="ops", limit=1
+    )
+    assert page == ["team"]
+    page = await state_store.presence_namespaces(
+        ch, ORG, [REPO], exclude_nss=[NS], after="team", limit=1
+    )
+    assert page == []
 
 
 @pytest.mark.asyncio
