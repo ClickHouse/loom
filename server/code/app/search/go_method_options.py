@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from itertools import chain
+from typing import Any
 
 from server.code.app.search.go_callbacks import (
     _body,
@@ -14,8 +15,8 @@ from server.code.app.search.go_callbacks import (
     callback_lookup,
 )
 from server.code.app.search.go_evidence import _QUOTED, go_source
-from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -23,10 +24,13 @@ from server.code.domain.deadline import Budget
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.index.test_conventions import is_test_unit_path
-from server.code.domain.units import CodeUnit, whole_for_card
+from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
 
 _TAG = re.compile(r'\b\w+:"[^",\s]*,([^"\s]+)"')
-_SCALAR = re.compile(r"(?<![\w\]])(?:u?int(?:8|16|32|64)?|float(?:32|64)|bool|string|byte|rune)\b")
+_SCALAR = re.compile(
+    r"(?<!\S)\*?(?:u?int(?:8|16|32|64)?|float(?:32|64)|bool|string|byte|rune)"
+    r"\s+(?:(?:tagged|with (?:the )?tag)\s+)?`?$"
+)
 
 
 def _called_in_order(entry: _Function, private: str, check: str) -> bool:
@@ -78,22 +82,74 @@ def _called_in_order(entry: _Function, private: str, check: str) -> bool:
     )
 
 
-def _setup(
+def _slice_test(test: Any) -> str:
+    """Only skip the positive branch of a required slice comparison."""
+    pending = [test]
+    while pending:
+        expr = pending.pop()
+        if expr.type != "binary_expression":
+            continue
+        op = _text(expr, "operator")
+        if op == "&&":
+            pending.extend((_field(expr, "left"), _field(expr, "right")))
+        elif op == "==" and _text(expr, "right") == "reflect.Slice":
+            left = _text(expr, "left")
+            if re.fullmatch(r"\w+(?:\.\w+)*\.Kind\(\)", left):
+                return left
+    return ""
+
+
+def _inside(unit: CodeUnit, branch: Any) -> range:
+    block = _field(branch, "consequence")
+    # Preserve the original condition, closing brace and any else branch.
+    return range(unit.start_line + block.start_point[0] + 1, unit.start_line + block.end_point[0])
+
+
+def _comments(unit: CodeUnit, method: _Function) -> list[int]:
+    # Match complete comment lines, never text inside multiline strings.
+    lines = method.source.split(b"\n")
+    return [
+        unit.start_line + n.start_point[0]
+        for n in named_descendants(method.node)
+        if n.type == "comment"
+        and n.text.startswith(b"//")
+        and not lines[n.start_point[0]][: n.start_point[1]].strip()
+    ]
+
+
+def _handler_omissions(method: _Function, handler: CodeUnit, option: str) -> list[int] | None:
+    observed = False
+    for branch in named_descendants(method.node, stop_at="func_literal"):
+        if branch.type != "if_statement":
+            continue
+        test = _field(branch, "condition")
+        if not any(
+            n.type == "selector_expression" and option in code_tokens(_text(n, "field"))
+            for n in chain((test,), named_descendants(test, stop_at="func_literal"))
+        ):
+            continue
+        observed = True
+        # A tag check can dispatch to separate cases for struct, slice,
+        # pointer and scalar fields. Keep both pointer and scalar cases.
+        for step in _body(branch, "consequence"):
+            other = _field(step, "alternative")
+            if step.type != "if_statement" or not other or other.type != "if_statement":
+                continue
+            kind = _slice_test(_field(other, "condition"))
+            if kind and _text(step, "condition") == f"{kind} == reflect.Struct":
+                return [*_inside(handler, step), *_inside(handler, other)]
+    return [] if observed else None
+
+
+def _omissions(
     head: CodeUnit, caller: CodeUnit, handler: CodeUnit, option: str, deadline: Budget | None
 ) -> tuple[int, ...]:
     entry = _parse(caller, 0, deadline)
     if not entry or not _called_in_order(entry, bare_name(head.symbol), bare_name(handler.symbol)):
         return ()
     method = _parse(handler, 0, deadline)
-    if not method or not any(
-        n.type == "selector_expression" and option in code_tokens(_text(n, "field"))
-        for branch in named_descendants(method.node)
-        if branch.type == "if_statement" and (test := _field(branch, "condition"))
-        for n in chain((test,), named_descendants(test))
-    ):
+    if not method or (extra := _handler_omissions(method, handler, option)) is None:
         return ()
-    # Keep complete setup statements before a large branch. Do not hide a
-    # second check for the option or part of the last included statement.
     impl = _parse(head, 0, deadline)
     if not impl:
         return ()
@@ -105,21 +161,72 @@ def _setup(
             continue
         if any(_text(s) not in {"return", "return nil"} for s in steps[i + 1 :]):
             return ()
-        end = steps[i - 1].end_point[0]
-        omitted = code_tokens(impl.source[step.start_byte :].decode())
-        if step.start_point[0] <= end or {option, option + "s"}.intersection(omitted):
+        if not _slice_test(_field(step, "condition")):
             return ()
-        return (head.start_line + end,)
+        omitted = code_tokens(_text(step, "consequence"))
+        if {option, option + "s"}.intersection(omitted):
+            return ()
+        if extra:
+            extra.extend(_comments(handler, method))
+        return (*_inside(head, step), *_comments(head, impl), *extra)
     return ()
+
+
+def _preview(unit: CodeUnit, skip: set[int]) -> CodeUnit:
+    lines = source_lines(unit)
+    body = "".join(f"{n}\t{line}" for n, line in enumerate(lines, unit.start_line) if n not in skip)
+    return unit.model_copy(
+        update={
+            "granularity": "preview",
+            "signature": "",
+            "description": "",
+            "body": body,
+            "next": f"code.symbol name={unit.symbol}",
+        }
+    )
+
+
+def _fit(
+    trial: list[CodeUnit],
+    caller: int,
+    helper: int,
+    omitted: tuple[int, ...],
+    budget: int,
+    *,
+    caller_was_elided: bool,
+) -> tuple[list[CodeUnit], int] | None:
+    skip = set(omitted)
+    trial[0] = _preview(trial[0], skip)
+    cost = sum(map(estimate_unit_tokens, trial))
+    if caller_was_elided and cost > budget:
+        unit = trial[caller]
+        body = "".join(source_lines(unit))
+        if body and len(body) < len(unit.body):
+            trial[caller] = unit.model_copy(
+                update={
+                    "body": body,
+                    "signature": "",
+                    "description": "",
+                    "granularity": "window",
+                }
+            )
+            cost = sum(map(estimate_unit_tokens, trial))
+    handler = trial[helper]
+    if cost > budget and any(handler.start_line <= n <= handler.end_line for n in skip):
+        trial[helper] = _preview(handler, skip)
+        cost = sum(map(estimate_unit_tokens, trial))
+    return (trial, cost) if cost <= budget and trial[0].body and trial[helper].body else None
 
 
 def _methods(page: list[CodeUnit], query: str) -> tuple[int, int, str] | None:
     # An explicitly requested collection can depend on the long branch.
-    if not _SCALAR.search(query) or re.search(r"\[\d*\]|\b(?:map\[|slices?\b|arrays?\b)", query):
+    if re.search(r"\[\d*\]|\b(?:map\[|slices?\b|arrays?\b)", query, re.I):
         return None
-    options = {
-        item.partition(":")[0].lower() for group in _TAG.findall(query) for item in group.split(",")
-    }
+    options: set[str] = set()
+    for tag in _TAG.finditer(query):
+        if not _SCALAR.search(query, max(0, tag.start() - 48), tag.start()):
+            return None
+        options.update(item.partition(":")[0].lower() for item in tag[1].split(","))
     if len(options) != 1:
         return None
     option = options.pop()
@@ -193,14 +300,9 @@ async def fit_method_options(
                 return None
             trial[i] = source
     deadline = st.result.budget
-    span = await callback_lookup(
-        lambda: _setup(trial[0], trial[caller], trial[helper], option, deadline), deadline
+    omitted = await callback_lookup(
+        lambda: _omissions(trial[0], trial[caller], trial[helper], option, deadline), deadline
     )
-    if not span:
+    if not omitted:
         return None
-    head = page[0]
-    windows = {head.unit_id: (head.start_line, span[0])}
-    result = fit_result_fields(trial, windows, chosen, budget)
-    if result and result[0][1:] == trial[1:]:
-        return result
-    return None
+    return _fit(trial, caller, helper, omitted, budget, caller_was_elided=page[caller].elided)
