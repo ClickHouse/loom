@@ -44,32 +44,36 @@ _CODE_EXTENSIONS = frozenset(
 )
 
 
+def _shared_rank(values: Sequence[float], *, higher_is_better: bool) -> list[int]:
+    """Best rank of each tie group. Equal values share it, so the ranks read 1, 2, 2, 4."""
+    order = sorted(range(len(values)), key=lambda i: values[i], reverse=higher_is_better)
+    ranks = [0] * len(values)
+    for place, index in enumerate(order):
+        previous = order[place - 1] if place else None
+        if previous is not None and values[index] == values[previous]:
+            ranks[index] = ranks[previous]
+        else:
+            ranks[index] = place + 1
+    return ranks
+
+
 def rrf_scores(hits: Sequence[Any], *, w_lex: float, k: float = 60.0) -> list[float]:
     """Reciprocal-rank fusion of the lexical and semantic orders of `hits`,
-    one score per input position. Both rank orders are total: the lexical
-    order breaks ties by distance then key,
-    the semantic order by lexical score then key, so the scores — and the
-    window cut from them — are a function of the hits, not of the order the
-    legs returned them in."""
-    by_lex = sorted(
-        range(len(hits)),
-        key=lambda i: (
-            -float(getattr(hits[i], "rank_score", 0.0) or 0.0),
-            float(getattr(hits[i], "distance", 0.0) or 0.0),
-            str(getattr(hits[i], "memory_key", "") or ""),
-        ),
-    )
-    by_sem = sorted(
-        range(len(hits)),
-        key=lambda i: (
-            float(getattr(hits[i], "distance", 0.0) or 0.0),
-            -float(getattr(hits[i], "rank_score", 0.0) or 0.0),
-            str(getattr(hits[i], "memory_key", "") or ""),
-        ),
-    )
-    lex_rank = {i: r + 1 for r, i in enumerate(by_lex)}
-    sem_rank = {i: r + 1 for r, i in enumerate(by_sem)}
-    return [1.0 / (k + sem_rank[i]) + w_lex / (k + lex_rank[i]) for i in range(len(hits))]
+    one score per input position.
+
+    Only a positive lexical score takes a lexical term. A zero ranked by
+    distance is a second copy of the semantic leg. Equal values share a rank
+    on both legs, so a tie is not split by the other signal. The scores
+    depend on the hits alone; `hit_sort_key` orders equal fused scores.
+    """
+    lexical = [float(getattr(hit, "rank_score", 0.0) or 0.0) for hit in hits]
+    distance = [float(getattr(hit, "distance", 0.0) or 0.0) for hit in hits]
+    lexical_rank = _shared_rank(lexical, higher_is_better=True)
+    semantic_rank = _shared_rank(distance, higher_is_better=False)
+    return [
+        1.0 / (k + semantic_rank[i]) + (w_lex / (k + lexical_rank[i]) if lexical[i] > 0.0 else 0.0)
+        for i in range(len(hits))
+    ]
 
 
 def _rrf_code_shape(query_text: str) -> float:
@@ -148,19 +152,10 @@ def _rerank_fact_pool(hits: list[SearchHit], q: SearchQuery) -> list[SearchHit]:
         # so one sort applies.
         hits.sort(key=hit_sort_key)
     elif q.search_mode == "rrf":
-        # RRF: rank lexical and semantic independently, combine via
-        # 1/(k + rank), k=60. Ties broken by distance (matters on cold
-        # namespaces where many candidates have lex_score=0).
         rrf_k = 60.0
-        # Adaptive lexical weight: a code/path-shaped query down-weights the
-        # lexical leg, whose matches on shared path tokens are near-noise
-        # (`_rrf_lexical_weight`); 1.0 (equal weight) when adaptivity is off.
+        # A code/path-shaped query down-weights the lexical leg, whose matches
+        # on shared path tokens are near-noise; 1.0 when adaptivity is off.
         w_lex = _rrf_lexical_weight(q)
-        # Both rank orders are TOTAL. A plain sort on the lexical score would
-        # rank every candidate with lex_score 0 (most of a conversational
-        # namespace) by arrival order, so two identical searches could
-        # disagree at the window edge. Ties in one leg break by the other
-        # leg's score, then key.
         scores = rrf_scores(hits, w_lex=w_lex, k=rrf_k)
         # Only the score changes; `replace` carries every other field of the
         # hit, so a field added to SearchHit cannot go missing under rrf.

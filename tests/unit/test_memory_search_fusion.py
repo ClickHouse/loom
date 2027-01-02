@@ -293,9 +293,67 @@ def test_search_budget_plan_cache_isolated_per_instance():
 
 
 # ---------------------------------------------------------------------------
-# The RRF rank orders are total, so the
-# fused scores do not depend on the order the legs returned the candidates.
+# RRF scores are a function of the hits. A zero lexical score adds no lexical
+# term, and equal values share a rank, so the order the legs returned the
+# candidates does not move a score.
 # ---------------------------------------------------------------------------
+
+
+def test_rrf_zero_lexical_rows_take_no_lexical_term() -> None:
+    """Sixty-row pool, the fact leg's page: one row matches 3 of 5 query tokens
+    and is 30th by distance, ten match 1 of 5, and the rest match none. The
+    3 of 5 row ranks above every row with no match, and a no-match row scores
+    exactly its semantic term."""
+    from types import SimpleNamespace
+
+    from server.memory.app.retrieval.fusion import rrf_scores
+
+    hits = []
+    for place in range(1, 61):
+        if place == 30:
+            key, lexical = "match_3", 3 / 5
+        elif 5 <= place <= 14:
+            key, lexical = f"match_1_{place:02d}", 1 / 5
+        else:
+            key, lexical = f"none_{place:02d}", 0.0
+        hits.append(SimpleNamespace(memory_key=key, rank_score=lexical, distance=place / 100))
+    scores = dict(zip((h.memory_key for h in hits), rrf_scores(hits, w_lex=1.0), strict=True))
+    none_keys = [key for key in scores if key.startswith("none_")]
+    assert scores["match_3"] > max(scores[key] for key in none_keys)
+    # Distance order is the semantic rank: the nearest no-match is rank 1.
+    assert scores["none_01"] == 1.0 / 61.0
+    assert scores["none_15"] == 1.0 / (60.0 + 15)
+    assert scores["match_3"] == 1.0 / (60.0 + 30) + 1.0 / 61.0
+    # The ten rows that match 1 of 5 share one lexical rank.
+    for place in range(5, 15):
+        assert scores[f"match_1_{place:02d}"] == 1.0 / (60.0 + place) + 1.0 / 62.0
+
+
+def test_rrf_equal_values_share_a_rank() -> None:
+    """Equal lexical scores share the best rank of the group (1, 2, 2, 4), and
+    equal distances do the same on the semantic side. A non-positive lexical
+    score adds no lexical term."""
+    from types import SimpleNamespace
+
+    from server.memory.app.retrieval.fusion import rrf_scores
+
+    hits = [
+        SimpleNamespace(memory_key="top", rank_score=0.9, distance=0.10),
+        SimpleNamespace(memory_key="mid_a", rank_score=0.4, distance=0.20),
+        SimpleNamespace(memory_key="mid_b", rank_score=0.4, distance=0.30),
+        SimpleNamespace(memory_key="low", rank_score=0.1, distance=0.40),
+        SimpleNamespace(memory_key="none", rank_score=0.0, distance=0.20),
+        SimpleNamespace(memory_key="sunk", rank_score=-0.2, distance=0.50),
+    ]
+    scores = dict(zip((h.memory_key for h in hits), rrf_scores(hits, w_lex=1.0), strict=True))
+    # Distances 0.10, 0.20, 0.20, 0.30, 0.40, 0.50. The two at 0.20 share rank 2,
+    # so the next distance is rank 4. Lexical 0.9, 0.4, 0.4, 0.1 is 1, 2, 2, 4.
+    assert scores["top"] == 1.0 / 61.0 + 1.0 / 61.0
+    assert scores["mid_a"] == 1.0 / 62.0 + 1.0 / 62.0
+    assert scores["mid_b"] == 1.0 / 64.0 + 1.0 / 62.0
+    assert scores["low"] == 1.0 / 65.0 + 1.0 / 64.0
+    assert scores["none"] == 1.0 / 62.0
+    assert scores["sunk"] == 1.0 / 66.0
 
 
 def test_rrf_scores_are_a_function_of_the_hits_not_their_arrival_order() -> None:
@@ -320,9 +378,9 @@ def test_rrf_scores_are_a_function_of_the_hits_not_their_arrival_order() -> None
         rng.shuffle(perm)
         got = dict(zip((h.memory_key for h in perm), rrf_scores(perm, w_lex=1.0), strict=True))
         assert got == base
-    # tied lexical scores rank by distance: the nearer lex_b outranks lex_a on the lexical leg too
+    # lex_a and lex_b share a lexical score, so the nearer one leads on distance alone
     assert base["lex_b"] > base["lex_a"]
-    # and among the lex_score-0 crowd the nearest wins on both legs
+    # a zero lexical score adds nothing; the nearer zero leads on distance alone
     assert base["k00"] > base["k11"]
 
 

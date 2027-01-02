@@ -778,8 +778,8 @@ async def test_rrf_by_lex_differs_from_by_sem_under_token_overlap() -> None:
         ),
         ch=ch,
     )
-    # by_sem=[a,b,c]; by_lex=[b,c,a]; RRF fuses to [b,a,c].
-    assert [h.memory_key for h in out] == ["b_lex", "a_sem", "c_mid"]
+    # by_sem=[a,b,c]; by_lex=[b,c], a unmatched. Fused order is [b,c,a].
+    assert [h.memory_key for h in out] == ["b_lex", "c_mid", "a_sem"]
     assert all("rrf" in h.score_components for h in out)
 
     # Control: dead lexical arm (equal rank_score) degenerates to semantic order.
