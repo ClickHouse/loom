@@ -194,7 +194,7 @@ async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
     return await _apply_top_k_ceiling(input)
 
 
-def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet, ReadRule]:
+def _search_set(input: MemorySearchInput) -> tuple[SearchSet, ReadRule]:
     """The keys the search may match and the rule that judges a candidate: the statuses
     a search with no time field serves, with expiry and validity ends applied."""
     served = served_statuses(
@@ -211,7 +211,7 @@ def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet
     )
     search = SearchSet(
         query=query,
-        served=served if instants.world is None else None,
+        served=served,
         memory_type=input.memory_type,
         excluded_types=tuple(excluded_from_unfiltered_search()),
         tag_filter=hard_tag_filter(input),
@@ -906,7 +906,7 @@ async def search_at(
     model = str(embedder.model_name)
     vector = await _query_vector(input, embedder)
     embed_failed = vector is None and input.search_mode != "lexical"
-    search, rule = _search_set(input, instants)
+    search, rule = _search_set(input)
     shared = await _shared_set(input, search, instants)
     ranked = await _ranked(input, instants, search, shared, vector, model, started_s)
     if vector is not None and vector_index_read.reported():

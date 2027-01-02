@@ -1849,7 +1849,7 @@ async def _searched(
     candidates = [
         past_search._Fused(key, str(row["sha"]), 2.0 - i, None) for i, key in enumerate(ranked)
     ]
-    search, rule = past_search._search_set(input, instants)
+    search, rule = past_search._search_set(input)
     with request_work.http_owner({}):
         read, served = await past_search._private_hits(
             input,

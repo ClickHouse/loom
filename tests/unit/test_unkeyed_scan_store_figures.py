@@ -247,13 +247,13 @@ def _instants() -> Instants:
 
 async def _past_legs(ch: WorldCH) -> Any:
     input, instants = _search_input(), _instants()
-    search, _rule = past_time._search_set(input, instants)
+    search, _rule = past_time._search_set(input)
     return await past_time._legs(input, instants, search, VECTOR, "m", int(time.time()), 10)
 
 
 async def _past_shared_legs(ch: WorldCH) -> Any:
-    input, instants = _search_input(), _instants()
-    search, _rule = past_time._search_set(input, instants)
+    input = _search_input()
+    search, _rule = past_time._search_set(input)
     copy = SharedCopy(memory_key="k", version=1, since="current", superseded_at=None)
     shared = SharedSet(copies={"k": copy})
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)

@@ -684,13 +684,13 @@ The search reads the version history of the addressed namespace and nothing else
    each name is judged, as a read of the key judges it, by its version that holds then:
    the newest at the record time that starts by the world time or has no start it could
    hold from, below any that starts later. A name whose version then has ended by the
-   world time, or states no start under `stated_dates_only`, serves none, and of two names
-   that serve one, a version of a served status (`active`, `conflicted`) is taken first,
-   then the newer; the key is still searched by that name's newest version at the record
-   time. Where the shadow's newest version of the key today is another person's kept
-   version, the search, as a read of the key, judges the shadow by its newest version
-   below that one, under either memory authority. The set judges the window at a horizon,
-   the second it is built plus a margin,
+   world time, is of a status the search does not serve, or states no start under
+   `stated_dates_only`, serves none, and of two names that serve one, a version that is
+   `active` or `conflicted` is taken first, then the newer; the key is still searched by
+   that name's newest version at the record time. Where the shadow's newest version of the
+   key today is another person's kept version, the search, as a read of the key, judges
+   the shadow by its newest version below that one, under either memory authority. The set
+   judges the window at a horizon, the second it is built plus a margin,
    the deadline of one leg but 30 s at least. For a caller whose labels can leave a
    version out, where a window is in force and the guards judge after that second, the
    search serves nothing and answers 503 `BACKEND_UNAVAILABLE` with

@@ -40592,16 +40592,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       from (`past_time._holds_by`), above the newest delete, of the versions of a life the
       retention window has not passed, hidden ones too. It finds the name only where the
       caller may read that version, the version passes the set's tests, has not ended by
-      the world time and, under `stated_dates_only`, states its start, and it places a
-      found name by that version's status and stamp, as a read by key picks one. N-1 finds
-      and places each name by its newest version at the record time, so where that version
-      starts after the world time it can rank the key by that name's text while the guards
-      serve the other name's version, and answers no hit where N serves that version. The
-      hits, their `rank_score`, `candidates_total` and the coverage's `cut` can then
-      differ between builds. A search has no cursor, so each request answers whole on the
-      build that serves it. N's statement for a shadow reader about a world time also
-      reads each version's `valid_to` where it reduces each name, at the cost measured in
-      the change; no other statement changes for this rule. A rollback needs no step.
+      the world time, is of a status the search serves and, under `stated_dates_only`,
+      states its start, and it places a found name by that version's status and stamp, as
+      a read by key picks one. A key kept for a readable head today that answers before
+      the label check is picked by the same tests over the versions the caller may read
+      alone, as in a namespace without the hidden versions. N-1 finds and places each name
+      by its newest version at the record time, so where that version starts after the
+      world time it can rank the key by that name's text while the guards serve the other
+      name's version, and answers no hit where N serves that version. The hits, their
+      `rank_score`, `candidates_total` and the coverage's `cut` can then differ between
+      builds. A search has no cursor, so each request answers whole on the build that
+      serves it. N's statement for a shadow reader about a world time also reads each
+      version's `valid_to` and tests its status against the statuses the search serves
+      where it reduces each name, at the cost measured in the change; no other statement
+      changes for this rule. A rollback needs no step.
       `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.

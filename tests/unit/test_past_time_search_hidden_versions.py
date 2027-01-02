@@ -50,6 +50,7 @@ from server.memory.app import past_time as reads
 from server.memory.app import past_time_list
 from server.memory.app.search import past_time as search
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit._past_time_labels import (
     HIDDEN,
@@ -65,7 +66,7 @@ from tests.unit._past_time_labels import (
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, ddl_less_vector_codec
 from tests.unit.clock_fake import ManualClock
-from tests.unit.test_past_time_kept_heads_pg import _authority
+from tests.unit.test_past_time_kept_heads_pg import _authority, _revision, _stored
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -91,8 +92,8 @@ class _Version:
     the second value of its text's stored vector, when it was recorded (or its stamp),
     when it is stated to hold from, whether it is a delete, its status, its sensitivity,
     its tags, the reason it was redacted at its record time ('' for none), when it
-    expires (None for never), when its life was first written, and when it is stated to
-    hold until."""
+    expires (None for never), when its life was first written, when it is stated to
+    hold until, and its type."""
 
     namespace: str
     key: str
@@ -110,6 +111,7 @@ class _Version:
     expires_at: datetime | None = None
     created: datetime = _WRITTEN
     valid_to: datetime | None = None
+    memory_type: str = "semantic"
 
     @property
     def sha(self) -> str:
@@ -136,7 +138,7 @@ _EMBEDDING_COLUMNS = (
 def _row(v: _Version) -> str:
     set_id, entries = v.label
     return (
-        f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', 'semantic', '{v.text}',"
+        f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', '{v.memory_type}', '{v.text}',"
         f" {record_bound_ns(v.at)}, {set_id}, {list(entries)}, {list(v.removed)},"
         f" {_at(v.created)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
         f" {_at(v.valid_at)}, {_at(v.at if v.deleted else None)}, '{v.status}', '{v.sha}',"
@@ -148,7 +150,7 @@ def _row(v: _Version) -> str:
 def _embedding(v: _Version) -> str:
     set_id, _ = v.label
     return (
-        f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', 'semantic', 'private',"
+        f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', '{v.memory_type}', 'private',"
         f" '{v.text}', 'm', 3, [1.0, {v.near}, 0.0], {record_bound_ns(v.at)}, '{v.sha}',"
         f" {set_id}, {list(v.removed)}, {_at(v.at if v.deleted else None)}, '{v.status}',"
         f" {_at(v.created)})"
@@ -271,6 +273,7 @@ async def _search(
     heads: tuple[_Version, ...] | None = None,
     stated_dates_only: bool = False,
     include_duplicates: bool = False,
+    memory_type: str | None = None,
 ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
     """What a search under `reader`'s scope at the time asked, about the record alone or
     about `world` as a world time too, answers over a namespace where the key `m` holds
@@ -278,7 +281,8 @@ async def _search(
     (`_CURRENT` by default) above them, and the statements the request counted. Given
     `heads`, the history holds `history` alone and the heads today are `heads`, which it
     may lack. With `stated_dates_only` the search serves only versions with a stated
-    start, and with `include_duplicates` it serves `duplicate` versions too."""
+    start, with `include_duplicates` it serves `duplicate` versions too, and with
+    `memory_type` it serves that type alone."""
     if heads is None:
         history = (*history, current or _CURRENT) if history else ()
         heads = _heads(history)
@@ -290,6 +294,7 @@ async def _search(
         query=_QUERY,
         stated_dates_only=stated_dates_only,
         include_duplicates=include_duplicates,
+        memory_type=memory_type,
         **times,
     )
     instants = search.asked("memory.search", input)
@@ -1563,6 +1568,75 @@ async def test_a_name_whose_version_that_decides_is_hidden_leaves_the_key_to_the
     assert counted == counted_without
 
 
+# A `high` namespace version of `m` hidden under the removal, half a day in, that holds at
+# the world time; the reader's own version in the shadow, half a day after the namespace's
+# head at the time asked, of a type a search for semantic memories leaves out; and the
+# head today the reader's own later write left there, whose history row has not landed.
+_HIGH_HALF_A_DAY_IN = _hidden(at=_HALF_A_DAY_IN, valid_at=_WRITTEN, sensitivity="high")
+_MINE_OF_ANOTHER_TYPE = replace(_STATED, at=_BETWEEN + timedelta(hours=12), memory_type="episodic")
+_MINE_LANDING = replace(_MINE_OF_ANOTHER_TYPE, at=_TODAY)
+
+
+async def test_a_key_kept_for_a_gap_about_a_world_time_is_picked_as_without_a_hidden_version(
+    clickhouse: Any,
+) -> None:
+    """About a world time, a search for semantic memories by a reader of the shadow over a
+    key whose namespace head at the time asked starts after that time, above a version the
+    reader reads that holds then and a hidden `high` one between the two that holds then
+    too, beside the reader's own version in the shadow, of another type, under a head
+    today whose history row has not landed, counts the key once as `pending` and answers
+    as the namespace without the hidden version. The hidden version leaves the key out of
+    the statement's first tests, and the key is kept for its shadow head today, judged by
+    the versions the reader reads alone: the namespace is found there by the version the
+    reader reads below its head. Fails when that second pick finds a name by the version
+    that decides over every version, hidden ones too: the hidden one then makes the
+    namespace not found, the pick takes the reader's own version, whose type fails the
+    filter, and the key leaves the set uncounted."""
+    below = _readable(valid_at=_WRITTEN)
+    history, heads = (below, _STARTS_LATER, _MINE_OF_ANOTHER_TYPE), (_STARTS_LATER, _MINE_LANDING)
+    asked: dict[str, Any] = {"reader": READER, "heads": heads, "memory_type": "semantic"}
+    answer, counted = await _search(
+        clickhouse, (_HIGH_HALF_A_DAY_IN, *history), world_time=True, **asked
+    )
+    answer_without, counted_without = await _search(clickhouse, history, world_time=True, **asked)
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "pending") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_name_whose_version_that_decides_the_search_does_not_serve_leaves_the_key_to_the_other(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A search that serves `duplicate` versions too, by a reader of the shadow, over a key
+    whose namespace version at the time asked is a `duplicate` and whose reader's own
+    version in the shadow above it is `superseded`, which the search does not serve, is a
+    hit with the namespace's version, about the record alone and about a world time, as
+    the guards answer the shadow `withdrawn` and serve the namespace's version; the answer
+    is the namespace's without the shadow's version. Fails when the pick finds a name by a
+    version that decides whatever its status: it then places the shadow above the
+    namespace, as the newer of two versions of no default served status, and ranks the
+    key by the shadow's head, whose text the guards do not serve, and the key is no
+    hit."""
+    duplicate = _readable(valid_at=_WRITTEN, status="duplicate")
+    superseded = replace(_STATED_HALF_A_DAY_IN, status="superseded")
+    asked: dict[str, Any] = {"reader": READER, "include_duplicates": True}
+    answer, counted = await _search(
+        clickhouse,
+        (duplicate, superseded, _CURRENT),
+        world_time=world_time,
+        heads=(_CURRENT, superseded),
+        **asked,
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (duplicate, _CURRENT), world_time=world_time, heads=(_CURRENT,), **asked
+    )
+    assert _hits(answer_without) == _SERVED
+    assert answer == answer_without
+    assert counted == counted_without
+
+
 # The readers of a key under one name: one with nothing to leave out, whose set tests no
 # label, and those of `_LAYOUTS`.
 _ONE_NAME_READERS = ("nothing-to-leave-out", *_LAYOUTS)
@@ -2331,24 +2405,7 @@ async def test_under_postgres_a_search_picks_the_version_a_read_by_key_serves_be
     on_clickhouse, _ = await _search(
         clickhouse, history, world_time=world_time, reader=_KEEPER, heads=heads
     )
-    calls: list[list[str]] = []
-
-    def authority(setup: list[str], reader: LabelScope) -> Any:
-        ch = clickhouse(setup, reader)
-        calls.append(_authority(ch, monkeypatch))
-        return ch
-
-    async def delivered(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def refused(probes: list[Any]) -> list[bool]:
-        return [False] * len(probes)
-
-    # The whole request runs under the authority, its delivery wait and refusal probe
-    # played as finding nothing owed and nothing refused.
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(search.pg_validation, "admit", delivered)
-    monkeypatch.setattr(reads.refusal_store, "refused_values_many", refused)
+    authority, calls = _under_the_authority(clickhouse, monkeypatch)
     key = await _read_by_key(authority, history, heads, _KEEPER, world_time=world_time)
     assert key == ("value", [], served.text)
     answer, _ = await _search(
@@ -2357,6 +2414,96 @@ async def test_under_postgres_a_search_picks_the_version_a_read_by_key_serves_be
     assert ("m", f"{served.text} (#m)") in _hits(answer)
     assert answer == on_clickhouse
     assert "heads_with_undelivered" in calls[1]
+
+
+# The version of another person's kept version of `m` over the reader's own, and its
+# revision as the journal holds it while its delivery to ClickHouse is owed.
+_KEPT_VERSION = record_bound_ns(_KEPT_ABOVE_MINE.at)
+_OWED_KEPT = _revision(_KEPT_VERSION, THEIRS[0])
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_under_postgres_a_kept_head_whose_delivery_is_owed_answers_as_never_written(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """Under the Postgres authority, a key whose shadow row key's authority head is another
+    person's kept version whose delivery to ClickHouse is owed, above the reader's own
+    version there and beside a namespace version below it, is a hit for a reader of the
+    shadow with the reader's own version, as a read of it by key serves it, about the
+    record alone and about a world time, and the answer is the one on ClickHouse of the
+    namespace that never held the kept version: ClickHouse's head of the row key is still
+    the reader's own version, the set ranks it, and the guards take the shadow's head from
+    the history whatever its version, as every revision the history lacks is then listed.
+    Fails when the guards drop the key because the history lacks the kept head, or judge
+    the shadow by the authority's kept head."""
+    held = (_readable(), _MINE_HALF_A_DAY_IN)
+    never, _ = await _search(clickhouse, held, world_time=world_time, reader=_KEEPER, heads=held)
+    authority, calls = _under_the_authority(clickhouse, monkeypatch, owed=True)
+    key = await _read_by_key(authority, held, held, _KEEPER, world_time=world_time)
+    assert key == ("value", [], _MINE_HALF_A_DAY_IN.text)
+    answer, _ = await _search(authority, held, world_time=world_time, reader=_KEEPER, heads=held)
+    assert ("m", f"{_MINE_HALF_A_DAY_IN.text} (#m)") in _hits(answer)
+    assert answer == never
+    assert "heads_with_undelivered" in calls[1]
+
+
+def _under_the_authority(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, *, owed: bool = False
+) -> tuple[Any, list[list[str]]]:
+    """A `clickhouse` that plays the Postgres authority's head reads by the rows of each
+    database it makes (`_authority`), and the calls of those reads for each database. With
+    `owed`, the authority's head of the shadow's row key of `m` is the kept version
+    `_KEPT_VERSION`, which ClickHouse lacks, its delivery owed (`_OWED_KEPT`): no head under
+    the reader's label, the kept head read with its revisions, and the shadow's head
+    version. The whole request runs under the authority, its delivery wait and refusal
+    probe played as finding nothing owed and nothing refused."""
+    calls: list[list[str]] = []
+
+    def authority(setup: list[str], reader: LabelScope) -> Any:
+        ch = clickhouse(setup, reader)
+        calls.append(_authority(ch, monkeypatch))
+        if owed:
+            _owe_the_kept_head(ch, monkeypatch, calls[-1])
+        return ch
+
+    async def delivered(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def refused(probes: list[Any]) -> list[bool]:
+        return [False] * len(probes)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(search.pg_validation, "admit", delivered)
+    monkeypatch.setattr(reads.refusal_store, "refused_values_many", refused)
+    return authority, calls
+
+
+def _owe_the_kept_head(ch: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
+    """Plays the authority's head of the shadow's row key of `m` as `_KEPT_VERSION` over
+    `_authority`'s reads of `ch`, where ClickHouse's head is the reader's own version."""
+    by_name, versions = pg_memory.key_heads_by_name, pg_memory.head_versions_at_keys
+
+    def shadowed(r: dict[str, Any]) -> bool:
+        return (r["namespace"], r["memory_key"]) == (SHADOW, "m")
+
+    async def heads_by_name(*args: Any, **kwargs: Any) -> dict[Any, dict[str, Any]]:
+        heads = await by_name(*args, **kwargs)
+        return {key: r for key, r in heads.items() if not shadowed(r)}
+
+    async def heads_with_undelivered(
+        org: str, namespace: str, ids: Any, kept_sets: Any, *, scope: Any
+    ) -> list[dict[str, Any]]:
+        calls.append("heads_with_undelivered")
+        kept = {"label_set_id": THEIRS[0], "version": _KEPT_VERSION, "undelivered": [_OWED_KEPT]}
+        return [r | kept for r in await _stored(ch) if shadowed(r) and THEIRS[0] in kept_sets]
+
+    async def head_versions_at_keys(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await versions(*args, **kwargs)
+        return [r | {"version": _KEPT_VERSION} if shadowed(r) else r for r in rows]
+
+    monkeypatch.setattr(pg_memory, "key_heads_by_name", heads_by_name)
+    monkeypatch.setattr(pg_memory, "heads_with_undelivered", heads_with_undelivered)
+    monkeypatch.setattr(pg_memory, "head_versions_at_keys", head_versions_at_keys)
 
 
 async def test_a_key_another_person_keeps_a_high_version_of_is_listed_under_a_people_tag(

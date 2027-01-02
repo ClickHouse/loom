@@ -343,7 +343,7 @@ async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
     monkeypatch.setattr(past_time, "_legs", _private_legs)
     monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
     monkeypatch.setattr(reads, "serve_shared", _serve)
-    search, _ = past_time._search_set(_input(), INSTANTS)
+    search, _ = past_time._search_set(_input())
     ranked = await past_time._ranked(_input(), INSTANTS, search, shared, None, "m", 0)
     assert [c.key for c in ranked.fused] == [copy.key]
     assert await past_time._shared_hits(_input(), shared, ranked, 0) == (shared, [], 0)
@@ -406,11 +406,11 @@ _WORLD = datetime(2030, 3, 1, tzinfo=UTC)
 
 
 def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
-    """The as-of set of a search of the whole namespace under `label`, about the record
-    alone, or about `world` (by default `_WORLD`) when `served` is None, under the
-    deployment's window `window_fallback` (by default none)."""
+    """The as-of set of a search of the whole namespace under `label` that serves the
+    statuses `served`, about `world`: by default the record alone, or `_WORLD` when
+    `served` is None; under the deployment's window `window_fallback` (by default none)."""
     served = fields.pop("served", ("active", "conflicted"))
-    world = fields.pop("world", _WORLD)
+    world = fields.pop("world", _WORLD if served is None else None)
     window_fallback = fields.pop("window_fallback", 0)
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
@@ -426,7 +426,7 @@ def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     return store.as_of_set(
         search,
         1_900_000_000_000_000_000,
-        world=world if served is None else None,
+        world=world,
         scope=WHOLE_NAMESPACE,
         label=label,
         since_s=0,
@@ -658,21 +658,37 @@ def test_about_a_world_time_a_shadow_readers_pick_reads_each_names_deciding_vers
     name by the version the rule decides by there, as a read by key does: the newest
     counted version that is no delete and starts by the world time or has no start it
     could hold from, above the newest counted delete, of a life the window has not passed
-    where one may apply, which the request may read, which has not ended by the world time
-    and, under stated dates alone, states its start. Fails when the pick finds or places a
-    name by its head at the bound, which may start after the world time."""
-    sql = _as_of(
-        _SHADOWED, served=None, window_fallback=window_fallback, stated_dates_only=stated
-    ).sql
+    where one may apply, which the request may read, which has not ended by the world time,
+    which is of a status the search serves and, under stated dates alone, states its start.
+    A key kept for its readable heads today is picked by the same tests over the versions
+    the request may read alone. Fails when the pick finds or places a name by its head at
+    the bound, which may start after the world time, finds a name whatever the status of
+    its deciding version, or picks a key kept for its readable heads today by a version
+    that decides over the versions the request may not read too."""
+    shadowed = _as_of(
+        _SHADOWED, world=_WORLD, window_fallback=window_fallback, stated_dates_only=stated
+    )
+    sql = shadowed.sql
     assert "n_head_aged" not in sql and "n_head_stated" not in sql
     assert "AS n_decider," in sql and "AS n_decides," in sql
+    assert "16 * (toString(status) IN {served:Array(String)})" in sql
+    assert shadowed.params["served"] == ["active", "conflicted"]
+    # The pick of a key kept for its readable heads today reads those versions alone.
+    assert "AS n_decides_read," in sql and "if(n_decides_read, " in sql
+    assert "AND n_decides_read AND (bitTest(n_decider_tests, 0) OR n_decider_differs)" in sql
+    assert sql.count(", n_rank), ") == 3 and sql.count(", n_read_rank), ") == 3
     assert "valid_at <= toDateTime({w_s:UInt32}, 'UTC')" in sql
     assert "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)" in sql
     walked = "AND NOT (w_days > 0 AND toUInt64(toUnixTimestamp(created_at))"
     assert (walked in sql) == (window_fallback is not None)
     assert "AND n_decides AND (bitTest(n_decider_tests, 0) OR n_decider_differs)" in sql
     assert ("AND bitTest(n_decider_tests, 2)" in sql) == stated
+    # Each pick is read three times: for the version, the hash and the set's tests.
+    assert sql.count("AND bitTest(n_decider_tests, 4)") == 6
     assert "if(n_decides, bitOr(bitShiftLeft(toUInt128(5 + 2 * bitTest(n_decider_tests, 3))" in sql
+    # A search that serves every status tests none.
+    every = _as_of(_SHADOWED, served=None, window_fallback=window_fallback).sql
+    assert "bitTest(n_decider_tests, 4)" not in every and "{served:" not in every
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1958,7 +1974,7 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
 
     monkeypatch.setattr(past_time, "_legs", _private_legs)
     monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
-    search, _ = past_time._search_set(_asked(), INSTANTS)
+    search, _ = past_time._search_set(_asked())
 
     prose = _asked(top_k=5)
 
@@ -2027,7 +2043,7 @@ def test_a_search_at_another_time_reads_the_hard_tag_filter_of_its_request() -> 
     from server.core.tag_sql import TagFilter
 
     def tags_of(**fields: Any) -> TagFilter | None:
-        search, _ = past_time._search_set(_input(**fields), INSTANTS)
+        search, _ = past_time._search_set(_input(**fields))
         return search.tag_filter
 
     assert tags_of() is None
@@ -2037,12 +2053,12 @@ def test_a_search_at_another_time_reads_the_hard_tag_filter_of_its_request() -> 
     assert tags_of(tags=["a"], tags_soft=True, exclude_tags=["wip"]) == TagFilter(
         (), "exact_any", ("wip",)
     )
-    search, _ = past_time._search_set(_input(tags=["a", "b"], exclude_tags=["wip"]), INSTANTS)
+    search, _ = past_time._search_set(_input(tags=["a", "b"], exclude_tags=["wip"]))
     matches = past_time._matches(search)
     assert matches(_row(1, tags=["a"]))
     assert not matches(_row(1, tags=["a", "wip"]))
     assert not matches(_row(1, tags=["c"]))
-    every, _ = past_time._search_set(_input(tags=["a", "b"], tags_every=True), INSTANTS)
+    every, _ = past_time._search_set(_input(tags=["a", "b"], tags_every=True))
     assert past_time._matches(every)(_row(1, tags=["b", "a"]))
     assert not past_time._matches(every)(_row(1, tags=["a"]))
 
@@ -2059,7 +2075,7 @@ async def test_a_shared_copy_carries_no_tag_so_an_exclusion_keeps_it(
 
     async def shared(**fields: Any) -> reads.SharedSet:
         input = _input(**fields)
-        search, _ = past_time._search_set(input, INSTANTS)
+        search, _ = past_time._search_set(input)
         return await past_time._shared_set(input, search, INSTANTS)
 
     assert await shared(exclude_tags=["wip"]) is held
