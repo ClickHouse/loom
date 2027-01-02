@@ -32,7 +32,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 from urllib.parse import unquote, urljoin
 from xml.parsers import expat
 
@@ -42,6 +42,7 @@ from pydantic import Field, model_validator
 from .._mcp_transport import resolve_public_address
 from .._startup import Strict
 from .._syntax import MAX_METADATA_BYTES, https_origin
+from .._xml import safe_parser
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 from ..upstream_http import (
@@ -242,20 +243,7 @@ class _Sitemap:
         self._size = 0
         self._found = {"loc": "", "lastmod": ""}
         self._stopped = False
-        parser = expat.ParserCreate(namespace_separator=" ")
-        parser.buffer_text = True
-        parser.StartDoctypeDeclHandler = self._refuse
-        parser.EntityDeclHandler = self._refuse
-        parser.UnparsedEntityDeclHandler = self._refuse
-        parser.ExternalEntityRefHandler = self._refuse
-        parser.StartElementHandler = self._start
-        parser.EndElementHandler = self._end
-        parser.CharacterDataHandler = self._data
-        self._parser = parser
-
-    @staticmethod
-    def _refuse(*_: object) -> NoReturn:
-        raise ReaderError("protocol")
+        self._parser = safe_parser(self._start, self._end, self._data)
 
     def _start(self, name: str, attributes: dict[str, str]) -> None:
         self._depth += 1
