@@ -20,6 +20,7 @@ on clickhouse-local."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import json
 import re
@@ -32,7 +33,14 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.core import label_scope, naming, pg
-from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
+from server.core.cursor_envelope import filters_digest
+from server.core.cursors import encode_bound_cursor
+from server.core.errors import (
+    CursorFiltersChangedError,
+    CursorInvalidError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -717,6 +725,51 @@ async def test_the_cursor_names_the_next_position_and_its_filters(queue: _Queue)
     assert _ids(three) == [str(rows[2].memory_id)] and three.next_cursor == ""
 
 
+async def test_the_cursor_tells_nothing_of_the_row_the_next_page_starts_after(
+    queue: _Queue,
+) -> None:
+    """Fails when `next_cursor` can be read for the id, key or time of the row the next
+    page starts after, which can be a row its caller was not served, or when a cursor in
+    the readable form, whose position any holder can read, is read as a position."""
+    rows = [queue.add(n) for n in (1, 2, 3)]
+    one = await _list(limit=1)
+    text = base64.urlsafe_b64decode(one.next_cursor + "=" * (-len(one.next_cursor) % 4))
+    at = NOW - timedelta(days=1)
+    for told in (str(rows[0].memory_id), rows[0].memory_key, at.isoformat()):
+        assert told.encode() not in text
+    digest = filters_digest(
+        DecisionReviewQueueInput(org="o", namespace=NS).model_dump(exclude={"cursor", "limit"})
+    )
+    readable = encode_bound_cursor(
+        (rq._OP, "o", NS), at, f"{digest}|{rows[0].memory_id}|{rows[0].memory_key}"
+    )
+    with pytest.raises(CursorInvalidError):
+        await _list(limit=1, cursor=readable)
+
+
+async def test_a_cursor_reads_back_only_for_the_caller_it_was_issued_to(queue: _Queue) -> None:
+    """Fails when another caller's `next_cursor` reads back as a position of theirs: the
+    rows a page lists, and the row it ends at, are those its own caller's lists admit."""
+    queue.add(1)
+    queue.add(2)
+    one = await _list(limit=1)
+    set_current_auth(_token("bo@acme.com"))
+    with pytest.raises(CursorInvalidError):
+        await _list(limit=1, cursor=one.next_cursor)
+
+
+def test_a_cursor_at_a_decision_with_a_long_key_reads_back() -> None:
+    """Fails when the cursor of a page that ends at a decision with a long key is refused
+    as too long, or does not read back as the position and count it was issued with: no
+    bound on a decision's key bounds the cursor's length."""
+    scope = (rq._OP, "human:ana", "o", NS)
+    at = rq._Position(NOW, "decision:" + "k" * 5_000, "m-1")
+    counted = rq._ItemCount(3, 1, True)
+    cursor = rq._cursor(scope, "d" * 64, at, counted)
+    sent = DecisionReviewQueueInput(org="o", namespace=NS, cursor=cursor)
+    assert rq._position(sent.cursor, scope, "d" * 64) == rq._Resume(at, counted)
+
+
 @pytest.mark.parametrize(
     "changed",
     [
@@ -898,14 +951,17 @@ _STORED_MARKS = store.marked_keys
 
 def _marked_copy(*rows: MemoryRow) -> LocalCH:
     """ClickHouse's copy of `rows`, each still `active`, with Cy's mark on each, a second
-    after the one before."""
+    after the one before. The marks are stamped from `NOW`, not the clock: `LocalCH` runs
+    its setup again before each read, so a page's marks would move past the position the
+    page before named."""
+    start = f"toDateTime64('{NOW:%Y-%m-%d %H:%M:%S}', 3, 'UTC')"
     held = ", ".join(
         f"('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{r.memory_key}', 'decision',"
         f" 'Decided.', {r.version}, '{r.memory_id}', 'active')"
         for r in rows
     )
     marks = ", ".join(
-        f"('o', '{NS}', '{r.memory_id}', now64(3) + {n}, 'r-{n}', '{EXTRACTOR_AGENT}',"
+        f"('o', '{NS}', '{r.memory_id}', {start} + {n}, 'r-{n}', '{EXTRACTOR_AGENT}',"
         f" '{r.memory_key}', 'reject', 'decision.review', 'human:{CY}', {r.version})"
         for n, r in enumerate(rows, 1)
     )

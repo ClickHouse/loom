@@ -33,18 +33,15 @@ from server.core import (
 )
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
-from server.core.cursors import (
-    decode_bound_cursor,
-    encode_bound_cursor,
-    not_issued,
-    sent_instant,
-)
+from server.core.cursors import not_issued, open_bound, seal_bound, sent_instant
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
+    CursorInvalidError,
     QuotaExceededError,
+    ValidationError,
     caller_text,
 )
 from server.core.hashing import sha256_value
@@ -603,11 +600,22 @@ async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str])
 _HISTORY_READ_MAX = 500
 
 
+# The purpose a page cursor is sealed for (`cursors.seal_bound`).
+_HISTORY_CURSOR: Final = "memory-history-cursor"
+_HISTORY_RESTART: Final = (
+    "cursor: not a next_cursor this history answered this caller for this key and period;"
+    " start again without a cursor"
+)
+
+
 def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
-    """What a cursor of this request is bound to: the op, the identity, the key and the
-    period as sent. A cursor reads back only under them."""
+    """What a cursor of this request is bound to: the op, the caller, the identity, the
+    key and the period as sent. A cursor reads back only under them."""
+    from server.auth.context import caller_in
+
     return [
         "memory.history",
+        caller_in(input.org),
         input.org,
         input.namespace,
         input.agent,
@@ -619,14 +627,26 @@ def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
     ]
 
 
+def _history_cursor(scope: Sequence[str], version: int) -> str:
+    """The cursor of the page below `version`, sealed under `scope` (`cursors.seal_bound`):
+    the last version a page read can be one the guards hide, and the cursor tells nothing
+    of it."""
+    return seal_bound(_HISTORY_CURSOR, scope, version)
+
+
 def _history_below(input: MemoryHistoryInput) -> int | None:
-    """The version a page continues below: the last one the page before covered."""
+    """The version a page continues below: the last one the page before listed. A cursor
+    not sealed here for the request, such as another caller's or one in another build's
+    form, is refused 422 `CURSOR_INVALID`."""
     if input.cursor is None:
         return None
-    _, extra = decode_bound_cursor(input.cursor, _history_cursor_scope(input))
-    if not extra.isdigit():
-        raise not_issued()
-    return int(extra)
+    try:
+        below, _ = open_bound(_HISTORY_CURSOR, _history_cursor_scope(input), input.cursor)
+        if not isinstance(below, int) or isinstance(below, bool):
+            raise not_issued()
+    except ValidationError:
+        raise CursorInvalidError(_HISTORY_RESTART, field="cursor") from None
+    return below
 
 
 def _served_sha256(r: HistoryVersion) -> str:
@@ -824,11 +844,13 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
-    continues below the last revision the page before covered. Every page passes the
-    guards (`history_guard`). A page whose revisions the guards all hide reads on, and
-    `next_cursor` is set only by a page that lists a revision, so a key the guards hide
-    answers every page as a key that was never written. The first page of a decision key
-    also lists the decision's versions (`decision_history.versions`).
+    continues below the last revision the page before listed, sealed for its caller
+    (`_history_cursor`). Every page passes the guards (`history_guard`) and reads on past
+    the revisions they hide until it lists `limit` and one more follows, or the history
+    ends (`_history_page`): the revisions a page lists and whether `next_cursor` is set
+    are those of a history without the hidden ones, and a key the guards hide answers
+    every page as a key that was never written. The first page of a decision key also
+    lists the decision's versions (`decision_history.versions`).
 
     The namespace's rows are read first: a kept per-item decision a widening moved into
     it keeps its key and id there, and its copy in the mirror waits for its purge. A
@@ -876,6 +898,63 @@ async def _holds_revision(input: MemoryHistoryInput) -> bool:
     return bool(newest)
 
 
+class _HistoryPage(NamedTuple):
+    listed: list[HistoryVersion]  # the versions the page lists, newest first
+    guard: HistoryGuard  # the guards of every version read for it
+    more: bool  # a version the guards list follows the page's last
+
+
+async def _history_page(
+    input: MemoryHistoryInput,
+    identity: Identity,
+    below: int | None,
+    *,
+    after_ns: int | None,
+    through_ns: int | None,
+    sequential: bool,
+    started_s: int,
+) -> _HistoryPage:
+    """The versions a `memory.history` page lists below `below`: it reads on below the
+    last version read until it holds one more listed version than the page's `limit`,
+    which says another page follows, or the history ends. So which versions a page lists,
+    and whether a next page follows, depend on no version the guards hide (`history_guard`),
+    which judges every version read together, as one read of them all would."""
+    from contextlib import nullcontext
+
+    import server.memory.store as memory_repo
+    from server.core.ch import sequential_reads
+
+    reach = min(input.limit + 1, _HISTORY_READ_MAX)
+    lost: list[tuple[str, int]] = []
+    read: list[HistoryVersion] = []
+    while True:
+        with sequential_reads() if sequential else nullcontext():
+            rows = await memory_repo.list_history(
+                identity,
+                input.memory_key,
+                # A read after lost versions were found takes as many more rows: a run
+                # of them longer than the page is passed in a few reads, not one per page.
+                limit=min(reach + 1 + len(lost), _HISTORY_READ_MAX + 1),
+                scope=request_scope(),
+                after_ns=after_ns,
+                through_ns=through_ns,
+                below=below,
+                without=lost,
+            )
+        if found := await _lost_versions(input, rows):
+            # Read again without them: the versions on either side of a lost one are
+            # then compared with each other, and the page is filled from what is left.
+            lost += found
+            continue
+        more, rows = len(rows) > reach, rows[:reach]
+        read += rows
+        guard = await history_guard(input.org, input.namespace, input.memory_key, read, started_s)
+        listed = [r for r in read if not guard.hides(r)]
+        if len(listed) > input.limit or not more:
+            return _HistoryPage(listed[: input.limit], guard, len(listed) > input.limit)
+        below, reach = rows[-1].version, _HISTORY_READ_MAX
+
+
 async def _memory_history(
     input: MemoryHistoryInput,
     *,
@@ -911,47 +990,23 @@ async def _memory_history(
     sequential = await pg_validation.admit(
         input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope
     )
-    reach = input.limit
-    lost: list[tuple[str, int]] = []
-    while True:
-        with sequential_reads() if sequential else nullcontext():
-            rows = await memory_repo.list_history(
-                identity,
-                input.memory_key,
-                # A read after lost versions were found takes as many more rows: a run
-                # of them longer than the page is passed in a few reads, not one per page.
-                limit=min(reach + 1 + len(lost), _HISTORY_READ_MAX + 1),
-                scope=request_scope(),
-                after_ns=after_ns,
-                through_ns=through_ns,
-                below=below,
-                without=lost,
-            )
-        if found := await _lost_versions(input, rows):
-            # Read again without them: the versions on either side of a lost one are
-            # then compared with each other, and the page is filled from what is left.
-            lost += found
-            continue
-        more, rows = len(rows) > reach, rows[:reach]
-        guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
-        listed = [r for r in rows if not guard.hides(r)]
-        if listed or not more:
-            break
-        below, reach = rows[-1].version, _HISTORY_READ_MAX
-    last = rows[-1].version if rows else 0
-    if len(listed) > input.limit:
-        # A further reading takes more revisions than the page holds.
-        more, listed = True, listed[: input.limit]
-        last = listed[-1].version
+    page = await _history_page(
+        input,
+        identity,
+        below,
+        after_ns=after_ns,
+        through_ns=through_ns,
+        sequential=sequential,
+        started_s=started_s,
+    )
+    listed, guard = page.listed, page.guard
     for r in listed:  # the run's record takes each listed version's label columns
         request_work.note_served_row(
             r.namespace or input.namespace,
             label_set_id=r.label_set_id,
             reach_removed=r.reach_removed,
         )
-    next_cursor = None
-    if more and listed:
-        next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
+    next_cursor = _history_cursor(cursor_scope, listed[-1].version) if page.more else None
     # A decision's versions come with the first page of the whole history alone, under the
     # checks its rows passed, read as its rows were: they are ordered by said time, which a
     # period of record time does not bound.
@@ -977,9 +1032,7 @@ async def _memory_history(
         coverage=present_read_coverage(len(listed)),
         decision_versions=list(decided.versions),
     )
-    output._cursor_below = lambda version: encode_bound_cursor(
-        cursor_scope, bound_time(version), str(version)
-    )
+    output._cursor_below = lambda version: _history_cursor(cursor_scope, version)
     return output
 
 

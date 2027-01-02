@@ -13533,6 +13533,11 @@ fn decision_review_queue() {
         "decision.review_queue:audience"
     );
     assert_eq!(
+        encoded["total_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review_queue:total_capped"
+    );
+    assert_eq!(
         encoded["older_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.review_queue:older_total"

@@ -36,26 +36,34 @@ corrects no decision stored there (`RowFacts.stored_apart`,
 `decision_owners.open_owned_sql`).
 
 A collection's per-item decisions, which live in its mirror, are listed with its own: a leg
-of at most `decision_mirror.leg_size(limit)` rows of the mirror is read by the same key
-page, from the same position, admitted in one check of the caller against the list of each
-decision's item, and merged by the page's order (`per_item_leg`, `merged_keys`); a full leg
-bounds the page as `decision_mirror.fold` does. A page a full leg would leave empty reads
-on from that leg's bound until it holds a row, the mirror ends or it read
-`decision_mirror.MIRROR_FETCH_MAX` mirror rows, so it can still be empty with a next page.
-The `owner_unadmitted` kind reads that many owned rows a page, as its worklist entry counts
-them. Each is served under the collection with `access: per_item`, with the words of the
-item it governs from alone, as memory.get serves it: its quotes, check flags and item's
-title, link and address only when its speaking edge quotes that item, and a proposed
-revision stated in another item by its origin, said times and changed fields alone
-(`_Kept.words_of`, `decision_trust.keep_item_words`). It is reviewed as
-`decision_review_rights.reviewers` says: by a writer of the collection or a person who took
-part in the item it governs from. One no person the list admits may review leaves every
-view and count but its `memory_key` filter, which lists it with every action refused
-(`no_reviewer`), and the collection's admins read how many wait (`no_reviewer_count`). The
-kinds `owner_inactive` and `owner_unadmitted` list a per-item decision only to a person who
-reviews it, and `participant_mine` does not match it by an owner a read serves as a name
-alone. The mirror's reads run as private work, as the list check's own do, so a page that
-serves no per-item decision answers the same `Server-Timing` whatever the mirror holds.
+of the mirror is read by the same key page, from the same position, admitted in one check
+of the caller against the list of each decision's item, and merged by the page's order
+(`per_item_leg`, `merged_keys`); a full leg bounds the page, since an unread mirror row may
+come before any row past it. A first page reads the newest
+`decision_mirror.MIRROR_FETCH_MAX` mirror rows of the view in one leg, and the decisions it
+admits are the per-item part of `total` and `participant_items`, which its cursor carries,
+so every page of a list answers the same count (`_ItemCount`, capped as the worklist's
+`discussion_decision` count is). A later page reads `decision_mirror.leg_size(limit)` rows
+from its position, and one that ends at the bound, short of a row past the last it serves,
+reads on from there (`decision_mirror.read_on_size`) until it holds one, the mirror ends or
+it read that many rows. So the rows a page serves and whether a next page follows depend on
+no row the caller's lists refuse; only a page that read that many can end short, or empty,
+with a next page. Its cursor is sealed for its caller (`cursors.seal_bound`), since the row
+a page ends at can be one its caller was not served. The `owner_unadmitted` kind reads that
+many owned rows a page, as its worklist entry counts them. Each is served under the
+collection with `access: per_item`, with the words of the item it governs from alone, as
+memory.get serves it: its quotes, check flags and item's title, link and address only when
+its speaking edge quotes that item, and a proposed revision stated in another item by its
+origin, said times and changed fields alone (`_Kept.words_of`,
+`decision_trust.keep_item_words`). It is reviewed as `decision_review_rights.reviewers`
+says: by a writer of the collection or a person who took part in the item it governs from.
+One no person the list admits may review leaves every view and count but its `memory_key`
+filter, which lists it with every action refused (`no_reviewer`), and the collection's
+admins read how many wait (`no_reviewer_count`). The kinds `owner_inactive` and
+`owner_unadmitted` list a per-item decision only to a person who reviews it, and
+`participant_mine` does not match it by an owner a read serves as a name alone. The
+mirror's reads run as private work, as the list check's own do, so a page that serves no
+per-item decision answers the same `Server-Timing` whatever the mirror holds.
 
 A document in another namespace than the decision's serves its facts, links and turns only
 to a caller who may read that namespace; its recorded participant emails and person keys
@@ -73,15 +81,17 @@ from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple, cast
 
 from server.auth.authz import row_reach
+from server.auth.context import caller_in
 from server.auth.fail_closed import note_answered_unverified
 from server.core import label_scope, request_work
 from server.core.cursor_envelope import filters_digest
-from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     CursorFiltersChangedError,
+    CursorInvalidError,
     OverloadedError,
     ValidationError,
 )
@@ -186,6 +196,12 @@ from server.observability.budgets import request_time_left_s
 from server.operations.base import Role
 
 _OP: Final = "decision.review_queue"
+# The purpose a page cursor is sealed for (`cursors.seal_bound`).
+_PURPOSE: Final = "review-queue-cursor"
+_RESTART: Final = (
+    "cursor: not a next_cursor this list answered this caller with these filters;"
+    " start again without a cursor"
+)
 _ROLLOUT: Final = "not every replica reads decision reviews yet; retry once the rollout is done"
 _FILTERS: Final = "marked_wrong lists by the mark: filter it by origin or memory_key only"
 _OWNERS_LEFT: Final = (
@@ -344,6 +360,26 @@ class _Position(NamedTuple):
     memory_id: str
 
 
+class _ItemCount(NamedTuple):
+    """The per-item part of `total` and `participant_items`: the decisions the caller's
+    lists admit among the newest `decision_mirror.MIRROR_FETCH_MAX` mirror rows of the
+    view, and whether more mirror rows follow once it counted one (`total_capped`). A first
+    page counts it in the leg it reads, and its cursor carries it, so every page of a list
+    answers the same, wherever it starts and whatever refused rows it reads."""
+
+    total: int = 0
+    mine: int = 0
+    capped: bool = False
+
+
+class _Resume(NamedTuple):
+    """What a cursor carries: the position a page starts after, and the per-item count
+    its list's first page read."""
+
+    at: _Position
+    counted: _ItemCount
+
+
 class _Page(NamedTuple):
     rows: list[QueueRow]
     total: int
@@ -352,6 +388,7 @@ class _Page(NamedTuple):
     last: _Position | None = None  # the next page's position; None on the last
     no_reviewer: int = 0  # `no_reviewer_count`
     no_reviewer_capped: bool = False  # `no_reviewer_capped`
+    counted: _ItemCount = _ItemCount()  # the per-item part of `total`, which its cursor carries
 
 
 async def handle_decision_review_queue(
@@ -363,27 +400,22 @@ async def handle_decision_review_queue(
         _check_mark_filters(input)
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
-    scope = (_OP, input.org, input.namespace)
+    scope = (_OP, caller_in(input.org), input.org, input.namespace)
     digest = filters_digest(input.model_dump(exclude={"cursor", "limit"}))
-    after = _position(input.cursor, scope, digest)
+    resume = _position(input.cursor, scope, digest)
     caller = trust.fold_principal(deciding_actor())
     ids = await _caller_ids(input.org, caller)
     view = _marked if input.marked_wrong else _waiting
-    page = await view(input, caller, ids, after)
-    last = page.last
-    cursor = (
-        encode_bound_cursor(scope, last.at, f"{digest}|{last.memory_id}|{last.memory_key}")
-        if last
-        else ""
-    )
+    page = await view(input, caller, ids, resume)
     return DecisionReviewQueueOutput(
         rows=page.rows,
         total=page.total,
         participant_items=page.participant_items,
+        total_capped=page.counted.capped,
         older_total=page.older_total,
         no_reviewer_count=page.no_reviewer,
         no_reviewer_capped=page.no_reviewer_capped,
-        next_cursor=cursor,
+        next_cursor=_cursor(scope, digest, page.last, page.counted),
         degraded=degradations.current(),
     )
 
@@ -395,19 +427,40 @@ def _check_mark_filters(input: DecisionReviewQueueInput) -> None:
         raise ValidationError(_FILTERS, reason="filters", fields=sent)
 
 
-def _position(cursor: str, scope: Sequence[str], digest: str) -> _Position | None:
-    """The position a cursor names; None for the first page. A cursor of other filters is
-    refused: its position is in another list."""
+def _cursor(scope: Sequence[str], digest: str, last: _Position | None, counted: _ItemCount) -> str:
+    """The next page's cursor: `last`, the per-item count of the list's first page and the
+    digest of the filters it was made with, sealed under `scope`, the op, the caller and
+    the namespace (`cursors.seal_bound`), since the row a page ends at can be one its
+    caller was not served: a decision its reads dropped, or the last mirror row a page that
+    read `decision_mirror.MIRROR_FETCH_MAX` of them read. The count rides in the position,
+    whose padded length tells nothing of it. '' on the last page."""
+    if last is None:
+        return ""
+    at = [digest, last.at.isoformat(), last.memory_key, last.memory_id, *counted]
+    return seal_bound(_PURPOSE, scope, at)
+
+
+def _position(cursor: str, scope: Sequence[str], digest: str) -> _Resume | None:
+    """What a cursor carries; None for the first page. A cursor not sealed here for
+    `scope`, such as another caller's or one in another build's form, is refused 422
+    `CURSOR_INVALID`, and one of other filters `CURSOR_FILTERS_CHANGED`: its position is
+    in another list."""
     if not cursor:
         return None
-    at, extra = decode_bound_cursor(cursor, scope)
-    made_for, _, rest = extra.partition("|")
-    mid, _, key = rest.partition("|")
+    try:
+        at, _ = open_bound(_PURPOSE, scope, cursor)
+        made_for, when, key, mid, total, mine, capped = at
+        resume = _Resume(
+            _Position(as_aware_utc(datetime.fromisoformat(when)), str(key), str(mid)),
+            _ItemCount(int(total), int(mine), bool(capped)),
+        )
+    except (ValidationError, TypeError, ValueError):
+        raise CursorInvalidError(_RESTART, field="cursor") from None
     if made_for != digest:
         raise CursorFiltersChangedError(
             "Send the filters the cursor was made with, or start again without it."
         )
-    return _Position(as_aware_utc(at), key, mid)
+    return resume
 
 
 async def _caller_ids(org: str, caller: str) -> CallerIds | None:
@@ -484,9 +537,10 @@ async def _waiting(
     input: DecisionReviewQueueInput,
     caller: str,
     ids: CallerIds | None,
-    after: _Position | None,
+    resume: _Resume | None,
 ) -> _Page:
     org, ns, limit = input.org, input.namespace, input.limit
+    after = resume.at if resume is not None else None
     days = input.window_days
     f = queue_filters(input, since=utc_now() - timedelta(days=days) if days else None)
     mirror = await decision_mirror.item_mirror(org, ns)
@@ -540,38 +594,61 @@ async def _waiting(
             people_tags=people_tags,
         )
 
-    leg = await leg_from(after)
+    # A first page reads the newest `fetch_max` mirror rows of the view in one leg, the
+    # reach its per-item count covers on every page; a later page reads from its position.
+    read = leg_rows if resume is not None else fetch_max
+    leg = await leg_from(after, size=read)
     keys, last = merged_keys(page.rows, leg, limit)
-    # A full leg that admitted nothing before the namespace's own next row leaves the page
-    # empty with a next page: read on from its bound, twice the rows each time, until a row
-    # is found, the mirror ends or `fetch_max` mirror rows were read.
-    read = size = leg_rows
-    while not keys and last is not None and read < fetch_max:
-        size = min(2 * size, fetch_max - read)
-        leg = await leg_from(last, size=size)
+    # A page that ends at its full leg's bound, short of a row past the last it serves,
+    # reads on from that bound until such a row is found, the mirror ends or `fetch_max`
+    # mirror rows were read (`decision_mirror.read_on_size`): so what the page serves and
+    # whether a next page follows depend on no mirror row the caller's lists refuse.
+    while leg is not None and _ends_at_bound(leg, last) and read < fetch_max:
+        size = decision_mirror.read_on_size(read)
+        more = await leg_from(leg.bound, size=size)
+        assert more is not None  # a leg is read only from a live mirror
+        leg = _read_on(leg, more)
         read += size
         keys, last = merged_keys(page.rows, leg, limit)
-    leg_keys = leg.keys if leg is not None else []
-    total, mine = _counts(page, leg)
+    counted = resume.counted if resume is not None else _item_count(leg)
+    own_count = page
+    if not keys and after is not None:
+        # A page with no row counts nothing: its own count is read as the first page's.
+        own_count = await keyed(f, None, 0) if listed else nothing
+    total = own_count.total + counted.total
+    mine = own_count.participant_items + counted.mine
     # The kinds listed at every date have nothing older than the window.
     windowed = f.since is not None and not UNDATED_KINDS.issuperset(f.kinds)
     older = 0
-    if not keys and after is not None:
-        # A page with no row counts nothing: the counts are those of the first page.
-        total, mine = _counts(await keyed(f, None, 0) if listed else nothing, await leg_from(None))
-    elif not keys and last is None and windowed:
+    if not keys and last is None and after is None and windowed:
         # The window holds none of the namespace's own decisions or the per-item ones the
         # leg admits (a page whose legs admitted none leaves a next page to read first):
         # everything the same filters select at any date is older.
         every_date = replace(f, since=None)
-        older, _ = _counts(
-            await keyed(every_date, None, 0) if listed else nothing,
-            await leg_from(None, every_date),
-        )
-    in_leg = {k.memory_id for k in leg_keys}
+        every = await keyed(every_date, None, 0) if listed else nothing
+        older = every.total + _item_count(await leg_from(None, every_date, fetch_max)).total
+    rows = await _keyed_rows(input, caller, ids, frozenset(people_tags), keys, leg)
+    first = after is None and not (input.kind or input.memory_key or input.source_uri)
+    no_reviewer, no_reviewer_capped = (
+        await _no_reviewer_count(org, ns, mirror, grants) if first and mirror else (0, False)
+    )
+    return _Page(rows, total, mine, older, last, no_reviewer, no_reviewer_capped, counted)
+
+
+async def _keyed_rows(
+    input: DecisionReviewQueueInput,
+    caller: str,
+    ids: CallerIds | None,
+    served: frozenset[str],
+    keys: Sequence[store.QueueKey],
+    leg: _Leg | None,
+) -> list[QueueRow]:
+    """The rows of the page's `keys`, in their order: the namespace's own read in it, the
+    per-item ones in `leg`'s mirror."""
+    in_leg = {k.memory_id for k in leg.keys} if leg is not None else set()
     own = [k for k in keys if k.memory_id not in in_leg]
     per_item = [k for k in keys if k.memory_id in in_leg]
-    served = frozenset(people_tags)
+    ns = input.namespace
     rows = await _waiting_rows(input, caller, ids, served, own, namespace=ns) if own else []
     if per_item and leg is not None:
         rows += await _waiting_rows(
@@ -579,19 +656,35 @@ async def _waiting(
         )
         place = {k.memory_id: i for i, k in enumerate(keys)}
         rows.sort(key=lambda r: place[r.memory_id])
-    first = after is None and not (input.kind or input.memory_key or input.source_uri)
-    counted, capped = (
-        await _no_reviewer_count(org, ns, mirror, grants) if first and mirror else (0, False)
-    )
-    return _Page(rows, total, mine, older, last, counted, capped)
+    return rows
 
 
-def _counts(page: store.KeyPage, leg: _Leg | None) -> tuple[int, int]:
-    """`total` and `participant_items` of a page: the namespace's own key page's counts,
-    which cover every page, and the per-item decisions its leg admitted, which cover only
-    the mirror rows that leg read."""
-    held = leg.keys if leg is not None else []
-    return page.total + len(held), page.participant_items + sum(k.caller_item for k in held)
+def _ends_at_bound(leg: _Leg, last: _Position | None) -> bool:
+    """Whether a page ends at `leg`'s bound (`merged_keys`): the leg came back full and the
+    page holds no row past the last it serves before that bound."""
+    return leg.bound is not None and last == leg.bound
+
+
+def _read_on(leg: _Leg, more: _Leg) -> _Leg:
+    """`leg` and `more`, the leg read on from its bound: the keys of both in the key page's
+    order, bounded where `more` stopped, reviewed as each of them says. The
+    `owner_unadmitted` leg, which sets `owners_refused`, reads its whole reach at once and
+    is never read on."""
+    a, b = leg.per_item, more.per_item
+    per_item = _PerItem(a.collection, a.reviewing | b.reviewing, a.unreviewed | b.unreviewed)
+    return _Leg(leg.mirror, [*leg.keys, *more.keys], more.bound, per_item)
+
+
+def _item_count(leg: _Leg | None) -> _ItemCount:
+    """The per-item count of a first page's leg, read from no position and as far as
+    `decision_mirror.MIRROR_FETCH_MAX` rows (`_ItemCount`): capped when the leg came back
+    full and counted a decision, never to a caller it counted none for, who would learn of
+    rows their items' lists refuse them."""
+    if leg is None:
+        return _ItemCount()
+    held = leg.keys
+    mine = sum(k.caller_item for k in held)
+    return _ItemCount(len(held), mine, bool(held) and leg.bound is not None)
 
 
 def _order(k: store.QueueKey) -> tuple[float, str, str]:
@@ -1084,9 +1177,10 @@ async def _marked(
     input: DecisionReviewQueueInput,
     caller: str,
     ids: CallerIds | None,
-    after: _Position | None,
+    resume: _Resume | None,
 ) -> _Page:
     org, ns, limit, key = input.org, input.namespace, input.limit, input.memory_key
+    after = resume.at if resume is not None else None
     at = (after.at, after.memory_id) if after is not None else None
     page = await store.marked_keys(org, ns, memory_key=key, after=at, limit=limit)
     marks = page.rows[:limit]

@@ -269,15 +269,16 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (every mined source and recorded decisions), instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor`… |
 | `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
 | `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
-| `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
+| `cursor` | `str` | `''` | The `next_cursor` of the page before, sent by the same caller with the same filters; '' reads the first page. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[QueueRow]` | Newest said first; with marked_wrong, newest mark first. |
-| `total` | `int` | About how many decisions the filters select: of the namespace's own all pages, an upper bound, and of its per-item decisions those the mirror rows this page read admit, a floor. |
+| `total` | `int` | About how many decisions the filters select: of the namespace's own all pages, an upper bound, since a page drops the rows it finds confirmed or changed since the count was read; and of its per-item decisions those your items' lists admit… |
 | `participant_items` | `int` | Of `total`, those participant_mine keeps: mined from items you took part in (matched by your verified emails and verified aliases, or by your person keys), owned or decided by you, or confirmed by you; 0 with marked_wrong. |
+| `total_capped` | `bool` | True when the collection's per-item decisions the filters select run past the newest 1,000 and the per-item part of `total` is above 0: that part is then a floor. |
 | `older_total` | `int` | When a window is set on a view of a kind it bounds (every kind but owner_inactive and owner_unadmitted, which list every date) and the first page holds nothing and names no next_cursor: about how many decisions the same filters select… |
 | `no_reviewer_count` | `int` | To an admin of the namespace, on a first page naming no kind, memory_key or source_uri: how many of its per-item decisions no person their item's list admits may review, at any date and whatever the other filters. |
 | `no_reviewer_capped` | `bool` | True when `no_reviewer_count` is above 0 and more per-item decisions follow the 1,000 read: the count is then a floor. |

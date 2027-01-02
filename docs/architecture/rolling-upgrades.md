@@ -175,12 +175,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    counts `as_of`, and a build that reads links at depth 1 alone refuses with a 422 a
    cursor past hop 1 and a `cap` cut's `next` that keeps `links`. Each refusal names what
    to send instead, and the read started again is served by either build.
-   N seals at once the cursors of `audit.list` and `memory.auto_retirements` and the
-   `cursor` and `last_cursor` of an `erasure.export` continuation (`cursors.seal_bound`),
-   since the position one carries can be a row its caller is not served, and N-1's are
-   readable: a cursor written in N-1's form would tell that row's time and request id. Each
-   build refuses the other's with a 422 (N's is `CURSOR_INVALID` for a listing), and the
-   client starts the listing or the export again
+   N seals at once the cursors of `audit.list`, `memory.auto_retirements`,
+   `decision.review_queue` and `memory.history` and the `cursor` and `last_cursor` of an
+   `erasure.export` continuation (`cursors.seal_bound`), since the position one carries can
+   be a row its caller is not served, and N-1's are readable: a cursor written in N-1's
+   form would tell that row's time and request id, a decision's id and key, or a version's
+   number (rule 1504). Each build refuses the other's with a 422 (N's is `CURSOR_INVALID`
+   for a listing), and the client starts the listing or the export again
    ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
@@ -41022,6 +41023,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       search served and the deadline cut its second. Each holds for every call once every
       replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1504. **`decision.review_queue` and `memory.history` seal their cursors for their caller,
+      and a page of either ends at a row its caller is served** (no migration, no setting;
+      `decision.review_queue` answers `total_capped`, and its `cursor` states no length
+      bound; `review_queue._cursor`, `review_queue._item_count`,
+      `curation._history_cursor`, `curation._history_page`). N seals the `next_cursor` of
+      both ops and the continuation of a `memory.history` reply cut to its budget
+      (`cursors.seal_bound`), bound to the caller (`context.caller_in`), since the position
+      one carries can be a row its caller is not served. N-1's are readable and bound to no
+      caller. Each build refuses the other's with a 422, N's `CURSOR_INVALID` and N-1's as
+      longer than its 512 characters or as not issued, and the client starts the list
+      again from its first page (rule 4). N's review queue counts the per-item part of
+      `total` and `participant_items` among the newest
+      `decision_mirror.MIRROR_FETCH_MAX` mirror rows of the view on a first page, whose
+      leg reads them all, and its cursor carries that count to every later page; N-1
+      counts the per-item decisions its page's leg read. A later page of N that ends where
+      a full leg stopped, short of a row past the last it serves, reads the mirror on from
+      there (`decision_mirror.read_on_size`) until it finds one, the mirror ends or it read
+      that many rows, where N-1 ends the page there. N's `memory.history` reads on below
+      the versions the guards hide until a page lists `limit` versions and one more
+      follows, or the history ends, where N-1 stops at its first read that lists any. So
+      while both serve, the same request can be answered another count, more rows and
+      another next page by either build, each on the replica that serves it. Both builds
+      read the same stored rows and store nothing, so a rollback needs no step.
+      `tests/unit/test_review_queue.py`, `tests/unit/test_review_queue_per_item.py` and
+      `tests/unit/test_decision_history.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
