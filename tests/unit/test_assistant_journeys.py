@@ -433,6 +433,7 @@ def test_every_statement_the_journey_sends_is_one_insights_query_reads(sql: str)
     assert recorded["statement"] == (statement if specs else "")
     assert recorded["sql_digest"] == text_digest(statement)
     assert [c["name"] for c in recorded["columns"]] == [f.label() for f in plan.fields]
+    assert tuple(c["counts"] for c in recorded["columns"]) == plan.counted
     reports = recorded["doc_sets"]
     if not reports:
         assert recorded["coverage"] is None

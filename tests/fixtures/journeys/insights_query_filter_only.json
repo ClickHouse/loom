@@ -4,7 +4,8 @@
     "columns": [
       {
         "name": "n",
-        "type": "UInt64"
+        "type": "UInt64",
+        "counts": true
       }
     ],
     "rows": [
