@@ -207,8 +207,26 @@ def test_a_base_dispatch_override_keeps_the_ordinary_order(hook: str, hidden: bo
     assert not st.body_group
 
 
+def test_a_visible_ancestor_can_intercept_the_call() -> None:
+    rows, st = _bus(), _state()
+    rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    rows.extend(_type("Base", 100, ("run", "(self): pass"), base="Ancestor"))
+    rows.extend(_type("Ancestor", 130, ("__getattribute__", "(self, name): return lookup(name)")))
+    assert place_python_operations(st, rows, _PAIR, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("hidden", [False, True])
-def test_the_package_can_export_a_different_class(hidden: bool) -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from .current import Bus\n",
+        "from .legacy import Bus\nBus.accepts = replacement\n",
+        "from .legacy import Bus\nBus.__getattribute__ = lookup\n",
+    ],
+)
+def test_the_package_can_export_a_different_class(hidden: bool, source: str) -> None:
     rows, st = _bus(), _state()
     for row in rows:
         if row.path == "src/queue.py":
@@ -219,8 +237,8 @@ def test_the_package_can_export_a_different_class(hidden: bool) -> None:
         unit_id="export",
         path="src/queue/__init__.py",
         start_line=1,
-        end_line=1,
-        body="from .current import Bus\n",
+        end_line=len(source.splitlines()),
+        body=source,
         via="both",
     )
     if not hidden:

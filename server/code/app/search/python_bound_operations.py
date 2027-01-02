@@ -152,6 +152,9 @@ def _example(query: str) -> _Example | None:
     return _Example(owner, create, calls, "`".join(parts))
 
 
+_DISPATCH_HOOKS = _OVERRIDES | {"__getattr__", "__init_subclass__"}
+
+
 def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) -> int | None:
     prefix, _, name = example.owner.rpartition(".")
     owners = [
@@ -193,7 +196,8 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
         if file != "__init__.py" and (
             source == prefix or any(u.path == folder + "/__init__.py" for u in units)
         ):
-            if not _exported(outline, units, package, name, frozenset()):
+            related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
+            if not _exported(outline, units, package, name, related):
                 return None
     return idx
 
@@ -224,15 +228,25 @@ def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
 
 def _base_hooks(header: str, rows: list[CodeUnit]) -> bool:
     bases = set(re.findall(r"\w+", header.partition("(")[2]))
-    hooks = _OVERRIDES | {"__getattr__", "__init_subclass__"}
-    for row in rows:
-        owner, _, member = unnumbered(row.symbol).rpartition("::")
-        if member in hooks and bare_name(owner) in bases:
-            return True
-        if row.kind == "class_skeleton" and member in bases:
-            if len(row.body) > MAX_BODY_CHARS or any(hook in row.body for hook in hooks):
+    seen: set[str] = set()
+    for _ in range(3):
+        parents: set[str] = set()
+        for row in rows:
+            owner, _, member = unnumbered(row.symbol).rpartition("::")
+            if member in _DISPATCH_HOOKS and bare_name(owner) in bases:
                 return True
-    return False
+            if row.kind != "class_skeleton" or member not in bases:
+                continue
+            if len(row.body) > MAX_BODY_CHARS or any(h in row.body for h in _DISPATCH_HOOKS):
+                return True
+            parent = _outline_source(row).partition("\n")[0].partition("(")[2]
+            parents.update(re.findall(r"\w+", parent))
+        seen.update(bases)
+        bases = parents - seen
+        if not bases:
+            return False
+    # A deeper visible hierarchy needs more evidence than this placement reads.
+    return True
 
 
 def _local_init(fn: _Function) -> bool:
