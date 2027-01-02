@@ -133,6 +133,10 @@ class SearchContext:
     # The served rows in the order they had before `kinds_first`: the reader block reads them
     # in this order, as `memory.ask` does. Empty = the served order.
     reader_order: list[_MemorySearchHit] = field(default_factory=list)
+    # The page before `omit_below_threshold`, for the candidate total and private notes.
+    unomitted_page: list[_MemorySearchHit] = field(default_factory=list)
+    # The rows it took out of `page_tail`, whose scope the parked tail keeps.
+    omitted_tail: list[_MemorySearchHit] = field(default_factory=list)
     # What the term leg did (`MemorySearchOutput.term_leg`), set when it is joined.
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).

@@ -8606,6 +8606,11 @@
           "type": "number",
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
+        "memory_search_omit_below_threshold": {
+          "default": false,
+          "type": "boolean",
+          "description": "memory.search leaves the hits flagged `below_threshold` out of `results`. A call's `omit_below_threshold` overrides. False serves them flagged."
+        },
         "memory_search_org_vector_slots": {
           "default": 128,
           "minimum": 0,

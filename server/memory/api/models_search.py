@@ -660,6 +660,9 @@ class MemorySearchFields(BaseModel):
     # (`request_repo.current_request_repos`). A row tagged only with other repositories
     # leaves in each leg's statement. () (every other search) reads every repository's.
     _repo_tags: tuple[str, ...] = ()
+    # Internal: True when `omit_below_threshold` is the deployment default and not the
+    # call's own word, which a page's first call outranks.
+    _omit_defaulted: bool = False
     # Internal: True also reads the caller's own private notes about the namespace into
     # `private_results` (`search.private`). An op that serves them sets it; any other
     # in-process search never sees one it did not ask for.
@@ -729,6 +732,11 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
             "Omit to keep the prefix."
         ),
     )
+    # Leave out the hits flagged `below_threshold` and count them in
+    # `below_threshold_dropped`; `abstain` and its code and reason stay as they are.
+    # A later page keeps the first call's choice unless it sends its own.
+    # None = the deployment default (LOOM_MEMORY_SEARCH_OMIT_BELOW_THRESHOLD, off).
+    omit_below_threshold: bool | None = None
 
 
 # The hit fields that ride only under `include_usage`.
@@ -1302,6 +1310,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     _pass_type_check: TypeCheck | None = None
     # Only the original query can establish a key match on a later page.
     _page_query: str = ""
+    # Whether this answer left the flagged hits out, which a page of a reply budget's cut
+    # of it does too. Private, never on the wire.
+    _omit_choice: bool | None = None
+    # The rows it left out, which its pages keep the scope of (`encode_page`). Private.
+    _omitted_rows: tuple[Any, ...] = ()
     # Identities of earlier answers that explain a requested historical result.
     # A later page uses them only for ranking. They stay off the wire.
     _page_successors: tuple[dict[str, Any], ...] = ()
@@ -1516,6 +1529,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # namespaces not searched because the type is unknown or pending there, and whether
     # some hits could not be checked and were left out. Set only with entity_type.
     type_check: TypeCheck | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Under `omit_below_threshold`, the hits flagged `below_threshold` that this answer
+    # left out of `results`. Absent otherwise.
+    below_threshold_dropped: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Planner diagnostics: pre-execution shape estimate + best-effort actual work.
     retrieval_plan: str = ""
     # Pre-execution work estimate: budget_class, llm_calls, embedding_calls,

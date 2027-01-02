@@ -111,7 +111,11 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _run_vector_legs
-from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
+from server.memory.app.search.verdict import (
+    _calibrate_final_hits,
+    _verdict_after_guidance,
+    omit_flagged,
+)
 from server.memory.app.served_reads import served_hits
 from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.search_sql import reads_whole_namespace
@@ -262,6 +266,13 @@ async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
         if reads_whole_namespace(settled):
             await scan_ceiling.refuse_search(input.org, input.namespace)
     input = input.model_copy()
+    # The deployment default is the op's alone: a search another op runs inside, which
+    # reads the flagged rows, leaves it unset.
+    if input.omit_below_threshold is None:
+        from server.settings import settings
+
+        input.omit_below_threshold = settings.memory_search_omit_below_threshold
+        input._omit_defaulted = True
     input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
     # The memories the search withheld for the audience (`audience_count`), the label scope
@@ -663,6 +674,7 @@ async def _verdict(
             evidence_support_count,
             name_changed=name_changed,
         )
+    final_hits = omit_flagged(ctx, final_hits)
     # Only ranked rows the reader sees earn recall credit. Computed
     # answers and the tiers added after ranking are outside this set.
     served_ids = {id(hit) for hit in final_hits}

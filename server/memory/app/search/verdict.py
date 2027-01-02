@@ -145,6 +145,20 @@ def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
     return flagged
 
 
+def omit_flagged(ctx: SearchContext, hits: list[Any]) -> list[Any]:
+    """Under `omit_below_threshold`, `hits` without the rows flagged `below_threshold`,
+    which no later page or reader block serves either: a parked page keeps their scope
+    alone, to count them for its reader. The verdict and `candidates_total` are read with
+    them, so both stay. A pass another search merges keeps them: that search judges them."""
+    if not ctx.input.omit_below_threshold or ctx.input._merged_into_parent:
+        return hits
+    ctx.unomitted_page = hits
+    ctx.omitted_tail = [h for h in ctx.page_tail if h.below_threshold]
+    ctx.page_tail = [h for h in ctx.page_tail if not h.below_threshold]
+    ctx.reader_order = [h for h in ctx.reader_order if not h.below_threshold]
+    return [h for h in hits if not h.below_threshold]
+
+
 def _finalize_abstain(
     hits: list[Any],
     *,

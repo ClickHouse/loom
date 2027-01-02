@@ -23,6 +23,7 @@ from server.memory.api.models_search import (
     TypeCheck,
     _MemorySearchHit,
 )
+from server.memory.app.memory_readers import count_omitted
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -362,6 +363,29 @@ def _page_source_input(input: MemorySearchInput, payload: dict[str, Any]) -> Mem
     return input.model_copy(update=filters)
 
 
+def _parked_total(
+    rows: Sequence[dict[str, Any]],
+    denied: set[int],
+    readable: set[str],
+    same_scope: bool,
+    stored: int,
+) -> tuple[set[int], int]:
+    """The indexes of `rows` its reader cannot read, `denied` among them, and the page's
+    `candidates_total`: `stored`, or, with any such row, the readable rows not marked `apart`."""
+    hidden = denied | {
+        i
+        for i, row in enumerate(rows)
+        if row.get("namespace", "") not in readable
+        or not hit_in_read_scope(
+            row.get("row_identity"),
+            allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
+        )
+    }
+    if not hidden:
+        return hidden, stored
+    return hidden, sum(i not in hidden and not row.get("apart") for i, row in enumerate(rows))
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -401,37 +425,33 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         )
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     _degradations.restore(_readable_notes(payload, readable))
-    # Count authorized first-page hits as well as the tail when access changed.
+    # Count authorized first-page hits as well as the tail when access changed, and the rows
+    # `omit_below_threshold` left out, of which the page keeps the scope alone.
     first_page = payload.get("first_page_scope") or []
-    parked_rows = first_page + (payload.get("hits") or [])
+    parked_rows = first_page + (payload.get("hits") or []) + (payload.get("omitted_scope") or [])
     same_scope = _same_parked_scope(payload)
     # A row the reader's label condition leaves out is withheld, not stale: neither count
     # tells the reader how many rows it cannot read.
     denied, tail_denied = await _label_withheld_rows(
-        input, first_page, payload.get("hits") or [], readable, same_scope
+        input, first_page, parked_rows[len(first_page) :], readable, same_scope
     )
     served_at: list[int] = []
     hits, nxt, stale_dropped = await _parked_slice(
         input, payload, offset, readable, label_denied=tail_denied, served_at=served_at
     )
-    withheld = len(denied) + sum(
-        1
-        for row in parked_rows
-        if row.get("namespace", "") not in readable
-        or not hit_in_read_scope(
-            row.get("row_identity"),
-            allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
-        )
-    )
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
-    total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
+    hidden, total = _parked_total(
+        parked_rows, denied, readable, same_scope, int(payload.get("candidates_total") or 0)
+    )
     if input.snippet_chars is not None:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
+    # Read with the flagged rows: a page that omits them all has not exhausted the list.
+    verdict = _page_verdict(hits, nxt, offset)
+    left_out = _omit_flagged_page(input, payload, hits, served_at)
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
-    verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
         results=hits,
@@ -454,11 +474,26 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
         type_check=checked,
+        below_threshold_dropped=await count_omitted(input, left_out),
     )
     # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters.from_payload(payload)
+    # A reply cut of this page takes the scope of every row left out so far, the ones left
+    # out before this page marked `apart` (`_parked_total`), less those `total` already lacks.
+    omitted_rows = payload.get("omitted_scope") or []
+    out._omit_choice, out._omitted_rows = (
+        left_out is not None,
+        (
+            *(
+                {**row, "apart": True}
+                for i, row in enumerate(omitted_rows, len(parked_rows) - len(omitted_rows))
+                if i not in hidden
+            ),
+            *(left_out or ()),
+        ),
+    )
     out._page_query = str(payload.get("query") or "")
     omitted = frozenset(payload.get("history_omitted") or ())
     if any(h.superseded_by for h in hits):
@@ -485,6 +520,29 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     stopped = tuple(ns for ns in payload.get("tier_stopped") or () if ns in readable)
     out._looked = Looked(unreached=stopped, token_tiers=True)
     return out
+
+
+def _omit_flagged_page(
+    input: MemorySearchInput,
+    payload: dict[str, Any],
+    hits: list[_MemorySearchHit],
+    served_at: list[int],
+) -> tuple[_MemorySearchHit, ...] | None:
+    """Under `omit_below_threshold`, take the rows flagged `below_threshold` out of a parked
+    page's `hits`, and their places out of `served_at`; answers those rows, None when the
+    page omits none. A call that says nothing does as the first call did, since a read here
+    can flag a row anew (`recheck_promoted`); a page stored without that choice keeps the
+    call's, the deployment default for the op."""
+    omit = input.omit_below_threshold
+    if omit is None or input._omit_defaulted:
+        omit = payload.get("omit_below_threshold", omit)
+    if not omit:
+        return None
+    kept = [(at, hit) for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
+    left_out = tuple(hit for hit in hits if hit.below_threshold)
+    served_at[:] = [at for at, _ in kept]
+    hits[:] = [hit for _, hit in kept]
+    return left_out
 
 
 async def serve_parked_rows(
@@ -837,7 +895,8 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     # Hits of the addressed namespace that carry no `namespace` (tier and
     # anchor rows) count as the addressed one.
     authorized = {"", namespace}
-    named = {str(h.get("namespace", "")) for h in payload.get("hits") or []}
+    rows = [*(payload.get("hits") or []), *(payload.get("omitted_scope") or [])]
+    named = {str(h.get("namespace", "")) for h in rows}
     checked = payload.get("type_check") or {}
     named |= {
         *(payload.get("namespaces_searched") or []),
@@ -1367,19 +1426,26 @@ async def _finish_search_output(
     search_budget = ctx.search_budget
     # The count is free and always on; the handle costs one small insert and is made only when
     # asked for and only when there is a tail to serve.
-    _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
-    _output._counted_notes = private.counted(ctx, final_hits)
+    # A row a retry added is outside the pool's count, and `omit_below_threshold` may have
+    # taken it off the page: count the page as it was before.
+    page = ctx.unomitted_page or final_hits
+    _output.candidates_total = max(int(ctx.candidates_total), len(page))
+    _output._counted_notes = private.counted(ctx, page)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
     # What the reads beside this pass add to (`finish_beside`), for `searched`.
     _output._looked = ctx.looked
+    _output._omit_choice = bool(input.omit_below_threshold)
+    # Park every omission, including those the reader list withholds from this caller.
+    _output._omitted_rows = tuple(h for h in ctx.unomitted_page if h.below_threshold)
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
         return
-    # A consistency retry replaces its parent only with hits. An empty retry is
-    # discarded, so only the parent records this search and its possible gap.
-    if input._pass_depth and not _output.results:
+    if _output._omit_choice:
+        _output.below_threshold_dropped = await count_omitted(input, _output._omitted_rows)
+    # A retry with only readable omissions still replaces its parent.
+    if input._pass_depth and not (_output.results or _output.below_threshold_dropped):
         return
     if getattr(input, "paging", False) and ctx.page_tail:
         try:
@@ -1388,8 +1454,13 @@ async def _finish_search_output(
             # A head read that fails here changes nothing on this page: the tail is parked
             # without the head each hit was served on, so its pages name the note.
             with _degradations.scoped():
-                tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
+                read = await attach_search_guidance(
+                    input, [*ctx.page_tail, *ctx.omitted_tail], snapshot_only=True
+                )
                 tail_degraded = _degradations.current()
+            # A left-out row passes the same head read; the page keeps its scope alone.
+            left_out = [h for h in read if input.omit_below_threshold and h.below_threshold]
+            tail = [h for h in read if not (input.omit_below_threshold and h.below_threshold)]
             if tail:
                 tail, history = _history_tail(input, _output.results, tail)
                 _content = _pages.encode_page(
@@ -1409,6 +1480,8 @@ async def _finish_search_output(
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
                     tier_stopped=ctx.looked.tier_stopped,
+                    omit_below_threshold=bool(input.omit_below_threshold),
+                    omitted=[*_output._omitted_rows, *left_out],
                     extra={**history, "source_filter": _source_filters(input)},
                 )
                 _blob_key = await _pages.store_page(

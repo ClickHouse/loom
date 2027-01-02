@@ -390,7 +390,16 @@ def lean_pack(payload: Any) -> Any:
     the `audience` echo when set, and the memory search's abstain / retrieval_risk
     verdict, which the decisions entry carries alone when every hit is a decision.
     """
-    if not isinstance(payload, dict) or "rendered" not in payload:
+    if not isinstance(payload, dict):
+        return payload
+    meta = payload.get("section_meta") or {}
+    # Both entries carry the verdict of the one search behind them. The decisions entry
+    # has it also when the memories entry is absent or holds only the not-an-entity lines.
+    decisions = meta.get("decisions") or {}
+    verdict = decisions if "abstain" in decisions else meta.get("memories") or {}
+    # The trim before this drops an empty `rendered`: an abstaining bundle is cut all the
+    # same, so its verdict stays on top.
+    if "rendered" not in payload and not verdict.get("abstain"):
         return payload
     out: dict[str, Any] = {k: payload[k] for k in PACK_KEEP if payload.get(k)}
     out.setdefault("rendered", payload.get("rendered", ""))
@@ -401,11 +410,6 @@ def lean_pack(payload: Any) -> Any:
                 cites.append(c)
     if cites:
         out["citations"] = cites
-    meta = payload.get("section_meta") or {}
-    # Both entries carry the verdict of the one search behind them. The decisions entry
-    # has it also when the memories entry is absent or holds only the not-an-entity lines.
-    decisions = meta.get("decisions") or {}
-    verdict = decisions if "abstain" in decisions else meta.get("memories") or {}
     for k in ("abstain", "retrieval_risk"):
         if verdict.get(k):
             out[k] = verdict[k]

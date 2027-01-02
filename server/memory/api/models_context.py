@@ -188,6 +188,10 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
+    # Print no hit in the `memories` or `decisions` section when its search abstained, so the
+    # hits take no token of the budget; `memories` still says a name is marked not an entity,
+    # and `section_meta` still holds `abstain` and `abstain_reason`.
+    omit_abstained: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Keep only memory rows that a person other than their writer attested at their current
     # content. The `memories` and `decisions` sections are filtered, and so is
     # `taken_up_memories`; every other section is left out and named in `section_meta` and

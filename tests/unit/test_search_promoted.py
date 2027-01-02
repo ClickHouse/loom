@@ -22,9 +22,9 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory import store as memory_repo
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app import memory_readers, search_pages
 from server.memory.app import search as search_app
-from server.memory.app import search_pages
 from server.memory.app.search import (
     date_window,
     guidance,
@@ -42,6 +42,7 @@ from server.memory.domain.search_types import RowKey, SupersededMatch, hit_sort_
 from server.memory.store.dedup import CanonicalRow, SupersededSuccessor
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from server.settings import settings
 from tests.unit._memory_search_pkg import patch_handler_name
 from tests.unit._search_pages_fakes import BlobClient
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH
@@ -495,6 +496,17 @@ async def _resumed(
     monkeypatch: pytest.MonkeyPatch, tail: list[_MemorySearchHit], scope: ReadFilters
 ) -> _MemorySearchHit:
     """The one hit of the page that parks `tail`, as a reader under `scope` reads it."""
+    (hit,) = (await _resumed_page(monkeypatch, tail, scope)).results
+    return hit
+
+
+async def _resumed_page(
+    monkeypatch: pytest.MonkeyPatch,
+    tail: list[_MemorySearchHit],
+    scope: ReadFilters,
+    **parked_as: Any,
+) -> MemorySearchOutput:
+    """The page that parks `tail`, as the op answers a reader under `scope`."""
     for parked in tail:
         parked.version = 1
     content = search_pages.encode_page(
@@ -504,6 +516,7 @@ async def _resumed(
         tail=tail,
         namespaces_searched=[HOME],
         namespaces_skipped=[],
+        **parked_as,
     )
 
     async def heads(keys: list[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
@@ -518,8 +531,7 @@ async def _resumed(
     page = MemorySearchInput(
         org="o", namespace=HOME, agent="*", query=QUERY, top_k=1, page=handle, explain=True
     )
-    (hit,) = (await search_app.handle_memory_search(page)).results
-    return hit
+    return await search_app.handle_memory_search_op(page)
 
 
 OWN_U1 = ReadFilters("own_user", "u1", None)
@@ -562,6 +574,35 @@ async def test_a_match_a_later_page_cannot_verify_is_withheld(
         ctx.all_hits[1]._superseded_match = None
     hit = await _resumed(monkeypatch, ctx.all_hits[1:], WHOLE_NAMESPACE)
     assert (hit.memory_key, hit.matched_via_superseded, hit.similarity) == ("new", None, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("default", "parked_as"),
+    [(True, {}), (False, {"omit_below_threshold": True})],
+    ids=["record-without-a-choice", "first-call-omitted"],
+)
+async def test_a_later_page_omits_a_row_flagged_as_it_is_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, default: bool, parked_as: dict[str, Any]
+) -> None:
+    """A match that can no longer be read leaves the hit its own weak similarity."""
+    ctx = _search(_hit("x", 0.9), _hit("new", 0.1, similarity=0.2), top_k=1, paging=True)
+    assert await _served(ctx) == ["x"]
+    tail = ctx.all_hits[1:]
+    _flag_below_threshold(tail, 0.4)
+    assert tail[0].below_threshold is None
+
+    async def fail(*_: Any, **__: Any) -> list[Any]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(memory_repo, "superseded_successors", fail)
+    monkeypatch.setattr(settings, "memory_search_omit_below_threshold", default)
+
+    async def unrestricted(*_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(memory_readers, "_reader_table", unrestricted)
+    page = await _resumed_page(monkeypatch, tail, WHOLE_NAMESPACE, **parked_as)
+    assert (page.results, page.below_threshold_dropped) == ([], 1)
 
 
 def test_a_withheld_match_keeps_the_warning_of_the_hits_own_similarity() -> None:

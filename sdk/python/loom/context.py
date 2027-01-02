@@ -227,6 +227,7 @@ class ContextClient:
         include_decisions: bool = True,
         namespace_scope: str | None = None,
         reviewed_only: bool = False,
+        omit_abstained: bool = False,
         include_vocabulary: bool | None = None,
         include_per_item: bool | Literal["own"] | None = None,
         user_id: str | None = None,
@@ -284,6 +285,10 @@ class ContextClient:
             last line of `rendered`. Sent only when true. Raises `LoomError`
             when the server names the field in `ignored_args`: it built the pack
             unfiltered.
+          omit_abstained: print no hit in the memories or decisions section when
+            its search abstained; the memories section still says a name is marked
+            not an entity, and `section_meta` still holds `abstain` and
+            `abstain_reason`. Sent only when true.
           include_vocabulary: the "Team vocabulary" section, the terms this
             namespace's admins defined that the query names (at startup, an
             index of every term). None serves it in every mode unless
@@ -330,6 +335,8 @@ class ContextClient:
             payload["startup_pins_only"] = True
         if reviewed_only:
             payload["reviewed_only"] = True
+        if omit_abstained:
+            payload["omit_abstained"] = True
         if include_vocabulary is not None:
             payload["include_vocabulary"] = include_vocabulary
         if include_per_item is not None:

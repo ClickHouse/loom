@@ -16,7 +16,7 @@ from typing import Any
 from server.core.errors import NotFoundError, ValidationError
 from server.core.read_envelope import Coverage, coverage_withhold
 from server.memory.api.models_ask import MemoryAskOutput
-from server.memory.api.models_search import MemorySearchOutput
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.domain.memory_readers import (
     READERS_MIGRATION,
     blocks,
@@ -290,6 +290,22 @@ async def withheld_in_scope(
         log.warning("readers withheld count failed: %s", type(exc).__name__)
         return 0
     return int(row["n"]) if row else 0
+
+
+async def count_omitted(
+    search_input: MemorySearchInput, hits: Sequence[_MemorySearchHit] | None
+) -> int | None:
+    """Count readable omissions in this slice. Record denied rows here because
+    `hold_search` never sees omitted hits. None means omission was off."""
+    if hits is None:
+        return None
+    if not hits:
+        return 0
+    kept, withheld = await _keep_hits(
+        search_input.org, hits, caller_principals(search_input.user_id)
+    )
+    note_withheld(withheld)
+    return len(kept)
 
 
 async def hold_search(search_input: Any, out: MemorySearchOutput) -> MemorySearchOutput:

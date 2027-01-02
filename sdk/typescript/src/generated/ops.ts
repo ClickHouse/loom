@@ -5654,6 +5654,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary" | "private_notes">;
   include_decisions?: boolean;
+  omit_abstained?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
   scoped_ended_since?: string | null;
@@ -24933,6 +24934,7 @@ export interface MemorySearchInput {
   coverage?: "summary" | "full";
   /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
+  omit_below_threshold?: boolean | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -24990,6 +24992,7 @@ export interface MemorySearchOutput {
   fallback_budget_exhausted?: boolean;
   fallback_elapsed_ms?: number;
   type_check?: TypeCheck | null;
+  below_threshold_dropped?: number | null;
   retrieval_plan?: string;
   retrieval_cost_estimate?: Record<string, unknown>;
   retrieval_work?: Record<string, unknown>;

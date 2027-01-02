@@ -1428,6 +1428,7 @@
  "memory_search_key_match_mode": "gated",
  "memory_search_max_pool_top_k": 150,
  "memory_search_min_similarity": 0.22,
+ "memory_search_omit_below_threshold": false,
  "memory_search_org_vector_slots": 128,
  "memory_search_per_key_cap": 3,
  "memory_search_pool_multiplier_deep": 5,
