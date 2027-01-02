@@ -39611,17 +39611,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       answered. A rollback needs no step. `frontend/src/views/CatalogueCard.test.tsx` and
       `tests/unit/test_sdk_cli_catalog.py` check N's side; the mixed-version gate does not
       check this rule.
-1467. **A hit a `memory.search` with a time field serves without its text carries no field
-      that says something of the text** (no migration, no setting, no wire field; no
-      stored row changes; `_about_the_text` in `server/memory/app/search/past_time.py`).
-      On N a hit with `withheld: "refused"` carries an empty `temporal_anchor`, `valid_at`
-      and `source_resource_id`, a `temporal_confidence` of 0, `verified: false` and, under
-      `include_tags`, an empty `tags`, as a read by key of that version carries none of
-      them; a hit served with its text carries each as before. While both builds serve, a
-      call gets the answer of the build that serves it, so those fields of the same hit
-      can differ between two answers. A rollback needs no step.
-      `tests/unit/test_past_time_search.py` checks N's side; the mixed-version gate does
-      not check this rule.
 
 1467. **A decision move's purge deletes no change request the other store lacks** (no
       migration, no setting, no wire field). On N a move draws a version stamp before its
@@ -39712,6 +39701,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_person_restore.py`,
       `tests/unit/test_decision_lineage_app.py` and
       `tests/unit/test_decision_cascade_legs.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1469. **A hit a `memory.search` with a time field serves without its text carries no field
+      that says something of the text** (no migration, no setting, no wire field; no
+      stored row changes; `_about_the_text` in `server/memory/app/search/past_time.py`).
+      On N a hit with `withheld: "refused"` carries an empty `temporal_anchor`, `valid_at`
+      and `source_resource_id`, a `temporal_confidence` of 0, `verified: false` and, under
+      `include_tags`, an empty `tags`, as a read by key of that version carries none of
+      them; a hit served with its text carries each as before. While both builds serve, a
+      call gets the answer of the build that serves it, so those fields of the same hit
+      can differ between two answers. A rollback needs no step.
+      `tests/unit/test_past_time_search.py` checks N's side; the mixed-version gate does
       not check this rule.
 
 ## What checks them
