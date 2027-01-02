@@ -437,6 +437,8 @@ def _siblings(python: bool = True) -> tuple[_SearchState, list[CodeUnit], int]:
             "end_line": first.end_line + 100,
         }
     )
+    if not python:
+        setup.body = "    pub fn new() -> Self {\n        Self { items: Vec::new() }\n    }\n"
     page = [first, outline, setup, method]
     st.ranked_symbols = {u.unit_id: [u.unit_id] for u in page}
     st.result.pool = page
@@ -549,6 +551,8 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     [
         _PAIR + " What is the default capacity?",
         _PAIR + " What arguments does Queue accept?",
+        _PAIR + " What capacity does it start with?",
+        _PAIR + " What is its capacity?",
         _PAIR + " What are the defaults for Queue()?",
         _PAIR + " What is the default value of capacity?",
         _PAIR + " What capacity does it use by default?",
@@ -619,6 +623,23 @@ async def test_a_pair_keeps_the_outline_for_an_unranked_overload(receiver: str) 
         assert after == before
     else:
         assert after[2].elided and "self.items.pop()" in after[-1].body
+
+
+@pytest.mark.parametrize("result", ["Self", "Queue", "Snapshot", "Option<Self>"])
+async def test_a_factory_can_return_a_different_owner(result: str) -> None:
+    st, page, _ = _siblings(False)
+    page[2].symbol = "crate::Queue::open"
+    page[2].body = f"    pub fn open() -> {result} {{\n        Default::default()\n    }}\n"
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*page[:3], cards[-1]]))
+    before, _ = budget_units(page, cap)
+    assert before[1].body and before[3].elided
+    query = "I use let mut q = Queue::open(). What do q.get() and q.take_one() return?"
+    after = await _reply(st, page, cap, query)
+    if result in {"Self", "Queue"}:
+        assert after[1].elided and after[3] == page[3]
+    else:
+        assert after == before
 
 
 async def test_a_direct_pair_keeps_a_namesake_on_the_page() -> None:

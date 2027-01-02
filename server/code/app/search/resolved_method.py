@@ -14,6 +14,7 @@ from server.code.app.search.priors import _noise_path, asks_for_implementation
 from server.code.app.search.python_configuration import _ASSIGNMENT_END
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
+from server.code.app.search.rust_evidence import _function as rust_function
 from server.code.app.search.rust_evidence import _scope_matches
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -84,11 +85,10 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))
         # A constructor can supply a requested default. A parameter on
         # another method, such as put(value), is not a field of the type.
-        if re.search(r"\b(?:defaults?|arguments?|parameters?|initial(?:ly)?)\b", subject, re.I):
-            parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
-            for method, args in zip(parts[1::2], parts[2::2], strict=True):
-                if method in {"__init__", "__new__"} and method not in targets:
-                    members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
+        parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
+        for method, args in zip(parts[1::2], parts[2::2], strict=True):
+            if method in {"__init__", "__new__"} and method not in targets:
+                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::[^,()=\n]*)?=(?!=)", args))
     elif outline.path.endswith(".rs"):
         # The field scan sees both public visibility forms as pub.
         members.update(
@@ -99,6 +99,7 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     ]
     prose = "\n".join(" " + " ".join(words) + " " for words in sentences)
     defaults = [set(words) for words in sentences if "default" in words]
+    request_words = set(re.findall(r"\w+", _requests(subject).casefold()))
     for name in members - targets - {bare_name(outline.symbol)}:
         if f" {name.casefold()} " in prose:
             return True
@@ -110,6 +111,8 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
             return True
         # "What capacity does it use by default?" names DEFAULT_CAPACITY.
         if "default" in parts and any(words.issuperset(parts) for words in defaults):
+            return True
+        if len(parts) > 1 and parts[0] == "default" and request_words.issuperset(parts[1:]):
             return True
     return False
 
@@ -249,7 +252,12 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
         if binding[1] and not any(
             u.unit_id in named
             and u.path == outline.path
-            and u.symbol in {f"{outline.symbol}::{binding[1]}", f"{outline.symbol}.{binding[1]}"}
+            and u.path.endswith(".rs")
+            and u.symbol == f"{outline.symbol}::{binding[1]}"
+            and re.search(
+                rf"\)\s*->\s*(?:Self|{owner}(?:<[\w ,]+>)?)\s*$",
+                rust_function(u).partition("{")[0],
+            )
             for u in page
         ):
             return set()
