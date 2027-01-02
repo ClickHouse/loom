@@ -119,6 +119,12 @@ async def test_page_size_does_not_change_the_pool(k: int) -> None:
         "vendor",
         "partial",
         "typed receiver",
+        "multi binding",
+        "typed binding",
+        "more arguments",
+        "loop receiver",
+        "loop local",
+        "loop declaration",
         "local receiver",
         "paths",
         "other package",
@@ -178,6 +184,20 @@ async def test_ambiguous_or_unrelated_calls_preserve_existing_order(case: str) -
             query = "pack := local. " + query
         case "typed receiver":
             query = "var pack Handler. " + query
+        case "multi binding":
+            query = "pack, ok := handlers[key]. " + query
+        case "typed binding":
+            query = "var pack, other Handler. " + query
+        case "more arguments":
+            query = _QUERY.replace("(src)", "(src, option)")
+        case "loop receiver":
+            collect.body = collect.body.replace("for i, item", "for i, out").replace(
+                "readOne[E](item)", "readOne[E](out[0])"
+            )
+        case "loop local":
+            collect.body = collect.body.replace("v, err :=", "out := items(x); v, err :=")
+        case "loop declaration":
+            collect.body = collect.body.replace("v, err :=", "var out []E; v, err :=")
         case "paths":
             query = "Where is pack.Entries(src) defined?"
         case "other package":

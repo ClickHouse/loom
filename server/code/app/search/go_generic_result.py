@@ -19,6 +19,7 @@ from server.code.app.search.go_callbacks import (
 )
 from server.code.app.search.go_evidence import _QUOTED, _subject, go_source, package_selector
 from server.code.app.search.go_method_path import _members
+from server.code.app.search.go_result import _ARGS, _arity, _package_bound
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import unnumbered
@@ -44,6 +45,18 @@ def _returned_name(step: Any) -> str:
         return ""
     values = _parts(_one(step))
     return _text(values[0]) if values and values[0].type == "identifier" else ""
+
+
+def _loop_binding(loop: Any, name: str) -> bool:
+    for node in named_descendants(loop):
+        if node.type in {"short_var_declaration", "assignment_statement", "range_clause"}:
+            if any(_text(n) == name for n in _parts(node, "left")):
+                return True
+        elif node.type == "var_spec" and any(
+            _text(n) == name for n in node.children_by_field_name("name")
+        ):
+            return True
+    return False
 
 
 def _reaches_result(call: Any) -> bool:
@@ -75,7 +88,12 @@ def _reaches_result(call: Any) -> bool:
         return False
     target = _text(left, "operand")
     following = [s for s in _parts(loop.parent) if s.start_byte > loop.end_byte]
-    return bool(target and following and _returned_name(following[0]) == target)
+    return bool(
+        target
+        and following
+        and _returned_name(following[0]) == target
+        and not _loop_binding(loop, target)
+    )
 
 
 def _next(fn: _Function, parameter: str, typ: str) -> str | None:
@@ -161,7 +179,17 @@ async def generic_result(
         or not (subject := _subject(query))
         or package_selector(entry) != subject
         or not asks_for_behavior_source(query)
-        or re.search(rf"\b(?:var +{subject[0]}\b|{subject[0]} *:?=(?!=))", _QUOTED.sub(" ", query))
+    ):
+        return ()
+    text = _QUOTED.sub("_", query).replace("`", "")
+    package, name = subject
+    if (
+        _package_bound(text, package)
+        or re.search(rf"\bimport\s+(?:\(|_|{re.escape(package)}\b)", text)
+        or any(
+            _arity(call[1]) != 1
+            for call in re.finditer(rf"(?<![\w.]){re.escape(package + '.' + name)}{_ARGS}", text)
+        )
     ):
         return ()
     return await callback_lookup(lambda: _chain(ranked, hidden, deadline), deadline)
