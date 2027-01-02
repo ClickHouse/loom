@@ -14,11 +14,11 @@ under ClickHouse alone, a rebuild under the run's lease, a shard lost only when 
 without its tables or copies, whether it connects or queries first, the copy alone under the
 run's lease and the guard's `migrating()`, waiting for another process until it records the
 end or lets the lease go, the copy's end recorded once and final, a run taking steps 8 and 9
-after the copy, a run after the end backing up and leaving step 9 refused on a namespace
-main holds documents of with no verified copy, a rebuild's replay from the copy's end, its
-refusal a day before the batch logs may drop the rows it replays, and a stopped rebuild
-going on while they hold what it replays, step 8's check of the copies after each backup,
-and step 9's refusals."""
+after the copy, a run after the end backing up and leaving step 9 refused on a namespace a
+document head or a sync member of main names with no verified copy, a rebuild's replay from
+the copy's end, its refusal a day before the batch logs may drop the rows it replays, and a
+stopped rebuild going on while they hold what it replays, step 8's check of the copies after
+each backup, and step 9's refusals."""
 
 from __future__ import annotations
 
@@ -1167,15 +1167,16 @@ async def test_step_9_refuses_before_the_copy_ended_for_every_org(
 
 
 OWED_TEXT = (
-    "namespaces with documents on main and no verified copy after the copy ended, 1 in all: "
-    "'acme/later'; no run copies them, and main's tables stay, since main may hold documents "
-    "of them that no shard holds. Only a bug leaves one and no step clears it: report it to "
-    "Loom's maintainers on the bug form (`loom report --open` opens it), the names redacted if "
-    "they are private. The deployment serves meanwhile, and erasure still reaches main's tables"
+    "namespaces that a document head or a sync member of main names with no verified copy "
+    "after the copy ended, 1 in all: 'acme/later'; no run copies them, and main's tables stay, "
+    "since main may hold documents or sync state of them that no shard holds. Only a bug "
+    "leaves one and no step clears it: report it to Loom's maintainers on the bug form "
+    "(`loom report --open` opens it), the names redacted if they are private. The deployment "
+    "serves meanwhile, and erasure still reaches main's tables"
 )
 
 
-async def test_step_9_refuses_while_a_namespace_main_holds_documents_of_did_not_verify(
+async def test_step_9_refuses_while_a_namespace_main_names_did_not_verify(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when step 9 trusts the record that the copy ended once main took documents
@@ -1302,18 +1303,15 @@ async def test_step_8_backs_up_each_shard_whose_backup_did_not_verify_yet(
     assert did == ["checked 2", "backup 2", "checked 2", f"recorded 2 {pg_cursors.DONE}"]
 
 
-def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, str]]) -> list[str]:
-    """A cell with org acme whose copy ended at `copied` ('' for never), where main holds
-    documents of the namespaces `owed` names with no verified copy. What the run did."""
+def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, namespaces: list[str]) -> list[str]:
+    """A cell with org acme whose copy ended at `copied` ('' for never) and whose copy of
+    acme copies `namespaces`. What the run did."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:
         assert name == cutover_store.COPIED
         did.append("read the end")
         return copied
-
-    async def unverified() -> list[tuple[str, str]]:
-        return owed
 
     async def orgs() -> list[str]:
         return ["acme"]
@@ -1323,26 +1321,16 @@ def _copies(monkeypatch: pytest.MonkeyPatch, copied: str, owed: list[tuple[str, 
         table = min(shard_replaced_tables.GUARDED)
         await shard_replaced_tables.guard(f"SELECT 1 FROM {table}", None, None)
         did.append(f"copied {org}")
-        return [ns for _, ns in owed]
-
-    async def cutover_namespace(org: str, namespace: str) -> bool:
-        did.append(f"copied {org}/{namespace}")
-        return True
+        return namespaces
 
     async def set_record(name: str, position: str, key: str = "") -> None:
         assert name == cutover_store.COPIED
         did.append("recorded the end")
 
-    async def set_done(org: str, namespace: str) -> None:
-        did.append(f"marked {org}/{namespace}")
-
     monkeypatch.setattr(cutover_store, "record", record)
-    monkeypatch.setattr(cutover_store, "unverified", unverified)
     monkeypatch.setattr(cutover_store, "orgs", orgs)
     monkeypatch.setattr(cutover_store, "set_record", set_record)
-    monkeypatch.setattr(cutover_store, "set_done", set_done)
     monkeypatch.setattr(content_cutover, "cutover_org", cutover_org)
-    monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
     return did
 
 
@@ -1371,7 +1359,7 @@ async def test_the_copy_takes_every_org_under_the_lease_and_records_its_end(
 ) -> None:
     """Fails when the copy a boot runs before it serves copies outside the cutover's lease
     or the guard's `migrating()`, or does not record its end."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did)
     report = await content_cutover_run.copy()
     assert did == [
@@ -1403,7 +1391,7 @@ async def test_the_copy_waits_for_another_process_to_record_its_end(
 ) -> None:
     """Fails when a process that starts beside the one copying raises LeaseBusy, which
     would stop its start, or copies once the other recorded the end."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did, busy=5)
     ends = iter(["", "", COPIED_AT])
 
@@ -1423,7 +1411,7 @@ async def test_the_copy_takes_over_when_the_other_process_lets_the_lease_go(
 ) -> None:
     """Fails when a process waits for an end that the process holding the lease never
     records, such as one whose copy failed or that stopped."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did, busy=1)
     report = await content_cutover_run.copy()
     assert did == [
@@ -1443,7 +1431,7 @@ async def test_the_copy_raises_a_lease_it_takes_that_another_holds(
 ) -> None:
     """Fails when the copy's wait for another process takes in a LeaseBusy of another
     lease, raised inside the copy."""
-    did = _copies(monkeypatch, "", [("acme", "docs")])
+    did = _copies(monkeypatch, "", ["docs"])
     _lease(monkeypatch, did)
     # A wait would find the end recorded and return, where the copy raises.
     ends = iter(["", "", COPIED_AT])
@@ -1508,10 +1496,11 @@ async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
 async def test_a_run_after_the_copy_ended_backs_up_and_leaves_step_9_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run after the copy ended copies a namespace main holds documents of
-    with no verified copy, or stops at the copy on it: a copy from main's tables deletes the
-    rows the deployment served on its shard since, and the shards that serve still need
-    step 8's backups. Step 8 runs, and step 9 refuses, naming the namespace."""
+    """Fails when a run after the copy ended copies a namespace a document head or a sync
+    member of main names with no verified copy, or stops at the copy on it: a copy from
+    main's tables deletes the rows the deployment served on its shard since, and the shards
+    that serve still need step 8's backups. Step 8 runs, and step 9 refuses, naming the
+    namespace."""
     did: list[str] = []
 
     async def record(name: str, key: str = "") -> str:
