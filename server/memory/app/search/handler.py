@@ -674,7 +674,7 @@ async def _verdict(
             evidence_support_count,
             name_changed=name_changed,
         )
-    final_hits = omit_flagged(ctx, final_hits)
+    final_hits = await omit_flagged(ctx, final_hits)
     # Only ranked rows the reader sees earn recall credit. Computed
     # answers and the tiers added after ranking are outside this set.
     served_ids = {id(hit) for hit in final_hits}

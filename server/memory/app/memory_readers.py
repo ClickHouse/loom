@@ -16,7 +16,7 @@ from typing import Any
 from server.core.errors import NotFoundError, ValidationError
 from server.core.read_envelope import Coverage, coverage_withhold
 from server.memory.api.models_ask import MemoryAskOutput
-from server.memory.api.models_search import MemorySearchOutput
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.domain.memory_readers import (
     READERS_MIGRATION,
     blocks,
@@ -292,20 +292,27 @@ async def withheld_in_scope(
     return int(row["n"]) if row else 0
 
 
-async def hold_search(search_input: Any, out: MemorySearchOutput) -> MemorySearchOutput:
+async def keep_search_hits(
+    search_input: MemorySearchInput, hits: list[_MemorySearchHit]
+) -> list[_MemorySearchHit]:
+    """Keep the search hits the caller can read and count the ones withheld."""
+    if not hits:
+        return hits
+    kept, dropped = await _keep_hits(
+        search_input.org, hits, caller_principals(search_input.user_id)
+    )
+    note_withheld(dropped)
+    return kept
+
+
+async def hold_search(
+    search_input: MemorySearchInput, out: MemorySearchOutput
+) -> MemorySearchOutput:
     """Drop hits the caller cannot read and count them. Ask reads the same
     count from `withheld_now`."""
-    principals = caller_principals(getattr(search_input, "user_id", None))
-    dropped = 0
     for name in ("results", "taken_up_results", "private_results"):
-        hits = list(getattr(out, name, None) or [])
-        if not hits:
-            continue
-        kept, n = await _keep_hits(getattr(search_input, "org", ""), hits, principals)
-        dropped += n
-        setattr(out, name, kept)
-    if dropped:
-        note_withheld(dropped)
+        if hits := getattr(out, name):
+            setattr(out, name, await keep_search_hits(search_input, hits))
     return out
 
 

@@ -23,6 +23,7 @@ from server.memory.api.models_search import (
     TypeCheck,
     _MemorySearchHit,
 )
+from server.memory.app.memory_readers import keep_search_hits
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -447,7 +448,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         input = input.model_copy(update={"query": payload.get("query") or input.query})
     # Read with the flagged rows: a page that omits them all has not exhausted the list.
     verdict = _page_verdict(hits, nxt, offset)
-    left_out = _omit_flagged_page(input, payload, hits, served_at)
+    left_out = await _omit_flagged_page(input, payload, hits, served_at)
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
@@ -521,27 +522,27 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     return out
 
 
-def _omit_flagged_page(
+async def _omit_flagged_page(
     input: MemorySearchInput,
     payload: dict[str, Any],
     hits: list[_MemorySearchHit],
     served_at: list[int],
 ) -> tuple[_MemorySearchHit, ...] | None:
     """Under `omit_below_threshold`, take the rows flagged `below_threshold` out of a parked
-    page's `hits`, and their places out of `served_at`; answers those rows, None when the
-    page omits none. A call that says nothing does as the first call did, since a read here
-    can flag a row anew (`recheck_promoted`); a page stored without that choice keeps the
-    call's, the deployment default for the op."""
+    page's `hits` and their places out of `served_at`; return the readable rows among them,
+    or None when omission is off. A call that says nothing does as the first call did, since
+    this read can flag a row anew (`recheck_promoted`); a page stored without that choice
+    uses the deployment default for the op."""
     omit = input.omit_below_threshold
     if omit is None or input._omit_defaulted:
         omit = payload.get("omit_below_threshold", omit)
     if not omit:
         return None
+    left_out = await keep_search_hits(input, [hit for hit in hits if hit.below_threshold])
     kept = [(at, hit) for at, hit in zip(served_at, hits, strict=True) if not hit.below_threshold]
-    left_out = tuple(hit for hit in hits if hit.below_threshold)
     served_at[:] = [at for at, _ in kept]
     hits[:] = [hit for _, hit in kept]
-    return left_out
+    return tuple(left_out)
 
 
 async def serve_parked_rows(
@@ -1442,8 +1443,8 @@ async def _finish_search_output(
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
         return
-    # A consistency retry replaces its parent only with hits. An empty retry is
-    # discarded, so only the parent records this search and its possible gap.
+    # A consistency retry can replace its parent with readable hits, including ones
+    # omitted for relevance. Otherwise the parent records the search and its possible gap.
     if input._pass_depth and not (_output.results or _output.below_threshold_dropped):
         return
     if getattr(input, "paging", False) and ctx.page_tail:

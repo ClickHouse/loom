@@ -10,13 +10,14 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import Fanout
+from server.core.ch import sequential_reads_active
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
     _MemorySearchHit,
 )
+from server.memory.app import memory_readers, retrieval, search_llm, search_pages
 from server.memory.app import search as search_package
-from server.memory.app import search_llm, search_pages
 from server.memory.app.search import consistency, handler, output
 from server.memory.app.search.budget import SearchBudget
 from server.memory.domain.search_types import SearchHit
@@ -41,6 +42,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(search_pages, "get_client", lambda: store)
     monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.3)
     return env
+
+
+@pytest.fixture
+def row_readers(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    readers: dict[str, list[str]] = {}
+
+    async def table(
+        org: str, hits: list[_MemorySearchHit]
+    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        return {
+            (hit.namespace, hit.memory_key): [
+                {"agent": "a", "user_id": "-", "readers": readers[hit.memory_key]}
+            ]
+            for hit in hits
+            if hit.memory_key in readers
+        }
+
+    monkeypatch.setattr(memory_readers, "_reader_table", table)
+    return readers
 
 
 def _hold(world: SimpleNamespace, **similarity: float) -> None:
@@ -102,6 +122,19 @@ async def test_omitting_keeps_the_rows_that_clear_the_threshold(world: SimpleNam
     assert "fact about weak" not in out.reader_block
 
 
+async def test_first_page_counts_only_readable_weak_rows(
+    world: SimpleNamespace, row_readers: dict[str, list[str]]
+) -> None:
+    _hold(world, strong=0.9, readable=0.2, restricted=0.1)
+    row_readers["restricted"] = ["other"]
+
+    out = await handler.handle_memory_search_op(_asked(omit_below_threshold=True))
+
+    assert _keys(out) == ["strong"]
+    assert out.below_threshold_dropped == 1
+    assert out.coverage is not None and out.coverage.withheld == {"readers": 1}
+
+
 async def test_the_deployment_default_applies_to_the_op_alone(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,6 +174,26 @@ async def test_a_page_that_omits_every_row_is_not_the_end_of_the_list(
     )
     assert _keys(page) == []
     assert (page.below_threshold_dropped, page.abstain) == (1, False)
+
+
+@pytest.mark.parametrize("omit", [False, True], ids=["omit-off", "omit-on"])
+async def test_saved_page_withholds_a_weak_row_after_reader_access_changes(
+    world: SimpleNamespace, row_readers: dict[str, list[str]], omit: bool
+) -> None:
+    _hold(world, first=0.9, weak=0.2)
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, omit_below_threshold=False)
+    )
+    assert _keys(first) == ["first"] and first.next_page
+    row_readers["weak"] = ["other"]
+
+    page = await handler.handle_memory_search_op(
+        _asked(top_k=1, page=first.next_page, omit_below_threshold=omit)
+    )
+
+    assert _keys(page) == []
+    assert page.coverage is not None and page.coverage.withheld == {"readers": 1}
+    assert page.below_threshold_dropped == (0 if omit else None)
 
 
 @pytest.mark.parametrize("asked", [False, None], ids=["call-said-false", "default-turned-on"])
@@ -257,6 +310,47 @@ async def test_a_retry_whose_rows_are_all_omitted_still_answers(
     )
     held = [object()] if fresh_hit else []
     assert await consistency._consistency_reread(ctx, held) is retry
+
+
+@pytest.mark.parametrize(
+    ("restricted", "omit", "code", "dropped"),
+    [
+        pytest.param(True, False, "no_match", None, id="restricted-omit-off"),
+        pytest.param(True, True, "no_match", 0, id="restricted-omit-on"),
+        pytest.param(False, True, "below_threshold", 1, id="readable-omit-on"),
+    ],
+)
+async def test_empty_pool_retry_counts_only_readable_weak_rows(
+    world: SimpleNamespace,
+    row_readers: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    restricted: bool,
+    omit: bool,
+    code: str,
+    dropped: int | None,
+) -> None:
+    _hold(world, weak=0.2)
+    if restricted:
+        row_readers["weak"] = ["other"]
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 0.0)
+    plain_vector_search = retrieval.vector_search
+    passes: list[bool] = []
+
+    async def lagging_vector_search(query: Any, **kwargs: Any) -> list[SearchHit]:
+        sequential = sequential_reads_active()
+        passes.append(sequential)
+        return await plain_vector_search(query, **kwargs) if sequential else []
+
+    monkeypatch.setattr(retrieval, "vector_search", lagging_vector_search)
+    out = await handler.handle_memory_search_op(_asked(omit_below_threshold=omit))
+
+    assert passes == [False, True]
+    assert out.abstain and out.abstain_code == code
+    assert _keys(out) == [] and out.below_threshold_dropped == dropped
+    assert out.coverage is not None
+    assert out.coverage.withheld == ({"readers": 1} if restricted else {})
+    assert bool(out.retrieval_work.get("read_your_writes_retry")) is (not restricted)
 
 
 async def test_a_pass_merged_into_another_keeps_its_rows_for_that_one_to_omit(

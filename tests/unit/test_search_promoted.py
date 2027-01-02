@@ -23,8 +23,8 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory import store as memory_repo
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app import memory_readers, search_pages
 from server.memory.app import search as search_app
-from server.memory.app import search_pages
 from server.memory.app.search import (
     date_window,
     guidance,
@@ -596,6 +596,11 @@ async def test_a_later_page_omits_a_row_flagged_as_it_is_read(
 
     monkeypatch.setattr(memory_repo, "superseded_successors", fail)
     monkeypatch.setattr(settings, "memory_search_omit_below_threshold", default)
+
+    async def unrestricted(*_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(memory_readers, "_reader_table", unrestricted)
     page = await _resumed_page(monkeypatch, tail, WHOLE_NAMESPACE, **parked_as)
     assert (page.results, page.below_threshold_dropped) == ([], 1)
 
