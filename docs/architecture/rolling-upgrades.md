@@ -180,7 +180,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    `erasure.export` continuation (`cursors.seal_bound`), since the position one carries can
    be a row its caller is not served, and N-1's are readable: a cursor written in N-1's
    form would tell that row's time and request id, a decision's id and key, or a version's
-   number (rule 1501). Each build refuses the other's with a 422 (N's is `CURSOR_INVALID`
+   number (rule 1503). Each build refuses the other's with a 422 (N's is `CURSOR_INVALID`
    for a listing), and the client starts the listing or the export again
    ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
@@ -40967,7 +40967,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1501. **`decision.review_queue` and `memory.history` seal their cursors for their caller,
+1501. **`inbox.register` refuses another namespace's question inbox name with one 422,
+      registered or not** (no migration, no setting, no stored form, no wire field;
+      `inboxes.handle_inbox_register`). N answers a name that starts with `questions-`,
+      is not the caller's namespace's own question inbox and is not held by the caller's
+      namespace with 422 `VALIDATION_FAILED`, whether or not another namespace registered
+      it. N-1 answers such a name another namespace registered with 409
+      `INBOX_OWNED_ELSEWHERE`, which names the owner to a caller who may read it, and a
+      free one with the same 422. During the upgrade the answer is that of the build of
+      the replica that serves the call; neither build writes an inbox for such a name, and
+      both let a namespace edit a `questions-` inbox it holds. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_task_inbox.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1502. **Under the Postgres authority the migration runner sends a mode view's variant in
+      the place of a file's statement that creates or replaces the view** (no migration,
+      no setting, no wire field, no stored form; `mode_views.defined_by`,
+      `_mode_view_variant` in `server/core/schema/migrate.py`). At a statement that
+      creates or replaces a view of `mode_views`, which holds `sql_v1_conversations`,
+      N's runner sends the view's variant and not the file's text once every table the
+      variant reads exists, so from then such a statement does not store a file's
+      ClickHouse-only text, and it sends no second statement for the view after the
+      file. While a table the variant reads does not exist it sends the file's statement
+      as written, and the end of its run puts the variant in, as the end of an N-1 run
+      does. An N-1 runner sends the file's text for such a view and puts the variant in
+      after the file. The files N adds are applied by N's runner (rule 1), which is the
+      supported order: N-1 carries none of them, and an N-1 runner handed them with
+      `--migrations-dir` applies them as N-1 does. An N-1 runner that finds a file it
+      does not know in the ledger leaves the view as N made it (rule 690). Both builds
+      hold the same variant, a file's checksum and its `_migrations` row are the same
+      from either runner, and under the ClickHouse authority the runner of either build
+      sends the file's statement for the view, so a rollback needs no step.
+      `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1503. **`decision.review_queue` and `memory.history` seal their cursors for their caller,
       and a page of either ends at a row its caller is served** (no migration, no setting;
       `decision.review_queue` answers `total_capped`, and its `cursor` states no length
       bound; `review_queue._cursor`, `review_queue._item_count`,

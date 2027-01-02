@@ -896,8 +896,9 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
 - **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
   which the first ask registers with the run's namespace as its owner and
   `system:question_inbox` as its creator. The inbox's owner namespace decides who
-  answers: its writers. `inbox.register` refuses a new name starting with `questions-`
-  other than the caller namespace's own default (`reserved_for_questions`), so no
+  answers: its writers. `inbox.register` refuses any name starting with `questions-`
+  that the caller's namespace does not hold, other than its own default, with one 422
+  whether or not another namespace registered it (`reserved_for_questions`), so no
   namespace takes another's before its first question. An ask names the inbox in its
   answer, and a poll sends it back as `to`, so the poll reads the row by the whole key
   (`fetch_task` with `inbox`); a poll without it reads the body namespace's default
