@@ -14,11 +14,12 @@ landed, writes again what may not have, then the rest, its copies in the neighbo
 and leaves out a capped namespace's documents past its cap; at H2 the buckets deal the
 documents each namespace writes, from a sample's chunks a document; a real document chunked
 as its batch is drawn and embedded only when the load wants it; a loader records its loop's
-lag p99 and its peak RSS, and stops once a wake comes half the Postgres statement timeout
-late; the loaders' figures add up as the legs read them; a deal that fails leaves no file; a
-resume with an erasure leg whose masking pass started is refused; and the load deals its
-buckets over the loaders, a resume keeps the deal, and a load that ended is read back, from
-figures saved whole, with no loader. Fakes stand in for the services: no server."""
+lag p99 and its own peak RSS, not that of the process that started it, and stops once a wake
+comes half the Postgres statement timeout late; the loaders' figures add up as the legs read
+them; a deal that fails leaves no file; a resume with an erasure leg whose masking pass
+started is refused; and the load deals its buckets over the loaders, a resume keeps the
+deal, and a load that ended is read back, from figures saved whole, with no loader. Fakes
+stand in for the services: no server."""
 
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Mapping
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -829,6 +831,7 @@ def test_the_lags_p99_is_the_wake_a_hundredth_of_them_are_later_than() -> None:
     assert loaders.lag_p99_s({12: 1}) == 0.012
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the process's status under /proc")
 async def test_a_loader_records_its_loops_lag_and_peak_rss_and_stops_past_the_bound(
     monkeypatch,
 ) -> None:
@@ -864,6 +867,28 @@ async def test_a_loader_records_its_loops_lag_and_peak_rss_and_stops_past_the_bo
     with pytest.raises(loaders.LoopLagged, match=r"lagged 0\.\d s, past half the Postgres"):
         await loaders.watched(held())
     assert cancelled.is_set()
+
+
+def _spawned_peak_rss_mb() -> int:
+    async def work() -> dict[str, Any]:
+        return {"loaded": {}, "loader": {}}
+
+    found: dict[str, Any] = asyncio.run(loaders.watched(work()))
+    return int(found["loader"]["peak_rss_mb"])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the process's status under /proc")
+def test_a_spawned_loaders_peak_rss_is_its_own_not_that_of_the_process_that_started_it() -> None:
+    # A spawned process starts by vfork and exec, which carries the high-water mark of the
+    # process that started it into its `ru_maxrss`. Here that mark is 400 MB past what the
+    # starter holds now.
+    held = b"x" * (400 << 20)
+    del held
+    starter = loaders.high_water_mb()
+    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+        loader = pool.submit(_spawned_peak_rss_mb).result(timeout=120)
+
+    assert 0 < loader < starter
 
 
 def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
