@@ -209,11 +209,14 @@ async def test_the_witness_candidates_page_by_key_and_judge_a_withhold_on_the_he
     shard: TwinShard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Documents 1 to 6 live but 2, deleted by its second head row; 4 carries a withheld
-    source's tag. A page of two reads the next two head rows past its cursor and judges the
-    newest head of each document they name, 2's row past the window among them: the pages
-    hold every other live document once, in key order, and name no cell table."""
+    source's tag. Each window reads the next head rows past its cursor, two then four, and
+    judges the newest head of each document they name, 2's row past the window among them:
+    a page of two holds two candidates until the heads end, the pages hold every other live
+    document once, in key order, and no statement names a cell table."""
     monkeypatch.setattr(content_directory, "resolve", _resolver([_entry("docs", NS, 1)]))
     monkeypatch.setattr(content_directory, "search_client", _client_of(shard))
+    monkeypatch.setattr(shard_items, "_WINDOW_FIRST", 2)
+    monkeypatch.setattr(shard_items, "_WINDOW_MAX", 4)
     wiki = source_tag("wiki")
     shard.insert(
         "heads",
@@ -225,24 +228,47 @@ async def test_the_witness_candidates_page_by_key_and_judge_a_withhold_on_the_he
     # A part of its own, so no insert folds 2's rows into one.
     shard.insert("heads", [_version(2, 102, 2, "deleted")])
     held = HeadTerms(tags=frozenset({wiki}))
-    found, after = [], None
+    found, afters = [], []
+    after = None
     while True:
         page = await shard_items.witness_candidates(
             "acme", CandidateFilter(("docs",)), after=after, n=2, withheld=lambda ns: held
         )
         found.append([str(r["source_uri"]) for r in page.rows])
+        afters.append(page.after)
         if page.after is None:
             break
         after = page.after
-    assert found == [["doc://1"], ["doc://3"], ["doc://5", "doc://6"], []]
-    assert after == (NS, _key(6))
+    assert found == [["doc://1", "doc://3"], ["doc://5", "doc://6"]]
+    assert afters == [(NS, _key(3)), None]
     assert all("loom." not in sql for sql, _ in shard.sent)
     page = await shard_items.witness_candidates("acme", CandidateFilter(("docs",)), after=None, n=9)
     assert [str(r["source_uri"]) for r in page.rows] == [f"doc://{n}" for n in (1, 3, 4, 5, 6)]
     assert page.after is None
     page = await shard_items.witness_candidates("acme", CandidateFilter(("docs",)), after=None, n=3)
-    assert [str(r["source_uri"]) for r in page.rows] == ["doc://1"]
-    assert page.after == (NS, _key(2))
+    assert [str(r["source_uri"]) for r in page.rows] == ["doc://1", "doc://3", "doc://4"]
+    assert page.after == (NS, _key(4))
+
+
+@needs_ch
+async def test_a_narrow_witness_filter_reads_windows_until_its_page_is_full_or_the_heads_end(
+    shard: TwinShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten live documents, of which one passes the filter, past three windows: one call
+    answers main's page, that one candidate and no cursor, each window twice the last up to
+    the largest."""
+    monkeypatch.setattr(content_directory, "resolve", _resolver([_entry("docs", NS, 1)]))
+    monkeypatch.setattr(content_directory, "search_client", _client_of(shard))
+    monkeypatch.setattr(shard_items, "_WINDOW_FIRST", 2)
+    monkeypatch.setattr(shard_items, "_WINDOW_MAX", 4)
+    shard.insert("heads", [_version(n, 100 + n, 1) for n in range(1, 11)])
+    narrow = CandidateFilter(("docs",), uri_prefixes=("doc://10",))
+    before = len(shard.sent)
+    page = await shard_items.witness_candidates("acme", narrow, after=None, n=2)
+    assert [str(r["source_uri"]) for r in page.rows] == ["doc://10"]
+    assert page.after is None
+    # Windows of 2, 4 and 4 head rows, the last full, then one past the heads.
+    assert len(shard.sent) - before == 4
 
 
 def _posting(n: int, cv: int, count: int) -> dict[str, Any]:
@@ -804,11 +830,18 @@ async def test_no_twin_statement_names_a_cell_table(monkeypatch: pytest.MonkeyPa
             ListFilter(),
             after=None,
             limit=5,
-            listed_only=True,
+            places=shard_reads.StalePlaces.LISTED,
             shadow=(SHADOW, labels),
         ),
         shard_reads.list_stale_sql(
-            ORG, [NS], scope_held, HeadCheck(), ListFilter(), after=None, limit=5, unfound=True
+            ORG,
+            [NS],
+            scope_held,
+            HeadCheck(),
+            ListFilter(),
+            after=None,
+            limit=5,
+            places=shard_reads.StalePlaces.UNFOUND,
         ),
         shard_reads.grep_sizes_sql(ORG, [NS], scope_held, HeadCheck(), window=5),
         shard_reads.grep_sql(ORG, [NS], scope_held, HeadCheck(), [(NS, bytes(16))]),

@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -651,9 +652,9 @@ def list_ordered_sql(
 
 
 def served_open_term(
-    params: dict[str, Any],
     scope: LabelScope,
     shadows: Sequence[str],
+    params: dict[str, Any],
     *,
     within: str,
     rows: str = "",
@@ -676,17 +677,25 @@ def served_open_term(
     )
 
 
+class StalePlaces(Enum):
+    """Which marked documents take a stale list's places (`list_stale_sql`)."""
+
+    LISTED = "listed"  # only a document the list lists
+    FOUND = "found"  # a document whose newest landed head is live or deleted
+    UNFOUND = "unfound"  # those, and a marked address with no document
+
+
 # A stale list's place, as its page collects it: the marked document's key, its newest
-# landed head's columns, its place in the order and whether the list lists it.
-_STALE_COLUMNS: Final = (
+# landed head's columns and its place in the order, then whether the list lists it.
+_STALE_PLACE: Final = (
     "ns_id",
     "doc_key",
     "content_version",
     *HEAD_COLUMNS,
     "sorts_last",
     "since",
-    "listed",
 )
+_STALE_COLUMNS: Final = (*_STALE_PLACE, "listed")
 # The columns of a stale place that its marks hold: the address, which a place with no
 # document keeps, and the place in the order. Every other column is its head's.
 _FROM_MARKS: Final = {
@@ -711,8 +720,7 @@ def list_stale_sql(
     after: tuple[bool, datetime, str, str] | None,
     limit: int,
     cause: str = "",
-    listed_only: bool = False,
-    unfound: bool = False,
+    places: StalePlaces = StalePlaces.FOUND,
     shadow: tuple[str, LabelScope] | None = None,
     owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -721,19 +729,19 @@ def list_stale_sql(
     keyset `after` (sorts last, since, namespace, source_uri), in that order, at most
     `limit`, of those the shard owns of a namespace of `owned`. A document takes a place
     when its newest landed head is live or deleted and passes the caller's head check and
-    the list's prefixes (with `listed_only`, when the list lists it), and with `unfound` a
-    marked address with no document under the prefixes takes one too. `listed` says whether
-    the list lists it, as main's list serves a row only for an address with a live row: a
-    place not listed keeps the page short. With `shadow`, a derived shadow's name and the
-    label scope the list reads it under, an open row counts only where that scope admits its
-    episode (`served_open_term`). The page's places are collected once, in a scalar
-    subquery, so each table's aggregation runs once."""
+    the list's prefixes (under `StalePlaces.LISTED`, when the list lists it), and under
+    `StalePlaces.UNFOUND` a marked address with no document under the prefixes takes one
+    too. `listed` says whether the list lists it, as main's list serves a row only for an
+    address with a live row: a place not listed keeps the page short. With `shadow`, a
+    derived shadow's name and the label scope the list reads it under, an open row counts
+    only where that scope admits its episode (`served_open_term`). The page's places are
+    collected once, in a scalar subquery, so each table's aggregation runs once."""
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "limit": limit}
     states = _state_terms(params, keep)
     reach = _list_terms(params, scope, check, keep, org_id, states=False)
-    kept = states if listed_only else ["h.state IN ('live', 'deleted')"]
+    kept = states if places is StalePlaces.LISTED else ["h.state IN ('live', 'deleted')"]
     place = " AND ".join(["h.landed = 1", *kept, *reach])
-    if unfound:
+    if places is StalePlaces.UNFOUND:
         lost = [_NO_DOCUMENT]
         if any(keep.prefixes):
             lost.append("arrayExists(p -> startsWith(m.source_uri, p), {l_prefixes:Array(String)})")
@@ -748,7 +756,7 @@ def list_stale_sql(
     if shadow is not None:
         name, labels = shadow
         within = f" AND (ns_id, doc_key) IN ({marked})"
-        served = " AND " + served_open_term(params, labels, [name], within=within)
+        served = " AND " + served_open_term(labels, [name], params, within=within)
     past = ""
     if after is not None:
         last, since, namespace, uri = after
@@ -762,7 +770,7 @@ def list_stale_sql(
             " HAVING (m_last, m_since, namespace, source_uri) > ({c_last:UInt8}, "
             "{c_since:DateTime64(3)}, {c_ns:String}, {c_uri:String})"
         )
-    picked = ", ".join(f"{_FROM_MARKS.get(c, f'h.{c}')} AS {c}" for c in _STALE_COLUMNS[:-1])
+    picked = ", ".join(f"{_FROM_MARKS.get(c, f'h.{c}')} AS {c}" for c in _STALE_PLACE)
     page = f"""(SELECT groupArray(tuple({", ".join(_STALE_COLUMNS)})) FROM (
     SELECT {picked}, toUInt8(h.landed = 1 AND {" AND ".join(states)}) AS listed
     FROM m LEFT JOIN (SELECT *, 1 AS landed FROM h) AS h ON h.ns_id = m.ns_id
@@ -939,6 +947,7 @@ __all__ = [
     "Pick",
     "Read",
     "ShardRows",
+    "StalePlaces",
     "get_sql",
     "grep_sizes_sql",
     "grep_sql",

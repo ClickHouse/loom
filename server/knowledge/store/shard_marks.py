@@ -56,18 +56,20 @@ _COLUMNS = (
 
 
 async def _open_rows(
-    org: str, docs: Sequence[tuple[str, str]], scope: LabelScope | None = None
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    served: tuple[LabelScope, Sequence[str]] | None = None,
 ) -> list[Joined]:
     """The open rows of `docs`, read by key, of documents whose newest landed head is live
-    or deleted, as main reads them whatever their document's state; with `scope`, a derived
-    shadow's only where `scope` admits its episode."""
+    or deleted, as main reads them whatever their document's state; with `served`, a label
+    scope and the derived shadows among `docs`, a shadow's only where the scope admits its
+    episode."""
     params: dict[str, Any] = {}
     rows, head = shard_tables.at_keys(params, docs)
     matched = ""
-    if scope is not None:
-        shadows = sorted({ns for ns, _ in docs if naming.is_shadow(ns)})
-        if term := served_open_term(params, scope, shadows, within=rows, rows="t"):
-            matched = f" AND {term}"
+    if served is not None:
+        scope, shadows = served
+        matched = " AND " + served_open_term(scope, shadows, params, within=rows, rows="t")
     return await shard_tables.joined(
         org,
         sorted({ns for ns, _ in docs}),
@@ -106,14 +108,15 @@ async def open_reads(
     wanted = sorted(set(docs))
     if not wanted:
         return {}
-    scope = None
+    served = None
     if shadows := sorted({ns for ns, _ in wanted if naming.is_shadow(ns)}):
         scope = await label_scope.scope(org, [naming.target_of(ns) for ns in shadows])
         await request_work.withhold_store_parts_under(org, scope)
+        served = (scope, shadows)
     else:
         await request_work.withhold_store_parts_in(org)
     out: dict[tuple[str, str], list[OpenRead]] = defaultdict(list)
-    for r in await _open_rows(org, wanted, scope):
+    for r in await _open_rows(org, wanted, served):
         read = OpenRead(
             _mark(r), str(r.row["worst_state"]), bool(r.row["demotes"]), bool(r.row["sorts_last"])
         )

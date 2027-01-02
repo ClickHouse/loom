@@ -9,18 +9,17 @@ A head carries no mirror's access keys, so a candidate read over mirrors does no
 the reader's keys (`CandidateFilter.access_keys`): it keeps more candidates, which the
 reader's check decides, as a filter the candidates answer more widely does. The candidates
 page by the shard's key, not main's address order, and judge a withhold on each head's own
-address and tags (`Withheld.head_terms`), so no statement reads a cell table. A page reads a
-bounded window of head rows on each shard, so it can hold fewer candidates than its size and
-still name the next.
+address and tags (`Withheld.head_terms`), so no statement reads a cell table.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.core import content_directory, label_scope, request_work
+from server.core.content_directory import Resolution
 from server.knowledge.domain.access_groups import AccessScope, HeadTerms
 from server.knowledge.domain.shard_reads import Window, merged
 from server.knowledge.store import access_groups, shard_tables
@@ -37,6 +36,10 @@ _CANDIDATE = (
     "label_set_id",
     "reach_removed",
 )
+# The head rows a call's first window reads on each shard; each next window reads twice the
+# last, up to `_WINDOW_MAX`. Not settings: they bound one statement's reads.
+_WINDOW_FIRST: Final = 1_000
+_WINDOW_MAX: Final = 64_000
 
 
 @dataclass(frozen=True)
@@ -60,21 +63,18 @@ async def witness_candidates(
     n: int,
     withheld: Callable[[str], HeadTerms] | None = None,
 ) -> CandidatePage:
-    """`item_links.witness_candidates`: the live documents of `f` among the next `n` head
-    rows of each shard past the shard key `after` (ns_id, doc_key), in key order, at most
-    `n`, with the columns a reader's check reads, under the request's label scope over
-    `f.namespaces`, less what `withheld` leaves out of each namespace read (the head terms
-    of the withhold ahead of the legs, `Withheld.ahead_of_legs().head_terms`). Each shard
-    reads its next `n` head rows in key order, which stops at the `n`th, then the newest
-    head of each document they name, so a page reads at most `n` head rows and those
-    documents' other versions on each shard. A page can hold fewer than `n` candidates, or
-    none, and still name the key the next starts past: a reader reads until a page names
-    none, where main's reader stops at a short page. Main pages by address; each caller
-    reads every page or refuses, so all pages hold main's candidates. The request's store
+    """`item_links.witness_candidates`: the first `n` live documents of `f` past the shard
+    key `after` (ns_id, doc_key), in the shards' key order, with the columns a reader's
+    check reads, under the request's label scope over `f.namespaces`, less what `withheld`
+    leaves out of each namespace read (`Withheld.ahead_of_legs().head_terms`). A page holds
+    fewer than `n` only when the heads end, and then names no key to start past, so a
+    reader reads until a page's `after` is None. Each statement reads a bounded window of
+    head rows on each shard
+    (docs/architecture/content-shards.md#the-twins-of-mains-other-reads). The request's store
     figures are held back by its scope (`request_work.decided_scope`)."""
     if not f.namespaces:
         return CandidatePage([], None)
-    params: dict[str, Any] = {"n": int(n)}
+    params: dict[str, Any] = {}
     label = await request_work.decided_scope(org, f.namespaces)
     names = label_scope.read_names(label)
     resolution = await content_directory.resolve(org, names)
@@ -90,11 +90,40 @@ async def witness_candidates(
         terms = {e.ns_id: withheld(name) for name, e in resolution.placed.items()}
         if held := access_groups.withheld_sql(params, AccessScope(frozenset(), terms)):
             where.append(held)
-    past = past_key(params, "doc_key", after, inclusive=False)
-    window = (
+    rows: list[Mapping[str, Any]] = []
+    window = _WINDOW_FIRST
+    while True:
+        found, cut = await _window(
+            org, names, resolution, " AND ".join(where), params, after, window
+        )
+        rows += found
+        if len(rows) >= n or cut is None:
+            break
+        after, window = cut, min(2 * window, _WINDOW_MAX)
+    if len(rows) > n:
+        rows, cut = rows[:n], _key(rows[n - 1])
+    return CandidatePage([{c: r[c] for c in _CANDIDATE} for r in rows], cut)
+
+
+async def _window(
+    org: str,
+    names: Sequence[str],
+    resolution: Resolution,
+    where: str,
+    params: Mapping[str, Any],
+    after: tuple[int, bytes] | None,
+    window: int,
+) -> tuple[list[Mapping[str, Any]], tuple[int, bytes] | None]:
+    """The heads passing `where` among the next `window` head rows of each shard past
+    `after`, in key order up to the cut, and the cut (`merged`): the newest head of each
+    document those rows name is judged, so a statement reads at most `window` head rows
+    and those documents' other versions on a shard."""
+    bound = {**params, "window": window}
+    past = past_key(bound, "doc_key", after, inclusive=False)
+    keys = (
         "(SELECT groupArray((ns_id, doc_key)) FROM (SELECT ns_id, doc_key FROM heads "
         f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{past}{{owned}} "
-        "ORDER BY org_id, ns_id, doc_key LIMIT {n:UInt32})) AS _w"
+        "ORDER BY org_id, ns_id, doc_key LIMIT {window:UInt32})) AS _w"
     )
     named = " AND (ns_id, doc_key) IN (SELECT x.1, x.2 FROM (SELECT arrayJoin(_w) AS x))"
     # Every row carries the shard's window: the head rows it read and the last one's key.
@@ -104,30 +133,27 @@ async def witness_candidates(
     )
     columns = ", ".join(f"w.{c} AS {c}" for c in _CANDIDATE)
     sql = (
-        f"WITH {window}, {newest_heads(named, extra=('input_namespaces',))} "
+        f"WITH {keys}, {newest_heads(named, extra=('input_namespaces',))} "
         "SELECT 1 AS found, e.ns_id AS ns_id, e.scanned AS scanned, e.edge_ns AS edge_ns, "
         "e.edge_key AS edge_key, w.passed AS passed, hex(w.doc_key) AS doc_key_hex, "
         f"{columns} FROM ({edges}) AS e LEFT JOIN (SELECT *, 1 AS passed FROM h "
-        f"WHERE {' AND '.join(where)}) AS w ON w.ns_id = e.ns_id"
+        f"WHERE {where}) AS w ON w.ns_id = e.ns_id"
     )
     found = await shard_tables.read(
-        org, names, f"{shard_tables.HEADS} {sql}", params, resolution=resolution
+        org, names, f"{shard_tables.HEADS} {sql}", bound, resolution=resolution
     )
-    windows = [_window(rows, n) for rows in found.answers.values()]
-    rows, cut = merged(windows, _key)
-    if len(rows) > n:
-        rows, cut = rows[:n], _key(rows[n - 1])
-    return CandidatePage([{c: r[c] for c in _CANDIDATE} for r in rows], cut)
+    # Only the namespaces read: one a shard reports dropping is in no entry (`Read.rows`).
+    return merged([_shard_window(found.rows(shard), window) for shard in found.answers], _key)
 
 
-def _window(
-    rows: Sequence[Mapping[str, Any]], n: int
+def _shard_window(
+    rows: Sequence[Mapping[str, Any]], window: int
 ) -> Window[tuple[int, bytes], Mapping[str, Any]]:
     """A shard's candidate window: its passing rows, the key of the last head row it read,
-    and whether it read all `n` it could."""
+    and whether it read all `window` it could."""
     scanned = int(rows[0]["scanned"]) if rows else 0
     last = (int(rows[0]["edge_ns"]), bytes.fromhex(str(rows[0]["edge_key"]))) if scanned else None
-    return Window([r for r in rows if int(r["passed"])], last, scanned >= n)
+    return Window([r for r in rows if int(r["passed"])], last, scanned >= window)
 
 
 async def _records(org: str, namespace: str, prefix: str, columns: tuple[str, ...]) -> list[Any]:

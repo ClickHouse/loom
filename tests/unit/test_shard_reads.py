@@ -61,10 +61,11 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.segments import Segment, passage_id
 from server.knowledge.domain.shard_reads import Window
-from server.knowledge.store import shard_heads, shard_parses
+from server.knowledge.store import documents, shard_heads, shard_parses
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.document_parses import PageParses
+from server.knowledge.store.pg_documents import Head
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.observability import metrics
 from server.settings import settings
@@ -1503,6 +1504,71 @@ async def test_a_stale_list_places_only_listed_documents_under_a_withhold(
     assert params["so_sh"] == [shadow]
 
 
+async def test_a_shadows_stale_list_takes_the_requests_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A derived shadow's open marks are judged by the request's label scope: its stale list
+    without one is refused before any read."""
+    shadow = naming.shadow_of("docs")
+    fakes = _Reads(monkeypatch, [_entry(shadow, NS + 1, 1)])
+    with pytest.raises(ValueError, match="label scope"):
+        await app.list_page("acme", shadow, frozenset({ANA}), limit=2, order="stale_since")
+    assert fakes.sent == [] and fakes.resolved == []
+
+
+async def test_a_list_leaves_out_a_labelled_moves_tombstone_as_mains_lists_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Docs 2 to 4 are deleted. The derived shadow's newest head is live at doc 2's address
+    and deleted at doc 3's version, the tombstones a labelled move left there: neither takes
+    a place or serves a row, and the page reads on past its round to fill. Doc 4's shadow
+    head is of an earlier version, so doc 4 keeps its place, with a row under
+    `include_superseded`. Where the namespace may hold no such tombstone, no shadow head is
+    read."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    asked: list[tuple[str, list[str]]] = []
+    moved = {"doc://2": (110, 0), "doc://3": (103, 1), "doc://4": (90, 1)}
+
+    async def heads(org: str, namespace: str, uris: Sequence[str], **kw: Any) -> dict[str, Head]:
+        asked.append((namespace, list(uris)))
+        return {
+            u: Head({"version": moved[u][0], "deleted": moved[u][1]}, False)
+            for u in uris
+            if u in moved
+        }
+
+    judges = True
+
+    async def judges_deleted_heads(org: str, *namespaces: str) -> bool:
+        return judges
+
+    monkeypatch.setattr(shard_heads, "heads", heads)
+    monkeypatch.setattr(documents, "judges_deleted_heads", judges_deleted_heads)
+
+    async def page(listed: int, **kw: Any) -> tuple[list[str], Any]:
+        def answer(shard: int, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+            if "c_since" in params:
+                assert params["c_uri"] == "doc://4"
+                return [_stale(5, 5), _stale(6, 6)]
+            gone = [_stale(d, d, state="deleted", listed=listed) for d in (2, 3, 4)]
+            return [_stale(1, 1), *gone]
+
+        fakes.answer = answer
+        found = await app.list_page(
+            "acme", "docs", frozenset({ANA}), limit=3, order="stale_since", **kw
+        )
+        return [d.source_uri for d in found.documents], found.after
+
+    assert await page(0) == (["doc://1", "doc://5"], _bound(5, 5))
+    assert asked == [(naming.shadow_of("docs"), ["doc://2", "doc://3", "doc://4"])]
+    listed = await page(1, include_superseded=True)
+    assert listed == (["doc://1", "doc://4", "doc://5"], _bound(5, 5))
+    asked.clear()
+    judges = False
+    assert await page(0) == (["doc://1"], _bound(3, 3))
+    assert asked == []
+
+
 class MarkShard(SearchShard):
     TABLES = (*SearchShard.TABLES, "document_open_marks", "document_marks")
 
@@ -1565,10 +1631,10 @@ async def test_a_stale_place_is_a_live_or_deleted_head_or_an_address_with_no_doc
     tmp_path: Path,
 ) -> None:
     """Doc 1 live, 2 deleted, 3 erased, 4 taken back, 5 with no head, 6 live in a group ana
-    is not in: with `unfound`, the live and deleted heads and the addresses with no document
+    is not in: under UNFOUND, the live and deleted heads and the addresses with no document
     take places, the erased and the unreadable ones none; only the live head is listed.
-    Without `unfound`, the addresses with no document take none; with `listed_only`, only
-    the listed head takes one."""
+    Under FOUND, the addresses with no document take none; under LISTED, only the listed
+    head takes one."""
     shard = MarkShard(tmp_path)
     _members(shard)
     shard.insert(
@@ -1582,12 +1648,13 @@ async def test_a_stale_place_is_a_live_or_deleted_head_or_an_address_with_no_doc
         ],
     )
     shard.insert("document_open_marks", [_open(d, 7 - d) for d in range(1, 7)])
-    unfound = await _places(shard, unfound=True)
+    unfound = await _places(shard, places=store.StalePlaces.UNFOUND)
     assert unfound == [(5, 0), (4, 0), (2, 0), (1, 1)]
     assert await _places(shard) == [(2, 0), (1, 1)]
-    assert await _places(shard, listed_only=True) == [(1, 1)]
+    assert await _places(shard, places=store.StalePlaces.LISTED) == [(1, 1)]
     # A prefix keeps an address with no document only under it.
-    assert await _places(shard, ListFilter(prefixes=("doc://5",)), unfound=True) == [(5, 0)]
+    narrowed = ListFilter(prefixes=("doc://5",))
+    assert await _places(shard, narrowed, places=store.StalePlaces.UNFOUND) == [(5, 0)]
 
 
 @needs_ch

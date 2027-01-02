@@ -7,9 +7,10 @@ erases one writer's documents there, and finds the twin's answer equal to main's
 same call with the erased documents left out. The turn maps and topics, the parse records of
 a page and of the write path, the edges by document and by target, the open marks (a derived
 shadow's by their episodes' labels), the facet values and derivation records, the masking
-values, the witness candidates (under a native withhold too), an outline's anchor rows and a
-page's tracking sections, the list rows' properties and warning counts and the `stale_since`
-list's pages (under a native withhold too) answer as main's."""
+values, the witness candidates (under a native withhold too, where an older row's tag holds
+back only main's), an outline's anchor rows and a page's tracking sections, the list rows'
+properties and warning counts and the `stale_since` list's pages (under a native withhold
+too) answer as main's, and the lists leave out a labelled move's tombstone as main's do."""
 
 from __future__ import annotations
 
@@ -483,7 +484,7 @@ async def test_a_shadows_open_marks_are_served_as_mains_by_their_episodes_label(
     docs = [(NS, "m://a"), (shadow, "m://s")]
 
     async def answers(reads: Any) -> dict[tuple[int, ...], Any]:
-        out = {}
+        out: dict[tuple[int, ...], Any] = {}
         for sets in ((5,), ()):
             with label_scope.judged_as(_reader(shadow, sets)):
                 found = await reads.open_reads(org, docs)
@@ -671,6 +672,56 @@ async def test_the_witness_candidates_answer_as_mains(shards: Shards) -> None:
         assert await twins(10) == expected
 
 
+async def test_a_native_withhold_leaves_out_of_mains_candidates_an_address_an_older_row_tags(
+    shards: Shards,
+) -> None:
+    """Main's native withhold holds an address that any of its rows tags with the withheld
+    source, an older version not yet merged away included, and the twin judges the
+    document's newest head: such a document is main's candidate under no withhold only and
+    the twin's under every one, so the twin's candidates hold main's and that one."""
+    org = unique_org("twin-witness-older")
+    f = await cut._populate(org)
+    v = f.v + 100
+    wiki = source_tag("wiki")
+    await _doc(org, "w://a", v, tags=["kb"])
+    await _doc(org, "w://two", v + 20, tags=["kb"])
+    withholds = [
+        Withheld(),
+        Withheld(org=org, tagged=frozenset({(NS, wiki)})),
+        Withheld(org=org, unread_native=frozenset({NS})),
+    ]
+    only = CandidateFilter((NS,), uri_prefixes=("w://",))
+    cell = ch.get_client()
+    # The older version is a part of its own, kept unmerged while main reads it.
+    await cell.execute("SYSTEM STOP MERGES loom.documents")
+    try:
+        await cut._document(
+            org, NS, "w://two", v + 10, "text of w://two\n", tags=["kb", wiki], doc_id=uuid.uuid4()
+        )
+        with cut._person(org):
+            main = [
+                [
+                    str(r["source_uri"])
+                    for r in await item_links.witness_candidates(
+                        org, only, after=("", ""), n=100, exclude=held.ahead_of_legs().sql
+                    )
+                ]
+                for held in withholds
+            ]
+    finally:
+        await cell.execute("SYSTEM START MERGES loom.documents")
+    assert main == [["w://a", "w://two"], ["w://a"], ["w://a"]]
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    with cut._person(org):
+        for held in withholds:
+            page = await shard_items.witness_candidates(
+                org, only, after=None, n=100, withheld=held.ahead_of_legs().head_terms
+            )
+            # In the shards' key order, not main's address order.
+            assert sorted(str(r["source_uri"]) for r in page.rows) == ["w://a", "w://two"]
+            assert page.after is None
+
+
 async def test_the_list_rows_carry_mains_properties_and_warning_counts(shards: Shards) -> None:
     org = unique_org("twin-list")
     f = await cut._populate(org)
@@ -805,9 +856,9 @@ async def test_the_anchor_rows_and_tracking_sections_answer_as_mains(shards: Sha
     }
 
 
-async def _stale_pages(org: str) -> list[tuple[list[str], Any]]:
-    """Main's `stale_since` list of `NS` a page of two at a time through its cursors: each
-    page's addresses and its cursor read back (`list_living.StaleBound`)."""
+async def _stale_pages(org: str, **options: Any) -> list[tuple[list[str], Any]]:
+    """Main's `stale_since` list of `NS` with `options` a page of two at a time through its
+    cursors: each page's addresses and its cursor read back (`list_living.StaleBound`)."""
     from server.knowledge.api.models_knowledge import KnowledgeListInput
     from server.knowledge.app import document_reads
 
@@ -815,7 +866,13 @@ async def _stale_pages(org: str) -> list[tuple[list[str], Any]]:
     cursor = None
     while True:
         asked = KnowledgeListInput(
-            org=org, namespace=NS, stale=True, order="stale_since", limit=2, cursor=cursor
+            org=org,
+            namespace=NS,
+            stale=True,
+            order="stale_since",
+            limit=2,
+            cursor=cursor,
+            **options,
         )
         out = await document_reads.handle_knowledge_list(asked)
         cursor = out.next_cursor
@@ -825,14 +882,15 @@ async def _stale_pages(org: str) -> list[tuple[list[str], Any]]:
             return pages
 
 
-async def _twin_stale_pages(org: str) -> list[tuple[list[str], Any]]:
-    """The twin's `stale_since` list of `NS` a page of two at a time, as `_stale_pages`
-    reads main's: each page's addresses and the keyset the next starts past."""
+async def _twin_stale_pages(org: str, **options: Any) -> list[tuple[list[str], Any]]:
+    """The twin's `stale_since` list of `NS` with `options` a page of two at a time, as
+    `_stale_pages` reads main's: each page's addresses and the keyset the next starts
+    past."""
     pages: list[tuple[list[str], Any]] = []
     after = None
     while True:
         page = await shard_list.list_page(
-            org, NS, principals(), limit=2, order="stale_since", after=after
+            org, NS, principals(), limit=2, order="stale_since", after=after, **options
         )
         after = page.after
         pages.append(([d.source_uri for d in page.documents], after))
@@ -944,3 +1002,74 @@ async def test_a_stale_list_under_a_withhold_places_only_listed_documents_as_mai
     assert [[(uris, _naive(bound)) for uris, bound in pages] for pages in found] == [
         [(uris, _naive(bound)) for uris, bound in pages] for pages in main
     ]
+
+
+async def test_the_lists_leave_out_a_labelled_moves_tombstone_as_mains(shards: Shards) -> None:
+    """A labelled write moved t://moved into the derived shadow, leaving a deleted row under
+    the namespace: main's lists leave that tombstone out for a reader of no label set, with
+    `include_superseded` too, and the stale list gives it no place, so each twin list pages
+    as main's. A plain deleted document keeps its place, and its row with
+    `include_superseded`."""
+    org = unique_org("twin-moved")
+    f = await cut._populate(org)
+    v = f.v + 100
+    shadow = shadow_of(NS)
+    await _doc(org, "t://a", v, tags=["kb"])
+    await _doc(org, "t://moved", v + 10, tags=["kb"], deleted=True)
+    await _doc(org, "t://moved", v + 20, tags=["kb"], ns=shadow)
+    await _doc(org, "t://gone", v + 30, tags=["kb"], deleted=True)
+    day = datetime(2026, 11, 2, 9, 30)
+    await ch.get_client().insert(
+        "document_open_marks",
+        [
+            _mark(org, uri, "s1", "code", parts="[]", opened_at=day.replace(hour=hour))
+            for uri, hour in (("t://a", 1), ("t://moved", 2), ("t://gone", 3))
+        ],
+    )
+
+    async def mains() -> tuple[Any, ...]:
+        from server.knowledge.api.models_knowledge import KnowledgeListInput
+        from server.knowledge.app import document_reads
+
+        asked = KnowledgeListInput(
+            org=org, namespace=NS, uri_prefix=["t://"], include_superseded=True, limit=50
+        )
+        listed = await document_reads.handle_knowledge_list(asked)
+        return (
+            sorted(r.source_uri for r in listed.rows),
+            await _stale_pages(org),
+            await _stale_pages(org, include_superseded=True),
+        )
+
+    async def twins() -> tuple[Any, ...]:
+        listed = await shard_list.list_page(
+            org,
+            NS,
+            principals(),
+            limit=50,
+            prefixes=["t://"],
+            order="ingested",
+            include_superseded=True,
+        )
+        return (
+            sorted(d.source_uri for d in listed.documents),
+            await _twin_stale_pages(org),
+            await _twin_stale_pages(org, include_superseded=True),
+        )
+
+    reader = _reader(shadow, ())
+    with cut._person(org), label_scope.judged_as(reader):
+        main = await mains()
+    assert [main[0], [uris for uris, _ in main[1]], [uris for uris, _ in main[2]]] == [
+        ["t://a", "t://gone"],
+        [["t://a"]],
+        [["t://a", "t://gone"]],
+    ]
+    assert await content_cutover.cutover_org(org) == sorted([NS, shadow, f.mirror])
+    with cut._person(org), label_scope.judged_as(reader):
+        found = await twins()
+    assert found[0] == main[0]
+    for pages, theirs in zip(found[1:], main[1:], strict=True):
+        assert [(uris, _naive(bound)) for uris, bound in pages] == [
+            (uris, _naive(bound)) for uris, bound in theirs
+        ]

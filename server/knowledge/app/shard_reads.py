@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from server.core import ch, ch_errors, content_directory, label_scope, naming, pg
+from server.core import ch, ch_errors, content_directory, naming, pg
 from server.core.content_directory import Entry, Resolution
 from server.core.datetimes import utc_now
 from server.core.label_scope import LabelScope
@@ -41,7 +41,14 @@ from server.knowledge.domain.hidden_text import ServedPassage
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.shard_reads import Window
 from server.knowledge.domain.sources import json_object
-from server.knowledge.store import shard_heads, shard_holds, shard_parses, shard_tables, source_keys
+from server.knowledge.store import (
+    documents,
+    shard_heads,
+    shard_holds,
+    shard_parses,
+    shard_tables,
+    source_keys,
+)
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.document_parses import PageParses
@@ -637,9 +644,24 @@ def _newest_window(
 
 # The orders a content list serves. A list of deleted documents is newest deletion first.
 LIST_ORDERS: Final = ("key", "ingested", "recent", "stale_since")
-# The windows a list with `property_equals` reads at most to fill its page; past them it
-# answers short, with a next place.
+# The windows a list reads at most to fill a page that `property_equals` or a labelled
+# move's tombstone thinned; past them it answers short, with a next place.
 PROPERTY_WINDOWS: Final = 8  # not a setting: bounds one call's reads
+
+
+async def _kept(
+    org: str,
+    namespace: str,
+    rows: list[dict[str, Any]],
+    property_equals: Mapping[str, str] | None,
+) -> list[dict[str, Any]]:
+    """Those of a round's `rows` its list keeps: not a labelled move's tombstone
+    (`_moved_tombstones`), and with `property_equals`, holding every pair."""
+    if moved := await _moved_tombstones(org, namespace, rows):
+        rows = [r for r in rows if str(r["source_uri"]) not in moved]
+    if not property_equals:
+        return rows
+    return await _with_properties(org, namespace, rows, property_equals)
 
 
 async def _with_properties(
@@ -758,7 +780,8 @@ async def _stale_round(
     after: StaleBound | None,
     size: int,
     cause: str,
-    places: _StalePlaces,
+    places: store.StalePlaces,
+    shadow: tuple[str, LabelScope] | None,
 ) -> _Round:
     """A stale list's places past `after`, the oldest open mark first, each shard sending up
     to `size` (`store.list_stale_sql`). The statement's rows come in no order, so each
@@ -775,56 +798,57 @@ async def _stale_round(
             after=after,
             limit=size,
             cause=cause,
-            listed_only=places.listed_only,
-            unfound=places.unfound,
-            shadow=places.shadow,
+            places=places,
+            shadow=shadow,
             owned=content_directory.owned_keys(held, shard),
         )
         return await _listed_on(shard, held, sql, params, store.keyed())
 
     read = await store.read_shards(org, resolution, statement)
     windows = []
-    for found in read.answers.values():
-        rows = sorted(found, key=_stale_bound)
+    for shard in read.answers:
+        rows = sorted(read.rows(shard), key=_stale_bound)
         last = _stale_bound(rows[-1]) if rows else None
         windows.append(Window(rows, last, len(rows) >= size))
     rows, cut = domain.merged(windows, _stale_bound)
     return read, rows, cut
 
 
-@dataclass(frozen=True)
-class _StalePlaces:
+def _stale_places(
+    terms: HeadTerms, keep: ListFilter, *, properties: bool, labels: LabelScope | None
+) -> store.StalePlaces:
     """Which marked documents take a stale list's places, as main's page decides
     (`list_living.Selection.documents_term`, `document_marks.stale_page`): only listed ones
-    under a filter of the documents or a withhold of the namespace (`listed_only`);
-    otherwise a marked address with no document too, under the plain label condition
-    (`unfound`); and at a derived shadow's address those whose episodes the list's label
-    scope admits (`shadow`)."""
+    under a filter of the documents or the namespace's withhold `terms`; otherwise, under
+    the plain label condition, a marked address with no document too."""
+    if keep.narrows or properties or terms != HeadTerms():
+        return store.StalePlaces.LISTED
+    if labels is None or labels.plain:
+        return store.StalePlaces.UNFOUND
+    return store.StalePlaces.FOUND
 
-    listed_only: bool
-    unfound: bool
-    shadow: tuple[str, LabelScope] | None
 
-
-async def _stale_places(
-    org: str,
-    namespace: str,
-    terms: HeadTerms,
-    keep: ListFilter,
-    *,
-    properties: bool,
-    labels: LabelScope | None,
-) -> _StalePlaces:
-    """The places of a stale list of `namespace`, whose withhold is `terms`. With no label
-    scope given, a shadow's episodes are judged by the request's over its target, as main's
-    page judges them."""
-    listed_only = keep.narrows or properties or terms != HeadTerms()
-    shadow = None
-    if naming.is_shadow(namespace):
-        judged = labels or await label_scope.scope(org, [naming.target_of(namespace)])
-        shadow = (namespace, judged)
-    plain = labels is None or labels.plain
-    return _StalePlaces(listed_only, not listed_only and plain, shadow)
+async def _moved_tombstones(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> set[str]:
+    """The addresses of `rows` whose deleted head is the tombstone a labelled write left
+    when it moved the document into the namespace's derived shadow: the shadow's newest
+    head there is live, or deleted at the same version or past it. Main's lists leave such
+    a tombstone out for every caller (`documents.judged_and`, `outranked_and`). None where
+    the namespace may hold no such tombstone (`documents.judges_deleted_heads`)."""
+    deleted = {
+        str(r["source_uri"]): int(r["content_version"]) for r in rows if r["state"] == "deleted"
+    }
+    if not deleted or not await documents.judges_deleted_heads(org, namespace):
+        return set()
+    moved = await shard_heads.heads(
+        org, naming.shadow_of(namespace), sorted(deleted), columns=("version", "deleted")
+    )
+    return {
+        uri
+        for uri, head in moved.items()
+        if not head.row["deleted"] or head.row["version"] >= deleted[uri]
+    }
 
 
 def _listed_on(
@@ -866,9 +890,12 @@ async def list_page(
     main's list filters them, in one of `LIST_ORDERS`
     (docs/architecture/content-shards.md#filters-and-orders); `cause` is the `stale_since`
     order's filter of the open marks. `until` before `since` raises `DateRangeEmptyError`,
-    another order ValueError."""
+    another order ValueError, as does a derived shadow's `stale_since` list without
+    `labels`, the request's label scope, which judges the shadow's open marks."""
     if order not in LIST_ORDERS:
         raise ValueError(f"a content list serves no {order!r} order")
+    if order == "stale_since" and labels is None and naming.is_shadow(namespace):
+        raise ValueError("a derived shadow's stale list reads under the request's label scope")
     dated = date_range(since, until)  # refuses an `until` before `since`
     if deleted_only:
         keep = ListFilter(prefixes=tuple(prefixes), deleted_since=utc_now() - RESTORE_WINDOW)
@@ -895,9 +922,8 @@ async def list_page(
     places = None
     if stale:
         terms = scope.terms[resolution.placed[namespace].ns_id]
-        places = await _stale_places(
-            org, namespace, terms, keep, properties=bool(property_equals), labels=labels
-        )
+        places = _stale_places(terms, keep, properties=bool(property_equals), labels=labels)
+    shadow = (namespace, labels) if labels is not None and naming.is_shadow(namespace) else None
 
     async def read_round(place: bytes | ListPlace | StaleBound | None) -> _Round:
         if places is not None:
@@ -911,6 +937,7 @@ async def list_page(
                 size=max(size, wanted),
                 cause=cause,
                 places=places,
+                shadow=shadow,
             )
         if order == "key":
             key = place if isinstance(place, bytes) else None
@@ -928,33 +955,21 @@ async def list_page(
             sealed=deleted_only,
         )
 
-    async def kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not property_equals:
-            return rows
-        return await _with_properties(org, namespace, rows, property_equals)
-
     read, rows, cut = await read_round(after)
     coverage = _coverage(read.left_out)
     if namespace not in read.entries:
         return ContentListing([], None, coverage)
     entry = read.entries[namespace]
-    page = await kept(rows)
+    page = await _kept(org, namespace, rows, property_equals)
+    thinned = bool(property_equals) or len(page) < len(rows)
     windows = 1
-    while property_equals and len(page) < wanted and cut is not None and windows < PROPERTY_WINDOWS:
+    while thinned and len(page) < wanted and cut is not None and windows < PROPERTY_WINDOWS:
         read, rows, further = await read_round(cut)
         if namespace not in read.entries:
             break
-        page += await kept(rows)
+        page += await _kept(org, namespace, rows, property_equals)
         cut, windows = further, windows + 1
-    if stale:
-        # A marked document the list does not list keeps its place and serves no row.
-        if len(page) > limit:
-            cut = _stale_bound(page[limit - 1])
-        page = [r for r in page[:limit] if r["listed"]]
-    else:
-        page = page[:limit]
-        if len(page) == limit:
-            cut = _doc_key(page[-1]) if order == "key" else _place(page[-1])
+    page, cut = _page_end(page, cut, limit=limit, order=order)
     parsed = await _parsed(org, page)
     if not deleted_only:
         return ContentListing([_listed(r, parsed) for r in page], cut, coverage)
@@ -964,6 +979,26 @@ async def list_page(
         cut,
         coverage,
     )
+
+
+def _page_end(
+    rows: list[dict[str, Any]],
+    cut: bytes | ListPlace | StaleBound | None,
+    *,
+    limit: int,
+    order: str,
+) -> tuple[list[dict[str, Any]], bytes | ListPlace | StaleBound | None]:
+    """The page a list's `rows`, read up to `cut`, serve, and where the next page starts:
+    past its last row when it is full. A marked document a stale list does not list keeps
+    its place and serves no row."""
+    if order == "stale_since":
+        if len(rows) > limit:
+            cut = _stale_bound(rows[limit - 1])
+        return [r for r in rows[:limit] if r["listed"]], cut
+    page = rows[:limit]
+    if len(page) == limit:
+        cut = _doc_key(page[-1]) if order == "key" else _place(page[-1])
+    return page, cut
 
 
 async def _sealed_rows(

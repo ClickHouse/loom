@@ -1761,6 +1761,17 @@ those documents' current records (`shard_parses.records_of`) and the process jud
 while the page is short and a shard's window was full, the list reads the next windows, at
 most `PROPERTY_WINDOWS` of them, and then answers short with a cursor.
 
+A labelled write that moved a document into the namespace's derived shadow left a deleted
+head under the namespace. Main's lists leave that tombstone out for every caller
+(`documents.judged_and`, `outranked_and`), and so does every list here, whatever its order,
+in an org that may hold a labelled row (`documents.judges_deleted_heads`): a round's deleted
+heads are judged by the shadow's newest heads at their addresses, one keyed read of the
+shadow, and a deleted head is left out where the shadow's is live, or deleted at its version
+or past it. A round thinned this way reads on as a property's does. The shadow's head of
+another person's kept label set, which main's judgement passes over, counts here too, so
+such a tombstone is left out where main lists it; a tombstone whose shadow head has not
+landed yet is listed until it lands.
+
 The `ingested` and `recent` orders list newest first by the write time or by `dated_at`,
 equal times by address descending, as main's list does, and read a bounded window as the key
 order does. One statement a shard reads the newest `knowledge_content_list_scan_heads` head
@@ -1804,12 +1815,19 @@ conditions of its documents term (`list_living.Selection.documents_term`):
   listed document takes a place. The list takes none of main's other document filters
   (hidden text, `exclude_replaced`, `mine`, `rests_on`, drafts);
 - otherwise, under the plain label condition, a marked address with no document under the
-  prefixes keeps its place with no row, as main keeps a marked address with no document row.
-  A shard row belongs to a copied version, so the cutover carries no mark of an address main
-  holds no document of: on a shard such an address has no landed head, or its newest is
-  taken back. An erased document's marks take none;
-- at a derived shadow's address an open row counts only where the list's label scope, or the
-  request's over its target, admits its episode (`shard_reads.served_open_term`).
+  prefixes keeps its place with no row, as main keeps one with no document row: on a shard,
+  an address with no landed head or whose newest is taken back. The cutover copies only the
+  marks of documents it copies, so none starts that way. An erased document's marks take no
+  place;
+- a labelled move's tombstone takes none, as in every list;
+- at a derived shadow's address an open row counts only where the list's label scope admits
+  its episode (`shard_reads.served_open_term`), so a shadow's stale list takes the request's
+  label scope.
+
+Main switches its documents term for the whole list, under a withhold of any namespace it
+reads; the twin lists one namespace and switches on that namespace's withhold. A page can
+then come back short, or empty, with a cursor where main's holds the next live document:
+the page boundaries differ, never the rows.
 
 The cursor is main's keyset, which main's stale cursor encodes.
 
@@ -2021,19 +2039,21 @@ a new one with neither. These answer in another form than main's:
   text as main's do, and the postings report counts an access list's namespace, whose
   postings a shard keeps, where main's counts none of its chunks. The org's report passes
   over a namespace it leaves out, which refuses only a report of that namespace alone.
-- `shard_items.witness_candidates` pages by the shard's key, not by address: each shard
-  reads its next `n` head rows past a `(ns_id, doc_key)` cursor in key order, which stops at
-  the `n`th, then the newest head of each document they name, so a page reads at most `n`
-  head rows and those documents' other versions on a shard, never the namespace's range. A
-  page holds the passing documents up to the least last key of the shards' full windows, at
-  most `n`, so it can hold fewer, or none, while a cursor follows: a reader reads until a
-  page names no cursor, where main's reader stops at a short page. Each caller reads every
-  page or refuses, so all pages hold main's candidates. A withhold is judged on each head's
-  address and tags (`Withheld.head_terms` of the withhold ahead of the legs), where main's
-  native withhold reads `loom.documents`, so a document's newest head decides, where main's
-  holds an address any of its rows tags. A head carries no mirror's access keys, so a read
-  of mirrors does not narrow by the reader's keys: it keeps more candidates, which the
-  reader's check decides.
+- `shard_items.witness_candidates` pages by the shard's key, not by address. A statement
+  reads a window of the next head rows on each shard past a `(ns_id, doc_key)` cursor in
+  key order, which stops at the window's last, then the newest head of each document they
+  name, so it reads that many head rows and those documents' other versions on a shard,
+  never the namespace's range. It keeps the passing documents up to the least last key of
+  the shards' full windows, and a call reads the next windows until it holds `n` or the
+  heads end, the first window 1,000 head rows and each next one twice the last, up to
+  64,000. So a page is short only at the end, as main's is, and a narrow filter costs a
+  call the head rows main's statement scans, in statements of bounded size. A withhold is
+  judged on each head's address and tags (`Withheld.head_terms` of the withhold ahead of
+  the legs), where main's native withhold reads `loom.documents` and holds an address that
+  any of its rows tags, an older version not yet merged away included: the twin's
+  candidates are main's and those whose newest head no withheld tag marks. A head carries
+  no mirror's access keys, so a read of mirrors does not narrow by the reader's keys: it
+  keeps more candidates, which the reader's check decides.
 - A text facet's value is a keyed HMAC on a shard, with the value sealed beside it, so a
   facet read opens every value of the items it reads and orders them in the process.
 - A joined read returns rows, not aggregates (`shard_tables.joined`), so
