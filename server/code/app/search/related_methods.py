@@ -463,7 +463,7 @@ async def _place_installed(
     early = tuple(i for i in selected if i < _FIRST_PAGE)
     reserved = protected + early + _named_slots(ranked, query, selected)
     direct = {
-        i for i in protected + selected if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
+        i for i in reserved + selected if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
     }
     preview = _order(ranked, selected, subject, 1, reserved=reserved)
     if not preview or (direct and not _affordable(ranked, preview, direct)):

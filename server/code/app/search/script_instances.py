@@ -20,12 +20,14 @@ from server.code.app.search.script_evidence import (
     parse_script,
 )
 from server.code.app.search.script_factories import _checked
-from server.code.app.search.script_options import _Function, _parse
+from server.code.app.search.script_options import _Function, _parse, _runtime_field
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
+from server.code.domain.extract.package_keys import ts_import_bindings
 from server.code.domain.extract.tree_walk import named_descendants
+from server.code.domain.extract.ts_config import strip_comments
 from server.code.domain.units import CodeUnit
 
 _BINDING = re.compile(
@@ -313,7 +315,29 @@ def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False)
 def _helper_names(pool: list[CodeUnit], *methods: _Function) -> set[str]:
     """A check can run through a field, a local alias or a callback."""
     names = {bare_name(unnumbered(u.symbol)) for u in pool[:_POOL_KEEP] if u.kind == "function"}
-    return {name for method in methods for name in method.reads(names)}
+    headers = [u.body for u in pool if u.path == pool[0].path and u.kind == "file_header"]
+    if sum(map(len, headers)) > _MAX_BODY:
+        return names
+    aliases = {
+        (name, local)
+        for header in headers
+        for binding in ts_import_bindings(strip_comments(header), [])
+        for name, local, _ in binding.named
+        if name in names and name != local
+    }
+    fields = names | {local for _, local in aliases}
+    reads = {name for method in methods for name in method.reads(fields)}
+    # A quoted key can name the same validator as a dotted property.
+    for method in methods:
+        for node in named_descendants(method.body):
+            if (
+                node.type == "subscript_expression"
+                and (index := _unwrap(node.child_by_field_name("index")))
+                and index.type in {"string", "template_string"}
+                and _runtime_field(node, method.body)
+            ):
+                reads.add(index.text[1:-1].decode())
+    return reads | {name for name, local in aliases if local in reads}
 
 
 def _other_methods(

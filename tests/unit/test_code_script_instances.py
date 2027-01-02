@@ -107,7 +107,7 @@ def _pool(
     chunks = [
         asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")}
         for chunk in chunk_file(parsed, max_chars=460 if split_class else 600)
-        if chunk.scope
+        if chunk.scope or chunk.kind == "file_header"
     ]
     head, continuation = [row for row in chunks if row["scope"] == "src.meter::Meter"]
     *earlier, outline = [row for row in chunks if row["scope"] == "src.meter::Meter#2"]
@@ -149,6 +149,7 @@ def _pool(
         noise[2],
         *methods,
         *noise[3:],
+        *(unit_from_chunk(row) for row in chunks if row["kind"] == "file_header"),
         *(unit_from_chunk(row) for row in earlier),
     ]
     for index, name in enumerate(early, early_start):
@@ -449,13 +450,19 @@ async def test_a_constructor_check_keeps_its_position_and_body(
     ["if (factor !== 0)", "const result =", "const previous =", "const scaled ="],
 )
 @pytest.mark.parametrize(
-    ("binding", "prefix"), [("{validateMeterFactor}", ""), ("* as checks", "checks.")]
+    ("binding", "check"),
+    [
+        ("{validateMeterFactor}", "validateMeterFactor"),
+        ("* as checks", "checks.validateMeterFactor"),
+        ("* as checks", "checks['validateMeterFactor']"),
+        ("{validateMeterFactor as check}", "check"),
+    ],
 )
 async def test_an_imported_check_on_the_call_path_stays_visible(
-    before: str, binding: str, prefix: str
+    before: str, binding: str, check: str
 ) -> None:
     source = f"import {binding} from './checks'\n" + _SOURCE.replace(
-        before, f"{prefix}validateMeterFactor(this.#factor)\n    {before}"
+        before, f"{check}(this.#factor)\n    {before}"
     )
     st, hits = _pool(source, early=("validateMeterFactor",), imported=_VALIDATOR)
     ranked = await _order(st, hits, _QUERY)
@@ -463,8 +470,53 @@ async def test_an_imported_check_on_the_call_path_stays_visible(
     assert "factor too large" in ranked[1].body
 
 
+async def test_a_named_option_factory_can_reject_the_input_before_construction() -> None:
+    source = (
+        _SOURCE
+        + """
+export function makeSource(n: number) {
+  if (n > 2) throw new RangeError("source")
+  return {read: () => n}
+}
+"""
+    )
+    query = _QUERY.replace("{read: () => count}", "makeSource(3)")
+    st, hits = _pool(source, early=("makeSource",), early_start=6)
+    previous, _ = budget_units([hits[0], *hits[2:8]], 768)
+    assert 'RangeError("source")' in previous[5].body
+    ranked = await _order(st, hits, query, k=7)
+    assert ranked[1].symbol.endswith("::record")
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=7,
+        bodies="auto",
+        token_budget=768,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert 'RangeError("source")' in st.result.units[5].body
+    assert st.result.tokens_returned <= 768
+
+
+async def test_an_unused_import_alias_leaves_room_for_the_installed_method() -> None:
+    source = "import {validateMeterFactor as check} from './checks'\n" + _SOURCE
+    st, hits = _pool(source, early=("validateMeterFactor",), imported=_VALIDATOR)
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[4].symbol.endswith("::#install")
+
+
 @pytest.mark.parametrize(
-    "mention", ["// validateMeterFactor(factor)", "type Check = typeof validateMeterFactor"]
+    "mention",
+    [
+        "// validateMeterFactor(factor)",
+        "type Check = typeof validateMeterFactor",
+        'const message = "validateMeterFactor"',
+    ],
 )
 async def test_a_non_runtime_reference_does_not_reserve_an_unrelated_check(mention: str) -> None:
     source = _SOURCE.replace("this.#source = source", f"{mention}\n    this.#source = source")
