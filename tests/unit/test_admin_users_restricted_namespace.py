@@ -648,6 +648,33 @@ async def test_a_contact_on_a_namespace_row_the_caller_may_not_read_is_not_answe
 
 
 @needs_clickhouse
+async def test_collections_that_cannot_be_told_withhold_every_contact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the contacts are read although the collections the caller reads could not
+    be, where a row of a collection it cannot read could give them: every account's
+    contact, password flag and evidence of a person is withheld with its last activity, and
+    `degraded` names both."""
+    from server.auth import sharing
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    async def unread(auth: Any, org: str) -> list[str]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(sharing, "readable", unread)
+    with degradations.scoped():
+        listed = await _contacts_listed(
+            monkeypatch, _contact_rows("cellar", "standard"), _caller("boss", "*")
+        )
+        notes = degradations.current()
+    assert listed == {"eve": ("", False, None), "fay": ("", False, None)}
+    assert [n.split(" (")[0] for n in notes] == [
+        "identity: last_active_unread",
+        "identity: contacts_unread",
+    ]
+
+
+@needs_clickhouse
 async def test_with_no_caller_every_row_of_an_account_is_its_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

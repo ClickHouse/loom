@@ -39745,8 +39745,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       repositories' rows. Where such rows exist the builds answer differently: N's
       `contact_email` can be empty, its `has_password_auth` and `is_platform_admin` false
       and its `is_service_account` null where N-1's are set, and its counts lower and its
-      times earlier. N answers 503 where the repository registry of an org it reads cannot
-      be read, where N-1 answers; an evidence pack refuses then on either build. The
+      times earlier. Where the collections the caller reads cannot be told, N withholds
+      every account's contacts with its last activity and names
+      `identity: contacts_unread` in `degraded`, where N-1 answers them. N answers 503
+      where the repository registry of an org it reads cannot be read, where N-1 answers;
+      an evidence pack refuses then on either build. The
       contacts statement gains a term over the namespace name; the statements of the
       summary and of the last activity keep their text and bind the repositories with the
       names they already leave out. On clickhouse-local (`max_threads` 8, five runs each,

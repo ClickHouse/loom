@@ -7255,9 +7255,7 @@ does, the rows of a restricted namespace the gate refuses the caller, of a repos
 org admin's own reach does not cover (`context.repositories_hidden`), of a namespace whose
 default label the request does not hold and of a collection it cannot read, and an erasure
 row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
-`erasure_rows_shown_by_org` for the summary's orgs at once). `admin.users` reads an
-account's contact email, password flag and the evidence of a person its namespace rows
-give from the same namespaces alone (`admin_users._account_scope`). Of the rows left each reads
+`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
 the label lists first, then counts or dates, in a second statement, only the rows whose
 list is served. Both bound the same unit, the label
 lists of that first read, at 50,000: the summary's pairs of an org and a label list in its
@@ -7269,7 +7267,11 @@ a row of a namespace the caller does not read counts toward no bound. Past it th
 activity and no count of active users and names `identity: last_active_unread` in
 `degraded`, and the evidence pack writes each grant's `last_active` null with
 `last_active_withheld` true. A label state that cannot be read answers the summary's 503,
-and withholds the listing's and the pack's last activity the same way. The retirements
+and withholds the listing's and the pack's last activity the same way. `admin.users` reads
+an account's contact email, password flag and the evidence of a person its namespace rows
+give from the same namespaces alone (`admin_users._account_scope`); where the collections
+the caller reads cannot be told it withholds them with the last activity and also names
+`identity: contacts_unread`. The retirements
 that gap counts beside the restore records (`loom.chunk_supersessions`, which holds no
 label column) are read under the names the request reads, its target and the shadows it
 may read, and count the same way: one counts only when the first chunk of the ingestion it

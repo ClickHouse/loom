@@ -242,7 +242,7 @@ async def _account_scope(org: str, hidden: list[str]) -> _AccountScope:
     repositories an org admin's own reach does not cover (`context.repositories_hidden`),
     and of the collections those the caller reads (`readable_collections`). Raises
     BackendUnavailableError (503) where the repository registry cannot be read, and
-    `LabelStateUnavailable` (503) where the label state cannot."""
+    `LabelStateUnavailable` where the collections the caller reads cannot be told."""
     auth = current_auth()
     repositories = [] if auth is None else await auth_context.repositories_hidden(auth, org)
     if "*" in repositories:
@@ -465,7 +465,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     (`_last_active`), which give its `last_active` too. Where the audit rows cannot be
     judged, no user has a `last_active` or the evidence they give,
     `total_active_last_7d` is null, and `degraded` names `identity: last_active_unread`.
-    A repository registry or a label state that cannot be read answers 503.
+    Where the collections the caller reads cannot be told, no user has a contact email, a
+    password flag or any evidence of a person either, and `degraded` also names
+    `identity: contacts_unread`. A repository registry that cannot be read answers 503.
     """
     from server.settings import settings as _settings
 
@@ -498,8 +500,16 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     subjects = list(by_subject.keys())
     judged: tuple[dict[str, Any], set[str]] | None = ({}, set())
     contact_map: dict[str, dict[str, Any]] = {}
+    read = None
     if subjects:
-        read = await _account_scope(input.org, hidden)
+        try:
+            read = await _account_scope(input.org, hidden)
+        except LabelStateUnavailable as e:
+            # Which collections the rows may come from cannot be told: neither part is read.
+            degradations.partial("identity", "last_active_unread", e)
+            degradations.partial("identity", "contacts_unread", e)
+            judged = None
+    if read is not None:
         judged = await _last_active(ch, input.org, subjects, read)
         # Contact emails, password presence and the namespace rows that show a person.
         contact_rows = await _contacts(ch, input.org, subjects, read)

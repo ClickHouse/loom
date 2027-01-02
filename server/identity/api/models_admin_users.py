@@ -37,8 +37,9 @@ class UserNamespaceGrant(BaseModel):
 
 class UserSummary(BaseModel):
     subject: str
-    # Empty for a service account, for a person who has not given one, and where only a
-    # namespace the caller may not read holds it.
+    # Empty for a service account, for a person who has not given one, where only a
+    # namespace the caller may not read holds it, and where the contacts are withheld
+    # (`identity: contacts_unread`).
     contact_email: str
     grants: list[UserNamespaceGrant]
     is_platform_admin: bool
@@ -48,7 +49,8 @@ class UserSummary(BaseModel):
     # admin rows (Postgres with no router), where none can be made.
     is_org_admin: bool | None = False
     last_active: datetime | None = None
-    # Signs in with a password on a namespace it owns that the caller may read.
+    # Signs in with a password on a namespace it owns that the caller may read; false where
+    # the contacts are withheld (`identity: contacts_unread`).
     has_password_auth: bool = False
     # True for a subject of the service-account form (`sa:…`). False with evidence of a
     # person the caller may read: a contact email or a password on a namespace it owns, the
