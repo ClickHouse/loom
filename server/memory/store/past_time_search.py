@@ -45,6 +45,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_TH
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
+from server.memory.domain.seq_ref import window_bounds
 from server.memory.store.past_time import (
     _COUNTED,
     _DELETE,
@@ -101,6 +102,11 @@ class SearchSet:
     # The request's hard tag filter (`hard_tag_filter`); None = none.
     tag_filter: TagFilter | None = None
     run_id: str | None = None
+    seq: int | None = None
+    seq_from: int | None = None
+    seq_to: int | None = None
+    near_seq: int | None = None
+    seq_window: int | None = None
     session_ids: tuple[str, ...] = ()
     exclude_keys: tuple[str, ...] = ()
     # Whether the search serves only versions that state when they start, as a read by
@@ -381,6 +387,25 @@ def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[list[str], li
         tested.append("run_id")
         passes.append("run_id = {run:String}")
         params["run"] = search.run_id
+    position: list[str] = []
+    if search.seq is not None:
+        position.append("seq = {seq:Int64}")
+        params["seq"] = int(search.seq)
+    if search.seq_from is not None:
+        position.append("seq >= {seq_from:Int64}")
+        params["seq_from"] = int(search.seq_from)
+    if search.seq_to is not None:
+        position.append("seq <= {seq_to:Int64}")
+        params["seq_to"] = int(search.seq_to)
+    if search.near_seq is not None:
+        window = 1 if search.seq_window is None else int(search.seq_window)
+        # The live neighbour filter also keeps the user, session, run and source of a
+        # row at near_seq. This expression sits inside argMaxIf, so it keeps the range.
+        position.append("seq BETWEEN {near_lo:Int64} AND {near_hi:Int64}")
+        params["near_lo"], params["near_hi"] = window_bounds(int(search.near_seq), window)
+    if position:
+        tested.append("seq")
+        passes.extend(position)
     return tested, passes
 
 

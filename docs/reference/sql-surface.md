@@ -98,7 +98,11 @@ The request ledger: one row per op call or worker pass, `kind` `''` for a reques
 `memory_key`, `input_tokens`, `output_tokens`, `embedding_tokens`, `llm_calls`,
 `upstream_cost_usd` (model spend in USD), `bytes_written`, `model`, `consumer`, `subject`
 (the token subject that called) and `transport`. Request arguments are not in it. An erased
-user's rows read `<erased>` in the `user_id` or the `subject` that named them.
+user's rows read `<erased>` in the `user_id` or the `subject` that named them. A call by
+id filed under the namespace of a labelled row or a per-item decision it reached is not in
+it, nor in `sql_v1_usage_daily`: Loom serves that row only to a caller its label or item
+admits, which a view cannot judge
+([ledger rows of labelled calls](../architecture/labels.md#ledger-rows-of-labelled-calls)).
 
 It holds the 31 whole UTC days before today and today so far; each statement reads its own
 `now()`. The window length and its alignment to UTC days are part of the `v1` contract.

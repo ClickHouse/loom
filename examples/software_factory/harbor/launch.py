@@ -25,7 +25,7 @@ from .catalog import load_evaluation
 from .conventions import ConventionsMissing, conventions_path
 from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
-from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
+from .native_environment import FACTORY_AGENT, claude_code_options
 from .pricing import PER_ATTEMPT_HIGH_USD
 from .project_guidance import guidance
 from .workspace import BINDINGS_ENV, MANIFEST_ENV
@@ -138,12 +138,9 @@ def plan(
     pilot_task=None,
     *,
     pilot_repeats=1,
-    loom_schema_profile="standard",
     disable_prompt_caching=False,
     attempt_budget_usd=None,
 ):
-    if loom_schema_profile not in MCP_SCHEMA_PROFILES:
-        raise LaunchError("Choose the standard or compact Loom MCP schema profile")
     if attempt_budget_usd is not None and disable_prompt_caching:
         raise LaunchError(CAPPED_CACHE_REFUSAL)
     descriptor = load_evaluation(root, evaluation)
@@ -180,7 +177,6 @@ def plan(
         "schema_version": 1,
         "study_mode": mode,
         "pilot_task": pilot_task,
-        "loom_schema_profile": loom_schema_profile,
         "disable_prompt_caching": disable_prompt_caching,
         "evaluation": {
             key: descriptor[key] for key in ("id", "title", "adapter", "descriptor_sha256")
@@ -190,7 +186,7 @@ def plan(
         "native_provider": "anthropic",
         "native_model": native_model(root),
         "native_solver": {
-            "name": solver["name"],
+            "import_path": FACTORY_AGENT,
             "options": claude_code_options(solver, attempt_budget_usd),
         },
         "arms": list(ARMS),
@@ -215,7 +211,8 @@ def plan(
             "memory_namespaces": memory_attempts,
             "seeded_memory_attempts": seeded_attempts,
             "memory_disabled_primary_attempts": cases * repeats * len(PRIMARY) - memory_attempts,
-            "delivery": "Optional tools; project records are not inserted into the prompt",
+            "delivery": "The Loom plugin at its defaults, session memory off: optional tools "
+            "and its hooks",
         },
         "paid_requests": False,
     }
@@ -577,7 +574,6 @@ def execute(
     evaluation="flask",
     pilot_task=None,
     pilot_repeats=1,
-    loom_schema_profile=None,
     disable_prompt_caching=False,
     study="primary",
     corrections=None,
@@ -623,17 +619,12 @@ def execute(
             raise LaunchError("A cache-disabled run uses only ANTHROPIC_API_KEY")
         if attempt_budget_usd is not None and (disable_prompt_caching or manifest_path):
             raise LaunchError(CAPPED_CACHE_REFUSAL)
-        if loom_schema_profile is None:
-            loom_schema_profile = "standard"
-        if loom_schema_profile not in MCP_SCHEMA_PROFILES:
-            raise LaunchError("Choose the standard or compact Loom MCP schema profile")
         if pilot_task is not None or pilot_repeats != 1:
             plan(
                 root=root,
                 evaluation=evaluation,
                 pilot_task=pilot_task,
                 pilot_repeats=pilot_repeats,
-                loom_schema_profile=loom_schema_profile,
             )
         if not docker.key or any(c.isspace() for c in docker.key):
             raise LaunchError("Run requires ANTHROPIC_API_KEY")
@@ -668,7 +659,6 @@ def execute(
                     descriptor=descriptor,
                     pilot_task=pilot_task,
                     pilot_repeats=pilot_repeats,
-                    loom_schema_profile=loom_schema_profile,
                     workspace_manifest_path=manifest_path,
                     disable_prompt_caching=disable_prompt_caching,
                     corrections=corrections if study == "corrections" else None,
@@ -690,7 +680,6 @@ def _execute(
     descriptor,
     pilot_task,
     pilot_repeats,
-    loom_schema_profile,
     workspace_manifest_path,
     disable_prompt_caching,
     corrections=None,
@@ -707,7 +696,6 @@ def _execute(
             evaluation=descriptor["id"],
             pilot_task=pilot_task,
             pilot_repeats=pilot_repeats,
-            loom_schema_profile=loom_schema_profile,
             disable_prompt_caching=disable_prompt_caching,
             source_root=str(root),
             output_root=str(output),
@@ -739,8 +727,6 @@ def _execute(
             return 2
         if pilot_task is not None and pilot_task != record["pilot_task"]:
             raise LaunchError("Resume must keep the frozen pilot selection")
-        if loom_schema_profile is not None and loom_schema_profile != record["loom_schema_profile"]:
-            raise LaunchError("Resume must keep the frozen Loom MCP schema profile")
         if (
             record.get("kind") != "loom-factory-launch"
             or record.get("schema_version") != 1
@@ -895,12 +881,6 @@ def main(argv=None):
             help="Repeats for the pilot issue",
         )
         command.add_argument(
-            "--loom-schema-profile",
-            choices=MCP_SCHEMA_PROFILES,
-            default="standard",
-            help="Freeze the Loom MCP catalog representation for all Loom arms",
-        )
-        command.add_argument(
             "--attempt-budget-usd",
             type=budget,
             help="End each coding session once Claude Code's reported spend passes this amount",
@@ -912,7 +892,6 @@ def main(argv=None):
                 evaluation=args.evaluation,
                 pilot_task=args.pilot_task,
                 pilot_repeats=args.pilot_repeats,
-                loom_schema_profile=args.loom_schema_profile,
                 disable_prompt_caching=args.disable_prompt_caching,
                 attempt_budget_usd=args.attempt_budget_usd,
             )
@@ -943,7 +922,6 @@ def main(argv=None):
             evaluation=args.evaluation,
             pilot_task=getattr(args, "pilot_task", None),
             pilot_repeats=getattr(args, "pilot_repeats", 1),
-            loom_schema_profile=getattr(args, "loom_schema_profile", None),
             disable_prompt_caching=getattr(args, "disable_prompt_caching", False),
             study=getattr(args, "study", "primary"),
             corrections={

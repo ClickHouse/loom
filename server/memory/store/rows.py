@@ -239,6 +239,8 @@ class MemoryRow(BaseModel):
     expire_reason: str = ""
     # From receipt of a tool observation. A scheduled demotion never sets a TTL.
     capture_demote_days: int | None = None
+    # Position in the run this memory was written under. None is unnumbered.
+    seq: int | None = None
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -330,6 +332,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "verified_via",
             "confirmed_at",
             "capture_demote_days",
+            # Added after the hashes a delete stores: an unnumbered row hashes the same state.
+            "seq",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
         }
@@ -338,6 +342,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     # of the head even when a concurrent clear drew the same version.
     if row.capture_demote_days is not None:
         state["capture_demote_days"] = row.capture_demote_days
+    if row.seq is not None:
+        state["seq"] = row.seq
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
@@ -387,6 +393,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "created_at",
     "expires_at",
     "capture_demote_days",
+    "seq",
     "pinned",
     "pinned_by",
     "run_id",
@@ -753,6 +760,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "tombstoned_at": None,
     "expires_at": None,
     "capture_demote_days": None,
+    "seq": None,
     "pinned": 0,
     "pinned_by": "",
     "requires_review": 0,
@@ -1275,6 +1283,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         locked_at=row.get("locked_at"),
         on_expire=row.get("on_expire", "") or "",
         capture_demote_days=row.get("capture_demote_days"),
+        seq=int(row["seq"]) if row.get("seq") is not None else None,
         expire_reason=row.get("expire_reason", "") or "",
         client_op_id=row.get("client_op_id", "") or "",
         input_namespaces=[str(x) for x in (row.get("input_namespaces") or [])],

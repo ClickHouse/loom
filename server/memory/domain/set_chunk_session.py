@@ -23,7 +23,8 @@ class SetChunks(NamedTuple):
 
     def stored(self, written: int) -> SetChunks:
         """What the step did once it wrote `written` chunk rows: this plan, or nothing when
-        it wrote none (the embedder failed, or the key's head changed while they embedded)."""
+        it wrote none (the embedder failed, the key's head changed while they embedded, or
+        its writer holds a `high` memory of the key)."""
         return self if written else SetChunks()
 
 

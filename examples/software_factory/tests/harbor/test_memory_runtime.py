@@ -139,13 +139,13 @@ class RuntimeBindings(unittest.TestCase):
             )
 
     def test_code_certificate_and_memory_scope_cannot_be_substituted(self):
-        from examples.software_factory.harbor.native_environment import mcp_settings
+        from examples.software_factory.harbor.native_environment import attempt_env
 
         path = Path(self.protocol["index_certificate_file"])
         original = path.read_bytes()
         path.write_bytes(original + b" ")
         with self.assertRaisesRegex(PermissionError, "Frozen artifact bytes changed"):
-            mcp_settings(self.protocol, self.slots[1])
+            attempt_env(self.protocol, self.slots[1])
         path.write_bytes(original)
         self.protocol["attempt_scopes"]["2"]["memory_namespace"] = "code"
         with self.assertRaises(PermissionError):

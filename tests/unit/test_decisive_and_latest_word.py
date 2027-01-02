@@ -70,6 +70,7 @@ class _Repo:
         return [
             {
                 "memory_key": f"chunk:s:{tag}_{kw['limit']}",
+                "parent_memory_key": "",  # a conversation's chunk names no parent
                 "content_excerpt": "c",
                 "created_at": "2026-09-02",
             }

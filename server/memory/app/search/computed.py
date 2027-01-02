@@ -29,6 +29,7 @@ from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.graph_quality import entity_spellings
 from server.memory.domain.pack_rule import rule_of
 from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.seq_ref import position_asked
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -86,13 +87,14 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
 
 
 def _computes(input: MemorySearchInput) -> bool:
-    """False under `reviewed_only`, a date window or an entity type: a computed row is no
-    memory row, and one placed in the window would hold a checked row's place until the
-    last guard dropped it."""
+    """False under `reviewed_only`, a date window, an entity type or a position: a computed
+    row is no memory row, and one placed in the window would hold a checked row's place until
+    the last guard dropped it."""
     return (
         not getattr(input, "reviewed_only", False)
         and not date_window.asked(input)
         and not type_check.asked(input)
+        and not position_asked(input)
     )
 
 

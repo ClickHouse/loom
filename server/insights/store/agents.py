@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 
 def connected_where(
@@ -32,6 +32,23 @@ def connected_where(
     return where, params
 
 
+def _lookback(where: str) -> str:
+    """The window's predicate over the lookback that `first_seen` reads, not the window."""
+    return where.replace("ts > now() - toIntervalHour({wh:UInt32}) AND ", "") + (
+        " AND ts > now() - toIntervalDay({lb:UInt16})"
+    )
+
+
+async def connected_labels(
+    org: str, where: str, params: dict[str, Any], *, lookback_days: int, ch: _CHClient | None = None
+) -> dict[str, Any]:
+    """The labels of ledger rows the request is served over the lookback under `where`
+    (`event_reads.served_labels`), for the statements below to bind."""
+    return await served_labels(
+        org, _lookback(where), {**params, "lb": int(lookback_days)}, ch=ch or _default_client()
+    )
+
+
 async def new_agent_count(
     where: str, params: dict[str, Any], *, lookback_days: int, ch: _CHClient | None = None
 ) -> int:
@@ -46,8 +63,7 @@ async def new_agent_count(
                        min(ts) AS first_seen,
                        countIf(ts > now() - toIntervalHour({{wh:UInt32}})) AS ops
                 FROM {MASKED_EVENTS}
-                WHERE {where.replace("ts > now() - toIntervalHour({wh:UInt32}) AND ", "")}
-                  AND ts > now() - toIntervalDay({{lb:UInt16}})
+                WHERE {_lookback(where)}
                 GROUP BY agent
             )
             WHERE first_seen > now() - toIntervalHour({{wh:UInt32}}) AND ops > 0
@@ -70,8 +86,7 @@ async def connected_rows(
         WITH all_time AS (
             SELECT agent, min(ts) AS first_seen
             FROM {MASKED_EVENTS}
-            WHERE {where.replace("ts > now() - toIntervalHour({wh:UInt32}) AND ", "")}
-              AND ts > now() - toIntervalDay({{lb:UInt16}})
+            WHERE {_lookback(where)}
             GROUP BY agent
         )
         SELECT

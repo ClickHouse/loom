@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +17,9 @@ from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.text_owner import TextOwner
+from server.knowledge.store.source_documents import list_chunk_count
 from server.observability import degradations
+from tests.unit.ch_fake import RecordingCH
 
 NOW = datetime(2025, 1, 1, tzinfo=UTC)
 NS = "acl-" + "1" * 24
@@ -121,8 +124,8 @@ def world(monkeypatch):
         assert (org, version, revision) == (row["org"], row["version"], row["revision"])
         return dict(row)
 
-    async def count(org, namespace, uri, revision, serving):
-        assert org == "acme" and revision == 0 and serving == Serving(False, 0, 0, 9)
+    async def count(org, namespace, uri, revision):
+        assert org == "acme" and revision == 0
         return state.counts[(namespace, uri)]
 
     async def shadows(org, pairs, *, include_superseded=False):
@@ -277,6 +280,43 @@ async def test_a_copy_names_the_class_its_source_wrote_it_with(world):
     ]
 
 
+@pytest.mark.parametrize(
+    ("postgres", "serving"),
+    [
+        (False, None),
+        (True, Serving(False, 3, None, None)),  # a migrated head records no chunks
+        (True, Serving(False, 3, 3, 9)),
+        (True, Serving(False, 3, 2, 7)),  # recorded for an earlier revision
+    ],
+    ids=["clickhouse", "postgres-unrecorded", "postgres-recorded", "postgres-earlier-revision"],
+)
+async def test_a_copy_lists_every_live_chunk_of_its_revision_under_either_authority(
+    world, monkeypatch, postgres, serving
+):
+    """Fails when a Postgres listing counts a copy by the chunk version its head records:
+    a head that records none for the copy's revision counted 0, and a recorded one only that
+    version's chunks, where ClickHouse alone counts every live chunk of the revision. An
+    ordinary row's count and `knowledge.inspect` also read every live chunk under either
+    authority, with no head check."""
+    state, plan, add = world
+    key = add("gdrive:a", 100)
+    state.docs[key]["revision"] = 3
+    check = plan.check.side_effect
+
+    async def admitted(*args, **kwargs):
+        return [replace(item, serving=serving) for item in await check(*args, **kwargs)]
+
+    plan.check.side_effect = admitted
+    monkeypatch.setattr(source_documents.store.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(source_documents.store, "list_chunk_count", list_chunk_count)
+    ch = RecordingCH().on("FROM loom.chunks", [{"chunk_count": 12}])
+    ch.install(monkeypatch, "server.knowledge.store.source_documents")
+    [row] = await collect(world)
+    assert (row["source_uri"], row["revision"], row["chunk_count"]) == ("gdrive:a", 3, 12)
+    [statement] = ch.calls
+    assert statement.params["revision"] == 3 and "doc_version =" not in statement.sql
+
+
 async def test_denied_newest_copy_has_no_effect_on_admitted_copy_or_position(world):
     _state, _plan, add = world
     add("gdrive:a", 100, allowed=False)
@@ -366,8 +406,6 @@ async def test_late_change_to_returned_item_or_lookahead_invalidates_whole_mirro
                 check = plan.check.side_effect
 
                 async def changed(*a, **k):
-                    from dataclasses import replace
-
                     return [
                         replace(item, serving=Serving(False, 0, 0, 10))
                         for item in await check(*a, **k)

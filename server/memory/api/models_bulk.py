@@ -101,6 +101,15 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput, PerItemOutc
 
 class _BulkSetEntry(LabelFields):
     memory_key: str
+    seq: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description=(
+            "Position of this memory in its run. Omit it to keep the stored position "
+            "on a revision, and to store none on a new row."
+        ),
+    )
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
     confidence: WireFloat = 1.0

@@ -276,7 +276,8 @@ async def test_a_write_reads_back_every_field_of_its_document_sealed_ones_opened
     [version] = (
         await shard_segments.versions_at(entry.org, entry.namespace, at, sealed=True)
     ).values()
-    assert version.sealed == cc.sealed_fields(written)
+    # Each time to the second, as main's head keeps it.
+    assert version.sealed == cc.sealed_fields(content_documents._as_stored(written))
     assert (version.sealed["description"], version.sealed["change_note"]) == (
         "the plan for the crossing",
         "first draft",
@@ -503,7 +504,7 @@ async def test_an_uploads_original_opens_to_bytes_of_its_sha256(shards: Shards) 
     entry = await _namespace(shards, "kd-original")
     data = b"%PDF-1.7 the plan\n" * 100
     refused = await content_documents.commit(
-        [_row(entry, TEXT)], over={URI: 0}, texts={URI: _cut(TEXT)}, originals={URI: data}
+        [_row(entry, TEXT)], over={URI: 0}, texts={URI: _cut(TEXT)}, originals={URI: [data]}
     )
     assert refused == {}
     [row] = await _shard_rows(

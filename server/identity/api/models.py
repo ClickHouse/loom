@@ -1154,6 +1154,7 @@ class _SnapshotMemoryRow(BaseModel):
     source_class: str = ""
     evidence_class: str = ""
     source_resource_id: str = ""
+    seq: int | None = None
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
