@@ -1389,3 +1389,111 @@ async def test_verified_module_must_preserve_the_generated_class(provider: str) 
 
     order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
     assert (order is not rows) is (provider == "attrs")
+
+
+@pytest.mark.parametrize(
+    ("args", "params", "handlers", "callback"),
+    [
+        ("data, meter, handlers, fixed", "data, meter, defaults, handlers", False, False),
+        ("data, meter, fixed, handlers", "data, logger, meter, handlers", True, False),
+        ("data, meter, handlers", "data, meter, handlers", True, True),
+        ("data, meter, handlers=handlers", "data, meter, *, handlers", True, True),
+    ],
+)
+async def test_the_constructor_slots_determine_which_values_the_job_receives(
+    args: str, params: str, handlers: bool, callback: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[3].body = rows[3].body.replace("data, meter, handlers=handlers", args)
+    rows.append(
+        _unit(
+            "api",
+            "Job::__init__",
+            f"    def __init__(self, {params}): self.meter = meter; self.handlers = handlers",
+            1,
+        )
+    )
+    order = await _order(state, rows, _CALLBACK)
+    visible = [u.unit_id for u in order[:5]]
+    assert ("round_off" in visible) is handlers
+    assert ("Meter::add_fee" in visible) is callback
+
+
+@pytest.mark.parametrize("partial", [True, False])
+async def test_a_direct_table_must_fill_the_constructor_handler_slot(partial: bool) -> None:
+    state, rows = _case()
+    invoke = "partial(Job, handlers, fixed)" if partial else "Job(handlers, fixed)"
+    rows[3] = _unit("plans", "build", f"def build(handlers): return {invoke}", 5)
+    rows.append(
+        _unit(
+            "api",
+            "Job::__init__",
+            "    def __init__(self, defaults, handlers): self.handlers = handlers",
+            1,
+        )
+    )
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("constructor_first", [True, False])
+async def test_an_incomplete_neighbor_keeps_visible_constructor_writes(
+    replace: bool, constructor_first: bool
+) -> None:
+    state, rows = _case(callback=True)
+    table = "dict(handlers, round=fixed)" if replace else "handlers"
+    init = _unit(
+        "api",
+        "Job::__init__",
+        f"    def __init__(self, data, meter, handlers): self.handlers = {table}",
+        1,
+    )
+    incomplete = _unit("ops", "other", "def other(job):", 20)
+    hidden = [init, incomplete] if constructor_first else [incomplete, init]
+    order = await place_factory_handlers(state, rows, _CALLBACK, hidden)
+    assert (order is rows) is replace
+    assert "Meter::add_fee" not in state.body_group
+
+
+async def test_the_constructor_is_checked_even_when_neighbors_fill_the_source_budget() -> None:
+    state, rows = _case(callback=True)
+    hidden = [
+        _unit("ops", f"other{i}", f"def other{i}(): return 0  # " + "x" * 5800, i + 20)
+        for i in range(4)
+    ]
+    hidden.append(
+        _unit(
+            "api",
+            "Job::__init__",
+            "    def __init__(self, data, meter, handlers):\n"
+            "        self.handlers = dict(handlers, round=fixed)  # " + "x" * 1000,
+            1,
+        )
+    )
+    assert await place_factory_handlers(state, rows, _CALLBACK, hidden) is rows
+
+
+async def test_an_incomplete_neighbor_keeps_writes_in_other_receiver_methods() -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): self.prepare(); return self.run(data)\n"
+    hidden = [
+        _unit("ops", "other", "def other(job):", 20),
+        _unit("api", "Job::prepare", "    def prepare(self): self.handlers.update(round=fixed)", 6),
+    ]
+    assert await place_factory_handlers(state, rows, _CALLBACK, hidden) is rows
+
+
+@pytest.mark.parametrize("change", ["update(round=fixed)", "clear()", "pop('round')"])
+async def test_an_example_can_change_the_table_before_construction(change: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory("self.meter = meter")
+    query = f"I call `Plan.RULES.{change}`. " + _CALLBACK
+    assert await place_factory_handlers(state, rows, query, []) is rows
+
+
+@pytest.mark.parametrize("predicate", ["label.endswith('!')", "label.isalpha()"])
+async def test_a_string_test_on_a_callback_input_does_not_change_the_table(predicate: str) -> None:
+    state, rows = _case(callback=True)
+    query = f"The callback checks each `label` with `{predicate}`. " + _CALLBACK
+    order = await place_factory_handlers(state, rows, query, [])
+    assert "round_off" in [u.unit_id for u in order[:5]]

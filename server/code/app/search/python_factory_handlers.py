@@ -50,6 +50,30 @@ from server.observability import degradations
 _TABLE_ROLES = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
 
 
+def _before_setup(stmts: list[ast.stmt], setup: ast.Assign) -> bool:
+    """A callback description can test a string unrelated to the factory or its arguments."""
+    reserved = {n.id for n in ast.walk(setup) if isinstance(n, ast.Name)}
+    inputs: set[str] = set()
+    for stmt in stmts:
+        match stmt:
+            case ast.Expr(value=ast.Name(id=name)) if name not in reserved:
+                inputs.add(name)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=receiver), attr=op), args=args, keywords=[]
+                )
+            ) if (
+                receiver in inputs
+                and op in vars(str)
+                and (op.startswith("is") or op in {"startswith", "endswith"})
+                and all(isinstance(arg, ast.Constant) for arg in args)
+            ):
+                continue
+            case _ if any(isinstance(n, ast.Call) for n in ast.walk(stmt)):
+                return False
+    return True
+
+
 def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | None:
     parts = query.split("`")
     if len(parts) % 2 == 0 or any(not p.strip() or "#" in p for p in parts[1::2]):
@@ -93,7 +117,11 @@ def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | No
         )
     ):
         return None
-    after = tree.body[tree.body.index(setup) + 1 :]
+    index = tree.body.index(setup)
+    # An earlier call can change the class table before construction.
+    if not _before_setup(tree.body[:index], setup):
+        return None
+    after = tree.body[index + 1 :]
     calls = [n for stmt in after for n in ast.walk(stmt) if isinstance(n, ast.Call)]
     root = bare_name(page[0].symbol)
     module = module_scope(page[0].path).removeprefix("src.")
@@ -325,6 +353,44 @@ def _copy(call: ast.Call) -> bool:
     )
 
 
+def _constructor_bindings(
+    units: list[CodeUnit], call: ast.Call, table: str
+) -> dict[str, str] | None:
+    """Bind names to the visible initializer. A partial can leave later slots open."""
+    match call.func:
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            pass
+        case _:
+            return None
+    args = call.args
+    if name == "partial":
+        match args:
+            case [ast.Name(id=name) | ast.Attribute(attr=name), *args]:
+                pass
+            case _:
+                return {}
+    constructors = [u for u in units if unnumbered(u.symbol).endswith(f"::{name}::__init__")]
+    if not constructors:
+        return None
+    if (
+        len(constructors) != 1
+        or not (fn := plain_function(constructors[0], []))
+        or _mutated(_method_sources(fn)[0], table)
+    ):
+        return {}
+    params = (fn.args.posonlyargs + fn.args.args)[1:]
+    if len(args) > len(params) or any(isinstance(a, ast.Starred) for a in args):
+        return {}
+    bound = {p.arg: value for p, value in zip(params, args, strict=False)}
+    named = {p.arg for p in (*fn.args.args, *fn.args.kwonlyargs)}
+    for k in call.keywords:
+        if not k.arg or k.arg in bound or (k.arg not in named and not fn.args.kwarg):
+            return {}
+        if k.arg in named:
+            bound[k.arg] = k.value
+    return {key: value.id for key, value in bound.items() if isinstance(value, ast.Name)}
+
+
 def _copy_slot(
     units: list[CodeUnit], factory: ast.FunctionDef, call: ast.Call, target: str, table: str
 ) -> bool:
@@ -339,12 +405,8 @@ def _copy_slot(
         name = args.pop(0)
     if name == target or any(a != target and a.rsplit("_", 1)[-1] in _TABLE_ROLES for a in args):
         return False
-    constructors = [u for u in units if unnumbered(u.symbol).endswith(f"::{name}::__init__")]
-    if constructors:
-        if len(constructors) != 1 or not (fn := plain_function(constructors[0], [])):
-            return False
-        params = (fn.args.posonlyargs + fn.args.args)[1:]
-        return len(args) <= len(params) and params[args.index(target)].arg == table
+    if (bindings := _constructor_bindings(units, call, table)) is not None:
+        return bindings.get(table) == target
     params = factory.args.posonlyargs + factory.args.args
     slot = args.index(target)
     return args == [target] or (slot < len(params) and params[slot].arg == table)
@@ -394,7 +456,12 @@ def _handoff(
                     return None
             case _:
                 return None
-    return _passed(fn, call) if fn is not factory else set()
+    supplied = _passed(fn, call) if fn is not factory else set()
+    if (bindings := _constructor_bindings(units, call, table)) is None:
+        return supplied
+    if bindings.get(table) != table:
+        return None
+    return {key for key in supplied if bindings.get(key) == key}
 
 
 def _factory_nodes(units: list[CodeUnit], factory: ast.FunctionDef, table: str) -> _Factory | None:
@@ -955,14 +1022,14 @@ def _imported(
 
 def _callback_sources(
     units: list[CodeUnit], hidden: list[CodeUnit], entry: CodeUnit, module: str
-) -> list[ast.AST]:
+) -> tuple[list[ast.AST], bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
-    if not (first := plain_function(entry, hidden)):
-        return []
+    first = plain_function(entry, hidden)
+    complete = first is not None
     owner = entry.symbol.rpartition("::")[0]
     scopes = {module, owner, owner.partition("::")[0]}
     remaining = 4 * MAX_BODY_CHARS
-    sources: list[ast.AST] = list(ast.walk(first))
+    sources: list[ast.AST] = list(ast.walk(first)) if first else []
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
     for unit in units:
         if (
@@ -971,20 +1038,23 @@ def _callback_sources(
             or unnumbered(unit.symbol).rpartition("::")[0] not in scopes
         ):
             continue
-        remaining -= len(unit.body)
-        if remaining < 0:
-            return []
         groups.setdefault((unit.path, unit.symbol), []).append(unit)
-    # Neighbors need readable bodies, even when decorators or async prevent selection.
+    # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
+        size = len(part.body) + sum(len(u.body) for u in rest)
+        if size > remaining:
+            complete = False
+            continue
+        remaining -= size
         if (
             not (source := adjacent_source(part, rest))
             or not (fn := python_function(source))
             or fn.name != bare_name(unnumbered(part.symbol))
         ):
-            return []
+            complete = False
+            continue
         sources.extend(_method_sources(fn)[0] if fn.name == "__init__" else ast.walk(fn))
-    return sources
+    return sources, complete
 
 
 def _rebound(query: str, module: str, name: str) -> bool:
@@ -1160,14 +1230,14 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    sources = _callback_sources(units, hidden, entry, module)
-    if sources and _mutated(sources, factory.field):
+    sources, complete = _callback_sources(units, hidden, entry, module)
+    if _mutated(sources, factory.field):
         return None
-    if not sources and not all(
+    if not complete and not all(
         _source_intact(u, hidden, factory.field) for u in [entry, *(rows[i] for i in selected)]
     ):
         return None
-    if callbacks and sources:
+    if callbacks and complete:
         sources.extend(factory.nodes)
         for local, call, field in callbacks:
             callback = _callback(rows, hidden, query, local, call, field, sources)
