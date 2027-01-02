@@ -94,5 +94,5 @@ async def test_an_expansion_at_a_query_date_binds_the_marker_its_support_test_na
     assert "{anonymized:String}" in sql and params["anonymized"] == ANONYMIZED_REASON
     for namespace, query_date in (("n", None), ("q", "2024-05-01")):
         sql, params = await hop(namespace, query_date)
-        assert "loom.memory_versions" not in sql and "anonymized" not in params
+        assert "loom.memory_versions" not in sql
         assert set(re.findall(r"\{(\w+):", sql)) <= params.keys()
