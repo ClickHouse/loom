@@ -5223,7 +5223,11 @@ candidates remain live-only.
 Listing chooses the newest admitted complete copy of a public address, with a stable
 storage-identity tie break, before applying public tags, URI prefixes or the cursor.
 An ordinary copy wins its entire family before these filters. Selection retains only
-one current family, bounded shadow batches and the requested page plus one lookahead.
+one current family, bounded shadow batches and the requested page plus one lookahead. A
+page whose rechecks drop copies passes over the stream again from the same place, leaving
+them out, up to `source_listing.READS_MAX` passes in all, and its last pass retains at
+most eight times the page and its lookahead. The page's cursor is sealed and stands at its
+last served row, or, on a page the passes left empty, at the last copy they read.
 After selected projections and counts are read, ordinary shadows, permissions, identity,
 document versions and recorded chunk serving state are checked again for every retained
 copy, including the lookahead. A lost proof drops the whole mirrored leg, so it cannot

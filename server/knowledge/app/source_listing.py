@@ -27,6 +27,11 @@ if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentListRow
 
 type Family = tuple[str, str]
+# The reads of the mirror's stream a page makes at most: the first, and the reads again
+# from the same place for the copies the sources drop (`select`). Each reads the whole
+# stream, and the last picks up to eight times the page's copies, each of which its
+# source may be asked about.
+READS_MAX = 4  # not a setting: a bound on one page's stream reads and source asks
 # Whether a copy served at (namespace, source_uri) is kept: `knowledge.list protected`'s
 # rule for a copy, which only a protected prefix covers.
 type Covered = Callable[[str, str], bool]
@@ -36,8 +41,9 @@ type Covered = Callable[[str, str], bool]
 class Listing:
     rows: list[DocumentListRow]
     proofs: ListProofs
-    # Where the mirror was read down to when its rechecks left the page short (`select`):
-    # the list's page ends there, and its next page starts there.
+    # Where the mirror was read down to when its rechecks left the page short after its
+    # last read (`select`): the list's page serves no row below it, and its next page
+    # starts after the page's last row, or there when the page holds none.
     stop: Position | None = None
 
 
@@ -256,9 +262,13 @@ async def select(
     copies, and `covered`, when given, keeps a copy by its served address. The copies
     picked are confirmed once the pass's stream is closed (`ReadPlan.confirm`). When the
     sources drop copies of a full pass, or a copy of an address another source holds,
-    one more pass from the same place leaves the dropped copies out: an address is then
-    placed by and served from its next copy, as a fetch serves it, and the pass reads
-    twice the copies the page lacks, so the stream is read at most twice."""
+    another pass from the same place leaves the dropped copies out: an address is then
+    placed by and served from its next copy, as a fetch serves it. Each pass picks the
+    copies kept and twice as many others as the pass before dropped, until the page and
+    the copy past it are kept, a pass reads every copy below the place, or `READS_MAX`
+    passes were made. So a dropped copy shortens no page and places no page's end, but
+    for a page the last pass leaves short with copies below it unread: the position is
+    where that pass stopped."""
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
     }
@@ -267,31 +277,27 @@ async def select(
     if not sources:
         return [], None
     coarse = None if pg.enabled() else plan.discovery_keys()
-
-    def selection(size: int) -> _Selection:
-        return _Selection(plan, input, cursor, sources, size, source_id=source_id, covered=covered)
-
     # The page and the copy past it, which tells whether a next page exists.
-    want = input.limit + 1
-    first = selection(want)
-    picked = await first.read(coarse)
-    kept, stop = await plan.confirm(picked), None
-    if plan.failed or plan.unread:
-        return [], None
-    lost = {_family(item) for item in picked} - {_family(item) for item in kept}
-    if lost and (len(picked) == want or lost & first.contested):
-        # The sources dropped copies of a full pass, or a copy of an address another
-        # source holds: a second pass from the same place, which leaves the dropped
-        # copies out, for the copies kept and twice the copies the page lacks.
-        size = 2 * want - len(kept)
-        second = await selection(size).read(coarse)
-        kept = await plan.confirm(second)
-        if len(second) == size and len(kept) < want:
-            # Still short, with copies below it unread: the page ends at its last copy.
-            stop = _position(second[-1], input.order)
-    if plan.failed or plan.unread:
-        return [], None
-    return kept[:want], stop
+    want = size = input.limit + 1
+    reads = 0
+    while True:
+        selection = _Selection(
+            plan, input, cursor, sources, size, source_id=source_id, covered=covered
+        )
+        picked = await selection.read(coarse)
+        reads += 1
+        kept = await plan.confirm(picked)
+        if plan.failed or plan.unread:
+            return [], None
+        lost = {_family(item) for item in picked} - {_family(item) for item in kept}
+        full = len(picked) == size
+        if not lost or len(kept) >= want or not (full or lost & selection.contested):
+            return kept[:want], None
+        if reads == READS_MAX:
+            # Still short after the last pass: a full one left copies below it unread,
+            # so the page serves nothing below where it stopped.
+            return kept, _position(picked[-1], input.order) if full else None
+        size = 2 * size - len(kept)
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:

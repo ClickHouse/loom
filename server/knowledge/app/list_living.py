@@ -12,7 +12,6 @@ notes it; it never fails the list.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -25,7 +24,6 @@ from server.auth.fail_closed import keeping_unverified
 from server.core import label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import caller_shaped
-from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
@@ -307,10 +305,10 @@ async def stale_since_page(
     *,
     after: StaleBound | None,
     withheld: Withheld,
-    scope: list[str],
-) -> tuple[list[Key], str | None]:
-    """The addresses of a page of the stale list, the oldest open mark first, and the
-    cursor past them, bound to `scope` (the list's cursor scope)."""
+) -> tuple[list[Key], StaleBound | None]:
+    """The addresses of a page of the stale list, the oldest open mark first, and the key
+    of the last when a next page follows, which its cursor continues after. That address
+    can be one the page drops for having no live row (`in_order`)."""
     documents_term = await selection.documents_term(input, namespaces, withheld)
     with stale_shaped():
         keys = await document_marks.stale_page(
@@ -325,12 +323,10 @@ async def stale_since_page(
             documents_term=documents_term,
         )
     page = keys[: input.limit]
-    last = page[-1] if page and len(keys) > input.limit else None
-    cursor = None
-    if last is not None:
-        extra = json.dumps([int(last.sorts_last), last.namespace, last.source_uri])
-        cursor = encode_bound_cursor(scope, last.since, extra)
-    return [(k.namespace, k.source_uri) for k in page], cursor
+    last = None
+    if page and len(keys) > input.limit:
+        last = (page[-1].sorts_last, page[-1].since, page[-1].namespace, page[-1].source_uri)
+    return [(k.namespace, k.source_uri) for k in page], last
 
 
 def stale_shaped() -> AbstractContextManager[None]:
@@ -350,14 +346,6 @@ def in_order(rows: Iterable[DocumentListRow], addresses: Sequence[Key]) -> list[
     stale_since page may hold fewer rows than `limit` while a cursor follows it."""
     by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
     return [by_address[a] for a in addresses if a in by_address]
-
-
-def read_stale_cursor(cursor: str, scope: list[str]) -> StaleBound:
-    """A stale_since cursor read back for the same `scope`; any other is the caller's
-    error (422)."""
-    at, extra = decode_bound_cursor(cursor, scope)
-    sorts_last, namespace, uri = json.loads(extra)
-    return bool(sorts_last), at, namespace, uri
 
 
 # ---- What every page carries ----

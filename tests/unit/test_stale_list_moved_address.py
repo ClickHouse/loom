@@ -132,10 +132,11 @@ async def _stale_since(
     addressed: bool = False,
 ) -> Answer:
     """A stale_since page as `knowledge.list` reads it (`document_reads._ordinary_rows`):
-    its addresses and cursor (`list_living.stale_since_page`), then its rows at those
-    addresses in page order. Each row's address and whether it is deleted, and whether a
-    cursor follows. `filtered` sets a document filter and `addressed` an address filter
-    (`uri_prefix` and `uri_contains`), each keeping every document here."""
+    its addresses and the key its cursor continues after (`list_living.stale_since_page`),
+    then its rows at those addresses in page order. Each row's address and whether it is
+    deleted, and whether a cursor follows. `filtered` sets a document filter and
+    `addressed` an address filter (`uri_prefix` and `uri_contains`), each keeping every
+    document here."""
     monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
     input = KnowledgeListInput(
         org=ORG,
@@ -149,15 +150,15 @@ async def _stale_since(
         uri_contains=".md" if addressed else "",
     )
     selection = list_living.Selection(stale=True)
-    addresses, cursor = await list_living.stale_since_page(
-        input, [NS], selection, after=None, withheld=Withheld(), scope=[NS]
+    addresses, last = await list_living.stale_since_page(
+        input, [NS], selection, after=None, withheld=Withheld()
     )
     at = await documents_repo.list_rows_at(
         ORG, addresses, include_superseded=include_superseded, ch=ch
     )
     rows = list_living.in_order(at, addresses)
     served = [(r["namespace"], r["source_uri"], r["superseded_at"] is not None) for r in rows]
-    return served, cursor is not None
+    return served, last is not None
 
 
 @needs_clickhouse
