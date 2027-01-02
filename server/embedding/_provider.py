@@ -103,6 +103,18 @@ def cl100k_cached() -> bool:
         return False
 
 
+def cl100k_missing() -> str | None:
+    """Why tiktoken would fetch the cl100k file at its next load, or None where the file is
+    cached: the unit session's check and `make cl100k` print it."""
+    if cl100k_cached():
+        return None
+    if (path := cl100k_path()) is None:
+        # tiktoken reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set.
+        name = "TIKTOKEN_CACHE_DIR" if "TIKTOKEN_CACHE_DIR" in os.environ else "DATA_GYM_CACHE_DIR"
+        return f"{name} is set empty, so tiktoken keeps no cl100k file"
+    return f"no file matching the cl100k pin at {path}"
+
+
 def _load() -> tiktoken.Encoding:
     """The cl100k encoding from its file. A fetch of the file passes the outbound host check
     first, as tiktoken's own request is not one the check sees."""
