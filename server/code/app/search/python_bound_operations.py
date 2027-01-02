@@ -27,10 +27,10 @@ from server.code.app.search.receiver_methods import (
     _outline_source,
     _unchanged,
 )
-from server.code.app.search.related_methods import _eligible, _place
+from server.code.app.search.related_methods import _eligible, _order, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units
 from server.code.store.index import CodeRepo
 
 
@@ -172,7 +172,7 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     idx = owners[0]
     outline = ranked[idx]
     module = outline.symbol.partition("::")[0]
-    source = module.removeprefix("src.").removesuffix(".__init__")
+    source = outline.path.removeprefix("src/").removesuffix(".py")
     # Only consider inheritance when both methods are named and the
     # example supplies a qualified constructor.
     direct = not prefix or not example.create or "__getitem__" in example.calls
@@ -183,7 +183,7 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
         or outline.granularity != "unit"
         or len(outline.body) > MAX_BODY_CHARS
         or is_generated_file(outline.path)
-        or (prefix and prefix not in {source, source.rpartition(".")[0]})
+        or (prefix and prefix not in {source, source.rpartition("/")[0]})
         or not re.fullmatch(
             rf"class {name}(?:\({bases}\))?:\s*", _outline_source(outline).partition("\n")[0]
         )
@@ -210,15 +210,14 @@ async def _verified_owner(
         return True
     related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
     entry = outline.path.rpartition("/")[0] + "/__init__.py"
-    if outline.symbol.partition("::")[0].removeprefix("src.") == package:
-        return _exported(outline, rows, package, name, related)
-    # The indexed header can stop before an assignment that replaces
-    # the import. Reject visible conflicts and check the full initializer.
-    if entry.removeprefix("src/") != f"{package}/__init__.py" or (
-        any(u.path == entry for u in rows) and not _exported(outline, rows, package, name, related)
+    direct = outline.path in {f"{package}.py", f"src/{package}.py"}
+    # The index can omit a later assignment in either file.
+    if not direct and entry.removeprefix("src/") != f"{package}/__init__.py":
+        return False
+    if (direct or any(u.path == entry for u in rows)) and not _exported(
+        outline, rows, package, name, related
     ):
         return False
-    other = [u for u in rows if u.path != entry]
     names = {outline.symbol + "::" + op for op in {"__init__", *example.calls}}
     units = [
         u.model_copy(update={"body": "".join(source_lines(u))})
@@ -227,25 +226,32 @@ async def _verified_owner(
     ]
     if len(units) != len(names):
         return False
-    method = bare_name(units[0].symbol)
-    plan = public_import._plan((package, f"{name}.{method}"), [units[0]])
-    if not plan or plan.packages != {entry}:
-        return False
+    if direct:
+        packages: set[str] = set()
+        shadows = public_import._module_paths(package) - {outline.path}
+    else:
+        method = bare_name(units[0].symbol)
+        plan = public_import._plan((package, f"{name}.{method}"), [units[0]])
+        if not plan or plan.packages != {entry}:
+            return False
+        packages, shadows = plan.packages, plan.shadows
 
     def match(texts: dict[str, str]) -> str | None:
+        if not direct:
+            other = [u for u in rows if u.path != entry]
+            if not _exported(outline, other, package, name, related, initializer=texts[entry]):
+                return None
         source = texts[outline.path]
         # Matching lines alone can survive a later assignment to the class or a method.
-        if (
-            public_import._matches_lines(units, source, source.count("\n") + 1)
-            and public_import.callback_methods(
-                source, units, direct=True, hooks=frozenset(_DISPATCH_HOOKS)
-            )
-            and _exported(outline, other, package, name, related, initializer=texts[entry])
+        if public_import._matches_lines(
+            units, source, source.count("\n") + 1
+        ) and public_import.callback_methods(
+            source, units, direct=True, hooks=frozenset(_DISPATCH_HOOKS)
         ):
             return outline.symbol
         return None
 
-    check = public_import.RankedSources(plan.packages, set(plan.modules), plan.shadows, match)
+    check = public_import.RankedSources(packages, {outline.path}, shadows, match)
     return await public_import._ranked_export(repo, org, ns, st, check) == outline.symbol
 
 
@@ -375,6 +381,29 @@ def _members(
     return selected, {i for i in keep if i < _FIRST_PAGE}
 
 
+def _affordable(ranked: list[CodeUnit], order: list[int], later: set[int]) -> bool:
+    """A longer page must still afford each named result at its original rank."""
+    if not order:
+        return False
+
+    def cost(unit: CodeUnit) -> tuple[int, int]:
+        # A short body can pay for part of the next body after reserving cards.
+        _, card = budget_units([unit], 0, bodies="none")
+        _, minimum = budget_units([unit], card)
+        return card, minimum
+
+    cards = minimum = 0
+    for i, j in enumerate(order[: max(later) + 1]):
+        if i in later and (cards > 0 or minimum > 0):
+            return False
+        if i != j:
+            old_card, old_min = cost(ranked[i])
+            new_card, new_min = cost(ranked[j].model_copy(update={"score": ranked[i].score}))
+            cards += new_card - old_card
+            minimum += new_min - old_min
+    return True
+
+
 async def place_bound_operations(
     repo: CodeRepo,
     org: str,
@@ -425,10 +454,6 @@ async def place_bound_operations(
         example.subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
     ):
         return ranked
-    if not await _verified_owner(repo, org, ns, st, ranked + hidden, ranked[idx], example) or (
-        budget is not None and not budget.left_ms()
-    ):
-        return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
     # Preserve the positions of namesakes too, but an input string alone
     # does not make a namesake an explicitly requested operation.
@@ -442,14 +467,21 @@ async def place_bound_operations(
     explicit.update(re.findall(r"`(?:\w+\.)*(\w+)`", example.subject))
     direct = {
         i
-        for i, u in enumerate(ranked[:_FIRST_PAGE])
+        for i, u in enumerate(ranked[:SEARCH_MAX_RESULTS])
         if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in explicit)
     }
+    # Keep the whole prefix through a direct result already on the first page.
+    direct.update(i for i in (*selected, idx) if i < _FIRST_PAGE)
+    fixed = 1 + max((i for i in direct if i < _FIRST_PAGE), default=0)
     keep.update(direct)
-    keep.update(i for i in selected if i < _FIRST_PAGE)
-    # A more expensive card ahead of the last named slot can push its
-    # source beyond the budget even when that slot stays in place.
-    fixed = 1 + max((i for i in direct | {idx} if i < _FIRST_PAGE), default=0)
+    if later := {i for i in direct if i >= _FIRST_PAGE}:
+        order = _order(ranked, selected, example.subject, fixed, reserved=tuple(keep))
+        if not _affordable(ranked, order, later):
+            return ranked
+    if not await _verified_owner(repo, org, ns, st, ranked + hidden, ranked[idx], example) or (
+        budget is not None and not budget.left_ms()
+    ):
+        return ranked
     placed = _place(
         st, ranked, example.subject, hidden, selected, fixed=fixed, reserved=tuple(keep)
     )

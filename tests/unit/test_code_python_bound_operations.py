@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search import public_import
 from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.serve import _serve_page
@@ -96,9 +97,36 @@ def _bus() -> list[CodeUnit]:
     return [register, owner, rows[0], check, *rows[1:], accepts, init, complete]
 
 
+def _module_text(rows: list[CodeUnit], path: str) -> str:
+    lines = ["\n"] * 40
+    for row in rows:
+        if row.path != path:
+            continue
+        if row.kind == "function":
+            lines[row.start_line - 1 : row.end_line] = row.body.splitlines(keepends=True)[
+                -(row.end_line - row.start_line + 1) :
+            ]
+        else:
+            lines[row.start_line - 1] = row.body.partition("\n")[0] + "\n"
+    return "".join(lines)
+
+
+def _direct_export(monkeypatch: pytest.MonkeyPatch, path: str, source: str | None) -> None:
+    async def resolve(
+        _repo: Any, org: str, ns: str, state: _SearchState, plan: public_import.RankedSources
+    ) -> str | None:
+        assert not plan.packages and plan.modules == {path}
+        paths = {"queue.py", "src/queue.py", "queue/__init__.py", "src/queue/__init__.py"}
+        assert plan.shadows == paths - {path}
+        return plan.match({path: source}) if source is not None else None
+
+    monkeypatch.setattr(public_import, "_ranked_export", resolve)
+
+
 @pytest.mark.parametrize("query", [_INDEX, _DECORATOR, _PAIR])
 async def test_one_binding_supplies_the_missing_bodies_without_moving_named_results(
     query: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if query == _INDEX:
         rows, resolved = _index(), "other1"
@@ -110,6 +138,7 @@ async def test_one_binding_supplies_the_missing_bodies_without_moving_named_resu
         pair = ("Bus.register", "Bus.accepts")
     else:
         rows, resolved = _bus(), ""
+        _direct_export(monkeypatch, "src/queue.py", _module_text(rows, "src/queue.py"))
         rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
         expected = ["Bus.complete", "Bus.check", "Bus.accepts", "other0", "Bus.register"]
         pair = ("Bus.complete", "Bus.accepts")
@@ -191,12 +220,17 @@ async def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str)
 @pytest.mark.parametrize(
     "setup", ["super().__init__()", "Base.__init__(self)", "self.install()", "self.values = values"]
 )
-async def test_only_local_initialization_can_supply_both_named_operations(setup: str) -> None:
+async def test_only_local_initialization_can_supply_both_named_operations(
+    setup: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     rows = _bus()
     rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
     rows[-2].body = rows[-2].body.replace("self.values = values", setup)
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     st = _state()
+    _direct_export(
+        monkeypatch, "src/queue.py", "class Base: pass" + _module_text(rows, "src/queue.py")
+    )
     ranked = await _place(st, rows, _PAIR, [])
     if setup == "self.values = values":
         assert ranked[2].unit_id == "Bus.accepts"
@@ -272,17 +306,10 @@ async def test_a_submodule_requires_the_full_package_export_and_matching_methods
 ) -> None:
     rows, st = _bus(), _state()
     path = "src/queue/legacy.py"
-    lines = ["\n"] * 40
     for row in rows:
         if row.path == "src/queue.py":
             row.path = path
             row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy::")
-            if row.kind == "function":
-                lines[row.start_line - 1 : row.end_line] = row.body.splitlines(keepends=True)[
-                    -(row.end_line - row.start_line + 1) :
-                ]
-            else:
-                lines[row.start_line - 1] = "class Bus:\n"
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     entry = "src/queue/__init__.py"
     if source and "FastBus" in source:
@@ -303,7 +330,7 @@ async def test_a_submodule_requires_the_full_package_export_and_matching_methods
         checked.append(True)
         if source is None:
             return None
-        module = "".join(lines) + tail if tail is not None else "class Bus: pass\n"
+        module = _module_text(rows, path) + tail if tail is not None else "class Bus: pass\n"
         return plan.match({entry: source, path: module})
 
     monkeypatch.setattr(public_import, "_ranked_export", resolve)
@@ -313,6 +340,55 @@ async def test_a_submodule_requires_the_full_package_export_and_matching_methods
         assert result[2].unit_id == "Bus.accepts"
     else:
         assert result is rows and not st.body_group
+
+
+@pytest.mark.parametrize("path", ["queue.py", "src/queue.py"])
+@pytest.mark.parametrize(
+    ("parent", "tail", "verified"),
+    [
+        ("", None, False),
+        ("", "Bus = FastBus\n", False),
+        ("", "Bus.complete = FastBus.complete\n", False),
+        ("", "", True),
+        ("class Base: pass", "", True),
+        ("class Base:\n    def __getattribute__(self, name): return lookup(name)", "", False),
+        ("class Base:\n    __new__ = factory", "", False),
+        ("class Root:\n    __getattribute__ = lookup\nclass Base(Root): pass", "", False),
+    ],
+)
+async def test_a_direct_module_must_still_bind_the_class_and_its_methods(
+    monkeypatch: pytest.MonkeyPatch, path: str, parent: str, tail: str | None, verified: bool
+) -> None:
+    source = (
+        "from fast import FastBus\n\n"
+        f"{parent}\n\n"
+        f"class Bus{'(Base)' if parent else ''}:\n"
+        "    def __init__(self, values): self.values = values\n"
+        "    def accepts(self, name): return name in self.values\n"
+        "    def complete(self, prefix): return list(self.values)\n\n"
+    ) + (tail or "")
+    parts = {}
+    for chunk in chunk_file(parse_python(path, source.encode())):
+        unit = unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
+        assert "Bus = FastBus" not in unit.body
+        unit.via = "both"
+        if unit.kind == "file_header" or "::Bus" in unit.symbol:
+            parts[unit.symbol.rpartition("::")[2]] = unit
+    rows = [
+        parts["complete"],
+        parts["Bus"],
+        *_other(),
+        parts["accepts"],
+        parts["__init__"],
+        parts[""],
+    ]
+    _direct_export(monkeypatch, path, source if tail is not None else None)
+    st = _state()
+    ranked = await _place(st, rows, _PAIR, [])
+    if verified:
+        assert ranked[2] is parts["accepts"]
+    else:
+        assert ranked is rows and not st.body_group
 
 
 @pytest.mark.parametrize("path", ["src/queue.py", "lib/queue/__init__.py"])
@@ -333,6 +409,60 @@ async def test_the_qualifier_can_match_a_competing_module(path: str) -> None:
     )
     assert await _place(st, rows, _PAIR, [alternative]) is rows
     assert not st.body_group
+
+
+@pytest.mark.parametrize("top_k", [5, 6, SEARCH_MAX_RESULTS])
+async def test_a_tight_budget_keeps_a_ranked_operation_or_later_explicit_call(top_k: int) -> None:
+    rows, st = _index(), _named("other1")
+    if top_k == 5:
+        rows[4], rows[-1] = rows[-1], rows[4]
+    else:
+        rows = [rows[1], rows[2], *_other(top_k - 1)[2:], rows[0], rows[5], rows[-1]]
+        rows[0].via = "both"
+        assert rows[top_k - 1].symbol.endswith("::parse")
+    _, cap = budget_units(rows[:top_k], 0, bodies="none")
+    before, _ = budget_units(rows[:top_k], cap)
+    assert all(u.body and not u.elided for u in before)
+    ranked = await _place(st, rows, _INDEX, [])
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_INDEX,
+    )
+    assert st.result.tokens_returned <= cap
+    assert st.result.units == before
+
+
+@pytest.mark.parametrize("cheap_body", [True, False])
+async def test_a_later_input_can_keep_its_body_when_the_new_cards_cost_less(
+    cheap_body: bool,
+) -> None:
+    rows, st = _index(), _named("other1")
+    rows = [rows[1], rows[2], *_other(5)[2:], rows[0], rows[5], rows[-1]]
+    rows[0].via = "both"
+    rows[3].symbol = "util3::" + "x" * 50
+    rows[5].body = "def parse(data): return " + repr("x" * 150) + "\n"
+    if not cheap_body:
+        rows[3].body = "def work(): return " + repr("x" * 360) + "\n"
+        rows[4].body = rows[3].body
+    moved = [*rows[:2], *rows[-2:], rows[2], rows[5]]
+    _, cap = budget_units(rows[:6], 0, bodies="none")
+    assert budget_units(moved, 0, bodies="none")[1] < cap
+    ranked = await _place(st, rows, _INDEX, [])
+    if cheap_body:
+        assert not budget_units(rows[:6], cap)[0][-1].elided
+        assert budget_units(moved, cap, body_group=(0, 1, 5))[0][-1].elided
+        assert ranked is rows
+    else:
+        assert ranked[:6] == moved
 
 
 async def test_a_named_input_in_the_last_slot_keeps_the_full_prefix() -> None:
