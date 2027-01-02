@@ -21,16 +21,16 @@ the holds and a user erasure's wait of a populated cell, and drops and truncates
 every shard's backup verified: a killed run resumes, copies started together copy once and
 wait for the end, step 9 refuses before the copy ended for every org or with a shard with no
 verified backup and is not held by a namespace made since, the namespaces owed a copy are
-those main holds heads or sync members of, a run after the copy ended copies nothing and its
-step 9 refuses them while the served writes and a namespace made on its shard since keep
-their rows, a user's, a namespace's and a label reach's erasure waiting on a hold are
-carried with their scopes and the versions they end, and finished by the shard's release leg
-once the hold is released, which leaves a version written on the shard since, a speaker
-erasure's wait, or one that names no hold, refuses its namespace before it is placed, a
-ClickHouse-only cell keeps its rows, and a shard lost before its backup verified, found by a
-connected process or one that connects first, is rebuilt from main's tables with what was
-written since replayed, while a restore from its backup taken before the copy ended is
-refused."""
+those main holds heads or sync members of, an org's namespaces are found by one primary key
+probe a namespace, a run after the copy ended copies nothing and its step 9 refuses them
+while the served writes and a namespace made on its shard since keep their rows, a user's, a
+namespace's and a label reach's erasure waiting on a hold are carried with their scopes and
+the versions they end, and finished by the shard's release leg once the hold is released,
+which leaves a version written on the shard since, a speaker erasure's wait, or one that
+names no hold, refuses its namespace before it is placed, a ClickHouse-only cell keeps its
+rows, and a shard lost before its backup verified, found by a connected process or one that
+connects first, is rebuilt from main's tables with what was written since replayed, while a
+restore from its backup taken before the copy ended is refused."""
 
 from __future__ import annotations
 
@@ -132,6 +132,8 @@ from server.memory.store import learnings
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._pg_database import own_connection
+from tests.integration._pg_plans import plan_nodes, record_statements
 from tests.integration._resources import unique_org
 from tests.unit.embedder_tokens import window_spec
 
@@ -1864,6 +1866,40 @@ async def test_unverified_names_the_namespaces_main_holds_rows_of_with_no_mark(
     owed = [(o, ns) for o, ns in await store.unverified() if o in (org, other)]
     assert owed == [(org, "headed"), (org, "synced"), (other, "a"), (other, "b")]
     assert {org, other} <= set(await store.orgs())
+
+
+async def test_an_orgs_namespaces_are_found_one_probe_a_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org's namespaces, the registered ones and those its heads name, are found by one
+    primary key probe a namespace under the custom and the generic plan: the statement
+    reads a few buffers, not the org's heads."""
+    heads = (
+        "INSERT INTO loom.knowledge_heads "
+        "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+        "SELECT $1, $2 || (i % 4), 'doc://' || i, 1, 1, false, 'ana', '{}' "
+        "FROM generate_series(1, $3) AS i"
+    )
+    async with own_connection() as conn:
+        await conn.execute(heads, "acme", "ns", 50_000)
+        await conn.execute(heads, "other", "only", 1)
+        await conn.execute(
+            "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'registered')"
+        )
+        await conn.execute("ANALYZE loom.knowledge_heads")
+        sent = record_statements(conn, monkeypatch)
+        assert await store.namespaces("acme") == ["ns0", "ns1", "ns2", "ns3", "registered"]
+        assert await store.namespaces("other") == ["only1"]
+        assert await store.namespaces("none") == []
+        for plan in ("force_custom_plan", "force_generic_plan"):
+            nodes = await plan_nodes(conn, sent[0], plan)
+            scans = [n for n in nodes if n.get("Relation Name") == "knowledge_heads"]
+            assert scans and all(n["Node Type"] != "Seq Scan" for n in scans), (plan, scans)
+            # Bound the pages read, not the rows returned: a probe that walks the org's
+            # range and filters on the namespace still returns one row.
+            root = nodes[0]
+            buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
+            assert buffers <= 40, (plan, buffers)
 
 
 def _shard_writes(monkeypatch: pytest.MonkeyPatch) -> None:
