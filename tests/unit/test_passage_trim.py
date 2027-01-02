@@ -1,17 +1,17 @@
-"""Unit tests for query-aware transcript-chunk passage trimming + dedup.
+"""Unit tests for query-aware chunk passage trimming and dedup.
 
-The trimmer reduces a multi-turn chunk excerpt to its most query-relevant
-turn(s) at read time, shrinking the per-query context-token footprint without
-dropping the answer span or speaker attribution. The dedup drops a chunk whose
-passage is near-identical to a higher-ranked item already in the pool.
+A chunk that fits the context budget is returned unchanged. A longer chunk
+is cut on speaker-turn or blank-line boundaries, and a label stays on its
+record. The dedup drops a chunk whose passage is near-identical to a
+higher-ranked item already in the pool.
 
-Safety is the load-bearing property: the gold answer span and its speaker tag
-must survive every trim, and the only-carrier of an entity must never be
-deduped.
+The gold answer span and its speaker tag survive every trim, and the
+only-carrier of an entity is not deduped.
 """
 
 from __future__ import annotations
 
+from server.memory.domain.context_block import DEFAULT_BLOCK_TOKEN_BUDGET
 from server.memory.domain.passage_trim import (
     _content_token_set,
     is_near_duplicate,
@@ -47,12 +47,21 @@ def test_empty_inputs() -> None:
     assert trim_chunk_excerpt(_PILSNER_CHUNK, "") == _PILSNER_CHUNK
 
 
-def test_turn_split_selects_relevant_turn() -> None:
-    # Query about the beer recommendation should land on the assistant turn
-    # that names the beer (+ the adjacent user turns as window).
-    out = trim_chunk_excerpt(_PILSNER_CHUNK, "what beer to use in the lamb recipe")
-    assert "Pilsner" in out
-    # Shorter than the original (a real trim happened).
+def test_a_chunk_under_the_context_budget_stays_whole() -> None:
+    # Longer than a small per-chunk slice, and still under the context budget.
+    assert (
+        trim_chunk_excerpt(_PILSNER_CHUNK, "what beer to use in the lamb recipe") == _PILSNER_CHUNK
+    )
+
+
+def test_an_over_budget_chunk_keeps_the_matching_turn_whole() -> None:
+    # The assistant turn is several sentences. The cut is the turn, not the
+    # sentence around "Pilsner".
+    out = trim_chunk_excerpt(_PILSNER_CHUNK, "pilsner beer for the lamb", budget_tokens=40)
+    assert "light or medium-bodied beer" in out
+    assert "A Pilsner or lager would work well" in out
+    assert "Ultimately it comes down to your personal preference." in out
+    assert out.startswith("[assistant]")
     assert len(out) < len(_PILSNER_CHUNK)
 
 
@@ -84,18 +93,75 @@ def test_no_mid_attribution_cut() -> None:
         assert line.startswith("["), f"line lost its speaker tag: {line!r}"
 
 
-def test_long_single_turn_keeps_marker() -> None:
-    # A single very long turn (no second speaker) should be sentence-windowed
-    # but keep its marker.
+def test_a_record_with_no_boundary_stays_whole() -> None:
+    # One turn and no blank line. Even under a budget the turn exceeds, the
+    # password sentence is not lifted out of the record around it.
     long_turn = (
         "[assistant] "
         + " ".join(f"Sentence number {i} about miscellaneous topics here." for i in range(40))
         + " The secret password is hunter2 and that is the key fact."
     )
-    out = trim_chunk_excerpt(long_turn, "what is the secret password")
+    out = trim_chunk_excerpt(long_turn, "what is the secret password", budget_tokens=40)
+    assert out == long_turn
     assert out.startswith("[assistant]")
-    assert "hunter2" in out
-    assert len(out) < len(long_turn)
+    assert "Sentence number 0" in out and "hunter2" in out
+
+
+def test_a_labelled_record_stays_intact_when_the_chunk_is_cut() -> None:
+    record = (
+        "The pacing drags in the middle, but the ending lands and the score helps. "
+        "The middle act repeats one joke.\n"
+        "Label: mixed"
+    )
+    other = "A delightful comedy with sharp dialogue from the first scene.\nLabel: positive"
+    filler = "Unrelated note about the weather and the commute home. " * 40
+    chunk = f"{record}\n\n{other}\n\n{filler}"
+    out = trim_chunk_excerpt(chunk, "how was the pacing in the middle", budget_tokens=80)
+    assert "The pacing drags in the middle, but the ending lands" in out
+    assert "The middle act repeats one joke." in out
+    assert out.index("ending lands") < out.index("Label: mixed")
+    assert "weather" not in out
+    if "Label: positive" in out:
+        assert "A delightful comedy" in out
+
+
+def test_a_label_paragraph_stays_with_its_record() -> None:
+    chunk = (
+        "The pacing drags in the middle, but the ending lands.\n\n"
+        "Label: mixed\n\n"
+        "A delightful comedy with sharp dialogue from the opening scene.\n\n"
+        "Label: positive\n\n" + "Unrelated note about the weather and the commute home. " * 40
+    )
+    out = trim_chunk_excerpt(chunk, "how was the pacing in the middle", budget_tokens=30)
+    assert "The pacing drags in the middle, but the ending lands.\nLabel: mixed" in out
+    assert "Label: positive" not in out
+    assert "weather" not in out
+
+
+def test_a_chunk_over_the_context_budget_is_cut_on_blank_lines() -> None:
+    match = (
+        "The pacing drags in the middle, but the ending lands and the score helps. "
+        "The middle act repeats one joke.\n"
+        "Label: mixed"
+    )
+    other = ("A note about something else entirely and at some length. " * 20).strip()
+    chunk = "\n\n".join([match, *([other] * 30)])
+    assert len(chunk) // 4 > DEFAULT_BLOCK_TOKEN_BUDGET
+    out = trim_chunk_excerpt(chunk, "how was the pacing in the middle")
+    assert match in out
+    assert len(out) < len(chunk)
+    assert "Label: mixed" in out and out.index("joke.") < out.index("Label: mixed")
+
+
+def test_a_chunk_over_a_small_slice_and_under_the_context_budget_stays_whole() -> None:
+    record = (
+        "The pacing drags in the middle, but the ending lands and the score helps.\n"
+        "Label: mixed\n\n"
+    )
+    filler = ("The weather was fine and the commute was long. " * 8 + "\n\n") * 6
+    chunk = record + filler
+    assert len(chunk) // 4 > 260
+    assert trim_chunk_excerpt(chunk, "how was the pacing in the middle") == chunk
 
 
 def test_budget_is_soft_for_answer_bearing_turn() -> None:

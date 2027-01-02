@@ -34,7 +34,7 @@ from scripts.i18n.chunks import ANCHOR, CODE_SPAN, HTML_TAG, outside_fences
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = "i18n"
 REPO_URL = "https://github.com/ClickHouse/loom"
-ROLLOUT_LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es", "ru")
+ROLLOUT_LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es", "ru", "hi", "ar")
 
 
 def sources() -> tuple[str, ...]:
@@ -128,6 +128,27 @@ LANGUAGES = (
         "Fixed terms: dashboard панель, compiler tier уровень компилятора, fast tier быстрый "
         "уровень, token токен, namespace пространство имён, memory память, "
         "agent агент для кодинга.",
+    ),
+    Language(
+        "hi",
+        "हिन्दी",
+        "Hindi",
+        "यह पृष्ठ [अंग्रेज़ी मूल]({url}) का मशीनी अनुवाद है। मान्य पाठ अंग्रेज़ी मूल है।",
+        "Write the way an Indian developer writes: Devanagari for ordinary prose, and these "
+        "terms in Latin script: ClickHouse Loom, Loom Lite, Claude Code, Codex, Cursor, "
+        "Gemini CLI, MCP, MCP server, code index, self-hosted, context plane, chDB, Keeper. "
+        "Fixed terms: dashboard डैशबोर्ड, compiler tier कंपाइलर टियर, fast tier तेज़ टियर, "
+        "token टोकन, namespace नेमस्पेस, memory मेमोरी, agent कोडिंग एजेंट.",
+    ),
+    Language(
+        "ar",
+        "العربية",
+        "Arabic",
+        "هذه الصفحة ترجمة آلية من [الصفحة الإنجليزية]({url})، وهي المرجع.",
+        "Modern Standard Arabic. Keep these names in Latin script: ClickHouse Loom, Loom Lite, "
+        "Claude Code, Codex, Cursor, Gemini CLI, MCP, chDB, Keeper, context plane. "
+        "Fixed terms: dashboard لوحة, compiler tier مستوى المترجم, fast tier المستوى السريع, "
+        "token رمز, namespace مساحة الاسم, memory ذاكرة, agent وكيل برمجة.",
     ),
 )
 

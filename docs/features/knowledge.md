@@ -4117,7 +4117,12 @@ part the call retires only the parts you named; the source's next turn retires t
   copies one
   `knowledge.delete` row with the reason `excluded`, except a mirrored source's, whose
   retirements write no such row since a mirror's counts are withheld. Neither holds an
-  address, an upstream id or a title.
+  address, an upstream id or a title. The exclusion row keys the entries the call lists,
+  an email thread at its first part's address whichever part you named, and those it let
+  back in, and its `retired` counts the copies your labels let you read; a reader whose
+  labels may hide one of them reads it as null beside `counts_withheld: true`. A
+  mirrored source's row holds no count and no hash, so a document check finds no
+  exclusion of a mirrored source's document ([audit](observability/audit.md)).
 
 A list Loom cannot decode is never read as empty. An assigned source with such a list is
 claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`
@@ -5002,48 +5007,88 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
-The counts go only to an admin whose labels hide no copy in a namespace the consolidation
-counts: one that holds every lapsed removal entry of the survivor's namespace, each
+The counts go only to an admin served every copy they count: the survivor's, each
 retiring registration's and those of the upstream's other registrations kept without a
-reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
-no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
-no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
-`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
-there confirms it. When your labels cannot be read, the dry run shows no counts and the
+reason. While one of those registrations is read per item, each item's list decides who
+reads its copies, so a request with a principal, or one narrowed to an audience, is shown
+no counts (`counts_withheld` and `read_per_item`). With neither `extend` nor
+`keep_reason`, every registration named retires whatever it holds, so the dry run still
+answers `preview_sha256` and the confirm retires them without counting, and the dialog
+offers it. The survivor's copies per item are not checked, and the labels and decisions
+citing their copies of items the survivor holds move to the survivor's copies, as in any
+consolidation. Your labels do not decide it, as they do not decide a removal by hand. The
+confirm answers `VALIDATION_FAILED` (422) with `reason: per_item_into_collection_wide` for
+a registration read per item retiring into a survivor read collection-wide, whatever
+options it sends: a label names only a per-item copy, and only a count finds the labelled
+rows that would be served to nobody. Otherwise it answers `reason: read_per_item` for
+`extend` or `keep_reason`, whose outcome the counts decide. The dry run then answers no
+hash. Pick a
+survivor read per item, consolidate from a request with no principal, as on a single-user
+server, or finish it by hand, as the dialog says:
+
+1. Grant the readers listed as losing reach first, with the grants the dialog offers.
+2. To keep the duplicate's items, add the entries of its item list the survivor's lacks
+   to the survivor with `knowledge.source.update` and `add_items`, to a survivor that
+   reads an item list. Send only the missing entries: one the survivor names in another
+   form replaces the survivor's.
+3. After the survivor's next complete listing, remove the duplicate with its documents
+   (`knowledge.source.remove` with `delete_documents: true`).
+
+Or keep the duplicate with `knowledge.source.update` and `duplicate_reason`. The
+survivor's items and the duplicate's copies end as a consolidation leaves them, but
+nothing is re-pointed first: where both copies are read per item, rows labelled with the
+duplicate's copy of an item both hold are served to nobody and listed for deletion, where
+a consolidation moves them to the survivor's copy; and where the duplicate is read
+collection-wide, the decisions mined from its copies are judged as for any removed
+source. None of the consolidation's checks runs.
+
+Where neither the survivor nor a retiring registration is read per item, the counts were
+withheld for another registration of the upstream kept without a reason, one the call
+does not name; a confirm with neither option still retires them. To send an option, or to
+have the survivor's readiness counted, finish that one first: remove it as above, or
+record its `duplicate_reason` if it stays. The consolidation then runs for an admin whose
+labels hide no copy, with its counts and checks. `knowledge.source.list` shows each
+registration's `access`.
+
+While none of those registrations is read per item, the counts go only to an admin whose
+labels hide no copy in a namespace the consolidation counts: one that holds every lapsed
+removal entry of each of those namespaces. Any other admin's dry run answers
+`counts_withheld: true`, with each count null, no item named, an `outcome` that `extend`
+or `keep_reason` leaves to the counts null, and no `preview_sha256`; its confirm answers
+`VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`). The dialog then says why and
+offers no confirm. When your labels cannot be read, the dry run shows no counts and the
 dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
 clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
 admin is shown the counts: the dialog names the setting, and a confirm answers
 `BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
-`labelled_rows` for a registration read per item is counted only where the org may
-hold no labelled row, since those rows sit in any namespace under labels each item's list
-decides; where it is null and the registration holds items only it holds, the dialog warns
-that rows labelled with them may be served to nobody and listed for deletion. An offered
-grant counts a source's items only where your labels hide no copy in its namespace.
+An offered grant counts a source's items only where your labels hide no copy in its
+namespace.
 
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
 `keep_reason`, which keeps it with that reason as its `duplicate_reason`. Where the
-survivor reads no item list, or its list names every entry already, `extend` adds
-nothing and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
-selection and next listing decide whether it takes those items. A confirm sent again after
-its extension ran finds the survivor's list naming every entry, takes that as the
+survivor reads no item list, or its list names every entry already, `extend` adds nothing
+and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
+selection and next listing decide whether it takes those items. A confirm sent again
+after its extension ran finds the survivor's list naming every entry, takes that as the
 extension in place and adds nothing. Once the survivor's next listing holds the extended
 registration's items, its outcome is `retire` and the old hash answers `preview_changed`:
-the new dry run lists its readers before a confirm retires it. The confirm records each step before it runs, and
-each step is idempotent, so one sent again after a failure repeats none a previous attempt
-finished. It answers `done` per registration, and lists
+the new dry run lists its readers before a confirm retires it. The confirm records each
+step before it runs, and each step is idempotent, so one sent again after a failure
+repeats none a previous attempt finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
 Where both copies are read per item, the confirm moves each labelled or kept row's entry
 for an item both hold to the survivor's copy, whose list then decides who reads the row.
 A label entry names a per-item copy, so a per-item registration whose survivor is read
 collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
-of an item the survivor holds, the dry run and the confirm answer `PRECONDITION_FAILED`
-(409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
-registration with a reason. A row that another write moved while the confirm re-pointed
-its label answers `OVERLOADED` (503, `reason: labels_moving`) before the registration is
-retired: send the same confirm again.
+of an item the survivor holds, the dry run and the confirm of a request with no principal
+answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`), and any other
+request's confirm is refused `per_item_into_collection_wide` whatever the rows hold. Pick
+a survivor read per item, or keep the registration with a reason. A row that another
+write moved while the confirm re-pointed its label answers `OVERLOADED` (503, `reason:
+labels_moving`) before the registration is retired: send the same confirm again.
 
 ```bash
 loom call knowledge.source.consolidate --org acme \
@@ -5866,6 +5911,16 @@ retirements (30 days):
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
 ```
 
+An inspect answer that withheld its counts over every document of the namespace from
+its caller (`counts_withheld: true`), whichever blocks those were for the caller's role,
+prints one line after the fields, with the cause: `your labels may hide a document of
+this namespace`, or `your labels could not be read` where `degraded` notes
+`knowledge.source.inspect: label_scope_unread`. The mining line gives the same cause:
+
+```text
+counts over every document of the namespace: not shown (your labels may hide a document of this namespace)
+```
+
 ### Pausing a source
 
 A namespace admin pauses a source's sync with `knowledge.source.update` and `paused:
@@ -6417,9 +6472,11 @@ it counts what every earlier turn spent, and adds every document's spend as it g
 the next document's check counts it; a document started under the budget finishes past
 it, so a source overshoots by at most one document. Once the budget is spent, the
 source's ripe documents are queued instead of mined (`extract_error` `budget`, counted in
-`sync.mining_queued` and, in a read's coverage, in the source's `mining_queued`). A pass
-leaves the queued documents of a source with nothing left unchosen, and the passes of a
-later UTC day mine them with the pending ones, newest said first: none is dropped. A
+`sync.mining_queued` and, in a read's coverage, in the source's `mining_queued`, neither
+of which a mirrored or observed source answers, nor any source to a caller whose labels
+may hide a document of its namespace). A pass leaves the queued documents of a source
+with nothing left unchosen, and the passes of a later UTC day mine them with the pending
+ones, newest said first: none is dropped. A
 budget of 0 pauses the source's mining the same way (`paused`), and the documents a pause
 queued are queued for the budget once a raised one is spent. The namespace's cap share
 and the org's holds above are checked first, and leave documents waiting with their own
@@ -6533,7 +6590,11 @@ budget and pending, and whether its stored documents are still being found
 (`discovering`); a source whose switch is off answers 0 and false for them, and costs no
 read, and so does a source with a shared connection or assigned to a worker subject with
 namespace access to a caller whose labels may hide a row of its namespace, whose `sync`
-shows no mining counts either, with `counts_withheld: true`. A Slack source that mines
+shows no mining counts either, with `counts_withheld: true`. A source whose copies are in
+a mirror, mirrored or observed, answers them, and its `sync` block's mining counts, as 0,
+`''` and false to every caller, a namespace admin included, and costs no read: each copy
+is read by the people its own list admits, the worker counts every document once, over
+every copy, and the source's turn counts go to no caller either. A Slack source that mines
 also answers `pending_notice` while some of its read channels wait for a notice that says
 a language model reads them: how many (`count`), their ids (`channels`, each listed in the
 source's `channels` with status `mining_pending_notice`) and the SHA-256 of the source's
@@ -6565,7 +6626,9 @@ Quiet period: 6 h (deployment default)
 Where the source's counts were withheld (`counts_withheld`), the day's spend and the
 queue, which read 0, are left out, and while its switch is on one line takes the place of
 the documents waiting: "Mining counts and today's spend are not shown: your labels may
-hide documents of this namespace."
+hide documents of this namespace." A mirrored or observed source's view prints the same
+way for every caller, with the line "Mining counts and today's spend are not shown: each
+item's list decides who reads its documents."
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace
@@ -6804,13 +6867,13 @@ it counted ([counts over every document](../architecture/labels.md#counts-over-e
 | `lagging_container`                | The channel, project, repository or board past the source's freshness bound longest, a Linear project by its id and a GitHub board by `<owner>/projects/<number>` (by its id until a turn first records it); empty when none is, and for a source whose copies are in a mirror ([a source's containers](../architecture/document-sources.md#a-sources-containers)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`, `listing: a container could not be read`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `cut_reason`                       | Which bound cut the last turn short: `documents` (the turn's document bound), `time` (the pass's time bound), `rate_limited` (the store's rate limit), `reader_bound` (a listing its reader ended at a cap) or `absence_check` (an assigned source's turn ran out of time while it checked which copies its full listing no longer names); empty when the turn ran to its end, and for a source whose copies are in a mirror. The dashboard reads a turn that ended `ok` with a reason as "Incomplete", and its tip says what stopped the turn and when it goes on ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `pending_extract`                  | Documents not mined at their revision yet, as the decision mining worker's last pass over the org counted them, those queued for the daily budget included; a chat document held for its channel's notice is not counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `mining_queued`                    | Of `pending_extract`, the documents queued for the source's spent or paused daily mining budget ([mining budget](#a-sources-mining-budget-and-selection)), as that pass counted them: a later UTC day mines them, none dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `last_extracted_at`                | When a document of the source was last mined.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `extracted`                        | Documents mined at their revision, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `pending_extract`                  | Documents not mined at their revision yet, as the decision mining worker's last pass over the org counted them, those queued for the daily budget included; a chat document held for its channel's notice is not counted. A source whose copies are in a mirror reads 0 here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `mining_queued`                    | Of `pending_extract`, the documents queued for the source's spent or paused daily mining budget ([mining budget](#a-sources-mining-budget-and-selection)), as that pass counted them: a later UTC day mines them, none dropped. A source whose copies are in a mirror reads 0 here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `last_extracted_at`                | When a document of the source was last mined. A source whose copies are in a mirror reads `''` here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `extracted`                        | Documents mined at their revision, each with or without a decision. A source whose copies are in a mirror reads 0 here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass. A source whose copies are in a mirror reads 0 here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`). A source whose copies are in a mirror reads `''` here to every caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Of a source assigned to a worker subject whose copies live in the namespace, a caller whose
 labels may hide a document of the namespace, or could not be read, is shown none of the

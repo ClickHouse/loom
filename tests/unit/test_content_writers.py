@@ -606,6 +606,47 @@ def test_a_payloads_heads_are_read_alone_a_row_a_call(monkeypatch: pytest.Monkey
     assert cb.heads_of("{}") == []
 
 
+def _read_in_one_call(text: str) -> dict[str, list[dict[str, Any]]]:
+    """A payload's rows read with one `json.loads`, each value converted back."""
+    return {
+        table: [{k: cb._value(v) for k, v in r.items()} for r in found]
+        for table, found in json.loads(text).items()
+    }
+
+
+def test_a_payloads_rows_are_read_a_row_a_call_as_one_parse_reads_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when reading a payload's rows parses a table in one call, or reads other rows
+    than one `json.loads` reads: every table a batch logs, sealed and plain values, a
+    `term_df` row's token and text JSON escapes."""
+    parsed: list[Any] = []
+
+    class Recording(json.JSONDecoder):
+        def raw_decode(self, s: str, idx: int = 0) -> tuple[Any, int]:
+            found = super().raw_decode(s, idx)
+            parsed.append(found[0])
+            return found
+
+    at = place("segments", "enc", 7, NS_ID, KEY, 5)
+    sealed = cb.seal({"text": "numbers went up"}, DocumentKey(bytes(32)), at)
+    row = {"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "text_enc": sealed}
+    logged = sorted(set(cb.INSERT_ORDER) - cb.NOT_LOGGED)
+    # An empty table is left out of the payload.
+    rows = {**{t: [row] for t in logged}, **_LOGGED_ROWS, "postings": []}
+    text = cb.payload(rows)
+    monkeypatch.setattr(cb, "_DECODER", Recording())
+    assert cb.rows_of(text) == _read_in_one_call(text) == {t: r for t, r in rows.items() if r}
+    assert parsed == [x for t, found in json.loads(text).items() for x in (t, *found)]
+    parsed.clear()
+    empty = '{"heads":[],"segments":[{"chunk":0}]}'
+    assert (
+        cb.rows_of(empty) == _read_in_one_call(empty) == {"heads": [], "segments": [{"chunk": 0}]}
+    )
+    assert parsed == ["heads", "segments", {"chunk": 0}]
+    assert cb.rows_of("{}") == {}
+
+
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
     postings, _ = cp.posting_rows(
         org_id=7,
@@ -3703,6 +3744,64 @@ async def test_a_caller_that_gives_up_leaves_its_batchs_other_callers_their_answ
     assert sorted(r["chunk"] for r in _inserted(fakes)["vectors"]) == [0, 1]
 
 
+async def test_vectors_queued_while_the_batch_runs_land_in_the_next_with_no_later_change(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    batch = cw._batch
+
+    async def held(*args: Any) -> Any:
+        running.set()
+        await go_on.wait()
+        return await batch(*args)
+
+    monkeypatch.setattr(cw, "_batch", held)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    # Queued once the batch took the queue, as `submit_vectors` queues a step after its
+    # bucket's lock was let go, and no change after it.
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    assert await asyncio.wait_for(asyncio.gather(first, later), 5) == [[True], [True]]
+    assert b.batch == 2 and len(_logs(fakes)) == 2 and not b.vectors
+    inserted = [r["chunk"] for n, rows in fakes.calls if n == "vectors" for r in rows]
+    assert inserted == [0, 1]
+
+
+async def test_vectors_queued_while_a_batch_fails_land_in_the_next(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    calls: list[int] = []
+
+    async def failing_first(bucket: cw.Bucket, entries: Any, vectors: list[Any]) -> Any:
+        calls.append(len(vectors))
+        if len(calls) > 1:
+            return [], [True] * len(vectors)
+        running.set()
+        await go_on.wait()
+        raise RuntimeError("batch log not written")
+
+    monkeypatch.setattr(cw, "_batch", failing_first)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(first, 5)
+    assert await asyncio.wait_for(later, 5) == [True]
+    assert calls == [1, 1] and not b.vectors
+
+
 async def test_a_change_to_a_document_of_another_bucket_is_refused(fakes: _Fakes) -> None:
     b = _bucket(VECTORS_TWO, 0)
     own, other = _two_buckets()
@@ -5285,6 +5384,22 @@ async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_ever
     # A stopping bucket's training stops with it.
     b.stopping = True
     assert not trainer.held()
+
+
+async def test_a_check_started_now_runs_at_once_within_the_interval(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 3600)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is not None
+    await b.training
+    # A batch now would leave its check for the interval's end; this one runs at once.
+    cw.check_training_now(b, "shard")  # type: ignore[arg-type]
+    assert b.training is not None
+    await asyncio.wait_for(b.training, 5)
+    assert len(fakes.trainings) == 2
 
 
 async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(

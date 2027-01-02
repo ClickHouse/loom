@@ -107,6 +107,19 @@ async def test_every_head_set_reads_the_parts_its_read_reads() -> None:
     assert not unpinned, unpinned
 
 
+async def test_a_read_that_follows_a_recorded_end_tests_the_versions_behind_its_links() -> None:
+    """A statement that follows a fact on an observation's recorded end, as a read with a
+    date does (`graph_support.followed_sql`), builds its support test for a past time too
+    (`graph_support.support_sql`), so its `backed` leaves out the links in `redacted`."""
+    _, shapes = await _render()
+    untested = [
+        s
+        for s, shape in shapes.items()
+        if "ended_rows > 0" in shape.sql and "FROM redacted" not in shape.sql
+    ]
+    assert not untested, untested
+
+
 async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and_each_grouping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

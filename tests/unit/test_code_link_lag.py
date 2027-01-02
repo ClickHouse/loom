@@ -64,7 +64,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Reads]:
 
 
 def _problems() -> list[Any]:
-    st = HealthState(memory_links_behind=code_link_lag.behind())
+    # as a caller shown the counts reads them (test_health_error_text covers anyone else)
+    st = HealthState(memory_links_behind=code_link_lag.behind(), counts_shown=True)
     return [p for p in collect_problems(settings, st) if p.code == "memory_links_behind"]
 
 

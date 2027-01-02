@@ -1915,6 +1915,7 @@ async def copy_records(
     to_namespace: str,
     to_key: str,
     set_keys: Mapping[str, Any],
+    drop: Collection[str] = (),
 ) -> int:
     """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
     into `to_namespace` at `to_key`, each with its record id, status, validity and label,
@@ -1923,10 +1924,12 @@ async def copy_records(
     two stores of its collection), a stored value its field refuses carried as a rewrite
     carries one (`_restamped_fields`). A record the target holds at a version above the
     source's, a copy drawn after the source's last write of it, is left as it is, so a
-    repeat copies only what an earlier call did not and what the source wrote since. Under
-    the Postgres authority the record locks of the key in the source and of `to_key` in the
-    target are taken and the source's head copied as the target's in that transaction, and
-    the copies go to ClickHouse through a held `record.publish` job
+    repeat copies only what an earlier call did not and what the source wrote since. The
+    records of `drop` are not copied: those of the versions a redaction of an earlier copy
+    in the target scrubbed, which it deleted there. Under the Postgres authority the record
+    locks of the key in the source and of `to_key` in the target are taken and the source's
+    head copied as the target's in that transaction, and the copies go to ClickHouse
+    through a held `record.publish` job
     (`pg_records.copy_heads`). OverloadedError while ClickHouse lacks a record of the
     source's key the authority holds (a job still owes it a row, or the authority's head is
     a record it does not hold) or the head moved since the read; CopyRefused when the target
@@ -1943,7 +1946,11 @@ async def copy_records(
         stored, _active, fields = await record_rewrites.stored(
             org, from_namespace, schema, memory_key, ids, field_map
         )
-    todo = {rid: held for rid, held in stored.items() if there.get(rid, 0) < held.version}
+    todo = {
+        rid: held
+        for rid, held in stored.items()
+        if there.get(rid, 0) < held.version and rid not in drop
+    }
     if not todo:
         return 0
     version, now = next_version(), naive_utc_now()
@@ -2016,6 +2023,35 @@ async def check_copy(
     await _copy_read(
         org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
     )
+
+
+async def records_held(
+    org: str, namespace: str, memory_key: str, record_ids: Collection[str]
+) -> set[str]:
+    """The records of `record_ids` the extractor's decision key `memory_key` of `namespace`
+    holds where a purge of records deletes them first (`redaction.purge_kind_records`), so
+    no purge of records has reached them yet. In ClickHouse alone that is
+    `loom.memory_records`, which goes before the version mirror. Under the Postgres
+    authority a purge first deletes, in one transaction, the heads of the records it takes
+    and the rows pending `record.publish` jobs carry of them (`pg_records.record_ids_of`
+    reads both), and only then the ClickHouse rows. A key's head is its active record
+    alone, so a record `loom.memory_records` holds at another status, superseded as most
+    records a move copies are, is held too: of it that step deletes at most a row a pending
+    job carries, and its row there stands until the purge reaches it. An active one there
+    that is not the key's head is taken for one a purge stopped partway through. Reads
+    nothing for no ids."""
+    if not record_ids:
+        return set()
+    schema = decision_schema.SCHEMA_NAME
+    with decision_reads(), own_write_reads():
+        states = await record_rewrites.record_states(org, namespace, schema, memory_key, record_ids)
+    if not pg.enabled():
+        return set(states)
+    in_authority = await pg_records.record_ids_of(
+        org, namespace, [memory_key], writer=EXTRACTOR_WRITER, schemas=[schema]
+    )
+    closed = {r for r, state in states.items() if state != "active"}
+    return (in_authority.get(memory_key, set()) | closed) & set(record_ids)
 
 
 async def _copy_read(

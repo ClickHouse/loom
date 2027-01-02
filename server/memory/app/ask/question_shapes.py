@@ -226,11 +226,30 @@ def _parse_options_safe(question: str) -> dict[str, str]:
 _TEMPORAL_OPS = frozenset({"date_span", "count"})
 # The intent grammar abstains on most free-form temporal questions ("how long
 # did X take", "what changed since March", "which came first"), so the layout
-# also reads the question itself. Ordering only — never a filter — so a false
-# positive costs nothing but a different row order.
+# also reads the question itself. Ordering only, never a filter.
+# "since" counts only when a time expression follows it. A causal "since"
+# ("since the user asked") is not a question about when.
+_MONTH = (
+    "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    "|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_WEEKDAY = (
+    "mon(?:day)?|tues(?:day)?|wed(?:nesday)?|thu(?:rs(?:day)?)?"
+    "|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+)
+_SINCE_TIME = (
+    r"(?:"
+    r"\d{4}(?:-\d{1,2}-\d{1,2})?"
+    r"|yesterday|today|tomorrow|then|now"
+    rf"|(?:last|this|past|previous|next)\s+(?:week|month|year|night|weekend|{_WEEKDAY})"
+    r"|(?:\d+|a|an|one|two|three|few|several)\s+(?:day|week|month|year)s?\s+ago"
+    rf"|(?:(?:last|this|past|next)\s+)?(?:{_WEEKDAY}|{_MONTH})"
+    r")"
+)
 _TEMPORAL_CUE_RE = re.compile(
-    r"\b(when|how long|since|before|after|first|then|timeline|history|sequence|"
-    r"in order|chronolog\w*|changed|evolv\w*|over time|progress\w*|earliest|oldest)\b",
+    r"\b(?:when|how long|before|after|first|then|timeline|history|sequence|"
+    r"in order|chronolog\w*|changed|evolv\w*|over time|progress\w*|earliest|oldest)\b"
+    rf"|\bsince\s+{_SINCE_TIME}\b",
     re.I,
 )
 _LATEST_CUE_RE = re.compile(r"\b(latest|most recent|current(ly)?|now|newest|last)\b", re.I)

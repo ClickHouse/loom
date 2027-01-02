@@ -7,7 +7,7 @@ seo:
 
 # Best memory for Gemini CLI
 
-_Updated December 28, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. It says when ClickHouse Loom is the memory to give Gemini CLI, when another tool fits, and how to connect Gemini CLI to a Loom server.
 
@@ -58,7 +58,7 @@ Stay with claude-mem when one person on Claude Code, Codex or Cursor wants notes
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-28",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

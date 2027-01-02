@@ -620,7 +620,8 @@ What agents ask a person to change on the namespace's pinned and protected memor
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `cards` | `list[ChangeRequestCard]` |  |
-| `total` | `int` | The cards waiting whose memory the caller may read. |
+| `total` | `int` | The cards waiting whose memory the caller may read, up to 1,000. |
+| `truncated` | `bool` | True when more than 1,000 cards wait: the list holds the newest 1,000. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
 
 ## `memory.changes`

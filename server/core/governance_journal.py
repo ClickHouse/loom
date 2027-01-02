@@ -862,7 +862,10 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from, and a decision's lineage links rebuilt from the decision"
+            "come from, a decision's lineage links rebuilt from the decision, and the "
+            "lineage edges of a purged or moved decision, which the `deleted` edge at its "
+            "key replaces or, once no row is left of one an erasure purged, the erasure's "
+            "own record covers"
         ),
     ),
     "authority.move": PathRule(
@@ -1343,6 +1346,18 @@ _PATHS: dict[str, PathRule] = {
             "drops expired suggestions up to the dropped version of each pair, leaving "
             "decisions and newer suggestions intact. Restored dropped suggestions remain "
             "eligible for expiry"
+        ),
+    ),
+    "entity.suggestion_recheck": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_pairs"}),
+        "worker",
+        reason=(
+            "deletes an open entity suggestion of a mention and a record, every version up "
+            "to the one checked, once no item every reader of the namespace reads names its "
+            "mention, a copy withheld for now included: the suggestion pass's own row, "
+            "leaving decisions and newer versions intact. A restored suggestion is checked "
+            "again on the pass's next lap"
         ),
     ),
     "store.settled": PathRule(

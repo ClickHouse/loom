@@ -124,10 +124,11 @@ def walked_relations(rmap: RelationMap, relations: Iterable[str]) -> tuple[list[
 
 
 def _past_params(as_of: datetime) -> dict[str, Any]:
-    """What a list, a neighbour read or a walk binds for `as_of`: the time its intervals
-    are tested at, and the prefix an expiry stamps on the version it anonymizes, by which
-    the support test of relations counts no link of a version of the key at or below
-    that one (`store.graph_support`). A walk over pairs names the time alone."""
+    """What a list, a neighbour read, a walk or a path binds for `as_of`: the time its
+    intervals are tested at, and the prefix an expiry stamps on the version it
+    anonymizes, by which the support test counts no link of a version of the key at or
+    below that one (`store.graph_support`). A read the test is not placed in, such as a
+    path with `labeled` or `relations`, names the time alone."""
     return {"as_of": as_of, "anonymized": ANONYMIZED_REASON}
 
 
@@ -1930,7 +1931,7 @@ async def _path_search(
         "min_co": int(input.min_co_occur),
     }
     if input.as_of is not None:
-        params["as_of"] = input.as_of
+        params |= _past_params(input.as_of)
 
     interval = fact_relations.interval_sql(past=input.as_of is not None)
     validity_predicate = f"""

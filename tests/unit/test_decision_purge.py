@@ -1175,6 +1175,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "kept_by": "",
         "pass_id": "p1",
         "recorded_label": True,
+        "left_there": False,
     }
     assert len(written) == 3
     # The one head read records its label on its key's edges, inside the fence before any
@@ -1246,9 +1247,10 @@ async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
 
 @pytest.mark.parametrize("cause", [ERASURE_CAUSE, MOVED_CAUSE])
 async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) -> None:
-    """Fails when an erasure's purge or a decision move's records labels: an erasure's
-    confirm deletes every edge of its keys, and no count takes the `deleted` edges a move
-    writes, so the record would be work thrown away inside the fence."""
+    """Fails when an erasure's purge of both names or a decision move's records labels:
+    that erasure's confirm deletes every edge of its keys, and no count takes the
+    `deleted` edges a move writes, so the record would be work thrown away inside the
+    fence."""
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
     world.versions_left = {"decision:a"}
     keys = [_key("team", "decision:a")]
@@ -2187,6 +2189,40 @@ async def test_an_erasure_deletes_every_edge_and_another_cause_the_live_ones(wor
     assert [e.state for e in world.edge_writes[-1][0]] == ["live"]
     await app.purge_decisions(ORG, [k], cause="erasure", pass_id="p", vectors="now")
     assert [e.state for e in world.edge_writes[-1][0]] == ["deleted", "live"]
+
+
+async def test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted(
+    world: _World,
+) -> None:
+    """An erasure's purge that leaves the key's row under its other name, which a person
+    restored and stands behind, records its head's label and writes the key's edges
+    `deleted` with the restore, as a purge under any other cause does. Fails when its
+    confirm deletes every edge of the key, as one that took both names does: no edge then
+    tells the lineage worker's residue pass that the row there is residue, and the pass
+    never takes it once nothing freezes it."""
+    k = _key("team", "decision:a")
+    world.heads = {(ORG, *k): _head("m-a")}
+    world.versions_left = {"decision:a"}
+    world.edges = {k: [_Edge(key=k, state="deleted"), _Edge(key=k, state="live")]}
+    kept = {"kept_there": {"decision:a": RESTORED}}
+    assert (
+        await app.purge_decisions(ORG, [k], cause="erasure", pass_id="p", vectors="now", **kept)
+        == 0
+    )
+    assert world.labels == [{k: ("m-a", ("team", ()))}]
+    world.heads, world.versions_left, world.instant = {}, set(), True
+    assert (
+        await app.purge_decisions(ORG, [k], cause="erasure", pass_id="p", vectors="now", **kept)
+        == 1
+    )
+    (written, kw) = world.edge_writes[-1]
+    assert [e.state for e in written] == ["live"]
+    assert (kw["state"], kw["cause"], kw["kept_by"], kw["left_there"]) == (
+        "deleted",
+        "erasure",
+        RESTORED,
+        True,
+    )
 
 
 async def test_a_group_too_wide_for_one_field_is_cut(

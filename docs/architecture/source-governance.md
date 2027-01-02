@@ -1285,8 +1285,9 @@ holds a title, an address, an upstream id or an unkeyed hash of an address. The 
 leg's `knowledge.delete` row names its documents by their keyed hashes in
 `address_hmacs`, with reason `legal_hold_released` and its pass id, and so do the
 `knowledge.delete` row of a source retirement that lists its documents and a
-`knowledge.source.exclude` row (`address_hmacs` for the addresses excluded,
-`released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
+`knowledge.source.exclude` row (`address_hmacs` for the entries it lists, an email
+thread at its first part's address, `released_hmacs` for those let back in; neither on a
+mirrored source's row), a `knowledge.document.rewritten` row and an
 `erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
 address in `source_uri`, as a person's delete does. A copy of a source assigned to a
@@ -1353,7 +1354,12 @@ and `document_day` it first reads the hashes of that source's `.removed` and `.d
 rows whose item time falls on the day, from the day's start less an hour, since no such
 row is older than its meeting
 ([checking a document](../features/memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
-Both need a namespace admin.
+Both need a namespace admin, and neither answers a row of one document to an admin whose
+label scope leaves a row of the namespace out: the day check reads no hash for one, and
+each answers `documents_withheld: true` when its filters admit a row it left out (for the
+day check, a delete, an exclusion or a row of one document, the rows it matches by hash)
+and null when they admit none
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Blocked sources
 
