@@ -91,7 +91,13 @@ async def test_search_and_ask_find_a_row_by_its_position(agent) -> None:
         allow_synthesis=False,
         top_k=10,
     )
-    assert {hit["memory_key"] for hit in between["results"]} == {"c00041", "c00042", "c00043"}
+    assert {hit["memory_key"] for hit in between["results"]} == {
+        "c00040",
+        "c00041",
+        "c00042",
+        "c00043",
+        "c00044",
+    }
 
     followed = await agent.memory.ask(
         "What action followed step 10?",

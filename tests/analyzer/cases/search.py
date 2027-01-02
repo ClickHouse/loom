@@ -131,9 +131,10 @@ async def _seq_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _seq_probe(ch: RecordingCH, _c: dict[str, Any]) -> None:
-    from server.memory.store.seq_reads import any_numbered
+    from server.memory.store.seq_reads import any_numbered, starts_at_zero
 
     await any_numbered(ORG, NS, ch=ch)
+    await starts_at_zero(ORG, NS, ch=ch)
 
 
 async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
