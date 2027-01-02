@@ -1601,6 +1601,9 @@ async def _bulk_embed_rows(
                     created_at=state.now_utc.replace(tzinfo=None),
                     tags=e_tags,
                     entities=e_ents,
+                    # Search filters this column. The memory row already holds the
+                    # list (a revision that omits it keeps the stored one).
+                    readers=list(state.memory_rows[idx].get("readers") or []),
                     files=list(getattr(entry, "files", None) or []),
                     concepts=list(getattr(entry, "concepts", None) or []),
                     temporal_anchor=parse_iso_dt(entry.temporal_anchor),

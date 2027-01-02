@@ -308,41 +308,82 @@ def summary_where(
     return where, params
 
 
-# The most sources `sources_booked` names; past it a summary leaves out every row of the
-# operation (`mining_cut`).
-# not a setting: a bound on the source ids one summary reads and then binds, not a policy
-BOOKED_SOURCES_MAX: Final = 10_000
+# The most namespaces `namespaces_worked` names; past it a summary leaves out every row of
+# the operations (`source_cut`).
+# not a setting: a bound on the namespaces one summary reads and then binds, not a policy
+WORKED_NAMESPACES_MAX: Final = 10_000
 
 
-async def sources_booked(
-    where: str, params: dict[str, Any], *, operation: str, ch: _CHClient | None = None
-) -> list[tuple[str, str]] | None:
-    """(namespace, source id) of each source the window's `operation` rows that `where`
-    admits book to (`args['source_id']`, '' on a row of no source); None past
-    `BOOKED_SOURCES_MAX` of them. The rows are a worker's, which carry no labels, so the
-    label term (`EVENTS_SERVED`, bound in `params`) drops none: it keeps every ledger read
-    of the summary judged the same way."""
+async def namespaces_worked(
+    where: str,
+    params: dict[str, Any],
+    *,
+    operations: Sequence[str],
+    ch: _CHClient | None = None,
+) -> list[str] | None:
+    """Each namespace `where` admits that holds a row of `operations` in the window, for an
+    org-wide summary whose scope lists no namespaces; None past `WORKED_NAMESPACES_MAX` of
+    them. It reads the rows' `operation` and `namespace`, not their `args`, and judges their
+    labels as every ledger read of the summary does (`EVENTS_SERVED`, bound in `params`):
+    a source worker's request row can carry labels."""
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT namespace, args['source_id'] AS source
+        SELECT DISTINCT namespace
         FROM {LABELLED_EVENTS}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-          AND operation = {{booked_op:String}}
+          AND operation IN {{worked_ops:Array(String)}}
           {where}{EVENTS_SERVED}
-        LIMIT {BOOKED_SOURCES_MAX + 1}
+        LIMIT {WORKED_NAMESPACES_MAX + 1}
         """,
-        params={**params, "booked_op": operation},
+        params={**params, "worked_ops": list(operations)},
     )
-    if len(rows) > BOOKED_SOURCES_MAX:
+    if len(rows) > WORKED_NAMESPACES_MAX:
         return None
-    return [(str(r["namespace"]), str(r["source"])) for r in rows]
+    return [str(r["namespace"]) for r in rows]
+
+
+# The most source ids `sources_rederived` names; past it a summary leaves out every
+# re-derivation row (`source_cut`).
+# not a setting: a bound on the source ids one summary reads and then binds, not a policy
+REDERIVED_SOURCES_MAX: Final = 10_000
+
+
+async def sources_rederived(
+    where: str,
+    params: dict[str, Any],
+    *,
+    operation: str,
+    ch: _CHClient | None = None,
+) -> list[str] | None:
+    """Each source id (`args['source_id']`, '' on a row of none) the window's rows of the
+    re-derivation `operation` that `where` admits book to; None past
+    `REDERIVED_SOURCES_MAX` of them. It reads `args` of that operation's rows alone. The
+    rows are a worker's, which carry no labels, so the label term (`EVENTS_SERVED`, bound
+    in `params`) drops none: it keeps every ledger read of the summary judged the same
+    way."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT args['source_id'] AS source
+        FROM {LABELLED_EVENTS}
+        WHERE org = {{org:String}}
+          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+          AND operation = {{rederive_op:String}}
+          {where}{EVENTS_SERVED}
+        LIMIT {REDERIVED_SOURCES_MAX + 1}
+        """,
+        params={**params, "rederive_op": operation},
+    )
+    if len(rows) > REDERIVED_SOURCES_MAX:
+        return None
+    return [str(r["source"]) for r in rows]
 
 
 @dataclass(frozen=True)
-class MiningCut:
-    """The rows of one operation, bound as `mined_op`, that a summary leaves out: those
-    `kept`, a term over `args['source_id']`, does not keep. `params` bind both."""
+class SourceCut:
+    """The rows of the operations bound as `cut_ops` that a summary leaves out: those
+    `kept`, a term over `operation`, `namespace` and `args['source_id']`, does not keep.
+    `params` bind both."""
 
     kept: str
     params: dict[str, Any]
@@ -350,23 +391,45 @@ class MiningCut:
     @property
     def term(self) -> str:
         """The term a read of the events adds to its filter."""
-        return f" AND (operation != {{mined_op:String}} OR {self.kept})"
+        return f" AND (operation NOT IN {{cut_ops:Array(String)}} OR {self.kept})"
 
 
-def mining_cut(operation: str, withheld: Sequence[str] | None) -> MiningCut:
-    """The cut that leaves out the `operation` rows booked to one of `withheld`, or every
-    `operation` row for None. The term reads `args`, which only the events hold: the
-    roll-up reads of a summary leave the operation out and read its rows from the events
-    in a leg of their own (`_rollup_summary_sql`). The events take the ledger's retention
-    and the roll-up keeps every day, so a summary that takes the cut counts the operation's
-    rows only while the ledger keeps them, and counts a row the roll-up never folded too.
-    An empty `withheld` binds an empty list in the same statement text, which keeps every
-    row."""
-    params: dict[str, Any] = {"mined_op": operation}
-    if withheld is None:
-        return MiningCut("false", params)
-    kept, bound = ch_params.none_of("args['source_id']", list(withheld), "withheld_src")
-    return MiningCut(kept, {**params, **bound})
+def source_cut(
+    operations: Sequence[str],
+    kept: Sequence[tuple[str, str]] | None,
+    *,
+    rederive_op: str,
+    rederived: Sequence[str] | None,
+) -> SourceCut:
+    """The cut that keeps, of the rows of `operations`, those booked to one of `kept`
+    ((namespace, source id)), and of the re-derivation `rederive_op`'s rows, which book in
+    the decision's namespace a source of the namespace its documents are in, those booked
+    to one of the source ids `rederived`; it leaves out every other row, and every row of
+    `operations` for a `kept` of None, every re-derivation row for a `rederived` of None.
+    The term reads `args`, which only the events hold: the roll-up reads of a summary leave
+    the operations out and read their rows from the events in a leg of their own
+    (`_rollup_summary_sql`). The events take the ledger's retention and the roll-up keeps
+    every day, so a summary that takes the cut counts the operations' rows only while the
+    ledger keeps them, and counts a row the roll-up never folded too. An empty list binds
+    an empty parameter, which keeps no row."""
+    params: dict[str, Any] = {"cut_ops": list(operations)}
+    if kept is None:
+        return SourceCut("false", params)
+    params["rederive_op"] = rederive_op
+    pairs, bound = ch_params.one_of(
+        "(namespace, args['source_id'])", list(kept), "kept_src", of="Tuple(String, String)"
+    )
+    more: dict[str, list[str]] = {}
+    if rederived is None:
+        rederive = "false"
+    else:
+        ids, more = ch_params.one_of("args['source_id']", list(rederived), "kept_rederived")
+        rederive = f"({ids})"
+    return SourceCut(
+        f"((operation != {{rederive_op:String}} AND {pairs})"
+        f" OR (operation = {{rederive_op:String}} AND {rederive}))",
+        {**params, **bound, **more},
+    )
 
 
 def _unpriced(include_marked: bool) -> str:
@@ -385,7 +448,7 @@ async def summary_rows(
     include_marked: bool,
     unpriced_marked: bool,
     groups: ExternalData | None,
-    cut: MiningCut | None = None,
+    cut: SourceCut | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads
@@ -601,7 +664,7 @@ async def _rollup_summary_rows(
     dims: Sequence[str],
     include_marked: bool,
     unpriced_marked: bool,
-    cut: MiningCut | None,
+    cut: SourceCut | None,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
     """The rollup's rows UNION ALL the events it has not folded, in one
@@ -650,14 +713,14 @@ def _rollup_summary_sql(
     dims: Sequence[str],
     include_marked: bool,
     unpriced_marked: bool,
-    cut: MiningCut | None = None,
+    cut: SourceCut | None = None,
 ) -> str:
     """`_rollup_summary_rows`' statement. With `cut`, the roll-up, its tail and the unpriced
-    leg leave the cut's operation out, and a fourth leg reads that operation's rows of the
+    leg leave the cut's operations out, and a fourth leg reads those operations' rows of the
     window from the events at the roll-up's grain, unpriced count included, less the rows
     the cut leaves out (`_cut_leg`). The rows keep the roll-up's shape, and the statement's
     text does not follow which rows the cut leaves out."""
-    folded = where if cut is None else where + " AND operation != {mined_op:String}"
+    folded = where if cut is None else where + " AND operation NOT IN {cut_ops:Array(String)}"
     dims_sql = ", ".join(dims)
     marked_cost = " + sumMerge(marked_cost_usd_state)" if include_marked else ""
     marked_tokens = " + sumMerge(marked_tokens_state)" if include_marked else ""
@@ -746,13 +809,14 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
     """
 
 
-def _cut_leg(where: str, cut: MiningCut, *, unpriced_marked: bool) -> str:
-    """The roll-up statement's leg of the cut's operation: the window's rows from the
+def _cut_leg(where: str, cut: SourceCut, *, unpriced_marked: bool) -> str:
+    """The roll-up statement's leg of the cut's operations: the window's rows from the
     events, those the cut keeps, at the roll-up's grain, with their unpriced count. The
-    rows are a worker's, which carry no labels, so the label term (`EVENTS_SERVED`) drops
-    none: it keeps every ledger read of the summary judged the same way. Past the scope's
-    `operation` column it reads only the granules that hold the operation's rows, which a
-    worker books under its own agent (`-`), so they sort together."""
+    label term (`EVENTS_SERVED`) is load-bearing here: a source worker's request row, a
+    `put` under a labelled upload among them, can carry labels, and counts only for a
+    caller it is served. `operation` is in neither the sort key nor a skip index, so the
+    leg reads the `operation` column of every row the scope and the window admit, and the
+    rest of a row, its `args` among them, only for the operations' rows (PREWHERE)."""
     return f"""
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
@@ -761,7 +825,7 @@ def _cut_leg(where: str, cut: MiningCut, *, unpriced_marked: bool) -> str:
             FROM {LABELLED_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-              AND operation = {{mined_op:String}}
+              AND operation IN {{cut_ops:Array(String)}}
               AND {cut.kept}
               {where}{EVENTS_SERVED}
             GROUP BY {ROLLUP_DIMS}

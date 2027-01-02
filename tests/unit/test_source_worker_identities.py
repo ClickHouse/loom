@@ -52,6 +52,7 @@ from tests.unit.test_source_worker_mirrored import MIRROR
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import (
     BOUND,
+    DIGEST,
     HOME,
     INTERVAL,
     ORG,
@@ -271,6 +272,44 @@ def test_an_identity_turn_comes_first_and_draws_on_its_own_method_class(
     assert not upstream_budgets.holds(_key(world, "default"))
     # The source's one turn lease is held: no document turn starts beside it.
     assert _claim().status == "none"
+
+
+def test_an_identity_claim_answered_undelivered_gives_its_lease_and_share_back(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """Fails when the claim of an identity turn whose answer did not reach the worker keeps
+    the turn lease or the share of its own method class, `identity`: a release that ended
+    the documents' share would leave the identity one held until its lease ends."""
+    from server.core import request_tail, request_work
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+
+    _identity_source(world, mirrored=False)
+
+    async def run() -> Any:
+        request_work.begin()
+        tail = request_tail._Tail(ends_response=True)
+        token = request_tail._tail.set(tail)
+        try:
+            with acting_as(_worker()):
+                answer = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(
+                        org=ORG,
+                        readers=["pages"],
+                        profile_digests=[DIGEST],
+                        kinds=["documents", "identities"],
+                        budget_want_rps=1.0,
+                    )
+                )
+            assert world.leases and upstream_budgets.holds(_key(world, "identity"))
+        finally:
+            request_tail._tail.reset(token)
+        await request_tail._response_ended(tail, False)
+        return answer
+
+    answer = asyncio.run(run())
+    assert (answer.status, answer.turn_kind) == ("claimed", "identities")
+    assert world.leases == {}
+    assert not upstream_budgets.holds(_key(world, "identity"))
 
 
 def test_an_identity_claim_names_the_page_step_the_settings_hold(
@@ -860,3 +899,24 @@ def test_the_sync_answer_shows_the_identity_clock(
     assert source_ops._assigned_sync(plain, {}, world.now).identities is None
     assert json.loads(world.states["notes"]["detail"])["identities"]["read_at"]
     assert src.identity_stream
+
+
+@pytest.mark.parametrize("mirrored", [True, False], ids=["mirrored", "namespace"])
+def test_a_page_of_a_mirrored_source_s_identity_turn_is_marked(
+    world: _World, upstream_budgets: FakeBudgets, stream: Any, mirror: Any, mirrored: bool
+) -> None:
+    """Fails when a `put_identities` call that proves an identity turn of a mirrored
+    source is left unmarked, so every reader of the namespace's spend reads its row, with
+    its timing and the size of its answer. A namespace source's page stays unmarked; both
+    book to the source whose turn they proved."""
+    from server.core import request_work, source_context
+
+    src = _identity_source(world, mirrored=mirrored)
+    claim = _identity_claim().claim
+
+    async def run() -> tuple[bool, dict[str, str]]:
+        request_work.begin()
+        await _put_page(claim, users=_users())
+        return request_work.mirror_marked(), source_context.ledger_args()
+
+    assert asyncio.run(run()) == (mirrored, {"source_id": src.source_id})

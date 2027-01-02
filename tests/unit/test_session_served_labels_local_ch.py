@@ -7,15 +7,17 @@ a caller whose labels hide no row, which counts every receipt in one statement. 
 row of a label set the caller's scope was not built with, stored since or no longer stored,
 makes the namespace one the caller's labels may hide a row of; those checks run once a
 request, for every namespace at once. Under the Postgres authority the judgment waits for
-ClickHouse to hold what Postgres committed, and a wait that fails, or a check of the label
-sets that fails there, withholds the namespace. A label scope that cannot be read counts no
-receipt it cannot judge. The cut of a session past the namespaces one read lists counts only
-the namespaces the caller reads where it sees a receipt it is served."""
+ClickHouse to hold every memory row Postgres committed, a row the caller's labels hide too,
+and a wait that fails, or a check of the label sets that fails there, withholds the
+namespace. A label scope that cannot be read counts no receipt it cannot judge. The cut of
+a session past the bound of the namespaces it was served from that a receipt reads follows
+only the namespaces past the bound the caller reads where it sees a receipt it is served."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+import time
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,13 +27,14 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
-from server.code.app import coding_session_reach, memory_sessions
+from server.code.app import coding_session_reach, memory_sessions, session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach
 from server.code.domain.agent_use import Window
 from server.core import diagnostics, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.session_sql import SessionRows
+from server.insights.app import session_pages
 from server.memory.app import session_memory
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -337,23 +340,26 @@ def _rows() -> SessionRows:
     )
 
 
-class _Published:
-    """`pg_validation.published_reads` under the Postgres authority: each wait's names
-    and scope, and whether it fails."""
+class _Admitted:
+    """`pg_validation.admit_review_rows` under the Postgres authority: each wait's names
+    and scope, and whether it fails. A wait under the caller's label scope, the one that
+    leaves out the revisions it does not admit, fails the test."""
 
-    def __init__(self, fails: bool) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
         self.fails = fails
         self.waited: list[tuple[list[str], LabelScope | None]] = []
+        monkeypatch.setattr(pg_validation, "admit_review_rows", self)
+        monkeypatch.setattr(pg_validation, "published_reads", self.scoped)
+        monkeypatch.setattr(pg, "enabled", lambda: True)
 
-    @asynccontextmanager
-    async def __call__(
-        self, org: str, namespaces: Sequence[str], skip: Any = None, **kw: Any
-    ) -> AsyncIterator[None]:
-        assert skip is None  # a wait that fails must not read what ClickHouse holds
+    async def __call__(self, org: str, namespaces: Sequence[str], **kw: Any) -> bool:
         self.waited.append((list(namespaces), kw.get("scope")))
         if self.fails:
             raise ProjectionBehindError("behind")
-        yield
+        return False
+
+    def scoped(self, *a: Any, **kw: Any) -> Any:
+        raise AssertionError("the judgment waits for every revision, whoever reads it")
 
 
 @pytest.mark.parametrize("read", READS)
@@ -361,13 +367,12 @@ class _Published:
 def test_under_postgres_the_judgment_waits_and_a_failed_wait_withholds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, fails: bool
 ) -> None:
-    """Fails when a judged read runs before ClickHouse holds what Postgres committed in the
-    namespace and its shadow under the caller's scope, or serves an unjudged receipt when
-    that wait fails: the namespace is withheld and the answer notes why. A caller whose
-    labels hide no row waits for nothing."""
+    """Fails when a judged read runs before ClickHouse holds every memory row Postgres
+    committed in the namespace and its shadow, whoever reads it, or serves an unjudged
+    receipt when that wait fails: the namespace is withheld and the answer notes why. A
+    caller whose labels hide no row waits for nothing."""
     ch = asyncio.run(_world(tmp_path))
-    published = _Published(fails)
-    monkeypatch.setattr(pg_validation, "published_reads", published)
+    admitted = _Admitted(monkeypatch, fails)
     _wired(monkeypatch, ch, HIDDEN)
 
     async def one() -> tuple[int | list[str], list[str]]:
@@ -376,17 +381,78 @@ def test_under_postgres_the_judgment_waits_and_a_failed_wait_withholds(
         return await answer, degradations.current()
 
     answer, notes = asyncio.run(one())
-    assert published.waited == [([NS, SHADOW], HIDDEN)]
+    assert admitted.waited == [([NS, SHADOW], None)]
     if fails:
         assert answer == _expected(read, [])
         assert len(notes) == 1 and notes[0].startswith("session: servings_unpublished")
     else:
         assert answer == _expected(read, ["k_plain", "k_set_a"])
         assert notes == []
-    published.waited.clear()
+    admitted.waited.clear()
     _wired(monkeypatch, ch, PLAIN, labelled=False)
     asyncio.run(_count_now() if read == "count" else _listed_now())
-    assert published.waited == []
+    assert admitted.waited == []
+
+
+class _Owed:
+    """Under the Postgres authority, a revision of `row` (name, key, removed, label set,
+    version) that Postgres committed and ClickHouse does not hold yet. A wait delivers it
+    only where it waits for every revision of the names it lists, whoever reads them: a
+    wait under the caller's label scope leaves a revision the scope does not admit owed
+    (`pg_validation.admit`)."""
+
+    def __init__(self, ch: KeptCH, row: tuple[str, str, bool, int, int]) -> None:
+        self.ch, self.row, self.owed = ch, row, True
+
+    async def _deliver(self, names: Sequence[str], scope: LabelScope | None) -> None:
+        ns, key, removed, label_set, version = self.row
+        if scope is not None or not self.owed or ns not in names:
+            return
+        self.owed = False
+        await self.ch.execute(
+            f"INSERT INTO loom.memory ({_MEMORY}) VALUES ('{ORG}', '{ns}', 'a', '-', '-', "
+            f"'{key}', 'semantic', 'v', 'active', {version}, "
+            f"{[ENTRY] if removed else []}, {label_set})"
+        )
+
+    @asynccontextmanager
+    async def published(
+        self, org: str, namespaces: Sequence[str], skip: Any = None, **kw: Any
+    ) -> AsyncIterator[None]:
+        await self._deliver(namespaces, kw.get("scope"))
+        yield
+
+    async def admit_review_rows(self, org: str, namespaces: Sequence[str], **kw: Any) -> bool:
+        await self._deliver(namespaces, kw.get("scope"))
+        return False
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize(
+    "owed",
+    [(SHADOW, "k_plain", False, SET_B, 1), (NS, "k_plain", True, 0, 2)],
+    ids=["labelled_copy", "removal"],
+)
+def test_under_postgres_a_hidden_row_clickhouse_lacks_yet_hides_its_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    owed: tuple[str, str, bool, int, int],
+) -> None:
+    """Fails when the judgment reads before ClickHouse holds a row Postgres committed that
+    the caller's labels hide, and so serves the receipts of its key as though every row
+    there were one it reads: a labelled copy of `k_plain` under the set the caller does not
+    read, and a version of it carrying the entry the caller does not hold. Once the row is
+    in ClickHouse the key is left out, so the wait must cover it."""
+    ch = asyncio.run(_world(tmp_path))
+    pending = _Owed(ch, owed)
+    monkeypatch.setattr(pg_validation, "published_reads", pending.published)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", pending.admit_review_rows)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _wired(monkeypatch, ch, HIDDEN)
+    answer = asyncio.run(_count_now() if read == "count" else _listed_now())
+    assert answer == _expected(read, ["k_set_a"])
+    assert not pending.owed
 
 
 async def _count_now() -> int:
@@ -496,8 +562,7 @@ def test_a_postgres_failure_of_the_label_set_check_withholds_the_namespace(
     fails the count or the list, or leaves the namespace unjudged: the namespace is judged,
     so the wait that follows withholds it and the answer notes why."""
     ch = asyncio.run(_world(tmp_path))
-    published = _Published(fails=True)
-    monkeypatch.setattr(pg_validation, "published_reads", published)
+    admitted = _Admitted(monkeypatch, fails=True)
     _wired(monkeypatch, ch, EVERY)
 
     async def unread(org: str, shadows: Any) -> dict[str, frozenset[int] | None]:
@@ -513,29 +578,35 @@ def test_a_postgres_failure_of_the_label_set_check_withholds_the_namespace(
 
     answer, notes = asyncio.run(one())
     assert answer == _expected(read, [])
-    assert published.waited == [([NS, SHADOW], EVERY)]
+    assert admitted.waited == [([NS, SHADOW], None)]
     assert len(notes) == 1 and notes[0].startswith("session: servings_unpublished")
 
 
-# The namespaces of a session served from past the bound of one read: each holds one key,
-# the first under a removal entry, the second's also in its shadow under a set; the
-# receipts are bob's.
-CUT = tuple(f"c{i:03d}" for i in range(513))
-CUT_SHADOW = naming.shadow_of(CUT[1])
+# A session served from more namespaces than one receipt reads: those within the bound,
+# each with one plain key, and three sorting past them, each with one key, `c_entry`'s
+# under a removal entry and `c_set`'s also in its shadow under a set. The receipts are
+# bob's.
+FIRST = tuple(f"a{i:03d}" for i in range(512))
+PAST = ("c_entry", "c_plain", "c_set")
+CUT_SHADOW = naming.shadow_of("c_set")
 CUT_SETS = {CUT_SHADOW: frozenset({SET_A})}
-# Callers that read every namespace: one served every row, one that does not hold the
-# entry, and one that does not read the set.
-CUT_WHOLE = LabelScope(targets=CUT, shadows={CUT_SHADOW: (SET_A,)}, loaded=CUT_SETS)
+# Callers: one served every row, one that does not hold the entry, one that does not read
+# the set.
+CUT_WHOLE = LabelScope(targets=FIRST + PAST, shadows={CUT_SHADOW: (SET_A,)}, loaded=CUT_SETS)
 CUT_ENTRY = LabelScope(
-    targets=CUT, unheld={CUT[0]: (ENTRY,)}, shadows={CUT_SHADOW: (SET_A,)}, loaded=CUT_SETS
+    targets=FIRST + PAST,
+    unheld={"c_entry": (ENTRY,)},
+    shadows={CUT_SHADOW: (SET_A,)},
+    loaded=CUT_SETS,
 )
-CUT_NO_SET = LabelScope(targets=CUT, loaded=CUT_SETS)
+CUT_NO_SET = LabelScope(targets=FIRST + PAST, loaded=CUT_SETS)
 
 
 async def _cut_world(tmp_path: Path) -> Counted:
-    ch = Counted(tmp_path, ddl("memory"), ddl("read_receipts"))
-    rows = [(ns, f"k{i}", i == 0, 0) for i, ns in enumerate(CUT)]
-    rows.append((CUT_SHADOW, "k1", False, SET_A))
+    ch = Counted(tmp_path, ddl("memory"), ddl("read_receipts"), ddl("agent_events"))
+    keys = [(ns, f"k{i}") for i, ns in enumerate(FIRST)] + [(ns, "k") for ns in PAST]
+    rows = [(ns, key, ns == "c_entry", 0) for ns, key in keys]
+    rows.append((CUT_SHADOW, "k", False, SET_A))
     values = ", ".join(
         f"('{ORG}', '{ns}', 'a', '-', '-', '{key}', 'semantic', 'v', 'active', 1, "
         f"{[ENTRY] if removed else []}, {label_set})"
@@ -544,16 +615,23 @@ async def _cut_world(tmp_path: Path) -> Counted:
     await ch.execute(f"INSERT INTO loom.memory ({_MEMORY}) VALUES {values}")
     at = (NOW - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
     receipts = ", ".join(
-        f"('{ORG}', '{ns}', 'memory', 'k{i}', 1, 'memory.search', 'r{i}', 'bob', '{SID}', '{at}')"
-        for i, ns in enumerate(CUT)
+        f"('{ORG}', '{ns}', 'memory', '{key}', 1, 'memory.search', 'r{i}', 'bob', '{SID}', '{at}')"
+        for i, (ns, key) in enumerate(keys)
     )
     await ch.execute(f"INSERT INTO loom.read_receipts ({_RECEIPT}) VALUES {receipts}")
     return ch
 
 
-def _cut_wired(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, scope: LabelScope) -> None:
+def _cut_wired(
+    monkeypatch: pytest.MonkeyPatch,
+    ch: KeptCH,
+    scope: LabelScope,
+    readable: Collection[str],
+    admin: Collection[str],
+) -> None:
     """The caller's label loader answers `scope`, in an org that may hold a labelled row,
-    where only the second namespace's shadow holds a live set."""
+    where only `c_set`'s shadow holds a live set; it administers every namespace within
+    the bound, and of those past it reads `readable` and administers `admin`."""
     import server.core.ch as _ch
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -565,97 +643,121 @@ def _cut_wired(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, scope: LabelScope) -
     async def live_set_ids_of(org: str, shadows: Any) -> dict[str, frozenset[int] | None]:
         return {shadow: CUT_SETS.get(shadow, frozenset()) for shadow in shadows}
 
+    async def row_reach(org: str, ns: str, role: Role) -> bool:
+        return ns in FIRST or ns in (readable if role is Role.VIEWER else admin)
+
+    async def others_places(org: str, asked: Any) -> frozenset[str]:
+        return frozenset()
+
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
     monkeypatch.setattr(namespace_labels, "live_set_ids_of", live_set_ids_of)
+    monkeypatch.setattr(coding_session_reach, "row_reach", row_reach)
+    monkeypatch.setattr(coding_session_reach, "others_places", others_places)
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
 
 
-def _cut_rows(readable: Sequence[str], admin: Sequence[str], own: str) -> SessionRows:
-    return SessionRows(
+async def _walked(own: str) -> session_walk.Walked[str]:
+    """The walk of the namespaces the session was served from, for a caller whose own
+    subject is `own`."""
+    base = SessionRows(
         org=ORG,
         session_id=SID,
         runs=(),
-        namespaces=tuple(readable),
-        admin=tuple(admin),
+        namespaces=(),
+        admin=(),
         own_subjects=(own,),
         since=NOW - timedelta(hours=1),
         until=NOW + timedelta(seconds=1),
     )
+    reach = session_walk.Reach(ORG)
+    stop_at = time.monotonic() + 60
+    return (await session_pages.namespaces_walks(reach, base, None, stop_at, cut=False))[1]
 
 
 @pytest.mark.parametrize(
-    ("scope", "readable", "admin", "own", "cut", "counted"),
+    ("scope", "readable", "admin", "own", "cut"),
     [
-        (CUT_WHOLE, CUT, CUT, "ana", True, False),
-        (CUT_WHOLE, CUT, CUT[:-1], "ana", False, True),
-        (CUT_WHOLE, CUT, CUT[:-1], "bob", True, True),
-        (CUT_WHOLE, CUT[:-1], CUT[:-1], "ana", False, False),
-        (CUT_ENTRY, CUT, CUT, "ana", False, True),
-        (CUT_NO_SET, CUT, CUT, "ana", False, True),
+        (CUT_WHOLE, {"c_plain"}, {"c_plain"}, "ana", True),
+        (CUT_WHOLE, {"c_plain"}, set(), "ana", False),
+        (CUT_WHOLE, {"c_plain"}, set(), "bob", True),
+        (CUT_WHOLE, set(), set(), "ana", False),
+        (CUT_ENTRY, {"c_entry"}, {"c_entry"}, "ana", False),
+        (CUT_NO_SET, {"c_set"}, {"c_set"}, "ana", False),
+        (CUT_WHOLE, {"c_set"}, {"c_set"}, "ana", True),
     ],
-    ids=["administered", "viewed_others", "viewed_own", "unread", "entry", "shadow_set"],
+    ids=[
+        "administered",
+        "viewed_others",
+        "viewed_own",
+        "unread",
+        "entry",
+        "shadow_set",
+        "shadow_set_read",
+    ],
 )
-def test_the_cut_past_the_namespaces_found_counts_only_receipts_the_caller_is_served(
+def test_the_cut_past_the_bound_follows_only_receipts_the_caller_is_served(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     scope: LabelScope,
-    readable: Sequence[str],
-    admin: Sequence[str],
+    readable: set[str],
+    admin: set[str],
     own: str,
     cut: bool,
-    counted: bool,
 ) -> None:
-    """Fails when a session whose receipts lie in more namespaces than one read lists is
-    marked truncated by a namespace the caller does not read, by another person's receipt
-    where it only views, by the receipt of a key whose row carries an entry it does not
-    hold, or by one whose shadow row is of a set it does not read; or when the cut of a
-    caller that administers every namespace and is served every row costs a statement.
-    Each case counts (`counted`) in one statement run as private work."""
+    """Fails when a namespace past the bound of those a session was served from marks the
+    receipt truncated while the caller does not read it, sees only another person's
+    receipt there where it only views, or sees only the receipt of a key whose row carries
+    an entry it does not hold or whose shadow row is of a set it does not read; or when one
+    where it is served a receipt marks no cut. The namespaces within the bound are kept
+    for the servings and checked by none of it. The first pages are the request's own
+    reads; the page past them, and the check of the namespaces of it the caller reads, one
+    statement, run as private work."""
     ch = asyncio.run(_cut_world(tmp_path))
-    _cut_wired(monkeypatch, ch, scope)
-    sent: list[str] = []
+    _cut_wired(monkeypatch, ch, scope, readable, admin)
+    sent: list[tuple[str, dict[str, Any]]] = []
     real = ch.query_all
 
     async def query_all(sql: str, *a: Any, **kw: Any) -> Any:
-        sent.append(sql)
+        sent.append((sql, kw.get("params") or {}))
         return await real(sql, *a, **kw)
 
     monkeypatch.setattr(ch, "query_all", query_all)
-    rows = _cut_rows(readable, admin, own)
-    assert asyncio.run(session_memory.served_past_cap(rows, list(CUT))) is cut
-    assert ch.sent == 0
-    assert sum("count() AS n" in sql for sql in sent) == int(counted)
+    walked = asyncio.run(_walked(own))
+    assert (walked.kept, walked.cut, walked.failed) == (list(FIRST), cut, None)
+    # The first page of the calls and of the servings, and nothing past them.
+    assert ch.sent == 2
+    pages = [p["after"] for sql, p in sent if "SELECT DISTINCT ns FROM" in sql]
+    assert pages == ["", "c_entry"]
+    checks = [p["ns"] for sql, p in sent if "SELECT 1 AS served" in sql]
+    assert checks == ([sorted(readable)] if readable else [])
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["published", "behind"])
 def test_under_postgres_the_cut_waits_for_the_namespaces_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """Fails when the judged cut reads before ClickHouse holds what Postgres committed in
-    the namespaces it judges, or marks a cut when that wait fails: it answers no and notes
-    why. The caller lacks an entry no row carries, so the first namespace is judged and
-    every receipt is served once the wait ends."""
+    """Fails when the judged check of the namespaces past the bound reads before
+    ClickHouse holds every memory row Postgres committed in them, whoever reads it, or
+    answers no cut when that wait fails: the wait's error ends the walk, which then tells
+    neither way, and nothing is noted there. The caller lacks an entry no row carries, so
+    `c_plain` is judged, and its receipt is served once the wait ends."""
     ch = asyncio.run(_cut_world(tmp_path))
-    published = _Published(fails)
-    monkeypatch.setattr(pg_validation, "published_reads", published)
+    admitted = _Admitted(monkeypatch, fails)
     scope = LabelScope(
-        targets=CUT,
-        unheld={CUT[0]: ("other#1:exclude",)},
+        targets=FIRST + PAST,
+        unheld={"c_plain": ("other#1:exclude",)},
         shadows={CUT_SHADOW: (SET_A,)},
         loaded=CUT_SETS,
     )
-    _cut_wired(monkeypatch, ch, scope)
+    _cut_wired(monkeypatch, ch, scope, {"c_plain"}, {"c_plain"})
 
-    async def one() -> tuple[bool, list[str]]:
+    async def one() -> tuple[session_walk.Walked[str], list[str]]:
         degradations.begin()
-        cut = await session_memory.served_past_cap(_cut_rows(CUT, CUT, "ana"), list(CUT))
-        return cut, degradations.current()
+        walked = await _walked("ana")
+        return walked, degradations.current()
 
-    answer, notes = asyncio.run(one())
-    assert published.waited == [(naming.every_key_name([CUT[0]]), scope)]
-    assert answer is not fails
-    if fails:
-        assert len(notes) == 1 and notes[0].startswith("session: servings_unpublished")
-    else:
-        assert notes == []
+    walked, notes = asyncio.run(one())
+    assert admitted.waited == [(naming.every_key_name(["c_plain"]), None)]
+    assert (walked.cut, notes) == (not fails, [])
+    assert isinstance(walked.failed, ProjectionBehindError) is fails

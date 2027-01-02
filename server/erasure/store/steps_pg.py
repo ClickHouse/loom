@@ -5716,7 +5716,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.content_speaker_keys": (
         "wrapped key material: the org's speaker key, which keys the HMACs of the speaker "
-        "keys on its content shards, stored wrapped under the org's wrap key; no content."
+        "keys and, through a subkey, of the chunks' lookup keys on its content shards, "
+        "stored wrapped under the org's wrap key; no content."
     ),
     "loom.content_shards": (
         "a content shard's kind, warehouse, database, state, target size and newest "

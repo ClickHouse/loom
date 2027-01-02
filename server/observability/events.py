@@ -461,11 +461,12 @@ async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
 
 
 async def write_marked_worker_event(event: AgentEvent) -> None:
-    """Commit a marked worker row, visible on return: a decision mining run of a source
-    whose counts no caller is shown (`source_names.spend_marked`), whose spend goes where a
-    marked request's goes. Like every marked row it lands in loom.agent_events_private,
-    which the queue never writes; an unmarked, request or reserved namespace's event is
-    refused (ValueError). Raises what the insert raises."""
+    """Commit a marked worker row, visible on return: a decision mining run or a
+    re-derivation's call booked to a source whose counts no caller is shown
+    (`source_names.spend_marked`), whose spend goes where a marked request's goes. Like
+    every marked row it lands in loom.agent_events_private, which the queue never writes;
+    an unmarked, request or reserved namespace's event is refused (ValueError). Raises what
+    the insert raises."""
     from server.core.naming import is_reserved_name
 
     if event.kind != "worker" or event.mirror_marked is not True:

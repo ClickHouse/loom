@@ -126,7 +126,7 @@ async def test_the_backport_gap_worker_places_a_trunk_by_its_namespace(
     async def refused() -> set[str]:
         return set()
 
-    monkeypatch.setattr(backport_gaps, "trunks", lambda: [(trunk, [])])
+    monkeypatch.setattr(backport_gaps, "trunks", lambda: [trunk])
     monkeypatch.setattr(bootstrap, "awaits_first_index", first_index)
     monkeypatch.setattr(backport_gaps.org_registry, "work_refused", refused)
     run = backport_gaps.BackportGapsResult()

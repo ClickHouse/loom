@@ -435,10 +435,31 @@ def _is_first_person_question(question: str) -> bool:
 
 # A list asks for plural items, or says so ("list", "all", "every"). "Which
 # region" names one thing; "which regions" and "list the regions" do not.
+# A leading context clause ends at a comma ("In the deploy runbook, who",
+# "According to the notes, what"). The wh-word at the start matches first, so
+# a later comma does not move the head.
+_WH_WORD = r"(?:who|what|when|where|which)"
+_OPTIONAL_PREP = r"(?:(?:in|on|at|to|for|from|of)\s+)?"
+# "which the team wrote" is a relative clause, not the question, so the head
+# is the later wh-word ("..., what books").
+_NOT_RELATIVE = (
+    r"(?!\s+(?:the|a|an|this|that|these|those|we|i|you|he|she|they|it|"
+    r"my|our|your|his|her|their|its)\b)"
+)
 _FACT_HEAD_RE = re.compile(
-    r"^\s*(?:(?:in|on|at|to|for|from|of)\s+)?(?:who|what|when|where|which)\b",
+    rf"^\s*(?:"
+    rf"{_OPTIONAL_PREP}{_WH_WORD}\b"
+    rf"|[A-Za-z][^?]*?,\s*{_OPTIONAL_PREP}{_WH_WORD}\b{_NOT_RELATIVE}"
+    rf")",
     re.IGNORECASE,
 )
+# A yes/no question is one fact, unless it asks to compare. Why, how, explain,
+# and list are excluded with the other long questions.
+_YES_NO_RE = re.compile(
+    r"^\s*(?:is|are|does|do|did|can|was|were|has|have)\b",
+    re.IGNORECASE,
+)
+_COMPARE_RE = re.compile(r"\bcompare\b", re.IGNORECASE)
 _LIST_CUE_RE = re.compile(r"\b(?:list|all|every(?:thing|one)?)\b", re.IGNORECASE)
 _ORDER_LIST_RE = re.compile(
     r"\b(?:chronological\s+)?order\s+of\b"
@@ -593,8 +614,12 @@ def is_list_question(query: str) -> bool:
 
 def is_single_fact_question(query: str) -> bool:
     """Whether the question asks for one fact: who, what, when, where, or which,
-    with a singular noun. How, why, a summary, and a list stay out. Pure."""
+    with a singular noun, including after a leading context clause, or a yes/no
+    question. How, why, a summary, a comparison, and a list or a set stay out.
+    Pure."""
     q = (query or "").strip()
     if not q or is_list_question(q) or _DETAILED_RE.search(q):
         return False
+    if _YES_NO_RE.match(q):
+        return _COMPARE_RE.search(q) is None
     return bool(_FACT_HEAD_RE.search(q))

@@ -32,8 +32,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.nesting_transports import wire
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+# The summary's cut keeps every row of the nine operations of work on a source's items.
+pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 
 FROM, TO = date(2026, 3, 1), date(2026, 3, 30)
@@ -328,8 +328,9 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
 
     monkeypatch.setattr(cost_store, "summary_rows", summary_read)
     monkeypatch.setattr(usage_measures, "compute_rows", compute_read)
-    # Of an operation that holds no decision mining row, so the mining cut, which holds the
-    # store parts back itself (`cost._mining_cut`), does not apply: the label judgement does.
+    # Of an operation that holds no row of work on a source's items, so the cut, which holds
+    # the store parts back itself (`cost._source_cut`), does not apply: the label judgement
+    # does.
     body = {
         "org": "o",
         "namespace": "n",

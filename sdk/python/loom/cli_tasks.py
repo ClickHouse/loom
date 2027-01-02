@@ -58,9 +58,8 @@ how a weekly reminder is closed. `reassign` cancels a task and posts its copy to
 inbox (`--to`), with `--reason`, and prints both.
 
 `inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes
-of the org you may post to. With `--everywhere` the operation reads the org's inboxes in
-name order up to `--limit` (its own default when not given) and keeps yours among them,
-so an org with more inboxes than that lists only some: raise `--limit`.
+of the org you may post to, in name order, at most `--limit` of them (the operation's own
+default when not given).
 
 Every write is sent at once and prints the new state. `--json` prints the operation's
 answer: for `complete` the answer of the call that completes, and for `show --history`
@@ -248,8 +247,7 @@ def _inboxes_parser(actions: Any) -> None:
         "--limit",
         type=int,
         metavar="N",
-        help="read at most N inboxes in name order, with --everywhere of the whole org "
-        "(default: the operation's)",
+        help="list at most N inboxes in name order (default: the operation's)",
     )
 
 

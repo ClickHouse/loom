@@ -7,12 +7,15 @@ labelled fix of the window and writes one row per (fix, branch) into
 loom.code_backport_gaps; this handler is a keyed read of that table: one branch's rows (a
 range read on the key prefix) or every branch's, gaps first, the fixes a
 `v<branch>-must-backport` label names first within a verdict, newest fix first, with counts
-per verdict and per branch, the pass's stamps, and `stale` when no pass has written the
-trunk or the last one is older than two intervals. Every branch namespace is authorized
-first, fail closed (the same read gate the other fan-outs share); rows of a branch the
-configuration no longer names are not served. Over a trunk whose tracker reads Loom's
-store, which the pass skips, the handler reads no row of the table and answers no row, zero
-counts, empty stamps and `stale`.
+per verdict and per branch, the pass's stamps, and `stale` when a branch it covers has no
+row or its newest row is older than two intervals. A branch the caller names is authorized
+first, fail closed (the same read gate the other fan-outs share); with none named the
+report covers the newest configured branches the caller reads among those the pass
+computes (`branches_in_reach`), and the rows, the counts, the pass's stamps and `stale`
+come from those branches' rows alone. Rows of a branch the configuration no longer names
+are not served. Over a trunk whose tracker reads Loom's store, which the pass skips, or for
+a caller that reads no release branch, the handler reads no row of the table and answers no
+row, zero counts, empty stamps and `stale`.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.api.models_history import CodeBackportGapsOutput
-from server.code.app.backport import resolve_branches
+from server.code.app.backport import branches_in_reach
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.store.backport_gaps import CodeBackportGapsRepo, GapRow, GapStats
@@ -101,21 +104,14 @@ def is_stale(last: datetime | None, *, now: datetime) -> bool:
 
 
 async def handle_code_backport_gaps(input: Any) -> Any:
-    from server.code.app import search_fanout as fanout
     from server.code.app.index.packs import stored_tracker_rows_unread
 
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     wanted = [str(input.branch).strip()] if str(input.branch or "").strip() else []
-    branches = resolve_branches(org, ns, wanted)
-    skipped_branches: list[dict[str, str]] = []
-    if branches and not wanted:  # an expansion Loom made skips and discloses
-        readable, skipped_branches = await fanout.readable_subset(org, [b for b, _ in branches])
-        branches = [b for b in branches if b[0] in set(readable)]
+    branches, skipped_branches = await branches_in_reach(org, ns, wanted, op="code.backport_gaps")
     branch_ns = [b for b, _ in branches]
-    if branch_ns:
-        await fanout.authorize(org, branch_ns, op="code.backport_gaps")
     # the nightly pass writes no row of a trunk whose tracker reads Loom's store
     unread = await stored_tracker_rows_unread(org, ns)
     now = naive_utc_now()
@@ -142,7 +138,11 @@ async def handle_code_backport_gaps(input: Any) -> Any:
                 limit=int(input.limit),
                 branches=branch_ns,
             )
-        stats = GapStats(0, 0, None, None) if unread else await repo.namespace_stats(org, ns)
+        stats = (
+            GapStats(0, 0, None, None)
+            if unread or not branch_ns
+            else await repo.namespace_stats(org, ns, branches=branch_ns)
+        )
     allowed = set(branch_ns)
     rows = rank_rows([wire_row(r) for r in raw if str(r.get("branch_namespace") or "") in allowed])
     rows = rows[: int(input.limit)]
@@ -170,7 +170,7 @@ async def handle_code_backport_gaps(input: Any) -> Any:
             "first_computed": _iso(stats.first_computed),
             "last_computed": _iso(stats.last_computed),
         },
-        stale=is_stale(stats.last_computed, now=now),
+        stale=not branch_ns or any(is_stale(stats.branch_last.get(b), now=now) for b in branch_ns),
         ms=int((time.monotonic() - started) * 1000),
     )
 
