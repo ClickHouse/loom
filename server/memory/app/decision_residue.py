@@ -72,17 +72,17 @@ since, or with no record, is left. No row living on under the namespace's name i
 whole (`_judge`), and one a person wrote a version of there reads as restored, since a
 namespace's restore of a snapshot taken before the purge brings the memory back with its id
 (`_brought_back`). Where the turn keeps such a row of a key the saga took whole, the key's
-history in the shadow loses every text, that row's own too, in place: its rows stay, so the
-key stays on the shadow's pages and is judged at each walk, and it goes with that row once
-nothing keeps the row, while the saga's record lasts. A process keeps, with its turns in a
-namespace, the start of its last whole walk through the shadow's pages and the memory ids
-the audit named (`AuditMark`), so after its first walk a key's read of the audit starts a
-day before that walk did; an audit row readable more than a day after its time is found
-only by a process that had not walked the shadow. A record has limits: a saga's lives as
-long as the erasure's ledger row, about 90 days after the request, a wait row 90 days
-after its release, and an audit write fails open and the audit's retention drops rows;
-past its record a key is left, a row kept under the namespace's name and its rows in the
-shadow, their texts redacted, included.
+history in the shadow loses every text up to the move's tombstone the page read, that row's
+own too, in place: its rows stay, so the key stays on the shadow's pages and is judged at
+each walk, and it goes with that row once nothing keeps the row, while the saga's record
+lasts. A process keeps, with its turns in a namespace, the start of its last whole walk
+through the shadow's pages and the memory ids the audit named (`AuditMark`), so after its
+first walk a key's read of the audit starts a day before that walk did; an audit row
+readable more than a day after its time is found only by a process that had not walked the
+shadow. A record has limits: a saga's lives as long as the erasure's ledger row, about 90
+days after the request, a wait row 90 days after its release, and an audit write fails open
+and the audit's retention drops rows; past its record a key is left, a row kept under the
+namespace's name and its rows in the shadow, their texts redacted, included.
 
 Each row whose head the purge took is audited `deleted` (`decision.cascade`, reason
 `source_removed:<cause>`), carrying the label of the row as the pass read it, and counted
@@ -640,9 +640,9 @@ async def _judge(
     privacy cause's. Such a row of a key an erasure's record found reads as restored where
     a person wrote it or a version of it there (`_brought_back`), and its key is held for
     the next walk while that history cannot be read whole. The key's rows in the shadow,
-    which that purge asked for, go with it, and where the turn keeps it, lose every text,
-    its own too (`_Page.whole`): a purge of them alone would leave the pass no key to judge
-    that row by once nothing keeps it."""
+    which that purge asked for, go with it, and where the turn keeps it, lose every text up
+    to the move's tombstone the page read, its own too (`_Page.whole`): a purge of them
+    alone would leave the pass no key to judge that row by once nothing keeps it."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     there = {k: read[i] for k, i in idents.items() if i in read}
