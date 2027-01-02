@@ -383,14 +383,12 @@ live and for `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days after it retires 
 1. The candidates are the served records of the org's person kinds (`EntitySpec.person`),
    in the namespaces the reader may read (viewer, under the request's audience), that hold
    one of the identity's keys, and one hop on: the records holding a key those records
-   hold, at most 32 keys an identity, its own first. Only that one hop is taken, so a
-   chain of shared addresses never joins two people. A namespace whose grant cannot be
-   verified is not read and is noted (`identity: entity_reach_unverified`). The person kinds
-   are paged through the reader's reach as the namespaces of an address's kind are
-   ([resolving a mention](#resolving-a-mention)): at most 100 of those in readable
-   namespaces, past which the answer carries `identity: entity_namespaces_capped`, and
-   `identity: entity_namespaces_unscanned` when the 10 pages end before the org's person
-   kinds do.
+   hold, at most 32 keys an identity, its own first. Only that one hop is taken, so a chain
+   of shared addresses never joins two people. A namespace whose grant cannot be verified
+   is not read and is noted (`identity: entity_reach_unverified`). The person kinds are
+   read as the namespaces of an address's kind are
+   ([resolving a mention](#resolving-a-mention)): within the reader's reach, at most 100 in
+   namespaces it reads, past which the answer carries `identity: entity_namespaces_capped`.
 2. Within one namespace and kind, several holders of one key count only when they are one
    identity (`verified_join`: distinct origins, at most 8, no `different` decision
    between two of them), so a reused address resolves nobody through that key. No holder
@@ -463,26 +461,34 @@ mentions, with a tie context given rather than read.
 
 The reads it binds:
 
-1. The namespaces of each address's kind are those whose accepted entity type of that name has a
-   spec and that the caller bound to the call may read (`readable_kind_namespaces`). The org's
-   namespaces of the kind are read by name in pages of 100, each page cached per process, and
-   each page goes through the caller's reach (`authz.readable_among`, viewer) before the next
-   is read, the pages of every kind of the call in step, so one check judges a step's pages
-   together. The read keeps at most 100 readable namespaces per kind; only past 100 readable
-   ones does the answer carry `entity_namespaces_capped`, so the namespaces the caller cannot
-   read neither push a readable one out nor set the note. The pages stop after 10: when the
-   first 1,000 namespaces of the kind hold 100 or fewer the caller reads and more follow, the
-   read keeps those it found and the answer carries `entity_namespaces_unscanned`, since a
-   namespace the caller reads may lie past them. That note is the one place the namespaces a
-   caller cannot read show, and only in an org with more than 1,000 namespaces of one kind:
-   the bound keeps the cost of each read fixed. A namespace whose grant cannot be checked is
-   left out and noted `entity_reach_unverified`. A record, alias, decision
-   or suggestion row outside the readable namespaces is never read or counted, so an unreadable
-   namespace changes neither the targets nor the outcome. With sign-in on and no caller bound,
-   no namespace is readable, the namespaces of the kind are not read and nothing resolves; with
-   sign-in off, every namespace of the kind is readable. The link target check, which asks with no caller and whose answer reaches none
-   (`holders`), reads the first 100 namespaces of the kind (`kind_namespaces`), past which it
-   notes `entity_namespaces_capped`.
+1. The namespaces of each address's kind are those whose accepted entity type of that name has
+   a spec and that the caller bound to the call may read. One statement finds them, bounded to
+   the caller's reach (`entity_read._caller_reach`). A caller that reads no further than its
+   claims and grants lists the namespaces it reads (`context.resolve_my_namespaces`) and, of
+   the code namespaces anyone in the org reads, the configured code entries its own or its
+   creator's grants name, the collections it reads and the branches that take their readers,
+   those its gate admits. A caller that reads past its claims in its own org (an org admin's
+   reach, a flat `*` claim), and with sign-in off no caller, reads every namespace of the org
+   but those an org-wide read leaves out (`context.every_namespace_scope`). The gate then
+   decides each namespace the statement finds (`authz.CachedGate`, viewer, from the cached
+   grant maps). The read keeps at most 100 per kind, and only past 100 the caller reads does
+   the answer carry `entity_namespaces_capped`: a page of 101 of which the gate refused one is
+   followed by the next, and where the scope lists only what the gate admits, one statement
+   decides. A namespace the caller cannot read neither pushes a readable one out nor sets a
+   note. A request reads each kind once, by principal, reach, org and kind
+   (`request_work.memo`), and each answer carries the notes of that read. No process cache
+   holds the list, so a namespace that registers the kind is found by the next request. A
+   listed scope reads only the listed namespaces' ontology rows; a caller that reads past its
+   claims reads every ontology row of the org, once per request and kind. A namespace whose
+   grant cannot be checked is left out and noted `entity_reach_unverified`, and so are those a
+   failed read of the caller's reach leaves out (the code directory, the namespace label
+   state). A record, alias, decision or suggestion row outside the readable namespaces is never
+   read or counted, so an unreadable namespace changes neither the targets nor the outcome.
+   With sign-in on and no caller bound, no namespace is readable, the namespaces of the kind
+   are not read and nothing resolves; with sign-in off, every namespace of the kind is
+   readable. The link target check (`holders`), which asks with no caller and whose answer
+   reaches none, reads every namespace of the kind, page by page with no cut
+   (`kind_namespace_pages`).
 2. One read of `loom.address_aliases` by the addresses' keys finds the entity alias rows in
    those namespaces, at most 32 per address by namespace and canonical address. An address with
    more is cut there and the answer carries `entity_aliases_capped`.

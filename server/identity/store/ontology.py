@@ -349,24 +349,27 @@ async def entity_kind_namespaces(
     limit: int,
     after: str = "",
     namespaces: Sequence[str] | None = None,
+    scope: str = "",
+    scope_params: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The namespaces of the org whose entity type `kind`, accepted or a follow of the
-    org's live type (`_live_type`), carries a spec, by name, after `after` and, given
-    `namespaces`, among them alone, at most `limit`. The org layer holds no spec
-    (`org_field_not_allowed`), so `_org` is never one."""
+    org's live type (`_live_type`), carries a spec, by name, after `after`, given
+    `namespaces` among them alone, and within `scope`, a filter over the column
+    `namespace` that starts ` AND ` (bound in `scope_params`), at most `limit`. The org
+    layer holds no spec (`org_field_not_allowed`), so `_org` is never one."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "kind": kind, "limit": limit}
-    scope = ""
+    params: dict[str, Any] = {**(scope_params or {}), "org": org, "kind": kind, "limit": limit}
     if after:
-        scope += "AND namespace > {after:String} "
+        scope += " AND namespace > {after:String}"
         params["after"] = after
     if namespaces is not None:
-        scope += "AND namespace IN {reach:Array(String)} "
-        params["reach"] = sorted(set(namespaces))
+        term, bound = ch_params.one_of("namespace", sorted(set(namespaces)), "reach")
+        scope += f" AND {term}"
+        params |= bound
     rows = await ch.query_all(
         f"SELECT namespace FROM {TABLE} FINAL "
-        f"WHERE org = {{org:String}} {scope}AND kind = 'entity_type' AND name = {{kind:String}} "
+        f"WHERE org = {{org:String}}{scope} AND kind = 'entity_type' AND name = {{kind:String}} "
         f"AND {_live_type('org = {org:String}')} AND entity_spec != '' "
         "ORDER BY namespace LIMIT {limit:UInt32}",
         params=params,
@@ -426,22 +429,24 @@ async def person_kind_specs(
     *,
     limit: int,
     after: tuple[str, str] | None = None,
+    scope: str = "",
+    scope_params: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str]]:
     """(namespace, kind, spec) of each entity type of the org, accepted or a follow of the
     org's live type (`_live_type`), whose spec marks its records people, by namespace and
-    kind, after `after` (a namespace and kind), at most `limit`."""
-    params: dict[str, Any] = {"org": org, "limit": limit}
-    past = ""
+    kind, after `after` (a namespace and kind) and within `scope`, a filter over the
+    column `namespace` that starts ` AND ` (bound in `scope_params`), at most `limit`."""
+    params: dict[str, Any] = {**(scope_params or {}), "org": org, "limit": limit}
     if after is not None:
-        past = (
-            "AND namespace >= {after_ns:String} "
-            "AND (namespace, name) > ({after_ns:String}, {after_name:String}) "
+        scope += (
+            " AND namespace >= {after_ns:String}"
+            " AND (namespace, name) > ({after_ns:String}, {after_name:String})"
         )
         params |= {"after_ns": after[0], "after_name": after[1]}
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, name, entity_spec FROM {TABLE} FINAL "
-        f"WHERE org = {{org:String}} {past}AND kind = 'entity_type' "
+        f"WHERE org = {{org:String}}{scope} AND kind = 'entity_type' "
         f"AND {_live_type('org = {org:String}')} "
         "AND entity_spec != '' AND JSONExtractBool(entity_spec, 'person') "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",

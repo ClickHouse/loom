@@ -123,10 +123,16 @@ async def _code_link_namespaces(mp: pytest.MonkeyPatch) -> None:
 
 
 async def _entity_namespaces(mp: pytest.MonkeyPatch) -> None:
+    from server.auth.jwt import AuthInfo
+    from server.identity.store import ontology as ontology_store
     from server.memory.app import entity_read
 
-    mp.setattr(entity_read, "current_auth", object)
-    assert await entity_read.readable_namespaces(ORG, [HIDDEN, "team"]) == ["team"]
+    auth = AuthInfo(subject="u", org=ORG, namespaces=("team",), roles=(), is_service_account=False)
+    caller = entity_read._Reach(ORG, ("", {}), authz.CachedGate(auth, ORG))
+    mp.setattr(entity_read, "current_auth", lambda: auth)
+    mp.setattr(entity_read, "_caller_reach", AsyncMock(return_value=caller))
+    mp.setattr(ontology_store, "entity_kind_namespaces", AsyncMock(return_value=[HIDDEN, "team"]))
+    assert await entity_read._kind_readable(ORG, ["service"]) == {"service": ["team"]}
 
 
 async def _guidance_sources(mp: pytest.MonkeyPatch) -> None:

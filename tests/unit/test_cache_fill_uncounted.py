@@ -7,8 +7,7 @@ misses them fills: an org's vector index state (`index_state._state`,
 the memory copy (`patch_parts.patch_free`), which of an org's shadows a search reads
 through their copy (`shadow_copy._readable`), the serving state of an org's extractors
 (`link_audits.read_index`), the key kinds an org's source profiles declare
-(`key_outputs._declaring`), the namespaces of an org's entity kinds
-(`namespace_ontology.kind_namespaces`, `person_kinds`), an org's namespace kinds
+(`key_outputs._declaring`), an org's namespace kinds
 (`namespace_kinds`, and its Postgres snapshot, `registry_snapshots.OrgSnapshots`), the
 people who left an org's directory (`decision_owners.inactive_keys`), every org's
 blacklist patterns (`blacklist_guard`), an org's code repository groups
@@ -61,8 +60,7 @@ from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import warm as replica_warm
-from server.identity.app import namespace_kinds, namespace_ontology
-from server.identity.store import ontology as ontology_store
+from server.identity.app import namespace_kinds
 from server.knowledge.app import key_outputs, link_audits, shadow_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import source_rules
@@ -168,14 +166,6 @@ class _Store:
     async def declared_key_kinds(self, org: str) -> list[tuple[str, str, str, list[str]]]:
         self.read()
         return [(ns, "src", f"s-{ns}", ["ticket"]) for ns in self.namespaces]
-
-    async def kind_namespaces(self, *_: Any, **__: Any) -> list[str]:
-        self.read()
-        return list(self.namespaces)
-
-    async def person_kind_specs(self, *_: Any, **__: Any) -> list[tuple[str, str, str]]:
-        self.read()
-        return [(ns, "person", "{}") for ns in self.namespaces]
 
     async def fleet_at(self, *_: Any, **__: Any) -> bool:
         self.read()
@@ -301,11 +291,6 @@ def _content(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(content_directory, "current", store.current)
 
 
-async def _every(names: list[str]) -> list[str]:
-    """The gate of a caller that reads every namespace it is asked about."""
-    return names
-
-
 def _enforced(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
 
@@ -377,14 +362,6 @@ READS: dict[str, _Read] = {
         "knowledge.source.key_kinds",
     ),
     "graph_support": _Read("facts.traverse", lambda: graph_support.applies(ORG, "team-a")),
-    "kind_namespaces": _Read(
-        "knowledge.get", lambda: namespace_ontology.kind_namespaces(ORG, "person")
-    ),
-    "readable_kind_namespaces": _Read(
-        "knowledge.get",
-        lambda: namespace_ontology.readable_kind_namespaces(ORG, ["person"], _every),
-    ),
-    "person_kinds": _Read("memory.list", lambda: namespace_ontology.person_kinds(ORG, _every)),
     "namespace_kinds": _Read("memory.search", lambda: namespace_kinds.kind_map(ORG)),
     "namespace_kinds_postgres": _Read(
         "memory.search", lambda: namespace_kinds.kind_map(ORG), setup=_postgres
@@ -483,8 +460,6 @@ def _stores(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(source_rules, "declared_key_kinds", store.declared_key_kinds)
     monkeypatch.setattr(status_store, "read_resume_cursors", store.nothing)
     monkeypatch.setattr(status_store, "pass_summaries", store.nothing)
-    monkeypatch.setattr(ontology_store, "entity_kind_namespaces", store.kind_namespaces)
-    monkeypatch.setattr(ontology_store, "person_kind_specs", store.person_kind_specs)
     monkeypatch.setattr(repo_groups, "groups_of_org", store.nothing)
 
 

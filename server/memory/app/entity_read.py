@@ -3,10 +3,12 @@ find the record a read of an address serves and describe it, list the records jo
 one by a verified key, and give the live call a record's kind binds
 (docs/architecture/entity-identity.md#resolving-a-mention).
 
-Every read binds only the namespaces of the address's kind that the caller may read
-(`authz.row_reach`, viewer): a record, alias, decision or suggestion row outside them is
-never read or counted, and one whose grant cannot be verified is left out and noted
-(`identity: entity_reach_unverified`). A record that cannot be read answers as missing.
+Every read binds only the namespaces of the address's kind that the caller may read: a
+statement bounded to the caller's reach finds them (`_caller_reach`), and the gate
+decides each (`authz.CachedGate`, viewer). A record, alias, decision or suggestion row
+outside them is never read or counted, and one whose grant cannot be verified is left out
+and noted (`identity: entity_reach_unverified`). A record that cannot be read answers as
+missing.
 The caller is the auth bound to the running call (`server.auth.context.current_auth_var`):
 an op's caller, or the principal a worker binds before it resolves for that principal.
 With none bound while sign-in is on, nothing is readable, so a pass that forgot to bind
@@ -22,21 +24,42 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import partial
 from itertools import batched
-from typing import Final, Literal, cast
+from typing import Any, Final, Literal, cast
 
-from server.auth.authz import readable_among
-from server.auth.context import current_auth
-from server.auth.fail_closed import keeping_unverified
-from server.core import keyed_hash, namespace_write_marks
+from server.auth import reach
+from server.auth.authz import CachedGate, row_reach
+from server.auth.context import (
+    current_auth,
+    every_namespace_scope,
+    readable_collections,
+    reads_past_claims,
+    resolve_my_namespaces,
+)
+from server.auth.directory import (
+    ClassificationUnavailable,
+    code_entries_once,
+    directory,
+    repositories_read_once,
+)
+from server.auth.fail_closed import (
+    keeping_unverified,
+    note_answered_unverified,
+    noting_failures,
+)
+from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import keyed_hash, namespace_write_marks, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.ch_params import one_of
 from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import (
-    kind_namespaces,
+    Scope,
+    kind_namespace_pages,
     load_entity_kinds,
     readable_kind_namespaces,
+    readable_person_kinds,
 )
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
@@ -61,6 +84,7 @@ from server.memory.store import entity_pairs
 from server.memory.store import entity_records as store
 from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations, metrics
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -68,6 +92,12 @@ log = logging.getLogger(__name__)
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
 TARGETS_MAX: Final = 10  # not a setting: the tied records one resolution names
 JOINED_MAX: Final = 8  # not a setting: the records one record lists as joined
+# The request memos of what the caller reads of each entity kind (`_kind_readable`) and of
+# the person kinds (`person_kinds`), by principal, reach, org and kind: a links read
+# resolves its mentions and then reads their live calls, and a fetch serves its addresses
+# in parts.
+_KIND_READS: Final = "entity_read.kind_namespaces"
+_PERSON_KINDS: Final = "entity_read.person_kinds"
 
 Outcome = Literal["exact", "verified", "suggested", "tied", "unresolved"]
 # How an address reached a record: a decision alias, its own key or a declared alias, or
@@ -193,24 +223,169 @@ def nothing_readable() -> bool:
     return current_auth() is None and settings.auth_actually_required()
 
 
-async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
-    """The namespaces among `namespaces` the caller may read, by name; none when no
-    caller is bound while sign-in is on. One whose grant could not be verified is left
-    out and noted, naming no namespace."""
-    if nothing_readable():
-        return []
-    with keeping_unverified():
-        return await readable_among(org, namespaces, unverified="entity_reach_unverified")
+@dataclass(frozen=True)
+class _Read:
+    """What the caller reads of an org's entity kinds: `rows`, at most
+    KIND_NAMESPACES_MAX, whether more it reads follow (`capped`), and whether a namespace
+    was left out because its reach could not be verified (`unverified`)."""
+
+    rows: tuple[Any, ...]
+    capped: bool
+    unverified: bool
+
+    def noted(self) -> tuple[Any, ...]:
+        """`rows`, the read's notes made: `identity: entity_namespaces_capped` and
+        `identity: entity_reach_unverified`, naming no namespace."""
+        if self.capped:
+            degradations.partial("identity", "entity_namespaces_capped")
+        if self.unverified:
+            degradations.partial("identity", "entity_reach_unverified")
+        return self.rows
+
+
+@dataclass
+class _Reach:
+    """The caller's reach for a read of `org`'s entity kinds: `scope`, the namespaces a
+    statement bounds the read to, None when it reads none, and `gate`, which decides each
+    namespace the statement finds (`authz.row_reach` with no caller bound); `unverified`
+    once a namespace it may read was left out because a read its reach needed failed."""
+
+    org: str
+    scope: Scope | None
+    gate: CachedGate | None
+    unverified: bool = False
+
+    async def readable(self, names: list[str]) -> list[str]:
+        """Those of `names` the gate lets the caller read, in order."""
+        kept = []
+        for ns in names:
+            if self.gate is None:
+                verdict = await row_reach(self.org, ns)
+            else:
+                verdict = await self.gate.verdict(ns, Role.VIEWER)
+            self.unverified |= verdict is None
+            if verdict:
+                kept.append(ns)
+        return kept
+
+    async def kind_namespaces(self, kind: str) -> tuple[tuple[str, ...], bool]:
+        if self.scope is None:
+            return (), False
+        return await readable_kind_namespaces(self.org, kind, self.scope, self.readable)
+
+    async def person_kinds(self) -> tuple[tuple[tuple[str, str], ...], bool]:
+        if self.scope is None:
+            return (), False
+        return await readable_person_kinds(self.org, self.scope, self.readable)
+
+
+async def _caller_reach(org: str) -> _Reach:
+    """The bound caller's `_Reach` in `org`, with sign-in on or off:
+
+    - a caller that reads no further than its claims and grants: the namespaces its gate
+      admits of those it may read (`_member_namespaces`), listed;
+    - a caller that reads past its claims in its own org (`context.reads_past_claims`: an
+      org admin's reach, a flat `*` claim), and with sign-in off no caller: every
+      namespace of the org but those an org-wide read leaves out
+      (`context.every_namespace_scope`). When the namespace label state cannot be read,
+      none, noted.
+
+    The scope binds the namespaces the caller may read, never the org's others, so what
+    it finds, and the cap it is held to, do not depend on namespaces the caller does not
+    read."""
+    auth = current_auth()
+    gate = None if auth is None else CachedGate(auth, org)
+    if auth is not None and gate is not None and not (auth.org == org and reads_past_claims(auth)):
+        names, unverified = await _member_namespaces(auth, org, gate)
+        if not names:
+            return _Reach(org, None, gate, unverified)
+        term, params = one_of("namespace", names, "kind_reach")
+        return _Reach(org, (f" AND {term}", params), gate, unverified)
+    try:
+        view = await every_namespace_scope(org)
+    except LabelStateUnavailable:
+        note_answered_unverified()
+        return _Reach(org, None, gate, unverified=True)
+    if not view.accessible:
+        return _Reach(org, None, gate)
+    return _Reach(org, (view.where, view.params), gate)
+
+
+async def _member_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> tuple[list[str], bool]:
+    """The namespaces of `org` a caller that reads no further than its claims and grants
+    may read, as `gate` admits them, sorted, and whether a read they need failed, which
+    leaves some out: those it reads by its claim, its grants, its collections, a bot
+    run's working namespaces and the branches that take their readers
+    (`context.resolve_my_namespaces`), and, of those the gate admits past them, the ones
+    it admits: the code namespaces anyone in the org reads
+    (`directory().org_readable_code_namespaces`), the configured code entries its own or
+    its creator's grant names (which a scoped or delegated token reads whatever its claim
+    names), the collections it reads, and the branches that take their readers. Every
+    one is asked of `gate`, which holds the cached grant maps, so no namespace's grant
+    rows are read."""
+    mine, unverified = await noting_failures(resolve_my_namespaces(org))
+    names = set(mine)
+    more = set(await readable_collections(org) or ())
+    subjects = [None, *([auth.creator] if auth.creator else [])]
+    for subject in subjects:
+        for ns, rank in (await gate.grants(subject)).ranks.items():
+            if rank and directory().code_entry(org, ns) is not None:
+                more.add(ns)
+    try:
+        more |= await directory().org_readable_code_namespaces(org)
+    except ClassificationUnavailable:
+        unverified = True
+    for branches in directory().inheriting_branches(org, sorted(more)).values():
+        more.update(branches)
+    for ns in sorted(more - names):
+        verdict = await gate.verdict(ns, Role.VIEWER)
+        unverified |= verdict is None
+        if verdict:
+            names.add(ns)
+    return sorted(names), unverified
+
+
+def _memo_key(org: str) -> tuple[object, ...]:
+    """The key of the caller's reads of `org`'s entity kinds in the request memo: its
+    principal, the reach the request is bound to, and the org."""
+    return (current_auth(), reach.current(), org)
 
 
 async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]:
-    """kind -> the namespaces that hold the kind the caller may read, by name, the cap
-    applied after the reach (`namespace_ontology.readable_kind_namespaces`); none, with
-    no read of them, when no namespace is readable."""
+    """kind -> the namespaces that hold the kind the caller may read, by name, at most
+    KIND_NAMESPACES_MAX, the cap applied after the reach (`_caller_reach`); each kind is
+    read once per request (`request_work.memo`), and its notes made at every call. None,
+    with no read, when no namespace is readable."""
+    kinds = sorted(set(kinds))
     if nothing_readable():
         return {k: [] for k in kinds}
-    held = await readable_kind_namespaces(org, kinds, partial(readable_namespaces, org))
-    return {k: list(names) for k, names in held.items()}
+    memo = request_work.memo(_KIND_READS)
+    key = _memo_key(org)
+    missing = [k for k in kinds if (*key, k) not in memo]
+    if missing:
+        with repositories_read_once(), code_entries_once(), keeping_unverified():
+            caller = await _caller_reach(org)
+            got = await asyncio.gather(*(caller.kind_namespaces(k) for k in missing))
+        for k, (names, capped) in zip(missing, got, strict=True):
+            memo[(*key, k)] = _Read(names, capped, caller.unverified)
+    return {k: list(memo[(*key, k)].noted()) for k in kinds}
+
+
+async def person_kinds(org: str) -> list[tuple[str, str]]:
+    """(namespace, kind) of each person kind of the org in a namespace the caller may read,
+    by namespace and kind, at most KIND_NAMESPACES_MAX, the cap applied after the reach
+    (`_caller_reach`); read once per request, its notes made at every call. None, with no
+    read, when no namespace is readable."""
+    if nothing_readable():
+        return []
+    memo = request_work.memo(_PERSON_KINDS)
+    key = _memo_key(org)
+    if key not in memo:
+        with repositories_read_once(), code_entries_once(), keeping_unverified():
+            caller = await _caller_reach(org)
+            kinds, capped = await caller.person_kinds()
+        memo[key] = _Read(kinds, capped, caller.unverified)
+    return list(memo[key].noted())
 
 
 def _bounded(addresses: Sequence[str]) -> dict[str, EntityRef]:
@@ -593,26 +768,28 @@ async def holders(org: str, addresses: Iterable[str]) -> dict[str, tuple[str, ..
     """Each of the entity `addresses` -> the namespaces, sorted, with a live record its
     alias rows or its own key reach; an address no live record answers is absent. No
     reach filter: the link target check calls it with no caller, and its answer never
-    reaches one. One alias read and one key read per kind and MAX_ADDRESSES addresses."""
+    reaches one. Every namespace of each kind is read, with no cut
+    (`namespace_ontology.kind_namespace_pages`): one alias read and one key read per page
+    of the kind's namespaces and MAX_ADDRESSES of its addresses."""
     canon = {a: address_of(ref.kind, ref.key) for a in addresses if (ref := parse_address(a))}
     refs = {c: ref for c in canon.values() if (ref := parse_address(c)) is not None}
-    if not refs:
-        return {}
-    kinds = sorted({ref.kind for ref in refs.values()})
-    held = await asyncio.gather(*(kind_namespaces(org, k) for k in kinds))
-    every = dict(zip(kinds, held, strict=True))
-    found: dict[str, tuple[str, ...]] = {}
-    for part in batched(sorted(refs), MAX_ADDRESSES):
-        reached = await _found(org, {a: refs[a] for a in part}, every, sequential=False)
-        for a, f in reached.items():
-            live = [
-                ns
-                for ns, ts in f.by_ns.items()
-                if any(t.record.state == "live" for t in ts.values())
-            ]
-            if live:
-                found[a] = tuple(sorted(live))
-    return {a: found[c] for a, c in canon.items() if c in found}
+    by_kind: dict[str, list[str]] = defaultdict(list)
+    for a in sorted(refs):
+        by_kind[refs[a].kind].append(a)
+    live: dict[str, set[str]] = defaultdict(set)
+    for kind, held in sorted(by_kind.items()):
+        async for page in kind_namespace_pages(org, kind):
+            for part in batched(held, MAX_ADDRESSES):
+                reached = await _found(
+                    org, {a: refs[a] for a in part}, {kind: page}, sequential=False
+                )
+                for a, f in reached.items():
+                    live[a].update(
+                        ns
+                        for ns, ts in f.by_ns.items()
+                        if any(t.record.state == "live" for t in ts.values())
+                    )
+    return {a: tuple(sorted(live[c])) for a, c in canon.items() if live.get(c)}
 
 
 async def resolve_links(org: str, links: Sequence[MentionRef]) -> list[Resolution]:

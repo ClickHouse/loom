@@ -24,13 +24,15 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, fail_closed
+from server.auth.context import OrgScopeFilter
 from server.core import ch as ch_mod
-from server.core import keyed_hash
+from server.core import keyed_hash, request_work
 from server.identity.app import namespace_ontology
 from server.identity.store import ontology as ontology_store
 from server.knowledge.app import entity_link_reads
@@ -120,11 +122,31 @@ class World:
         self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
         self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
         self.sequential: list[str] = []
-        # the `after` of each read of a kind's namespaces
+        # the `after` of each read of a kind's namespaces, and the namespaces its scope lists
         self.kind_reads: list[str] = []
+        self.kind_scopes: list[set[str] | None] = []
+        # the org-readable code namespaces, which the caller's claims and grants leave out,
+        # and the caller's grants by namespace
+        self.code: set[str] = set()
+        self.grants: dict[str, int] = {}
 
-        async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+        async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
             return self.reach.get(ns, False)
+
+        async def verdict(gate: Any, ns: str, role: Any, **kw: Any) -> bool | None:
+            return self.reach.get(ns, False)
+
+        async def grants(gate: Any, subject: str | None = None) -> Any:
+            return SimpleNamespace(ranks=dict(self.grants))
+
+        async def resolve_my_namespaces(org: str, *a: Any, **kw: Any) -> list[str]:
+            # the gate's own check drops a namespace it could not verify, noting the read
+            if None in self.reach.values():
+                fail_closed.note_unreadable()
+            return sorted(ns for ns, ok in self.reach.items() if ok and ns not in self.code)
+
+        async def readable_collections(org: str) -> list[str]:
+            return []
 
         async def entity_kind_namespaces(
             org: str,
@@ -133,13 +155,23 @@ class World:
             limit: int,
             after: str = "",
             namespaces: Sequence[str] | None = None,
+            scope: str = "",
+            scope_params: Mapping[str, Any] | None = None,
             **kw: Any,
         ) -> list[str]:
+            listed = _bound(scope_params or {}, "kind_reach")
+            hidden = _bound(scope_params or {}, "ns_hidden") or set()
             self.kind_reads.append(after)
+            self.kind_scopes.append(listed)
             held = sorted(self.kinds.get(kind, ()))
-            return [ns for ns in held if ns > after and (namespaces is None or ns in namespaces)][
-                :limit
-            ]
+            return [
+                ns
+                for ns in held
+                if ns > after
+                and (namespaces is None or ns in namespaces)
+                and (listed is None or ns in listed)
+                and ns not in hidden
+            ][:limit]
 
         async def alias_rows(
             org: str, keys: Sequence[int], readable: Sequence[str]
@@ -240,6 +272,12 @@ class World:
             return await alias_rows(org, keys, readable)
 
         monkeypatch.setattr(authz, "row_reach", row_reach)
+        monkeypatch.setattr(entity_read, "row_reach", row_reach)
+        monkeypatch.setattr(authz.CachedGate, "verdict", verdict)
+        monkeypatch.setattr(authz.CachedGate, "grants", grants)
+        monkeypatch.setattr(entity_read, "resolve_my_namespaces", resolve_my_namespaces)
+        monkeypatch.setattr(entity_read, "readable_collections", readable_collections)
+        monkeypatch.setattr(entity_read, "directory", lambda: _Directory(self.code))
         monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(entity_read, "load_entity_kinds", load_entity_kinds)
         monkeypatch.setattr(entity_read, "context_facets", context_facets)
@@ -262,6 +300,30 @@ class World:
         self.aliases.append(
             entity_link_reads.AliasRow(key("acme", a), ns, a, target, owner or target, reason)
         )
+
+
+def _bound(params: Mapping[str, Any], name: str) -> set[str] | None:
+    """The namespaces a scope binds under `name` and its parts (`ch_params.one_of`), None
+    when it binds none."""
+    parts = [v for k, v in params.items() if k == name or k.startswith(f"{name}_")]
+    return None if not parts else {ns for part in parts for ns in part}
+
+
+class _Directory:
+    """The namespace directory's code entries: `code` are configured and readable
+    org-wide, with no branch taking their readers."""
+
+    def __init__(self, code: set[str]) -> None:
+        self.code = code
+
+    def code_entry(self, org: str, ns: str) -> object | None:
+        return object() if ns in self.code else None
+
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        return set(self.code)
+
+    def inheriting_branches(self, org: str, trunks: Sequence[str]) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 @pytest.fixture
@@ -481,32 +543,106 @@ async def test_past_the_cap_the_first_readable_namespaces_are_read_and_noted(
     assert noted == []
 
 
-async def test_the_pages_of_a_kinds_namespaces_stop_at_their_bound_and_say_so(
+async def test_a_members_read_lists_only_the_namespaces_its_gate_admits(world: World) -> None:
+    """A caller that reads no further than its claims and grants binds into the statement
+    the namespaces its claims and grants reach and, of the code namespaces the org reads,
+    those its gate admits, so the statement finds no namespace it may not read: one read
+    of the kind, whatever the org's other namespaces. Fails when the statement reads the
+    org's namespaces of the kind past the caller's reach."""
+    world.kinds["service"] = (*_namespaces(150), "repo", "repo-closed")
+    world.code = {"repo", "repo-closed"}
+    world.reach = {"ns-120": True, "repo": True, "repo-closed": False}
+    world.records += [_record("repo", "billing")]
+    got = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"].record.namespace == "repo"
+    assert world.kind_reads == [""]
+    assert world.kind_scopes == [{"ns-120", "repo"}]
+    assert world.key_reads[-1][0] == ["ns-120", "repo"]
+
+
+async def test_a_caller_that_reads_past_its_claims_reads_the_org_but_what_it_hides(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A caller that reads few of the kind's many namespaces is answered after a bounded
-    read: the pages stop after KIND_NAMESPACE_PAGES_MAX, noted, and the namespaces they
-    found readable are read; each page is read once per process however many callers
-    page through it."""
+    """A flat `*` claim reads the kind's namespaces org-wide but those an org-wide read
+    hides from it (`every_namespace_scope`). Past a full page the gate refused part of,
+    the next page is read, until the cap is decided or the namespaces end, with no bound
+    and no note: the answer is whole, however many the gate refused."""
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
-    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACES_MAX", 10)
-    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACE_PAGES_MAX", 3)
-    world.kinds["service"] = _namespaces(50)
-    world.reach = {"ns-005": True, "ns-025": True, "ns-045": True}
-    world.records += [_record(ns, "billing", seen=i) for i, ns in enumerate(world.reach)]
-    got = await entity_read.served_records("acme", ["entity:service/billing"])
-    assert got["entity:service/billing"].record.namespace == "ns-025"
-    assert world.key_reads[-1][0] == ["ns-005", "ns-025"]
-    assert world.kind_reads == ["", "ns-009", "ns-019"]
-    assert noted == [("identity", "entity_namespaces_unscanned")]
-    noted.clear()
-    # one more page reaches the rest, and the pages read before are not read again
-    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACE_PAGES_MAX", 5)
-    got = await entity_read.served_records("acme", ["entity:service/billing"])
+
+    async def every_namespace_scope(org: str) -> OrgScopeFilter:
+        return OrgScopeFilter(
+            accessible=True,
+            where=" AND namespace NOT IN {ns_hidden:Array(String)}",
+            params={"ns_hidden": ["secret"]},
+        )
+
+    monkeypatch.setattr(entity_read, "every_namespace_scope", every_namespace_scope)
+    world.records += [_record(ns, "billing", seen=i) for i, ns in enumerate(("eng", "secret"))]
+    with acting_as(principal("viewer", namespaces=("*",))):
+        got = await entity_read.served_records("acme", ["entity:service/billing"])
+        assert got["entity:service/billing"].record.namespace == "eng"
+        assert world.kind_scopes == [None]
+        assert world.key_reads[-1][0] == ["eng", "ops"]
+        monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACES_MAX", 10)
+        world.kinds["service"] = _namespaces(50)
+        world.reach = {"ns-005": True, "ns-025": True, "ns-045": True}
+        world.records += [_record(ns, "billing", seen=10 + i) for i, ns in enumerate(world.reach)]
+        world.kind_reads.clear()
+        got = await entity_read.served_records("acme", ["entity:service/billing"])
     assert got["entity:service/billing"].record.namespace == "ns-045"
-    assert world.kind_reads == ["", "ns-009", "ns-019", "ns-029", "ns-039"]
+    assert world.kind_reads == ["", "ns-010", "ns-021", "ns-032", "ns-043"]
+    assert world.key_reads[-1][0] == ["ns-005", "ns-025", "ns-045"]
     assert noted == []
+
+
+async def test_with_sign_in_off_and_no_caller_every_namespace_of_the_kind_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With sign-in off and no caller bound, the statement lists no namespace: it reads
+    every namespace of the kind but the reserved names, and the gate decides each."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    world.records += [_record("eng", "billing")]
+    with acting_as(None):
+        got = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert got["entity:service/billing"].record.namespace == "eng"
+    assert world.kind_scopes == [None]
+    assert world.key_reads[-1][0] == ["eng", "ops"]
+
+
+async def test_a_request_reads_a_kinds_namespaces_once_and_notes_each_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request's reads of one kind share one read of its namespaces, as a links read's
+    resolution and live calls do, and each answer still carries the cut it was read with.
+    A caller bound anew reads the kind again. Fails when each read of the request reads
+    the kind's namespaces again."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    world.kinds["service"] = _namespaces(101)
+    world.reach = dict.fromkeys(_namespaces(101), True)
+    address = "entity:service/billing"
+    with request_work.bind(request_work.RequestWork()):
+        await entity_read.resolve_links("acme", [entity_read.MentionRef(address)])
+        await entity_read.live_calls("acme", [address])
+        assert world.kind_reads == [""]
+        assert noted == [("identity", "entity_namespaces_capped")] * 2
+        with acting_as(principal("viewer", namespaces=("ns-000",))):
+            await entity_read.live_calls("acme", [address])
+    assert world.kind_reads == ["", ""]
+
+
+async def test_holders_read_every_namespace_of_the_kind_with_no_cut(world: World) -> None:
+    """The link target check finds a live record in a namespace past the kind's first 100:
+    every page of the kind's namespaces is read. Fails when holders reads the first 100
+    alone, which leaves the link unresolved on every recheck."""
+    world.kinds["service"] = _namespaces(150)
+    world.records += [_record("ns-120", "billing")]
+    with acting_as(None):
+        got = await entity_read.holders("acme", ["entity:service/billing"])
+    assert got == {"entity:service/billing": ("ns-120",)}
+    assert world.kind_reads == ["", "ns-099"]
+    assert [nss[-1] for nss, _kind, _keys in world.key_reads] == ["ns-099", "ns-149"]
 
 
 async def test_a_record_carries_its_kinds_live_binding_as_a_call_to_make(world: World) -> None:

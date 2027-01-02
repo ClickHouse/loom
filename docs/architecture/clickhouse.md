@@ -4977,10 +4977,10 @@ request read first:
   patch parts of the memory copy's table (`patch_parts.patch_free`);
 - an org's rows past the caller's namespaces: its vector index state, the shadows a search
   reads through their copy, the key kinds its source profiles declare (whose read carries
-  `knowledge.source.key_kinds`), the namespaces of its entity kinds and person kinds, its
-  namespace kinds (under the Postgres authority every per-org registry snapshot,
-  `registry_snapshots.OrgSnapshots`), the people who left its directory and their person
-  keys (`decision_owners.inactive_keys`), and its code repository groups;
+  `knowledge.source.key_kinds`), its namespace kinds (under the Postgres authority every
+  per-org registry snapshot, `registry_snapshots.OrgSnapshots`), the people who left its
+  directory and their person keys (`decision_owners.inactive_keys`), and its code
+  repository groups;
 - every org's rows: the blacklist's patterns, with the watermark or the generations that
   say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.

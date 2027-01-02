@@ -297,7 +297,7 @@ async def _held_elsewhere(
     identity has (VERIFIED_HOLDERS_MAX, a shared address to the reads); and the key of
     each address held so in any namespace of the reach, a record by its key only in a
     namespace that holds its kind, the only ones a mention resolves through, every one of
-    them read past the process cache (`kind_namespace_pages`). A mention of it may name
+    them read now and uncut (`kind_namespace_pages`). A mention of it may name
     that record. A record counts only as the reads that resolve a mention serve it: live,
     or retired within the history window."""
     days = settings.knowledge_entity_catalog_history_days

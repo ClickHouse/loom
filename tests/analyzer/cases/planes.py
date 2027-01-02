@@ -3235,13 +3235,23 @@ async def _ontology_org_reach(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_person_kinds(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The entity types of an org whose spec marks their records people, where each one
-    names its kind (its own type or a follow of the org's live type), from the start and
-    after a page's last one, the namespaces that hold one kind's spec, and the next
-    namespace the entity walk visits."""
+    names its kind (its own type or a follow of the org's live type), and the namespaces
+    that hold one kind's spec: uncut, among given namespaces, and for a caller's read
+    within the namespaces it lists or past those an org-wide read hides, after a page's
+    last one; and the next namespace the entity walk visits."""
+    from server.core.ch_params import none_of, one_of
     from server.identity.store import ontology
 
-    await ontology.person_kind_specs(ORG, limit=101, ch=ch)
-    await ontology.person_kind_specs(ORG, limit=101, after=(NS, "employee"), ch=ch)
+    listed, listed_params = one_of("namespace", [NS, "ops"], "kind_reach")
+    hidden, hidden_params = none_of("namespace", ["secret"], "ns_hidden")
+    for scope, params in ((f" AND {listed}", listed_params), (f" AND {hidden}", hidden_params)):
+        await ontology.person_kind_specs(ORG, limit=101, scope=scope, scope_params=params, ch=ch)
+        await ontology.person_kind_specs(
+            ORG, limit=101, after=(NS, "employee"), scope=scope, scope_params=params, ch=ch
+        )
+        await ontology.entity_kind_namespaces(
+            ORG, "employee", limit=101, after=NS, scope=scope, scope_params=params, ch=ch
+        )
     await ontology.entity_kind_namespaces(
         ORG, "employee", limit=101, after="eng", namespaces=[NS], ch=ch
     )

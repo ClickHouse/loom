@@ -12,7 +12,8 @@ The plan:
 - each address only in the namespace where it is theirs, and none that a record outside
   the plan holds there, unless that record retired past the history window;
 - mention links only of the addresses no one else holds in any namespace of the reach
-  that holds their kind, every page of those namespaces read past the process cache;
+  that holds their kind, every page of those namespaces read now and uncut, never a
+  caller's capped list;
 - a record's own address naming its pair rows where someone else's alias holds it, and a
   stranger's `same` on it kept;
 - under a reach, every read binds it; past a bound, the plan fails closed.
@@ -38,6 +39,7 @@ from server.core import keyed_hash
 from server.core.errors import LoomServerError
 from server.erasure.domain.person_hash import person_hash
 from server.identity.app import namespace_ontology
+from server.identity.store import ontology as ontology_store
 from server.knowledge.app import entity_link_reads
 from server.memory.app import entity_person_erasure as plans
 from server.memory.domain import entity_kinds as ek
@@ -289,8 +291,8 @@ class Plane:
             for page in batched(held, namespace_ontology.KIND_NAMESPACES_MAX):
                 yield page
 
-        async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
-            raise AssertionError("an erasure plan never reads the process cache")
+        async def capped(*_: Any, **__: Any) -> list[Any]:
+            raise AssertionError("an erasure plan reads a kind's namespaces uncut, now")
 
         async def refs_holding(
             org: str,
@@ -360,7 +362,9 @@ class Plane:
         monkeypatch.setattr(records_store, "by_match_keys", by_match_keys)
         monkeypatch.setattr(records_store, "refs_holding", refs_holding)
         monkeypatch.setattr(namespace_ontology, "kind_namespace_pages", kind_namespace_pages)
-        monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
+        # every read of a kind's namespaces but the plan's own pages: a caller's capped list
+        monkeypatch.setattr(ontology_store, "entity_kind_namespaces", capped)
+        monkeypatch.setattr(ontology_store, "person_kind_specs", capped)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
         monkeypatch.setattr(pairs_store, "pairs_naming", pairs_naming)
         monkeypatch.setattr(entity_link_reads, "aliases_owned_by", aliases_owned_by)
