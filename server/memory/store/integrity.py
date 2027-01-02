@@ -84,6 +84,7 @@ INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key
      AND m.memory_key = e.memory_key
 """
 
+
 def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]:
     where = ""
     params: dict[str, Any] = {}
