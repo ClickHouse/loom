@@ -257,18 +257,20 @@ materialized view on every insert; it is the history that `memory.history`,
 
 A history row carries `version` (the write's nanosecond epoch), `written_at`, `value`,
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
-`redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
+`redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. It also
+carries the version's `tags`, its attestation (`verified_by`, `verified_at`,
+`verified_sha256`) and its lock (`lock_mode`, `lock_reason`, `lock_until`). `created_at`
 is the row's first write and repeats on every version. `actor` is who wrote the value
 the version holds, which for a version that changes only the row's state is the writer
 of the version before it ([who wrote it](#who-wrote-it-actor-and-source-class)).
-`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value
-the version serves: the hash
-`memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
-results take. Under the ClickHouse authority an object's stored text can hold a null
-member, an empty object, a whole float or a dotted key that the served value drops or
-renders otherwise, so the hash of that text can differ. Under the Postgres authority a
-head serves its stored text. A history row's `value` is the stored text, so for such an
-object under ClickHouse `content_sha256` is not the hash of `value`.
+`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value the
+version serves: the hash `memory.get` answers for it as the head, which
+`if_match_sha256` and a required suite's results take. Under the ClickHouse authority an
+object's stored text can hold a null member, an empty object, a whole float or a dotted
+key that the served value drops or renders otherwise, so the hash of that text can
+differ. Under the Postgres authority a head serves its stored text. A history row's
+`value` is the stored text, so for such an object under ClickHouse `content_sha256` is
+not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
 `memory.reject` was called with (at most 512 characters), or the one stored for a
@@ -357,7 +359,10 @@ earlier revision it redacts names `expired:anonymize` alone: the expiry reason m
 text copied from outside Loom, and only the anonymized revision names the class it was
 written under. A `memory.redact` of the anonymized revision leaves that reason as stored
 ([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
-deletion is listed with `withheld: "refused"` and no text.
+deletion is listed with `withheld: "refused"` and no text. A revision listed without its
+text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no
+`set-aside-note:`, `sensitivity:` or `attribute:` tag, each taken from that text or
+written about it; it keeps `verified_by`, `verified_at`, `lock_mode` and `lock_until`.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -848,6 +853,9 @@ with who verified each and when
 
 - An edit makes an attestation `stale` until someone re-verifies, except that a person's
   own edit of a text a person verified verifies the new text under the editor's name.
+  `memory.history` serves `verified_sha256` on a version whose served text it names: a
+  version that carries the attestation of an earlier text lists who attested and when,
+  and no hash ([versions](#versions-memoryhistory)).
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too.
