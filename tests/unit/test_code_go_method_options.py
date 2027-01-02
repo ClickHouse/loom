@@ -516,6 +516,9 @@ async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
         "for _, row := range r.records() {",
         "if row := r.current(); row != nil {",
         "row := r.current(); if row != nil {",
+        "switch row := any(rows[0]).(type) { case *Record:",
+        "select { case row := <-r.records:",
+        "if row := <-r.records; row != nil {",
     ],
 )
 async def test_a_record_from_a_collection_or_method_can_be_the_destination(loop: str) -> None:

@@ -369,13 +369,23 @@ def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) ->
         # A call in an initializer can fill a field through its address.
         if node.type == "unary_expression" and _text(node, "operator") == "&":
             return set()
-        if node.type in {
-            "inc_statement",
-            "dec_statement",
-            "func_literal",
-            "go_statement",
-            "defer_statement",
-        }:
+        # Type switches and channel operations can introduce aliases
+        # without an ordinary assignment. Accept only understood control flow.
+        if node.type == "func_literal" or (
+            node.type.endswith("_statement")
+            and node.type
+            not in {
+                "if_statement",
+                "for_statement",
+                "assignment_statement",
+                "expression_statement",
+                "return_statement",
+                "break_statement",
+                "continue_statement",
+            }
+        ):
+            return set()
+        if node.type == "unary_expression" and _text(node, "operator") == "<-":
             return set()
         if node.type == "call_expression" and node != call:
             function = _field(node, "function")
