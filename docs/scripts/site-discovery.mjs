@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { escape } from "html-escaper";
 import { localizedDocumentationOverview } from "../lib/documentation-routes.mjs";
+import { annotateSitemapAlternates } from "./guide-alternates.mjs";
 
 const origin = "https://loom.clickhouse.com";
 const daumOwnershipProof =
@@ -142,8 +143,11 @@ export function publishSiteDiscovery(staticRoot, { root, aliases, homeLocales = 
     return `  <url><loc>${loc}</loc>${lastmod}${alternatesByPath.get(path) ?? ""}</url>`;
   });
 
-  writeFileSync(docsSitemap, docs);
-  writeFileSync(new URL("sitemap.xml", staticRoot), docs.replace("</urlset>", `${siteEntries.join("\n")}\n</urlset>`));
+  writeFileSync(docsSitemap, annotateSitemapAlternates(docs));
+  writeFileSync(
+    new URL("sitemap.xml", staticRoot),
+    annotateSitemapAlternates(docs.replace("</urlset>", `${siteEntries.join("\n")}\n</urlset>`)),
+  );
   writeFileSync(
     new URL("robots.txt", staticRoot),
     `User-agent: *\nAllow: /\n\nSitemap: ${origin}/sitemap.xml\n\n${daumOwnershipProof}\n`,

@@ -18,7 +18,7 @@ from server.code.app.search.java_documentation import (
     same_object,
 )
 from server.code.app.search.java_members import _LITERAL, _request
-from server.code.app.search.java_overloads import _literal, _quote
+from server.code.app.search.java_overloads import _arguments, _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.related_methods import _eligible, place_support
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -88,9 +88,10 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
         if not terminal:
             continue
         name = terminal[2]
-        kind = _literal(terminal[1], name)
-        if not kind or len(re.findall(rf"\b{re.escape(name)}\s*\(", query)) != 1:
+        kinds = _arguments(terminal[1], "", name)
+        if len(kinds) != 1 or len(re.findall(rf"\b{re.escape(name)}\s*\(", query)) != 1:
             continue
+        kind = kinds[0]
         candidates = [
             u
             for u in [*ranked, *duplicates]

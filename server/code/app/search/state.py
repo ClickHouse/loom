@@ -248,6 +248,8 @@ class _SearchState:
     direct_sources: tuple[list[CodeUnit], frozenset[str]] | None = None
     # Physical ranges to use when the group would exceed the reply budget.
     result_windows: dict[str, ResultWindow] = dc_field(default_factory=dict)
+    # A verified options declaration can use space left after annotation.
+    option_table_id: str = ""
     # Only retained through first-page serving, to verify a split factory.
     script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
