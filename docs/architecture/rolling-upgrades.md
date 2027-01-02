@@ -39932,7 +39932,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_fact_relations_sql.py` and `tests/unit/test_facts_handlers.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1475. **The limit on open change requests counts the changes its caller is shown** (no
+1476. **The limit on open change requests counts the changes its caller is shown** (no
       migration, no setting; one output field). N refuses `memory.suggest_change` with 429
       `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
       shows the caller: of a memory it reads, with every ask's label admitting it. That is
