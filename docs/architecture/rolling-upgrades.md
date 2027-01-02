@@ -41253,8 +41253,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `verify.residue` records the same outcome on either build. After a saga that passed
       `memory.retire` the user's keys are gone and no later erasure of the user finds a
       chunk by them. While both builds serve, a `user_id` erasure is certain to delete the
-      chunks stamped with an empty `user_id` only when N runs both steps: request it once
-      every replica is on N. The change stores nothing, so a rollback needs no step.
+      chunks stamped with an empty `user_id` when N runs both steps: request it once every
+      replica is on N. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_erasure_user_chunks_sql.py`, `tests/unit/test_memory_refusals.py`
       and `tests/integration/test_erasure_summary_derived_live_ch.py` check N's side; the
       mixed-version gate does not check this rule.

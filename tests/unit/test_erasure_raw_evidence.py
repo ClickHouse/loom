@@ -140,12 +140,12 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
 
 
 def test_only_a_no_user_spelling_is_formatted_into_a_statement() -> None:
-    """`quoted_users` renders the fixed spellings of a row stamped with no user and raises
+    """`no_user_literals` renders the fixed spellings of a row stamped with no user and raises
     on any other value: what it returns is formatted into SQL."""
-    assert erasure_predicates.quoted_users(erasure_predicates.NO_CHUNK_USER) == "'-', ''"
-    assert erasure_predicates.quoted_users(("-",)) == "'-'"
+    assert erasure_predicates.no_user_literals(erasure_predicates.NO_CHUNK_USER) == "'-', ''"
+    assert erasure_predicates.no_user_literals(("-",)) == "'-'"
     with pytest.raises(ValueError, match="NO_CHUNK_USER"):
-        erasure_predicates.quoted_users(("-", "alice"))
+        erasure_predicates.no_user_literals(("-", "alice"))
 
 
 def test_memory_chunks_namespace_scope() -> None:

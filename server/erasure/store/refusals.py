@@ -25,7 +25,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_SUMMARIES,
     USER_SUMMARY_CHUNKS,
-    quoted_users,
+    no_user_literals,
 )
 from server.erasure.store.scope_reads import user_summary_rows
 
@@ -553,7 +553,7 @@ async def _capture_native_dependents(
     where = (
         f"org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
         "IN {identities:Array(Tuple(String,String,String,String))} OR "
-        f"(user_id IN ({quoted_users(no_user)}) AND (namespace, {parent}) "
+        f"(user_id IN ({no_user_literals(no_user)}) AND (namespace, {parent}) "
         "IN {legacy:Array(Tuple(String,String))})) "
         "AND value != {empty_text:String}"
     )
