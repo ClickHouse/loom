@@ -168,6 +168,7 @@ import re
 import secrets
 import sys
 import time
+import traceback
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -2155,9 +2156,14 @@ def share(queries: Sequence[corpus.Query], i: int) -> list[corpus.Query]:
     return list(queries[i - 1 :: max(gates.NEIGHBOUR_COUNTS)])
 
 
-def apply_settings(values: Mapping[str, Any]) -> None:
-    """A child process's settings set to `values`, those of the process that started it."""
-    for name, value in values.items():
+def follow_parent(configured: Mapping[str, Any]) -> None:
+    """A child process tied to the process that started it: it exits once that process is
+    gone (`content_scale_loaders.exit_with_parent`), as a parent killed with SIGKILL stops
+    none of its children, and takes that process's settings (`configured`)."""
+    from bench import content_scale_loaders as loaders  # it reads this module's helpers
+
+    loaders.exit_with_parent()
+    for name, value in configured.items():
         setattr(settings, name, value)
 
 
@@ -2177,7 +2183,7 @@ def neighbour_process(
     process that started it (`configured`): `concurrency` searches at once, each query
     drawn at random from `queries` by a generator seeded from `seed`, until `stop` is set,
     `ready` set once it searches; the searches that failed left in `failed`."""
-    apply_settings(configured)
+    follow_parent(configured)
     failed.value = asyncio.run(_neighbour(org, queries, caller, concurrency, seed, stop, ready))
 
 
@@ -2710,16 +2716,21 @@ async def vector_times(
     found: Visible,
     writes: asyncio.Task[None],
     seen: Callable[[Sequence[bytes]], Awaitable[Mapping[bytes, int]]],
+    drain: Drain,
 ) -> tuple[list[float], int]:
     """Each written document's time from its write's answer to a read of every chunk's code
     row (`seen`), read every `VISIBLE_POLL_S` while `writes` runs and after it, until each
     was read or `gates.VECTOR_VISIBLE_S` passed since the last answer. A document never
-    read counts the time it was waited for, and how many were not is given beside."""
+    read counts the time it was waited for, and how many were not is given beside.
+    RuntimeError once `drain`'s process is gone: what it left unembedded is the harness's
+    failure, not the time a document takes to be seen."""
     times: list[float] = []
     done: set[bytes] = set()
     while True:
         finished = writes.done()
         await asyncio.sleep(VISIBLE_POLL_S)
+        if not drain.alive():
+            raise RuntimeError(f"the drain's process exited with {drain.process.exitcode}")
         pending = [k for k in found.acked if k not in done]
         for part in itertools.batched(pending, POLL_KEYS):
             got = await seen(part)
@@ -2738,22 +2749,44 @@ async def vector_times(
                 return [*times, *(now - at for at in left)], len(left)
 
 
-def drain_process(*, configured: Mapping[str, Any], stop: Flag, ready: Flag) -> None:
+@dataclass(frozen=True)
+class Drain:
+    """The embedding drain `draining` runs: its process, and how many of its passes
+    failed."""
+
+    process: Any
+    failed: Synchronized[int]
+
+    def alive(self) -> bool:
+        return bool(self.process.is_alive())
+
+    def failed_passes(self) -> int:
+        return int(self.failed.value)
+
+
+def drain_process(
+    *, configured: Mapping[str, Any], stop: Flag, ready: Flag, failed: Synchronized[int]
+) -> None:
     """The embedding drain in a process of its own, under the settings of the process that
     started it (`configured`), a pass every `content_embed_drain_interval_seconds` as its
-    worker runs, until `stop` is set; `ready` set once it drains."""
-    apply_settings(configured)
-    asyncio.run(_drain(stop, ready))
+    worker runs, until `stop` is set; `ready` set once it drains, and the passes that
+    failed counted in `failed`."""
+    follow_parent(configured)
+    asyncio.run(_drain(stop, ready, failed))
 
 
-async def _drain(stop: Flag, ready: Flag) -> None:
+async def _drain(stop: Flag, ready: Flag, failed: Synchronized[int]) -> None:
     await pg.open_pool()
     cell = ch.get_client()
     try:
         await cell.connect()
         ready.set()
         while not stop.is_set():
-            await embed_drain.drain()
+            try:
+                await embed_drain.drain()
+            except Exception:  # noqa: BLE001 — a failed pass must not end the drain
+                traceback.print_exc()
+                failed.value += 1
             await asyncio.sleep(settings.content_embed_drain_interval_seconds)
     finally:
         await ch.disconnect_content_shard_clients()
@@ -2762,17 +2795,18 @@ async def _drain(stop: Flag, ready: Flag) -> None:
 
 
 @contextlib.asynccontextmanager
-async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator[None]:
+async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator[Drain]:
     """The embedding drain running in a process of its own (`target`) under this
-    process's settings while the block runs, the block started once it drains."""
+    process's settings while the block runs, the block started once it drains and given
+    the drain."""
     ctx = multiprocessing.get_context("spawn")
-    stop, ready = ctx.Event(), ctx.Event()
-    kwargs = {"configured": dict(settings), "stop": stop, "ready": ready}
+    stop, ready, failed = ctx.Event(), ctx.Event(), ctx.Value(ctypes.c_longlong, 0)
+    kwargs = {"configured": dict(settings), "stop": stop, "ready": ready, "failed": failed}
     process = ctx.Process(target=target, kwargs=kwargs, daemon=True)
     process.start()
     try:
         await _started(process, ready, "the drain")
-        yield
+        yield Drain(process, failed)
     finally:
         stop.set()
         await asyncio.to_thread(process.join, DRAIN_STOP_S)
@@ -2815,7 +2849,7 @@ def holder_process(
     `namespace`, which takes the lease of the document's bucket under
     `load.LOADER_ADDRESS`, where no listener answers; then sets `ready` and waits to be
     killed."""
-    apply_settings(configured)
+    follow_parent(configured)
     asyncio.run(_holder(org, namespace, spec, index, group, ready))
 
 
@@ -2906,11 +2940,11 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
     search, _ = await _clients(run)
     found = Visible()
     async with listening():
-        async with draining():
+        async with draining() as drain:
             writes = asyncio.create_task(visible_writes(entry, docs, group, found))
             try:
                 times, unseen = await vector_times(
-                    found, writes, functools.partial(coded, search, entry)
+                    found, writes, functools.partial(coded, search, entry), drain
                 )
             finally:
                 writes.cancel()
@@ -2918,12 +2952,18 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
     write_ms = [t.ms for t in found.timed]
     if not write_ms or not times:
         raise RuntimeError(f"the visibility leg timed no write: {found.refused} refused")
-    print(f"visibility: {len(times)} documents, {unseen} not seen, holder {held}", flush=True)
+    failed = drain.failed_passes()
+    print(
+        f"visibility: {len(times)} documents, {unseen} not seen, {failed} drain passes "
+        f"failed, holder {held}",
+        flush=True,
+    )
     return {
         "vector_p50_s": load.quantile(times, 0.5),
         "vector_p99_s": load.quantile(times, 0.99),
         "documents": len(times),
         "unseen": unseen,
+        "drain_failed_passes": failed,
         "refused": found.refused,
         "write_p50_ms": load.quantile(write_ms, 0.5),
         "write_p99_ms": load.quantile(write_ms, 0.99),
@@ -3253,13 +3293,15 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     """The erasure_passes section. The shard's masking watermarks are moved to the leg's
     start (`masking_from_now`), then one document in `ENDED_EVERY` of the directory
     namespace the load wrote has its live version ended, half deleted and half superseded by
-    a new version; once they are past the recount's settle time, up to which the pass stages
-    heads, the masking pass runs on the shard, then the compaction pass. Its figures come
-    from the passes' statements and the parts the tables gained (`mask_figures`); the
-    superseded versions' rows in the patched tables read before the masking pass, after it
-    and after the compaction with no patch part applied; whether a patch part still masks a
-    part; once `old_parts_lifetime` and `CACHE_MARGIN_S` passed, the cached keys of parts
-    gone and a cache-key drop (`cache_keys`); and the merge rates (`merge_rates`).
+    a new version, a supersede counted once a new version is live and `refused` otherwise
+    (RuntimeError when none is); once they are past the recount's settle time, up to which
+    the pass stages heads, the masking pass runs on the shard, then the compaction pass. Its
+    figures come from the passes' statements and the parts the tables gained
+    (`mask_figures`); the superseded versions' rows in the patched tables read before the
+    masking pass, after it and after the compaction with no patch part applied; whether a
+    patch part still masks a part; once `old_parts_lifetime` and `CACHE_MARGIN_S` passed,
+    the cached keys of parts gone and a cache-key drop (`cache_keys`); and the merge rates
+    (`merge_rates`).
 
     The versions it ends are saved before it ends them (`ERASURE_ENDS`): a resumed run whose
     killed run saved them ends those still live alone, and counts them all. Once the masking
@@ -3299,9 +3341,15 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
         raise RuntimeError("the erasure leg deleted no version")
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
+    # The versions a new one replaced, a killed run's writes among them: a refused write
+    # leaves its version live, with its rows, which no pass should take.
+    live_now = await load.live_versions(entry, old)
+    superseded = {d: v for d, v in old.items() if live_now.get(d, v) != v}
+    if not superseded:
+        raise RuntimeError("the erasure leg superseded no version")
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
-    versions = list(old.values())
+    versions = list(superseded.values())
     before = await version_rows(search, entry, versions)
     since = await load.server_now_us(writer)
     ends["masked"] = True
@@ -3322,7 +3370,11 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     section = mask_figures(statements, parts, masking_s)
     section["patch_parts"] |= {"applied": before > 0 and after == 0, "folded": folded}
     section |= {
-        "ended": {"deleted": ended, "superseded": len(old)},
+        "ended": {
+            "deleted": ended,
+            "superseded": len(superseded),
+            "refused": len(old) - len(superseded),
+        },
         "compacted_left": left,
         "merge_rates": await merge_rates(clients, database),
     }
