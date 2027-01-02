@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.app.search.go_arguments import _matches, _params
 from server.code.app.search.go_callbacks import (
@@ -48,7 +48,11 @@ def _observed(
     if len(objects) != 1:
         return None
     obj = objects[0]
-    fields = re.findall(rf"(?<![\w.]){obj}\.([A-Z]\w*)\b(?!\s*[=(])", text)
+    # Require a standalone observation in prose, never an operand in a code fragment.
+    fields = re.findall(
+        rf"(?i:\b(?:what|which)\s+(?:\w+\s+)*(?:in|of|is))\s+{obj}\.([A-Z]\w*)(?=\s*(?:\?|(?i:and)\b))",
+        text,
+    )
     if (
         len(fields) != 1
         # The binding and the two reads must account for every use of the result.
@@ -397,9 +401,27 @@ def _data_fields(shape: CodeUnit, member: str) -> set[str]:
     }
 
 
+def _forwarding(node: Any, sites: dict[str, Any], *, writes: bool) -> bool:
+    if not writes:
+        return _separate_writers(node, set(sites))
+    # A recursive scanner takes the next position from its callees. A bare call
+    # followed by a direct assignment could silently replace a collected field.
+    return _text(node, "name") in sites and all(
+        call.parent.parent.type == "assignment_statement"
+        and _one(call.parent.parent, "right") == call
+        for call in sites.values()
+    )
+
+
+class _Effect(NamedTuple):
+    span: tuple[int, int] | None
+    writes: set[str]
+    forwards: bool
+
+
 def _branch(
     node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str], data: set[str]
-) -> tuple[tuple[int, int] | None, set[str]] | None:
+) -> _Effect | None:
     """An unverified helper cannot establish that another helper is the only writer."""
     params = _params(node)
     position = calls[_text(node, "name")]
@@ -407,8 +429,9 @@ def _branch(
         return None
     obj = params[position][0]
     if obj == "_":
-        return None, set()
-    forwarded = _package_calls(node, calls)
+        return _Effect(None, set(), False)
+    targets = _package_calls(node, calls)
+    forwarded: dict[str, Any] = {}
     body = list(named_descendants(_field(node, "body"), stop_at="func_literal"))
     matches = [
         n for n in body if n.type == "if_statement" and _collects(n, f"{obj}.{member}", fields)
@@ -453,11 +476,10 @@ def _branch(
         }:
             continue
         if parent.type == "argument_list":
-            # Recursion in a different arm cannot justify a call inside the writer.
-            if visible or forwarded.get(_text(parent.parent, "function")) != _parts(parent).index(
-                use
-            ):
+            target = _text(parent.parent, "function")
+            if visible or target in forwarded or targets.get(target) != _parts(parent).index(use):
                 return None
+            forwarded[target] = parent.parent
             continue
         if (
             parent.type != "selector_expression"
@@ -475,15 +497,15 @@ def _branch(
             field = _text(selector, "field")
             if not visible and selector.parent.type == "expression_list" and field in fields:
                 outside.add(field)
+    if forwarded and not _forwarding(node, forwarded, writes=bool(window or outside)):
+        return None
     if not window:
-        return None, outside
+        return _Effect(None, outside, bool(forwarded))
     # A default arm depends on every other label, including the ones that follow it.
     if window.type == "default_case":
         window = window.parent
-    return (
-        window.start_point.row,
-        window.end_point.row - int(window.end_point.column == 0),
-    ), outside
+    end = window.end_point.row - int(window.end_point.column == 0)
+    return _Effect((window.start_point.row, end), outside, bool(forwarded))
 
 
 def _calls(node: Any, binding: Any, result: Any, method: str, data: set[str]) -> dict[str, int]:
@@ -620,8 +642,6 @@ def _prefix(steps: list[Any], item: str, values: tuple[str, ...]) -> bool:
 
 def _separate_writers(node: Any, names: set[str]) -> bool:
     """Calls in opposite arms or exiting the same scan cannot overwrite each other."""
-    if len(names) == 1:
-        return True
     paths: list[dict[Any, Any]] = []
     for call in named_descendants(node):
         if call.type != "call_expression" or _text(call, "function") not in names:
@@ -724,12 +744,12 @@ def _writer(
         effect = _branch(fn.node, calls, typ, member, set(observed), data)
         if effect is None:
             return ()
-        span, writes = effect
-        if span or writes:
+        # A forwarding helper may invoke a writer even without assigning a field itself.
+        if effect.span or effect.writes or effect.forwards:
             writers.add(name)
-        outside.update(writes)
-        if span:
-            start, end = span
+        outside.update(effect.writes)
+        if effect.span:
+            start, end = effect.span
             if base + start < unit.start_line or base + end > unit.end_line:
                 return ()
             matches.append((i, base + start, base + end))

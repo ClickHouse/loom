@@ -847,8 +847,31 @@ async def test_a_named_result_can_shadow_the_package_helper() -> None:
     await _keeps_lead(rows, budget=700)
 
 
-async def test_unshadowed_package_calls_still_reach_the_writer() -> None:
+async def test_a_forwarder_can_repeat_the_writer() -> None:
     rows = _forwarded_callback("fn", 'if mode == "" { emit(b, "next", fn) }; collect(b, mode)')
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    ("callback", "forward", "accepted"),
+    [
+        ("fn", "collect(b, mode)", True),
+        ("collect", "collect(b, mode)", False),
+        ("fn", 'collect(b, mode); collect(b, "finish")', False),
+        ("fn", "collect(b, mode); b.sheet.Text = alternate()", False),
+        ("fn", "for more() { collect(b, mode) }; b.sheet.Text = alternate()", False),
+    ],
+)
+async def test_only_an_unshadowed_alternative_can_forward_to_the_writer(
+    callback: str, forward: str, accepted: bool
+) -> None:
+    rows = _forwarded_callback(callback, forward)
+    source = rows[4]
+    body = source.body.replace("collect(b, mode); emit", "collect(b, mode) } else { emit")
+    rows[4] = _unit("Load", body, source.start_line)
+    if not accepted:
+        await _keeps_lead(rows, budget=700)
+        return
     st = _state()
     _pin(st, rows[4])
     order = await _order(st, rows, _QUERY)
@@ -949,3 +972,54 @@ async def test_the_writer_cannot_call_an_alternate_setter_before_returning() -> 
     )
     rows.append(_unit("setText", "func setText(b *builder) { b.sheet.Text = alternate() }", 1000))
     await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        'collect(b, mode); collect(b, "finish")',
+        'if enabled(mode) { collect(b, mode) }; collect(b, "finish")',
+        'for _, step := range []string{mode, "finish"} { collect(b, step) }',
+        "for more() { collect(b, mode) }",
+    ],
+)
+async def test_a_second_call_can_run_a_different_branch_of_the_same_writer(dispatch: str) -> None:
+    rows = _rows()
+    source, writer = rows[4], rows[9]
+    body = source.body.replace("collect(b, mode)", dispatch)
+    rows[4] = _unit("Load", body, source.start_line)
+    branch = _BRANCH.replace("if enabled(mode)", 'if mode != "finish"')
+    body = writer.body.replace(_BRANCH, branch + "    b.sheet.Text = alternate()\n")
+    rows[9] = _unit("collect", body, writer.start_line)
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize("forward", ["setText(b)", "if raw() { setText(b) }", "collect(b, mode)"])
+async def test_an_indirect_write_can_follow_both_dispatch_arms(forward: str) -> None:
+    rows = _rows()
+    source = rows[4]
+    body = source.body.replace(
+        "}\n    return b.sheet", "} else { setText(b) }; finish(b, mode)\n    return b.sheet"
+    )
+    rows[4] = _unit("Load", body, source.start_line)
+    rows.append(_unit("setText", "func setText(b *builder) { b.sheet.Text = alternate() }", 1000))
+    rows.append(_unit("finish", "func finish(b *builder, mode string) { " + forward + " }", 1010))
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "v.Text, err = readInput()",
+        "v.Text, _ = readInput()",
+        "replace(&v.Text)",
+        "replace(&(v.Text))",
+        "p := &v.Text",
+        "v.Text += suffix",
+        "v.Text[0] = other",
+        "a setter to overwrite v.Text and continue",
+    ],
+)
+async def test_a_write_or_escape_is_not_an_observation(effect: str) -> None:
+    query = _QUERY.replace("What is in v.Text?", "I then use " + effect + ".")
+    await _keeps_lead(_rows(), budget=700, query=query)
