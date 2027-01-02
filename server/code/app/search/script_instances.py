@@ -205,18 +205,20 @@ def _activated(ctor: _Function, helper: str, positive: set[bytes]) -> bool:
     return not any(n.type == "return_statement" for n in named_descendants(ctor.body))
 
 
-def _installed(initializer: _Function, target: str, worker: _Function) -> bool:
+def _installed(
+    initializer: _Function, target: str, worker: _Function, ctor: _Function, caller: _Function
+) -> bool:
     """The same initializer must install the second call and a private call made by the first."""
     from server.code.app.search.continued_hit import _write
 
     assigned: dict[str, Any] = {}
     for step in _children(initializer.body):
-        if step.type in {"return_statement", "throw_statement"}:
-            return False
+        if step.type in {"lexical_declaration", "variable_declaration"}:
+            continue
         if step.type != "expression_statement" or not (expr := _only(step)):
-            continue
+            return False
         if expr.type != "assignment_expression" or not (left := expr.child_by_field_name("left")):
-            continue
+            return False
         if left.type != "member_expression" or left.child_by_field_name("object").type != "this":
             continue
         prop = left.child_by_field_name("property").text.decode()
@@ -228,7 +230,8 @@ def _installed(initializer: _Function, target: str, worker: _Function) -> bool:
     if target not in assigned or not dependencies:
         return False
     # A conditional write can replace an installed function before either call.
-    for function in (initializer, worker):
+    protected = {*dependencies, target}
+    for function in (initializer, worker, ctor, caller):
         for node in named_descendants(function.body):
             if (
                 node.type not in {"member_expression", "subscript_expression"}
@@ -239,7 +242,7 @@ def _installed(initializer: _Function, target: str, worker: _Function) -> bool:
             if node.type == "subscript_expression":
                 return False
             name = node.child_by_field_name("property").text.decode()
-            if name in {*dependencies, target} and assigned[name] != node:
+            if name in protected and assigned[name] != node:
                 return False
     return True
 
@@ -297,13 +300,13 @@ def _trace(
         methods[i] = unit
     deadline = st.result.budget
     if (
-        not _returned(methods[first], private, st)
+        not (entry := _returned(methods[first], private, st))
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
-        or not _installed(init, example.second, body)
+        or not _installed(init, example.second, body, ctor, entry.method)
     ):
         return ()
     return selected

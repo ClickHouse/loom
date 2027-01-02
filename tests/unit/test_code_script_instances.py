@@ -206,6 +206,9 @@ async def test_the_example_must_activate_one_instance_and_ask_about_its_results(
         ("this.total =", "if (this.#factor > 5) this.total ="),
         ("this.#adjust =", "if (factor > 5) this.#adjust ="),
         ("this.#install()", "const later = () => this.#install()"),
+        ("this.#install()", "this.#install()\n      this.#adjust = value => value"),
+        ("this.total =", "if (factor === 3) return\n    this.total ="),
+        ("return result", "this['total'] = () => 0\n    return result"),
         ("this.#adjust(this.#source.read())", "this.#source.read()"),
         (
             "return value + current\n    }",
