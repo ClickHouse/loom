@@ -3601,6 +3601,76 @@ async def test_a_factory_can_rebind_the_imported_constructor(
 
 
 @pytest.mark.parametrize(
+    ("parent", "parameter", "change", "promoted"),
+    [
+        ("Base", "Base=SpecialJob", "", False),
+        ("Base", "", "Base = SpecialJob", False),
+        ("api.Job", "api=other", "", False),
+        ("api.Job", "", "api = other", False),
+        ("api.Job", "", "api.Job = SpecialJob", False),
+        ("api.Job", "", "setattr(api, 'Job', SpecialJob)", False),
+        ("api.Job", "", "api.other = SpecialJob", True),
+        ("Base", "other=SpecialJob", "alias = SpecialJob", True),
+    ],
+)
+async def test_a_factory_can_replace_its_imported_base(
+    parent: str, parameter: str, change: str, promoted: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): return self.RULES['round'](self, data)\n"
+    rows[2] = _unit(
+        "api", "Job::__init__", "    def __init__(self, data, meter): self.meter = meter", 6
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows.append(
+        _unit(
+            "api",
+            "SpecialJob::__init__",
+            "    def __init__(self, data, meter): self.RULES = {'round': fixed_round}",
+            16,
+        )
+    )
+    rows.append(
+        _unit(
+            "plans",
+            "",
+            "from cart.api import Job as Base, SpecialJob\nfrom cart import api",
+            2,
+            "other",
+        )
+    )
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers, {parameter}):\n"
+        f"    {change or 'pass'}\n"
+        f"    class Runner({parent}):\n"
+        "        RULES = dict(handlers)\n"
+        "    return Runner",
+        5,
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if promoted:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "change", ["api.Job = api.SpecialJob", "setattr(api, 'Job', api.SpecialJob)", "other = api.Job"]
+)
+async def test_a_factory_can_replace_a_qualified_constructor(change: str) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows.append(_unit("plans", "", "from cart import orders as api", 2, "other"))
+    rows[3].body = rows[3].body.replace("return Job(", f"{change}; return api.Job(")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert (order[2].unit_id == "round_off") is (change == "other = api.Job")
+
+
+@pytest.mark.parametrize(
     ("binding", "parent"),
     [
         ("from cart.api import OtherJob as Parent", "Parent"),

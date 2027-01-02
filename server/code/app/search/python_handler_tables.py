@@ -345,6 +345,23 @@ def _module_alias(expr: ast.expr | None) -> str:
     return ".".join([expr.id, *reversed(fields)]) if isinstance(expr, ast.Name) else ""
 
 
+def _class_rebound(factory: ast.FunctionDef, target: ast.expr, *, base: bool) -> bool:
+    """An imported class or any part of its qualified name can change inside the factory."""
+    root, *attributes = _module_alias(target).split(".")
+    if not root:
+        return False
+    if base:
+        # A base expression runs before the class body and method locals exist.
+        scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
+        nodes = [node for node in scope if not isinstance(node, ast.arg)]
+        nodes.extend(ast.iter_child_nodes(factory.args))
+    else:
+        # A constructor can be called in a returned closure.
+        nodes = list(ast.walk(factory))
+    counts = binding_counts(n for n in nodes if not isinstance(n, ast.alias))
+    return counts[root] > 0 or (bool(attributes) and writes_attribute(nodes, set(attributes)))
+
+
 def _constructor_bindings(
     units: list[CodeUnit],
     factory: ast.FunctionDef,
@@ -373,10 +390,8 @@ def _constructor_bindings(
                 return {}, ""
         case _:
             return None, ""
-    if module:
-        root = _module_alias(target).partition(".")[0]
-        if binding_counts(n for n in ast.walk(factory) if not isinstance(n, ast.alias))[root]:
-            return {}, ""
+    if module and _class_rebound(factory, target, base=False):
+        return {}, ""
     constructors = _constructors(units, name, module)
     if constructors is None:
         return None, ""
@@ -587,6 +602,8 @@ def _factory_nodes(
                 case ast.Return(value=ast.Name(id=name)) if (
                     name == owner.name and _copy(call) and not _mutated(nodes, field)
                 ):
+                    if any(_class_rebound(factory, parent, base=True) for parent in owner.bases):
+                        return None
                     if not (inputs := _class_inputs(units, owner, imports)):
                         return None
                     constructor, forwarded, job = inputs
