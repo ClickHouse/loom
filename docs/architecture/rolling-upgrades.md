@@ -40810,20 +40810,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source holds, and the statement that reads the destination's rows at the candidates'
       keys selects `redacted_at` too. A proposal N's dashboard makes through `memory.set`
       of a memory whose expiry anonymizes it sends the seconds left on the browser's clock
-      as `ttl_seconds`, `on_expire` and the `expire_reason`, and N's dashboard proposes
-      nothing once that expiry has passed. A build one version older writes every copy
-      with no expiry and no retention window, copies by hand a source past its expiry and
-      a redacted one, writes again over a deleted, rejected or undecided copy that is
-      redacted when its hash differs from the source's, and serves a dashboard whose
-      proposal carries no expiry; a copy it wrote keeps none, and nothing stamps one
-      later. While both builds serve, a copy's expiry and a hand copy's answer are those
-      of the build that serves the call, and the `copy_rule_runs` worker of either build
-      writes its own. Both builds read the same stored rows and no stored form changes, so
-      a rollback needs no step. `tests/unit/test_rmt_write_is_typed.py`,
+      as `ttl_seconds`, `on_expire` and the `expire_reason`; N's dashboard reads the
+      memory again before it proposes and proposes only the version its drawer shows, so
+      nothing of a memory `memory.get` no longer serves. A build one version older does
+      none of this: a copy it writes carries no expiry, and nothing stamps one later.
+      While both builds serve, a copy's expiry and a hand copy's answer are those of the
+      build that serves the call, and the `copy_rule_runs` worker of either build writes
+      its own. Both builds read the same stored rows and no stored form changes, so a
+      rollback needs no step. `tests/unit/test_rmt_write_is_typed.py`,
       `tests/unit/test_hand_copy_source.py`, `tests/unit/test_copy_rule_run.py`,
       `tests/unit/test_copy_rule_preview.py`, `tests/unit/test_copy_outcome.py`,
-      `tests/integration/test_memory_expiry.py`, `frontend/src/api.memory.test.ts` and
-      `frontend/src/flows/CopyToNamespaceDialog.test.tsx` check N's side; the
+      `tests/integration/test_memory_expiry.py`, `frontend/src/api.memory.test.ts`,
+      `frontend/src/flows/CopyToNamespaceDialog.test.tsx` and
+      `frontend/src/flows/ProposeToNamespaceDialog.test.tsx` check N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

@@ -772,7 +772,9 @@ the audit row as its length alone.
 `--json` prints the operation's answer.
 
 Exit codes: 0 when the copy was written, 1 when the server refused the call (404
-`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.
+`RESOURCE_NOT_FOUND` when the namespace holds no live memory KEY or the memory is past its
+expiry, 422 `VALIDATION_FAILED` with `reason` `redacted` for a redacted memory), 2 for a
+usage error.
 """
 
 

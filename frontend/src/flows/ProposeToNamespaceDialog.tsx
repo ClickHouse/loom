@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   anonymizes,
+  getMemory,
   getNamespace,
   proposeMemoryTo,
   type Identity,
@@ -33,6 +34,12 @@ interface Props {
 /** What a live copy or a proposal of a memory whose expiry removes its text says: the copy
  *  carries that expiry. */
 export const COPY_TEXT_EXPIRES = "The copy's text is removed when this memory's expiry passes.";
+
+/** What the dialog says when the memory is no longer the version its drawer shows. */
+export const MEMORY_CHANGED = "This memory changed since it was opened, so nothing was proposed. Reload it and try again.";
+
+/** A row's version as text: the number is rounded past 2^53. */
+const versionOf = (row: MemoryDetail) => row.version_text ?? String(row.version ?? "");
 
 /** The namespaces a memory of `source` may be proposed or copied to, each with the caller's
  *  role there: another memory namespace the caller may write (`callReason`), not a request to
@@ -70,6 +77,13 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, dest
     setBusy(true);
     setError(null);
     try {
+      // The proposal holds the version the drawer shows, with the expiry the server holds
+      // now: a memory written since (a new expiry, a redaction) or one that reads as gone
+      // is not proposed.
+      const now = await getMemory(source, memoryKey);
+      if (!now.found || now.memory_id !== row.memory_id || versionOf(now) !== versionOf(row)) {
+        throw new Error(MEMORY_CHANGED);
+      }
       // A restricted namespace reads as missing to whoever holds no grant on it, so the
       // proposal names its source only when the source reads as standard.
       const from = await getNamespace(source).catch(() => null);

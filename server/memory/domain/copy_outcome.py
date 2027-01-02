@@ -99,8 +99,8 @@ def without_hidden_rows[R: Mapping[str, Any]](
     lands: R | None = None,
 ) -> list[R]:
     """`rows_at_key` as a caller judges them: the rows it is served (`served`). A row it is
-    not served is no row for its call: a copy of `source` decides no outcome, and no row
-    holds the key against the source. `lands` is the row a write would land on, at the
+    not served is no row for its call: a copy of `source`, a redacted one too, decides no
+    outcome, and no row holds the key against the source. `lands` is the row a write would land on, at the
     copy's identity under the name the copy is stored in. It stays when it is not
     `source`'s copy, served or not: a write replaces only the source's copy, so such a row
     holds the key as a served one would."""
