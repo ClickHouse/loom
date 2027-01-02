@@ -2052,3 +2052,98 @@ async def test_a_delegate_can_call_another_visible_method_or_the_entry(
     order = await place_factory_handlers(state, rows, query, [finish])
     assert (order is not rows) is accepted
     assert ("Meter::add_fee" in state.body_group) is accepted
+
+
+@pytest.mark.parametrize("caller", ["entry", "handler", "helper"])
+@pytest.mark.parametrize(
+    ("dispatch", "handlers", "callback"),
+    [
+        ("job.handlers['round'](job, data)", True, True),
+        ("job.handlers['round'](job.child, data)", True, False),
+        ("job._handlers['round'](job, data)", False, False),
+        ("job.handlers['another'](job, data)", False, False),
+    ],
+)
+async def test_nested_dispatch_must_use_the_registered_table_and_original_receiver(
+    caller: str, dispatch: str, handlers: bool, callback: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.data = data; self.meter = meter; self.handlers = handlers\n"
+        "        self.child = Child(); self._handlers = {'round': fixed_round}",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, n): return 0", 3)
+    query = _CALLBACK
+    if caller == "entry":
+        rows[0].body = "    def apply_rules(self, data): return dispatch(self, data)\n"
+        rows.append(_unit("api", "dispatch", f"def dispatch(job, data): return {dispatch}", 14))
+        query = query.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    else:
+        rows[0].body = (
+            "    def apply_rules(self, data): "
+            "return self.handlers['bundle'](self, self.data['bundle'])\n"
+        )
+        if caller == "helper":
+            rows.append(_unit("ops", "dispatch", f"def dispatch(job, data): return {dispatch}", 14))
+            dispatch = "dispatch(job, data)"
+        rows[9].body = f"def bundle(job, data): return {dispatch}\n"
+    order = await _order(state, rows, query)
+    assert ("round_off" in state.body_group) is handlers
+    assert ("Meter::add_fee" in state.body_group) is callback
+    if not handlers:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        ("", False),
+        (" return job._handlers['round'](job, data)", False),
+        (" return job.handlers['round'](job, data)", True),
+    ],
+)
+async def test_a_module_delegate_can_call_another_visible_helper(body: str, accepted: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): run = dispatch; return run(self, data)\n"
+    rows.append(_unit("api", "dispatch", "def dispatch(job, data): return finish(job, data)", 14))
+    finish = _unit("api", "finish", f"def finish(job, data):{body}", 17)
+    unrelated = _unit("ops", "finish", "def finish(job, data): return DEFAULTS['x'](data)", 19)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [finish, unrelated])
+    assert (order is not rows) is accepted
+    assert ("Meter::add_fee" in state.body_group) is accepted
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("table", ["handlers", "_handlers"])
+async def test_a_helper_alongside_the_entry_can_delegate_back_to_the_job(
+    local: bool, table: str
+) -> None:
+    state, rows = _case(callback=True)
+    entry = "def apply_rules(self, data): return dispatch(self, data)"
+    run = f"def run(self, data): return self.{table}['round'](self, data)"
+    if local:
+        rows[3] = _unit(
+            "plans",
+            "build",
+            "def build(rules):\n"
+            "    class Runner(Job):\n"
+            "        handlers = dict(rules)\n"
+            "        def __init__(self, data, meter): self.meter = meter\n"
+            f"        {entry}\n        {run}\n"
+            "    return Runner",
+            3,
+        )
+        rows[6].body = rows[6].body.replace("handlers=", "rules=")
+    else:
+        rows[0].body = f"    {entry}\n"
+        rows.append(_unit("api", "Job::run", f"    {run}", 14))
+    module = "plans" if local else "api"
+    rows.append(_unit(module, "dispatch", "def dispatch(job, data): return job.run(data)", 17))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [])
+    assert (order is not rows) is (table == "handlers")

@@ -1160,13 +1160,21 @@ def _imported(
     return f"{package}.{imported}"
 
 
+@dataclass(frozen=True, slots=True)
+class _Dispatch:
+    scope: str
+    name: str
+    owns_job: bool = True
+
+
 def _dispatch_receiver(
     nodes: list[ast.AST],
     receiver: str,
     field: str,
     keys: set[str],
     choices: set[ast.BoolOp],
-    pending: set[str],
+    module: str,
+    pending: set[_Dispatch],
 ) -> bool | None:
     """An indexed call must use the registered map. Only the original job owns the callback."""
     counts = binding_counts(nodes)
@@ -1200,8 +1208,12 @@ def _dispatch_receiver(
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
                 return None
+            case ast.Name(id=name) if not counts[name]:
+                job = bool(call.args and original(call.args[0]))
+                pending.add(_Dispatch(module, name, job))
+                continue
             case ast.Attribute(value=obj, attr=name) if original(obj):
-                pending.add(name)
+                pending.add(_Dispatch("", name))
                 continue
             case ast.Subscript(value=mapping, slice=key):
                 pass
@@ -1226,15 +1238,20 @@ def _dispatch_receiver(
 
 
 def _entry_nodes(
-    fn: ast.FunctionDef, table: str, keys: set[str], pending: set[str]
+    fn: ast.FunctionDef,
+    table: str,
+    keys: set[str],
+    module: str,
+    owns_job: bool,
+    pending: set[_Dispatch],
 ) -> tuple[list[ast.AST], bool] | None:
-    """Check indexed calls in the entry method and its visible delegates."""
+    """Only a job passed through to the first parameter can own the registered table."""
     nodes = list(ast.walk(fn))
     params = fn.args.posonlyargs + fn.args.args
     counts = binding_counts(nodes)
-    if not params or counts[params[0].arg] != 1:
+    if owns_job and (not params or counts[params[0].arg] != 1):
         return None
-    receiver = params[0].arg
+    receiver = params[0].arg if owns_job else ""
     defaults = zip(reversed(params), reversed(fn.args.defaults), strict=False)
     optional = {
         p.arg
@@ -1255,10 +1272,68 @@ def _entry_nodes(
                 ctx=ast.Load(),
             ) if name == field == table and name in optional and owner == receiver:
                 choices.add(choice)
-    same_job = _dispatch_receiver(nodes, receiver, table, keys, choices, pending)
+    same_job = _dispatch_receiver(nodes, receiver, table, keys, choices, module, pending)
     if same_job is None:
         return None
     return [node for node in nodes if node not in choices], same_job
+
+
+@dataclass(slots=True)
+class _DispatchSources:
+    definitions: dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef | None]]
+    delegates: dict[str, list[CodeUnit]]
+    nodes: list[ast.AST]
+    complete: bool
+    remaining: int
+
+
+def _neighbors(
+    units: list[CodeUnit],
+    entry: CodeUnit,
+    module: str,
+    factory_module: str,
+    class_field: str,
+) -> _DispatchSources | None:
+    """Read helpers beside the factory only when reached from its methods."""
+    owner = entry.symbol.rpartition("::")[0]
+    scopes = {module, owner, owner.partition("::")[0]}
+    groups: dict[tuple[str, str], list[CodeUnit]] = {}
+    sources = _DispatchSources({}, {}, [], True, 4 * MAX_BODY_CHARS)
+    for unit in units:
+        if unit.kind != "function" or unit.symbol == entry.symbol:
+            continue
+        prefix, _, name = unnumbered(unit.symbol).rpartition("::")
+        if prefix in scopes:
+            groups.setdefault((unit.path, unit.symbol), []).append(unit)
+        elif prefix == factory_module:
+            sources.delegates.setdefault(name, []).append(unit)
+    # A missing piece rules out the callback. Other bodies can still show a table write.
+    for part, *rest in groups.values():
+        prefix, _, name = unnumbered(part.symbol).rpartition("::")
+        size = len(part.body) + sum(len(u.body) for u in rest)
+        fn = None
+        if size <= sources.remaining:
+            sources.remaining -= size
+            if source := adjacent_source(part, rest):
+                fn = python_function(source)
+                if fn and fn.name != name:
+                    fn = None
+        if prefix == owner and class_field and name == "__init__" and not fn:
+            return None
+        key = ("" if prefix == owner else prefix, name)
+        sources.definitions.setdefault(key, []).append(fn)
+        if not fn:
+            sources.complete = False
+            continue
+        if fn.name == "__init__":
+            sources.nodes.extend(
+                _method_sources(fn, bases=_base_initializers(units, part), class_field=class_field)[
+                    0
+                ]
+            )
+        else:
+            sources.nodes.extend(ast.walk(fn))
+    return sources
 
 
 def _callback_sources(
@@ -1268,73 +1343,61 @@ def _callback_sources(
     module: str,
     factory: _Factory,
     keys: set[str],
+    handlers: set[str],
+    factory_module: str,
 ) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
+    if not (sources := _neighbors(units, entry, module, factory_module, factory.class_field)):
+        return None, False
     first = plain_function(entry, hidden)
-    complete = first is not None
-    owner = entry.symbol.rpartition("::")[0]
-    scopes = {module, owner, owner.partition("::")[0]}
-    remaining = 4 * MAX_BODY_CHARS
-    sources = []
+    complete = first is not None and sources.complete
+    entry_module = entry.symbol.partition("::")[0]
     # The ranked entry can be a protocol whose implementation lives inside the factory.
-    methods: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef | None]] = {}
+    definitions = sources.definitions
+    local: set[ast.AST] = set()
     for n in factory.nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            methods.setdefault(n.name, []).append(n)
+            definitions.setdefault(("", n.name), []).append(n)
+            local.add(n)
     if first:
-        methods.setdefault(first.name, []).append(first)
+        definitions.setdefault(("", first.name), []).append(first)
     elif not _source_intact(entry, hidden, factory.field):
         return None, False
-    groups: dict[tuple[str, str], list[CodeUnit]] = {}
-    for unit in units:
-        if (
-            unit.kind != "function"
-            or unit.symbol == entry.symbol
-            or unnumbered(unit.symbol).rpartition("::")[0] not in scopes
-        ):
-            continue
-        groups.setdefault((unit.path, unit.symbol), []).append(unit)
-    # A missing piece rules out the callback. Other bodies can still show a table write.
-    for part, *rest in groups.values():
-        prefix, _, name = unnumbered(part.symbol).rpartition("::")
-        size = len(part.body) + sum(len(u.body) for u in rest)
-        fn = None
-        if size <= remaining:
-            remaining -= size
-            if source := adjacent_source(part, rest):
-                fn = python_function(source)
-                if fn and fn.name != name:
-                    fn = None
-        if prefix == owner:
-            if factory.class_field and name == "__init__" and not fn:
-                return None, False
-            methods.setdefault(name, []).append(fn)
-        if not fn:
-            complete = False
-            continue
-        if fn.name == "__init__":
-            sources.extend(
-                _method_sources(
-                    fn, bases=_base_initializers(units, part), class_field=factory.class_field
-                )[0]
-            )
-        else:
-            sources.extend(ast.walk(fn))
-    # A delegate may call the entry again. Check each visible method at most once.
-    pending = {bare_name(entry.symbol)}
+    # A helper can be reached with both the original job and a child. Check each case once.
+    pending = {_Dispatch(module, name) for name in handlers}
+    pending.add(_Dispatch("", bare_name(entry.symbol)))
+    seen: set[_Dispatch] = set()
     while pending:
-        for method in methods.pop(pending.pop(), []):
-            if (
-                not isinstance(method, ast.FunctionDef)
-                or method.decorator_list
-                or not (checked := _entry_nodes(method, factory.field, keys, pending))
-            ):
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        key = (current.scope, current.name)
+        if current.scope == factory_module and (pieces := sources.delegates.pop(current.name, [])):
+            sources.remaining -= sum(len(p.body) for p in pieces)
+            if sources.remaining < 0 or not (helper := plain_function(pieces[0], pieces[1:])):
                 return None, False
+            definitions[key] = [helper]
+            sources.nodes.extend(ast.walk(helper))
+        matches = definitions.get(key, [])
+        if current.scope and len(matches) > 1:
+            return None, False
+        for method in matches:
+            if not isinstance(method, ast.FunctionDef) or method.decorator_list:
+                return None, False
+            origin = factory_module if method in local else current.scope or entry_module
+            calls: set[_Dispatch] = set()
+            checked = _entry_nodes(method, factory.field, keys, origin, current.owns_job, calls)
+            if not checked:
+                return None, False
+            # Only the entry and its delegates identify the implementing class. Handlers
+            # can call unrelated services on their first argument.
+            pending.update(c for c in calls if c.scope or current.scope != module)
             body, same_job = checked
             complete = complete and same_job
             if method is first:
-                sources.extend(body)
-    return sources, complete
+                sources.nodes.extend(body)
+    return sources.nodes, complete
 
 
 def _rebound(query: str, module: str, name: str) -> bool:
@@ -1511,7 +1574,9 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    sources, complete = _callback_sources(units, hidden, entry, module, factory, set(requested))
+    sources, complete = _callback_sources(
+        units, hidden, entry, module, factory, set(requested), names, module_scope(unit.path)
+    )
     if sources is None or _mutated(sources, factory.field):
         return None
     if not complete and not all(_source_intact(rows[i], hidden, factory.field) for i in selected):
