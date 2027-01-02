@@ -510,9 +510,10 @@ def _namespace_keys(param: str) -> str:
 
 
 # The page's last key, given the namespace `ns` of org `org` that `_PAGE_NAMESPACE` read:
-# the `page`th key of the run's keys past `after` in earlier namespaces, fewer than a page,
-# and each state's first `page` keys past `after` in that namespace. A namespace's keys are
-# stored state by state, so only a read of one state can stop at its limit.
+# the `page`th key of the union of the run's keys past `after` in earlier namespaces (fewer
+# than a page) and each state's first `page` keys past `after` in that namespace. A
+# namespace's keys are stored state by state, so only a read of one state can stop at its
+# limit.
 _PAGE_END = f"""/* content:handed_page */
 SELECT org_id, ns_id, hex(doc_key) AS doc_key_hex, content_version FROM (
     (SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
@@ -646,9 +647,15 @@ async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None
     if not found:
         return None
     namespace = {"org": found[0]["org_id"], "ns": found[0]["ns_id"]}
-    # A page of keys lies past `after`, so no row here is a fault: taking the rest of the
-    # run as the page would send one delete of unbounded size.
     rows = await c.query_all(_PAGE_END, {**params, **namespace}, settings=_PAGE_READ)
+    if not rows:
+        # A page of keys lay past `after`, so this is a fault: taking the rest of the run
+        # as the page would send one delete of unbounded size.
+        org, ns, doc, version = after
+        raise RuntimeError(
+            f"handed run {run}: no page end in namespace {namespace['org']}/{namespace['ns']}"
+            f" past key {org}/{ns}/{doc.hex()}/{version}"
+        )
     return _key(rows[0])
 
 
