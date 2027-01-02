@@ -43,6 +43,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
 | `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
 | `document_sha256_of` | `dict[str, str] \| None` | With either document check: for each keyed hash in `document_hmacs` whose address's sha256 is known, that sha256, so a client pairs one document's rows of both forms and tells the documents one check value names apart; null otherwise. |
+| `documents_withheld` | `bool \| None` | True when a document check of one namespace left out the delete rows that list their documents (a retirement page's, a released hold's), as the caller's labels may hide a document of the namespace or could not be read; null otherwise. |
 
 ## `audit.mirror_purges`
 
@@ -72,6 +73,7 @@ The `knowledge.document.purged` rows of every mirror `input.namespace` has had, 
 | `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
 | `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
 | `document_sha256_of` | `dict[str, str] \| None` | With either document check: for each keyed hash in `document_hmacs` whose address's sha256 is known, that sha256, so a client pairs one document's rows of both forms and tells the documents one check value names apart; null otherwise. |
+| `documents_withheld` | `bool \| None` | True when a document check of one namespace left out the delete rows that list their documents (a retirement page's, a released hold's), as the caller's labels may hide a document of the namespace or could not be read; null otherwise. |
 
 ## `audit.reads`
 

@@ -125,10 +125,10 @@ _Seen = tuple[int, int]
 @dataclass(frozen=True, slots=True)
 class Affected:
     """A kept decision a narrowing splits that has a version that moves or is stated
-    again: its key, its scenario ('' for a sensitive one, whose text a list never shows,
-    and for one the caller's label condition leaves out), and the record ids of its
-    versions that move, that stay and that are stated again from the collection's other
-    sources."""
+    again: its key, its scenario ('' for a sensitive one, whose text a list never shows),
+    and the record ids of its versions that move, that stay and that are stated again from
+    the collection's other sources. Listed only to a caller served every row of the
+    collection (`preview`)."""
 
     memory_key: str
     scenario: str
@@ -252,26 +252,34 @@ def _retires(found: Found, read: _Read | None) -> bool:
     return read is None or bool(read.plan.moving or read.plan.rederived)
 
 
-async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCounts, list[Affected]]:
+async def preview(
+    org: str, collection: str, source_name: str
+) -> tuple[MoveCounts, list[Affected]] | None:
     """What a narrowing of `source_name` does with the decisions of `collection`, from one
     read of their lineage (`decision_moves.narrowing_preview`): how many move whole and
     how many retire, the unreviewed ones another source supports that it retires
     (`_retires`) among them, and the kept decisions it splits that have a version that
     moves or is stated again, by key: one whose every version stays as it is reads the
-    same to every reader of the collection after the split, so it is not listed. The
-    heads are read whatever the caller may read (`decision_moves.extractor_heads`), so a
-    decision whose head the caller's label condition leaves out is listed and counted with
-    no scenario. A preview of this moment: mining changes it."""
+    same to every reader of the collection after the split, so it is not listed. A
+    preview of this moment: mining changes it.
+
+    The heads are read whatever the caller may read (`decision_moves.extractor_heads`),
+    and a decision is stored only in the collection itself, carrying the removal entries
+    of the documents it was mined from. So None, before any read, for a caller whose
+    label scope leaves a row of the collection out (`LabelScope.leaves_out`), its removals
+    unread included: a count or a key could be of a decision it is not served, and which
+    versions of another move depends on the copies it is not served. A caller served
+    every row is answered every decision, a sensitive one with no scenario."""
+    held = await label_scope.scope(org, [collection])
+    if held.leaves_out(collection):
+        return None
     counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
     reads = await _read(org, collection, source_name, found) if found else {}
     retiring = sum(1 for k, f in found.items() if _retires(f, reads.get(k)))
-    held = await label_scope.scope(org, [collection])
     affected = [
         Affected(
             k,
-            _scenario(r.versions)
-            if r.head.sensitivity != "high" and label_scope.admits(r.head, held)
-            else "",
+            _scenario(r.versions) if r.head.sensitivity != "high" else "",
             r.plan.moving,
             r.plan.staying,
             r.plan.rederived,
@@ -1547,29 +1555,38 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
     purge, its copy's removal not confirmed (`decision_moves.remove_moved`), whose purge
     names the decision in the collection again in each link to the key: never at a key of
     another decision's leftovers, whose links' holders would then name this decision.
-    Where another decision's row stands, only the decision's own edges there go. '' once
+    Where another decision's row stands, only the decision's own edges there go. A change
+    request filed on a copy since the stamp the move stored is carried to the collection
+    with it, by a whole purge and a removal alike. Each key's carry takes the requests of
+    every id of the decision (`found.mine`), not only those the key holds, so a raise one
+    key's carry makes stands for each id a later key counts from it. The stamp is read
+    once before any key is cleared (`decision_moves.copies_of`), passed to each, whose
+    carries raise it in place, and deleted here alone, once every key is clear: a removal
+    leaves it stored, so each key after it, or one left `busy` for a later run, carries
+    with it. With no key to clear it neither reads nor deletes the stamp, so a move going
+    on at the copy an earlier move landed keeps it (`decision_moves._move_stamps`). '' once
     none is left; `busy` while one is, or `refused` for one a write made at its key since
     keeps."""
-    copy_of = (change.collection, read.memory_key, str(read.head.memory_id))
+    if not keys:
+        return ""
+    org = change.org
+    copies = await decision_moves.copies_of(
+        org, read.memory_key, str(read.head.memory_id), found.mine, from_store=change.collection
+    )
     for at in sorted(keys):
         if at in found.other:
-            there = (await decision_moves.extractor_heads(change.org, change.mirror, [at])).get(at)
+            there = (await decision_moves.extractor_heads(org, change.mirror, [at])).get(at)
             if there is None or str(there.memory_id) in found.mine:
                 left = await decision_moves.purge_left(
-                    change.org, change.mirror, at, found.every[at], copy_of=copy_of
+                    org, change.mirror, at, found.every[at], copy=copies
                 )
                 if left:
                     return left
                 continue
-        left = await decision_moves.remove_moved(
-            change.org,
-            read.memory_key,
-            from_store=change.collection,
-            to_store=change.mirror,
-            to_key=at,
-        )
+        left = await decision_moves.remove_moved(org, copies, to_store=change.mirror, to_key=at)
         if left:
             return left
+    await decision_moves.drop_move_stamp(org, copies)
     return ""
 
 

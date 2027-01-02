@@ -49,6 +49,10 @@ step from the namespaces it has not staged. A shard whose keys have waited for t
 plus a day is late: its bound no longer holds, `loom doctor` fails it (`findings`), and a
 pass whose step fails on it names it in its `late` shards.
 
+With reclaim off the pass deletes, just before a shard's daily step, the shard's hold waits
+finished more than `DONE_KEPT_DAYS` ago, the compaction pass's step 5, so an erased user's
+id leaves a finished wait whether or not reclaim is on.
+
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
 live the namespace's watermark stays; the first run after the mark clears starts from the
@@ -72,6 +76,7 @@ from uuid import UUID
 from server.core import ch, content_directory, content_placement, org_registry, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
+from server.erasure.app.hold_waits import DONE_KEPT_DAYS
 from server.erasure.store import content_passes as store
 from server.erasure.store import org_deletions
 from server.erasure.store.content_passes import (
@@ -86,7 +91,7 @@ from server.erasure.store.content_passes import (
     TRAINING,
     Window,
 )
-from server.knowledge.app import org_lists, vector_training
+from server.knowledge.app import content_holds, org_lists, vector_training
 from server.knowledge.domain.org_lists import SummedVersion
 from server.settings import settings
 from server.workers import pass_context
@@ -120,8 +125,10 @@ class Result:
     subtracted: int = 0
     retired: int = 0
     summed: int = 0
-    # Handed runs whose postings and pairs the daily step deleted.
+    # Handed runs whose postings and pairs the daily step deleted, and finished hold waits
+    # deleted with it while reclaim is off.
     daily_runs: int = 0
+    waits: int = 0
     # The shards whose daily step failed once their keys had waited for it past the
     # compaction interval plus a day (`late_after`).
     late: list[int] = field(default_factory=list)
@@ -195,7 +202,7 @@ async def run(shards: Sequence[int] | None = None) -> Result:
         # With reclaim on, the compaction pass runs the daily step before its rewrite.
         if not settings.erasure_reclaim_enabled:
             await _daily_step(shard_id, result)
-    if not result.staged and not result.dropped and not result.daily_runs:
+    if not result.staged and not result.dropped and not result.daily_runs and not result.waits:
         pass_context.mark_idle()
     return result
 
@@ -564,13 +571,15 @@ async def _waited(shard_id: int) -> timedelta | None:
 
 async def _daily_step(shard_id: int, result: Result) -> None:
     """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
-    old (`content_compaction_interval_hours`): as often as the compaction pass runs it. One
-    that fails leaves the handed runs to the next pass."""
+    old (`content_compaction_interval_hours`): as often as the compaction pass runs it,
+    after the shard's finished hold waits past `DONE_KEPT_DAYS` are deleted
+    (`_forget_waits`). One that fails leaves the handed runs to the next pass."""
     try:
         c = await content_directory.writer_client(shard_id)
         now = await store.now(c)
         interval = timedelta(hours=settings.content_compaction_interval_hours)
         if now - await last_daily_step(c) >= interval:
+            await _forget_waits(c, shard_id, now, result)
             result.daily_runs += await mask_postings(c, shard_id, now)
     except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
         if isinstance(e, LateStep):
@@ -579,6 +588,21 @@ async def _daily_step(shard_id: int, result: Result) -> None:
             "content masking: shard %d's daily step left for the next pass: %s", shard_id, e
         )
         pass_context.note_failure(e, f"content shard {shard_id} daily step")
+
+
+async def _forget_waits(
+    c: ch.ContentShardClient, shard_id: int, now: datetime, result: Result
+) -> None:
+    """The compaction pass's step 5, which runs here while no compaction pass does: every
+    row of each `hold_waits` wait on the shard behind `c`, whose clock read `now`, finished
+    more than `DONE_KEPT_DAYS` ago, the erased user's id with them. One that fails is left
+    to the next daily step and does not stop this one."""
+    try:
+        before = now - timedelta(days=DONE_KEPT_DAYS)
+        result.waits += await content_holds.forget_done_waits(c, before)
+    except Exception as e:  # noqa: BLE001 — the daily step must still run
+        log.warning("content masking: shard %d's finished hold waits left: %s", shard_id, e)
+        pass_context.note_failure(e, f"content shard {shard_id} hold waits")
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
