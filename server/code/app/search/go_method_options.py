@@ -212,6 +212,25 @@ def _base_name(expr: Any) -> str:
     return _text(expr)
 
 
+def _bound_calls(method: _Function, block: Any) -> set[str]:
+    """A method value retains its receiver even when invoked by a local name."""
+    bound = {
+        _text(n)
+        for param in _parts(method.node, "parameters")
+        if _field(param, "type").type == "function_type"
+        for n in param.children_by_field_name("name")
+    }
+    for step, left in _writes(method.node):
+        if step.start_byte >= block.end_byte:
+            break
+        for value in _parts(step, "value" if step.type == "var_spec" else "right"):
+            while value and value.type == "parenthesized_expression":
+                value = _one(value)
+            if value and (value.type == "selector_expression" or _text(value) in bound):
+                bound.add(_text(left))
+    return bound
+
+
 def _passes_outer_value(
     method: _Function, block: Any, field: str, destination: str, kept: set[int]
 ) -> bool:
@@ -260,10 +279,16 @@ def _passes_outer_value(
             strings.discard(_text(left))
         if any(_base_name(value) in names for value in right):
             names.add(_text(left))
+    bound = _bound_calls(method, block)
     for node in named_descendants(block):
         if node.type != "call_expression":
             continue
-        receiver = _field(_field(node, "function"), "operand")
+        function = _field(node, "function")
+        while function and function.type == "parenthesized_expression":
+            function = _one(function)
+        if _text(function) in bound:
+            return True
+        receiver = _field(function, "operand")
         if _base_name(receiver) in names:
             arg = _one(node, "arguments")
             if (

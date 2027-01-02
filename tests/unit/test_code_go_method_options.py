@@ -499,6 +499,34 @@ async def test_a_record_from_a_collection_or_method_can_be_the_destination(loop:
     assert "json.Unmarshal" in got[0].body
 
 
+@pytest.mark.parametrize(
+    ("binding", "invoke"),
+    [
+        ("decode := row.UnmarshalJSON", "decode"),
+        ("decode := row.UnmarshalJSON", "(decode)"),
+        ("var decode = (row.UnmarshalJSON)", "decode"),
+        ("decode := row.UnmarshalJSON; update := decode", "update"),
+    ],
+)
+async def test_a_local_callable_can_carry_its_receiver(binding: str, invoke: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, row *Record) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        f"        {binding}\n"
+        f"        if err := {invoke}([]byte(raw)); err != nil {{ return }}\n"
+        + "        items = reflect.Append(items, next())\n" * 50
+        + "        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert binding in got[0].body
+
+
 @pytest.mark.parametrize("local", [True, False])
 async def test_a_returned_error_collection_is_distinct_from_a_row_alias(local: bool) -> None:
     page = _page()
