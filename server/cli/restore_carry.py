@@ -2917,7 +2917,8 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "says",
             file=sys.stderr,
         )
-    summaries, unflagged = await _summaries_left(run), await _unflagged(run)
+    unflagged = await _unflagged(run)
+    summaries = {s: at for s, at in (await _summaries_left(run)).items() if s not in unflagged}
     for (org, namespace, *_, name), (version, sources) in sorted(summaries.items()):
         print(
             f"  summary {org}/{namespace} {name} v{version}: left: written after the store's "
@@ -3404,6 +3405,9 @@ class _Apply:
     # a dry run, would), each with the key whose delete did (`_to_judge`).
     doubtful: dict[IdentityKey, tuple[int, frozenset[str]]] = field(default_factory=dict)
     judged: set[tuple[IdentityKey, IdentityKey]] = field(default_factory=set)
+    # The keys whose head this run tombstoned, or finished an earlier apply's tombstone of,
+    # judging every live summary built from them (`_carried`, `_other_name`).
+    judging: set[IdentityKey] = field(default_factory=set)
     # The newest version each of a key's deletes the record proves removed, ascending, with
     # whether a clear's or a sweep's, which removed no type (`_removals_of_keys`).
     removals: dict[tuple[str, ...], list[tuple[int, bool]]] = field(default_factory=dict)
@@ -4761,6 +4765,8 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
                     swept=kinds,
                     **own,
                 )
+        if own["summaries"]:
+            run.judging.add(paired)
         await _audit_deleted(paired, other)
     except Exception:  # raised as it is: the other key's head may have moved meanwhile
         run.failed_keys.add(paired)  # so a later entry of that key fails too, to run again
@@ -4939,23 +4945,25 @@ async def _unflagged(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset[str]
     proves, each with its version and the deleted keys it was built from: the write fence
     refuses to write again one that quotes a value a delete refused
     (`downgrade_consolidated_dependents`). Read from the copy as the run leaves it, so each
-    later apply names one until it goes, but one of a delete stamped before the point,
-    which only the apply that removes the key names. A dry run, which judges none, names
-    none."""
+    later apply names one until it goes, but for one of a delete from before the backup, or
+    written while the delete ran, which only the apply that tombstones the key names. A dry
+    run, which judges none, names none."""
     import server.memory.store as memory_repo
     from server.core.naming import target_of
 
     if not run.apply:
         return {}
+    # A delete from before the backup judged its summaries there (`_unjudged`). One whose
+    # key this run tombstoned judged every live one here, whatever its version.
+    bounds = [
+        (key, max(d.version for d in types.values()))
+        for key, (at, types) in run.deleted.items()
+        if types and key not in run.apart and as_aware_utc(at) >= run.since
+    ] + [(key, sys.maxsize) for key in run.judging]
     judged: dict[str, dict[tuple[str, str], int]] = {}
-    for key, (at, types) in run.deleted.items():
-        # A delete from before the backup judged its summaries there (`_unjudged`), unless
-        # its tombstone landed after the copy of its row, so this run removed the key.
-        here = key in run.tombstoned or as_aware_utc(at) >= run.since
-        if types and here and key not in run.apart:
-            source, by_source = (target_of(key[1]), key[5]), judged.setdefault(key[0], {})
-            last = max(d.version for d in types.values())
-            by_source[source] = max(by_source.get(source, 0), last)
+    for key, below in bounds:
+        source, by_source = (target_of(key[1]), key[5]), judged.setdefault(key[0], {})
+        by_source[source] = max(by_source.get(source, 0), below)
     left: dict[IdentityKey, tuple[int, frozenset[str]]] = {}
     for org, by_source in judged.items():
         for part in batched(sorted(by_source), _BATCH):
@@ -5176,7 +5184,9 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
                 swept=kinds,
                 **own,
             )
-    run.tombstoned.add(identity_key(e))
+    run.tombstoned.add(key)
+    if own["summaries"]:
+        run.judging.add(key)
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)
     else:

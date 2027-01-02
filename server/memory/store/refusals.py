@@ -847,12 +847,15 @@ async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> 
                 raise _refused()
 
 
-async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
+async def refused_rows(
+    ch: _CHClient, rows: Sequence[Mapping[str, Any]], *, wait: bool = True
+) -> list[int]:
     """Return the positions to omit before the caller writes the remaining rows.
 
     Probe each user's live and retired rows separately, as the write fence does.
     When a group matches and has several rows, the batch matcher for historical
     reads identifies each match. Fenced inserts still check the remaining rows.
+    Without `wait`, for a caller that writes none, an unfinished erasure refuses nothing.
     """
     groups: dict[tuple[_Key, bool], dict[int, list[Any]]] = {}
     sessions: dict[tuple[_Key, bool], set[str]] = {}
@@ -872,14 +875,14 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         for (key, retired), members in groups.items():
             inspected = [v for own in members.values() for v in own]
             ids = frozenset(sessions[(key, retired)])
-            # The group probe also waits for unfinished erasures.
+            # With `wait`, the group probe also waits for unfinished erasures.
             if conn is not None:
                 found = await _matches_postgres(
-                    conn, key, inspected, erasure_only=retired, sessions=ids
+                    conn, key, inspected, erasure_only=retired, wait=wait, sessions=ids
                 )
             else:
                 found = await _matches_clickhouse(
-                    ch, key, inspected, erasure_only=retired, sessions=ids
+                    ch, key, inspected, erasure_only=retired, wait=wait, sessions=ids
                 )
             if not found:
                 continue

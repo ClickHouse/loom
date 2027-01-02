@@ -1831,8 +1831,9 @@ async def retire_headless(
     sweeps (`cleared`) retired the search rows alone, as `memory.clear` does
     (`bulk_tombstone_scope`), and the records those sweeps did, as a sweep's tombstones do
     (`tombstone_cascade_by_ids`).
-    Without `apply`, counted and left. Returns how many rows the copy held. `loom
-    restore-carry` runs it on the ClickHouse authority only."""
+    Without `apply`, counted and left, a summary no apply can flag (`refused_heads`)
+    included. Returns how many rows the copy held. `loom restore-carry` runs it on the
+    ClickHouse authority only."""
     import server.memory.store as memory_repo
 
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -1847,7 +1848,6 @@ async def retire_headless(
         held = await memory_repo.retire_tombstoned_dependents(
             org, namespace, memory_key, ch=ch, apply=apply
         )
-    last = max((d.version for d in memory_types.values()), default=0)
     if unjudged and apply:
         held += sum(
             await memory_repo.downgrade_consolidated_dependents(
@@ -1856,13 +1856,13 @@ async def retire_headless(
                 memory_key,
                 ch=ch,
                 strict=True,
-                carried=memory_repo.CarriedDelete(key, last, unjudged),
+                carried=memory_repo.CarriedDelete(
+                    key, max(d.version for d in memory_types.values()), unjudged
+                ),
             )
         )
-    elif unjudged:  # but one no apply can write: it stays, unless it is tombstoned
-        quoting = await memory_repo.refused_heads(list(unjudged), ch=ch)
-        gone = await memory_repo.deleted_with_source(key, last, quoting, ch=ch)
-        held += len(unjudged) - len(quoting.keys() - gone)
+    elif unjudged:
+        held += len(unjudged)
     chunks = 0
     if not cleared:
         chunks = await retire_unheaded_chunks(

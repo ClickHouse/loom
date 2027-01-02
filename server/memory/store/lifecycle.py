@@ -1302,9 +1302,9 @@ async def deleted_with_source(
     """Those of the live `summaries`, by key the version each is at, that a delete of their
     source `removed`, its tombstone at `version`, would have tombstoned, not flagged
     (`_judge_dependents`): no other source of theirs is live in the store or was removed
-    after that version, and no person stands behind them where only people change such
-    memories. A row written at `removed` since is no source of them. `loom restore-carry`
-    asks it of a restored copy, under the ClickHouse authority."""
+    after the version the summary is at, and no person stands behind them where only people
+    change such memories. A row written at `removed` since is no source of them. `loom
+    restore-carry` asks it of a restored copy, under the ClickHouse authority."""
     if not summaries:
         return set()
     org, namespace, *_, source_key = removed
@@ -1637,7 +1637,8 @@ async def refused_heads(keys: Sequence[IdentityKey], *, ch: _CHClient) -> dict[I
     may copy it, with its version."""
     heads = await memory_rows_by_identity_keys(keys, ch=ch, sequential=True)
     read = list(heads.items())
-    refused = await refusals.refused_rows(ch, [build_memory_version_row(h) for _, h in read])
+    rows = [build_memory_version_row(h) for _, h in read]
+    refused = await refusals.refused_rows(ch, rows, wait=False)
     return {read[at][0]: int(read[at][1].version) for at in refused}
 
 

@@ -2488,8 +2488,9 @@ the backup.
 
 To flag a summary is to write it again, which the store refuses for one that quotes a value
 a delete refused. The apply carries the delete all the same, names each such summary of it on
-every run and exits 3, until the summary is deleted. One of a delete stamped before the point
-is named once, by the apply that removes the key. The dry run does not name them.
+every run and exits 3, until the summary is deleted. One of such an older delete, or written
+while the delete ran, is named once, by the apply that tombstones the key. The dry run names
+none of them, and counts them among the rows still to retire.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after

@@ -3790,7 +3790,9 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     [
         ("a delete since the point", True),
         ("an old delete", False),
+        ("an old delete whose derived rows alone this run retires", False),
         ("an old delete this run carries", True),
+        ("a summary written while the delete ran", True),
         ("a delete of a kept version beside another", False),
         ("a clear", False),
         ("a summary written since", False),
@@ -3809,15 +3811,16 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
 ) -> None:
     """A summary of k1 at v3 is live and unflagged when the apply ends: one that quotes a
     refused value is named, with exit 3, where a delete of k1 at v10 judged it here. A
-    delete from before the point judged it before the backup, unless this run carries it
-    over a head the copy still holds live; a delete of a kept version beside another live
-    one and a clear judge none."""
+    delete from before the backup's window judged it before the backup, unless this run
+    tombstones a head the copy still holds live, which judges one of any version; a delete
+    of a kept version beside another live one and a clear judge none."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers
 
     who = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     again = case == "a summary written since"
-    row = who | {"memory_key": "s", "version": 20 if again else 3}
+    while_ran = case.endswith("while the delete ran")
+    row = who | {"memory_key": "s", "version": 20 if again else 12 if while_ran else 3}
     row |= {"source": "src:k1", "gone": int("deleted" in case)}
     row |= {"redacted": int("redacted" in case), "flagged": int("flagged" in case)}
     beside = "kept version" in case
@@ -3825,13 +3828,19 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
     other = who | {"user_id": "u2", "memory_key": "k1", "version": 4}
     written = who | {"memory_key": "k1", "version": 15}
     ch.on(restore_carry._LIVE_SOURCES[:80], [other] * beside + [written] * again)
+    if "derived rows alone" in case:
+        lowest = who | {"memory_key": "k1", "lowest": 3}
+        ch.on("AS lowest FROM loom.memory_embeddings", [lowest])
     copy = _Copy(monkeypatch, _copy(ch))
 
     async def retire_headless(key: Any, types: Any, **_: Any) -> int:
-        return 0
+        retired.append(key)
+        return 1
+
+    retired: list[Any] = []
 
     async def refused_heads(keys: Any, *, ch: Any) -> dict[Any, int]:
-        return {} if "no refused" in case else dict.fromkeys(keys, 3)
+        return {} if "no refused" in case else dict.fromkeys(keys, int(row["version"]))
 
     async def no_rows(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -3842,7 +3851,7 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
     copy.heads = {"k1": _head(10, tombstoned=True), "s": _head(int(row["version"]))}
     old = case.startswith("an old delete")
     entry = _delete(POINT - timedelta(days=2) if old else AFTER, "k1", 10)
-    if case.endswith("this run carries"):
+    if case.endswith("this run carries") or while_ran:
         copy.heads["k1"] = _head(1)
     elif again:
         copy.heads["k1"] = _head(15)
@@ -3852,7 +3861,8 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
         entry |= {"removed_types": []}
     rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
     out = capsys.readouterr().out
-    assert ("s v3: left: it quotes a value a delete refused," in out) is named, out
+    assert (f"s v{row['version']}: left: it quotes a value a delete refused," in out) is named, out
+    assert retired or "derived rows alone" not in case
     assert rc == (restore_carry.UNCARRIED_EXIT if named else 0), out
 
 

@@ -120,6 +120,21 @@ async def test_the_rows_named_refused_include_a_row_stored_under_the_other_name(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_unfinished_erasure_holds_back_a_write_and_not_a_read_of_the_refused(
+    kept: KeptCH,
+) -> None:
+    """A caller that writes the rest waits for an erasure that may reach the rows; one that
+    writes none (`wait=False`, `refused_heads`) is told which a deletion refuses."""
+    await refusals.record_clickhouse(kept, [_row(N, DELETED)])
+    erasure = {"org": _row(N, SAID)["org"], "scope_type": "user_id", "scope_value": "someone"}
+    await kept.insert("loom.erasure_requests", [erasure | {"status": "in_progress"}])
+    rows = [_row(N, SAID), _row(N, KEPT)]
+    with pytest.raises(refusals.ErasureUnfinished):
+        await refusals.refused_rows(kept, rows)
+    assert await refusals.refused_rows(kept, rows, wait=False) == [0]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_text_a_deleted_labelled_row_held_answers_as_a_deleted_rows_would(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

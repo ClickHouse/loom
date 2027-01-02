@@ -455,7 +455,8 @@ async def test_a_strict_judge_leaves_a_downgrade_the_fence_refuses_and_writes_th
             raise ValidationError("The value is refused", reason="forgotten")
         return await write(rows, read, **kw)
 
-    async def _refused_rows(ch, rows):
+    async def _refused_rows(ch, rows, *, wait):
+        assert not wait  # it reads which to leave; the fence waits for the erasures
         return [at for at, r in enumerate(rows) if r["memory_id"] == "m1"]
 
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _fenced)
