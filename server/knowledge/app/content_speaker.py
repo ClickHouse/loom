@@ -274,39 +274,14 @@ async def _turn_maps(
     for uri, (doc_key, version) in at.items():
         row = rows.get((doc_key, version))
         if row is not None:
-            opened = _opened(entry, doc_key, version, row, versions[uri].key)
+            opened = cb.open_carried(
+                "discussion_turns",
+                {**row, "doc_key": doc_key, "content_version": version},
+                versions[uri].key,
+                entry.org_id,
+                entry.ns_id,
+            )
             out[uri] = discussion_turns.turn_map_of(opened, with_turns=True)
-    return out
-
-
-# A sealed turn column's value in a row that stores none.
-_UNSEALED: Mapping[str, Any] = {
-    "recording_link": "",
-    "topic": "",
-    "participants": "[]",
-    "participant_emails": [],
-    "turn_speaker": [],
-    "turn_permalink": [],
-}
-
-
-def _opened(
-    entry: Entry,
-    doc_key: bytes,
-    version: int,
-    row: Mapping[str, Any],
-    key: content_seal.DocumentKey,
-) -> dict[str, Any]:
-    """`row` with each sealed column opened under its cell name, at the place its writer
-    sealed it (`content_batch.seal_carried`)."""
-    out = dict(row)
-    for column in cc.SEALED_COLUMNS["discussion_turns"]:
-        sealed = f"{column}{cb.SEALED_SUFFIX}"
-        place = content_seal.place(
-            "discussion_turns", sealed, entry.org_id, entry.ns_id, doc_key, version, row["revision"]
-        )
-        stored = out.pop(sealed)
-        out[column] = content_seal.unseal(stored, key, place) if stored else _UNSEALED[column]
     return out
 
 
