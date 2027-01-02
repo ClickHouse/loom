@@ -40381,7 +40381,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_list_hidden_keys.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1486. **The figures of `ops.health` and `/v1/health` that count every org's rows and work
+1487. **The figures of `ops.health` and `/v1/health` that count every org's rows and work
       go only to a caller that reads them, and the parts check judges each partition and
       each table against the limits ClickHouse applies to it** (no migration, no setting,
       no stored form; one value added, `figures` `withheld` in the `data` of the
