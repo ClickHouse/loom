@@ -39744,7 +39744,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1468. **A list of memory at a past time names its keys from the versions a read by key
+1470. **A list of memory at a past time names its keys from the versions a read by key
       reads, another person's kept version left out** (no migration, no setting, no wire
       field; `past_time.scope_reduction`, `past_time.heads_behind`). For a caller who
       reads a set of the derived shadow, N's statement that names a page's keys, and the
