@@ -709,14 +709,19 @@ hidden value:
   read `masked` with it, in every text. Any other format character (a zero width space, a
   word joiner, a directional mark), any other variation selector, an enclosing mark and a
   mark of a script written without spaces between words are none of these. A whole word is
-  read in the text served, except in a text that spells cleaned headings; the passage
-  around a quote of an item that holds such a spelling is also read in the stored words it
-  was cut from, and reads `masked` whole where it does not read as those words do once
-  masked and compared, where they cannot be placed, and where they run past 16,384
-  characters. A text read by whole words that holds a spelling and, counted together, more
-  than 137,468 distinct characters of those scripts and private-use characters reads
-  `masked` whole, and when the item's values are more than one read takes, its texts read
-  `masked` whole;
+  read in the text served, except in a text that spells cleaned headings and in a heading
+  line of any other text; the passage around a quote of an item that holds such a spelling
+  is also read in the stored words it was cut from, and reads `masked` whole where it does
+  not read as those words do once masked and compared, where they cannot be placed, and
+  where they run past 16,384 characters. A heading line is a line that begins, after any
+  blanks, tabs and `>`, with one to six `#` and a blank or a tab: a text rendered from a
+  file's blocks writes each heading in such a line as it is cleaned, so in every text the
+  line is also read as a text that spells cleaned headings, a longer word of it that holds
+  a value's characters reads `masked`, and so does the part of a value it holds on a cut
+  side of a text it begins or ends. A text read by whole words that holds a spelling and,
+  counted together, more than 137,468 distinct characters of those scripts and private-use
+  characters reads `masked` whole, and when the item's values are more than one read
+  takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the

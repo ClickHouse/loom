@@ -8,20 +8,20 @@ heading is cleaned, and in the form quotes are compared in, each composed and de
 and each of these with every character drawn as nothing written as `⟨U+XXXX⟩`), at any
 revision, in every content field of the answer (`server.operations.content`). A
 whole word is read in the text served, except in a text that spells cleaned headings
-(`_CLEANED`), where a spelling is found wherever its characters stand and each word it
-stands in reads `masked` with it; the passage around a quote is also read in the stored
-words it was cut from (`ItemMasking.as_cut`). A model nested in an answer that names
-another item (a link's node, a replacing document) is masked by that item's values, a
-link's edge by the values of the items it records, its two ends, every other item the link
-found at the address of either end and every item that asserts the link, taken together,
-and a derived link's `projected` by the item it was read from, the link's end.
-A mirrored copy is masked as its namespace's, a derived shadow as its target's. Masking
-runs before the answer is built, so nothing recorded from an answer holds a hidden value. A
-read whose masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a
-write that is stored reads MASKED in every text instead (`mask_written`). A read that masks
-nothing refuses the same way where a class is hidden from it only in a namespace whose
-classes were read while a role they rest on could not be (`Masking.unverified`): it may
-read the class.
+(`_CLEANED`) and in a heading line of any other text (`Terms.mask`), where a spelling is
+found wherever its characters stand and each word it stands in reads `masked` with it; the
+passage around a quote is also read in the stored words it was cut from
+(`ItemMasking.as_cut`). A model nested in an answer that names another item (a link's node,
+a replacing document) is masked by that item's values, a link's edge by the values of the
+items it records, its two ends, every other item the link found at the address of either
+end and every item that asserts the link, taken together, and a derived link's `projected`
+by the item it was read from, the link's end. A mirrored copy is masked as its namespace's,
+a derived shadow as its target's. Masking runs before the answer is built, so nothing
+recorded from an answer holds a hidden value. A read whose masking cannot be decided
+refuses (`FieldClassesUnavailable`); the answer of a write that is stored reads MASKED in
+every text instead (`mask_written`). A read that masks nothing refuses the same way where a
+class is hidden from it only in a namespace whose classes were read while a role they rest
+on could not be (`Masking.unverified`): it may read the class.
 """
 
 from __future__ import annotations

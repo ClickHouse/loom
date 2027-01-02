@@ -661,6 +661,33 @@ async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
     assert "validateToken" in row.mark.note
 
 
+@pytest.mark.asyncio
+async def test_the_hook_text_masks_a_value_inside_a_longer_word_of_a_heading_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file hook indents the section text it prints by four blanks. Fails when the
+    line of a subsection's heading in that text holds a value of a field class hidden
+    from the caller inside a longer word and does not read `masked` in place of that
+    word."""
+    text = (
+        "## Tokens\n\n### ACME CorpTM expiry\n\nA token expires after an hour.\n\n## Other\n\nNo.\n"
+    )
+    index, hashes = indexed(text, {("Tokens",): "tk"})
+    world = hook_world(monkeypatch, marked=False)
+    world.anchors[0] |= {
+        "section_key": "tk",
+        "section_path": ["Tokens"],
+        "section_sha256": hashes["tk"],
+    }
+    world.indexes[(TRUNK, AUTH)] = index
+    world.texts[(TRUNK, AUTH)] = text
+    _classed(monkeypatch, auth=["ACME Corp"])
+
+    got = await _hook()
+
+    assert got.rows[0].text == f"    ### {MASKED} expiry\n\n    A token expires after an hour."
+
+
 def _inside_a_code(lines: Iterable[str]) -> set[str]:
     """Three characters from inside the code of each fence marker `lines` hold."""
     return {m[2][2:5] for line in lines for m in _FENCE.finditer(line)}
