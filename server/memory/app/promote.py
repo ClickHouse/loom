@@ -412,9 +412,9 @@ def _refuse_anonymize_expiry(src: MemoryRow) -> None:
     finds no row past its own. Asked after the refusals that read nothing of the shared
     layer, a definition's among them, and before the shared layer is read or anything is
     embedded."""
-    from server.memory.app.expiry import effective_action
+    from server.memory.app.expiry import anonymizes
 
-    if src.expires_at is not None and effective_action(src) == "anonymize":
+    if anonymizes(src):
         raise HTTPException(
             status_code=422,
             detail={

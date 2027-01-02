@@ -1100,6 +1100,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** What happens when `expires_at` passes: `tombstone` (also when empty), `demote` or
    *  `anonymize`. */
   on_expire?: string;
+  /** Why the expiry was set, as its writer gave it; empty when none. */
+  expire_reason?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;

@@ -6,9 +6,10 @@ the two: without it a `medium` row carries no `expires_at` and no `on_expire`,
 so a contact detail admitted for a task stays readable for good.
 
 `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` (default 0, off) stamps a window on
-`medium` and `high` rows at write, on the set and bulk paths alike. The
-caller's own expiry wins when it is shorter; a longer one is pulled in to
-the window. `on_expire` stays the caller's when given, else
+`medium` and `high` rows at write, on the set and bulk paths and on a copy
+into another namespace alike. The caller's own expiry, or the one a copy
+carries, wins when it is shorter; a longer one is pulled in to the window.
+`on_expire` stays the caller's or the carried one when given, else
 `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`: the value becomes a
 marker and the entities go, the row stays as a record that something was
 there). The expiry sweep does the rest.

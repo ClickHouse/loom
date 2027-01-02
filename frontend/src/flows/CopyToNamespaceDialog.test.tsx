@@ -61,6 +61,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable
+        textExpires={false}
       />,
     );
     const select = await screen.findByLabelText(/Destination namespace/);
@@ -88,6 +89,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="billing/howto/retry"
         searchable
+        textExpires={false}
       />,
     );
     await userEvent.click(await screen.findByLabelText(/Destination namespace/));
@@ -111,6 +113,7 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable
+        textExpires={false}
       />,
     );
     expect(screen.getByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent(
@@ -130,10 +133,45 @@ describe("CopyToNamespaceDialog", () => {
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
         searchable={false}
+        textExpires={false}
       />,
     );
     const dialog = screen.getByRole("dialog", { name: "Copy live to namespace" });
     expect(dialog).toHaveTextContent("This copy will stay out of search.");
     expect(dialog).not.toHaveTextContent("searchable");
+  });
+
+  // Fails when the dialog leaves out that a copy of a memory whose expiry removes its text
+  // carries that expiry, for a live copy or where the destination takes a proposal, or says
+  // it of any other memory.
+  it("says the copy's text goes with its source's when the source's expiry removes its text", async () => {
+    const said = "The copy's text is removed when this memory's expiry passes.";
+    const dialog = (textExpires: boolean) => (
+      <CopyToNamespaceDialog
+        open
+        onOpenChange={() => {}}
+        onPropose={() => {}}
+        source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
+        memoryKey="k"
+        searchable
+        textExpires={textExpires}
+      />
+    );
+    const plain = render(dialog(false));
+    expect(screen.getByRole("dialog", { name: "Copy live to namespace" })).not.toHaveTextContent(said);
+    plain.unmount();
+
+    vi.mocked(getNamespace).mockResolvedValueOnce({
+      writer_proposals: "required",
+      writer_proposals_exempt: false,
+    } as NamespaceInfo);
+    render(dialog(true));
+    const live = screen.getByRole("dialog", { name: "Copy live to namespace" });
+    expect(live).toHaveTextContent(`choose Propose to namespace. ${said}`);
+    await userEvent.click(await screen.findByLabelText(/Destination namespace/));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText("ops · writer"));
+    expect(await screen.findByText(/ops requires admin review/)).toBeVisible();
+    expect(live).toHaveTextContent(`Copy k from team. The original stays here. ${said}`);
   });
 });

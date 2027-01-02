@@ -98,12 +98,12 @@ def without_hidden_rows[R: Mapping[str, Any]](
     *,
     lands: R | None = None,
 ) -> list[R]:
-    """`rows_at_key` as a caller judges them: the rows it is served (`served`). A row it is
-    not served is no row for its call: a copy of `source` decides no outcome, and no row
-    holds the key against the source. `lands` is the row a write would land on, at the
-    copy's identity under the name the copy is stored in. It stays when it is not
-    `source`'s copy, served or not: a write replaces only the source's copy, so such a row
-    holds the key as a served one would."""
+    """`rows_at_key` as a caller judges them: the rows it is served (`served`). A row it is not
+    served is no row for its call: a copy of `source`, a redacted one too, decides no outcome,
+    and no row holds the key against the source. `lands` is the row a write would land on, at
+    the copy's identity under the name the copy is stored in. It stays when it is not `source`'s
+    copy, served or not: a write replaces only the source's copy, so such a row holds the key as
+    a served one would."""
     return [r for r in rows_at_key if served(r) or (r is lands and not is_copy_of(source, r))]
 
 
@@ -132,15 +132,19 @@ def outcome_with(
     and its derived shadow's) and, of the rows other identities hold, at least a live one
     when any exists, and `copy`, the one of them `deciding_copy` picks. It reads no other
     row. A copy a run leaves as it is answers for itself; a run that would write is refused
-    while another live row holds the key."""
+    while another live row holds the key. Each row says whether it is redacted
+    (`redacted_at`)."""
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:
         hashed = hash_is_set(source.content_sha256)
         # An unset hash on either side is not known to be the same text.
         same = hashed and str(copy["content_sha256"]) == source.content_sha256
         # A source with no hash is not known to hold another text either: its removed,
-        # rejected or undecided copy is not written again on every run.
-        unedited = same or not hashed
+        # rejected or undecided copy is not written again on every run. Nor is a redacted
+        # copy, whose text was removed from the destination. An `anonymize` expiry leaves
+        # it the hash of its marker, which says nothing of the source's text; memory.redact
+        # keeps its hash, and a source edited since can still hold the text it removed.
+        unedited = same or not hashed or copy["redacted_at"] is not None
         if copy["tombstoned_at"] is not None:
             held: tuple[Status, str] | None = ("refused", "removed") if unedited else None
         elif copy["status"] == "rejected":

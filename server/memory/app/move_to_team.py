@@ -57,7 +57,8 @@ from server.observability import audit
 
 log = logging.getLogger(__name__)
 
-# The note's author, dates and expiry, which a copy into another namespace does not carry.
+# The note's author and dates, which a copy into another namespace does not carry, and its
+# own expiry, whatever its action: a copy carries only an expiry that anonymizes its source.
 _KEPT: Final = (
     "actor",
     "source_class",

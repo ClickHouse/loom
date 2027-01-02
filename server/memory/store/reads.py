@@ -2405,9 +2405,9 @@ async def rows_at_keys(
     name `label` reads and one more: the namespace's own rows (no agent, user or
     session) first, live ones before deleted ones, then rows of other identities, live
     ones before deleted ones. Tombstones and every status are included, with no value:
-    the identity, `memory_id`, `status`, `duplicate_of`, `tombstoned_at`, the stored
-    `content_sha256` and the copy lineage. ClickHouse's rows under either authority:
-    under the Postgres authority the caller reads inside the barrier
+    the identity, `memory_id`, `status`, `duplicate_of`, `tombstoned_at`, `redacted_at`,
+    the stored `content_sha256` and the copy lineage. ClickHouse's rows under either
+    authority: under the Postgres authority the caller reads inside the barrier
     (`pg_validation.published_reads`), which reads sequentially when a write is recent.
     The own row under each name and one row of another identity tell whether the key is
     free, whatever number of agents, users and sessions hold it, so the answer never
@@ -2437,7 +2437,7 @@ async def rows_at_keys(
         served_first = ", served DESC"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
-               tombstoned_at, content_sha256, cross_promoted_from_memory_id,
+               tombstoned_at, redacted_at, content_sha256, cross_promoted_from_memory_id,
                cross_promoted_from_namespace{admitted}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND /*label*/

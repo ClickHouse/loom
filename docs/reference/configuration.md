@@ -1988,7 +1988,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_SENSITIVITY_AUTODETECT` | `bool` | `True` |  | With no explicit `sensitivity`, detect it from the value with regexes: credential shapes, card numbers, SSNs and stated PINs -> 'high' (never embedded, key-only reads, audited); email/phone/IBAN -> 'medium' (embedded, labelled). Off = every row stays ''. |
-| `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` | `int` | `0` |  | `medium`/`high` rows get expires_at = now + N days on the set and bulk paths (a shorter caller expiry wins) and, if the caller set none, this on_expire. 0 = off. |
+| `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` | `int` | `0` |  | `medium`/`high` rows get expires_at = now + N days on the set and bulk paths and on a copy into another namespace (a shorter caller or carried expiry wins) and, if the row has none, this on_expire. 0 = off. |
 | `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` | `'tombstone' \| 'demote' \| 'anonymize'` | `'anonymize'` |  | `on_expire` given to a sensitive row whose caller set none. |
 | `LOOM_SENSITIVITY_SWEEP_ENABLED` | `bool` | `True` |  | Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under live `high` rows, whatever the window; off turns that off too. |
 | `LOOM_SENSITIVITY_SWEEP_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between sensitivity sweep passes. |

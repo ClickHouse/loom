@@ -44,6 +44,7 @@ import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
+  anonymizes,
   applyEverywhere,
   getMemory,
   getMemoryById,
@@ -1038,9 +1039,9 @@ export function MemoryInspector({
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes
   // it. Listed with that reason, not hidden: the drawer shows nothing else of what an expiry does.
-  const anonymizes = !!detail?.expires_at && detail?.on_expire === "anonymize";
+  const textExpires = anonymizes(detail);
   const shareReason =
-    why("memory.promote") ?? (anonymizes ? "A memory whose text is removed when it expires cannot be shared." : null);
+    why("memory.promote") ?? (textExpires ? "A memory whose text is removed when it expires cannot be shared." : null);
   const redactReason = why("memory.redact");
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = !repository && why("memory.amend") === null;
@@ -1659,10 +1660,9 @@ export function MemoryInspector({
         return;
       }
     }
-    // The stage and kept_tags follow the tags: read them again before a pin or an edit
-    // writes the kept tags.
-    if (detail.stage) await reread();
-    else onChanged();
+    // The write is a new version, and the stage and kept_tags follow the tags: read the row
+    // again before a pin, an edit or a proposal goes by what the drawer holds.
+    await reread();
   };
 
   const onRemoveTag = (t: string) => {
@@ -3395,6 +3395,7 @@ export function MemoryInspector({
             memoryKey={memoryKey}
             // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
             searchable={detail?.memory_type !== "episodic" && detail?.sensitivity !== "high"}
+            textExpires={textExpires}
           />
           {proposing && (
             <ProposeToNamespaceDialog

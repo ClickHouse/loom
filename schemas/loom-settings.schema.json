@@ -8767,7 +8767,7 @@
         "memory_sensitive_retention_days": {
           "default": 0,
           "type": "integer",
-          "description": "`medium`/`high` rows get expires_at = now + N days on the set and bulk paths (a shorter caller expiry wins) and, if the caller set none, this on_expire. 0 = off."
+          "description": "`medium`/`high` rows get expires_at = now + N days on the set and bulk paths and on a copy into another namespace (a shorter caller or carried expiry wins) and, if the row has none, this on_expire. 0 = off."
         },
         "memory_sensitivity_autodetect": {
           "default": true,

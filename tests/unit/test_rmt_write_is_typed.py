@@ -8,15 +8,16 @@ allow-listed here with a reason) and every loom.shared and
 loom.memory_embeddings insert reaches its builder; the team move's search
 document, which its caller builds, equals the team row on every column both
 hold; a restored row equals its source on every column except the identity
-overrides; a copy carries the source's facets and resets its lifecycle.
-CH-free."""
+overrides; a copy carries the source's facets and resets its lifecycle, carries
+an expiry that anonymizes its source and starts a sensitive row's retention
+window. CH-free."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -527,6 +528,12 @@ def test_an_older_payload_restores_with_the_model_defaults_and_a_fresh_created_a
     mr.check_memory_rows([row])
 
 
+_EXPIRY = ("expires_at", "on_expire", "expire_reason")
+_COPIED_AT = datetime(2026, 9, 15, 12, 0, 0)
+_AHEAD = _COPIED_AT + timedelta(days=7)
+_NO_EXPIRY: dict[str, Any] = {"expires_at": None, "on_expire": "", "expire_reason": ""}
+
+
 def test_a_copy_carries_the_facets_and_attestation_and_resets_the_lifecycle() -> None:
     from server.memory.app.copy_ops import _COPY_RESETS, copied_memory_row
 
@@ -574,6 +581,8 @@ def test_a_copy_carries_the_facets_and_attestation_and_resets_the_lifecycle() ->
         assert row[c] == mr.build_memory_version_row(src)[c], c
     for c, v in _COPY_RESETS.items():
         assert row[c] == v, c
+    # The source's expiry demotes it, so the copy carries none.
+    assert [row[c] for c in _EXPIRY] == [None, "", ""]
     assert row["created_at"] == row["updated_at"] == row["last_reinforced_at"] == now
     assert row["cross_promoted_from_memory_id"] == src.memory_id
     assert row["cross_promoted_from_namespace"] == "src-ns" and row["namespace"] == "dst-ns"
@@ -617,6 +626,173 @@ def test_a_copy_carries_the_facets_and_attestation_and_resets_the_lifecycle() ->
     assert row3["source_trace"] == "copy_rule:runbooks@2"
     differs = {"status", "requires_review", "source_trace", "agent", "memory_id", "version"}
     assert {c for c in row if row[c] != row3[c]} == differs
+
+
+def _expiring(on_expire: str, **over: Any) -> mr.MemoryRow:
+    """A source row whose expiry is ahead of `_COPIED_AT` and does `on_expire`."""
+    stored = {"expires_at": _AHEAD, "on_expire": on_expire, "expire_reason": "task done"}
+    return _every_column_row().model_copy(update={**stored, **over})
+
+
+def _copy_of(src: mr.MemoryRow, *, proposed: bool = False) -> dict[str, Any]:
+    """The copy of `src` into another namespace, written at `_COPIED_AT`, as a copy by
+    hand builds it or, with `proposed`, a copy rule's run."""
+    from server.memory.app.copy_ops import copied_memory_row
+
+    row = copied_memory_row(
+        src,
+        org="src-org",
+        namespace="dst-ns",
+        agent="-",
+        memory_key="k2",
+        memory_id="22222222-2222-2222-2222-222222222222",
+        version=7,
+        value='{"x": 1}',
+        from_memory_id=src.memory_id,
+        from_namespace="src-ns",
+        actor="human:carol",
+        now=_COPIED_AT,
+        proposed=proposed,
+    )
+    mr.check_memory_rows([row])
+    return row
+
+
+def _sensitive_retention(monkeypatch: pytest.MonkeyPatch, days: int, action: str) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_sensitive_retention_days", days)
+    monkeypatch.setattr(settings, "memory_sensitive_on_expire", action)
+
+
+@pytest.mark.parametrize("proposed", [False, True], ids=["by_hand", "proposal"])
+def test_a_copy_carries_an_expiry_that_anonymizes_its_source(proposed: bool) -> None:
+    """Fails when the copy of a row whose expiry anonymizes it has no expiry, another
+    action or no reason: the copy would keep the text that expiry removes."""
+    row = _copy_of(_expiring("anonymize"), proposed=proposed)
+    assert [row[c] for c in _EXPIRY] == [_AHEAD, "anonymize", "task done"]
+    assert row["capture_demote_days"] is None
+    # A blacklist sweep's marker stays on the sweep's tombstone.
+    swept = _copy_of(_expiring("anonymize", expire_reason="blacklist.sweep:p1"), proposed=proposed)
+    assert [swept[c] for c in _EXPIRY] == [_AHEAD, "anonymize", ""]
+
+
+@pytest.mark.parametrize("on_expire", ["tombstone", "demote", ""])
+def test_a_copy_carries_no_expiry_that_leaves_its_sources_text(on_expire: str) -> None:
+    """An expiry that deletes or demotes the source is the source row's own: the copy has
+    none, by hand and as a proposal."""
+    for proposed in (False, True):
+        row = _copy_of(_expiring(on_expire), proposed=proposed)
+        assert [row[c] for c in _EXPIRY] == [None, "", ""]
+
+
+def test_a_copy_of_a_row_with_an_action_and_no_expiry_stores_no_action() -> None:
+    """A row can hold `on_expire` with no `expires_at`, which anonymizes nothing: the copy
+    stores neither the action nor its reason."""
+    row = _copy_of(_expiring("anonymize", expires_at=None))
+    assert [row[c] for c in _EXPIRY] == [None, "", ""]
+
+
+async def test_a_copys_search_document_carries_the_copys_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the search document of a copy that carries its source's expiry has none:
+    a search would serve the copy after its row is hidden."""
+    from server.memory.app import copy_ops
+
+    src = _expiring("anonymize", memory_type="semantic", sensitivity="")
+    row = _copy_of(src)
+    monkeypatch.setattr(copy_ops, "get_embedder", lambda: SimpleNamespace(dim=2, model_name="test"))
+    monkeypatch.setattr(copy_ops.codes_state, "refuse_width", AsyncMock())
+    monkeypatch.setattr(
+        copy_ops, "document_vectors", AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]])
+    )
+    document = await copy_ops.search_document(row, src.value)
+    assert document is not None
+    assert (document["expires_at"], row["expires_at"]) == (_AHEAD, _AHEAD)
+
+
+@pytest.mark.parametrize("proposed", [False, True], ids=["by_hand", "proposal"])
+@pytest.mark.parametrize("action", ["tombstone", "demote", "anonymize"])
+def test_a_sensitive_copy_that_carries_no_expiry_starts_its_retention_window(
+    monkeypatch: pytest.MonkeyPatch, action: str, proposed: bool
+) -> None:
+    """With sensitive retention on, a `medium` or `high` copy that carries no expiry ends
+    a window after it is written with the setting's action, as a memory.set of that text
+    does. Fails when the copy of a row its window deletes or demotes has no end."""
+    _sensitive_retention(monkeypatch, 30, action)
+    window = [_COPIED_AT + timedelta(days=30), action, ""]
+    for sensitivity in ("medium", "high"):
+        for src in (
+            _every_column_row().model_copy(update={**_NO_EXPIRY, "sensitivity": sensitivity}),
+            _expiring("tombstone", sensitivity=sensitivity),
+            _expiring("demote", sensitivity=sensitivity),
+        ):
+            row = _copy_of(src, proposed=proposed)
+            assert [row[c] for c in _EXPIRY] == window, (sensitivity, src.on_expire)
+
+
+@pytest.mark.parametrize("proposed", [False, True], ids=["by_hand", "proposal"])
+def test_a_carried_expiry_keeps_its_action_and_is_never_moved_later(
+    monkeypatch: pytest.MonkeyPatch, proposed: bool
+) -> None:
+    """The retention window leaves a carried end inside it alone and pulls a later one
+    in; the copy anonymizes either way, whatever action the setting names."""
+    _sensitive_retention(monkeypatch, 30, "tombstone")
+    sooner = _copy_of(_expiring("anonymize", sensitivity="medium"), proposed=proposed)
+    assert [sooner[c] for c in _EXPIRY] == [_AHEAD, "anonymize", "task done"]
+    far = _COPIED_AT + timedelta(days=400)
+    later = _copy_of(
+        _expiring("anonymize", sensitivity="medium", expires_at=far), proposed=proposed
+    )
+    assert [later[c] for c in _EXPIRY] == [
+        _COPIED_AT + timedelta(days=30),
+        "anonymize",
+        "task done",
+    ]
+
+
+def test_a_copy_starts_no_retention_window_with_the_setting_off_or_below_medium(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = {**_NO_EXPIRY, "sensitivity": "medium"}
+    _sensitive_retention(monkeypatch, 0, "anonymize")
+    row = _copy_of(_every_column_row().model_copy(update=plain))
+    assert [row[c] for c in _EXPIRY] == [None, "", ""]
+    _sensitive_retention(monkeypatch, 30, "anonymize")
+    for sensitivity in ("", "low"):
+        src = _every_column_row().model_copy(update={**plain, "sensitivity": sensitivity})
+        for proposed in (False, True):
+            row = _copy_of(src, proposed=proposed)
+            assert [row[c] for c in _EXPIRY] == [None, "", ""], sensitivity
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        _NO_EXPIRY,
+        {"expires_at": _AHEAD, "on_expire": "tombstone", "expire_reason": "stale"},
+        {"expires_at": _AHEAD, "on_expire": "anonymize", "expire_reason": "task done"},
+    ],
+    ids=["none", "tombstone", "anonymize"],
+)
+def test_a_team_move_keeps_the_notes_own_expiry(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]
+) -> None:
+    """The team's memory ends when the note does, with the note's action and reason,
+    whatever a copy into another namespace carries and whatever window the sensitive
+    retention would start."""
+    from server.memory.app import move_to_team
+
+    _sensitive_retention(monkeypatch, 30, "demote")
+    note = _every_column_row().model_copy(
+        update={"memory_type": "semantic", "sensitivity": "medium", **stored}
+    )
+    to = move_to_team.PrivateReach(
+        home=note.namespace, team="team", person=note.user_id, org=note.org
+    )
+    row = move_to_team._team_row(note, to, "team-key")
+    assert {c: row[c] for c in _EXPIRY} == stored
 
 
 def test_a_version_row_built_from_a_read_carries_every_column_the_read_returned() -> None:

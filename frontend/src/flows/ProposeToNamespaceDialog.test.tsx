@@ -5,7 +5,7 @@ import type { MemoryDetail, MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../a
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { memoryTargets, ProposeToNamespaceDialog } from "./ProposeToNamespaceDialog";
+import { MEMORY_CHANGED, memoryTargets, ProposeToNamespaceDialog } from "./ProposeToNamespaceDialog";
 
 // A memory is proposed to another memory namespace the person writes, where it waits for an
 // administrator of that namespace and is not served until accepted.
@@ -21,11 +21,12 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getNamespace: vi.fn(async () => ({ classification: "standard" })),
+    getMemory: vi.fn(),
     getMemoryById: vi.fn(),
     proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })),
   };
 });
-import { getMemoryById, getNamespace, proposeMemoryTo, type MemoryById } from "../api";
+import { getMemory, getMemoryById, getNamespace, proposeMemoryTo, type MemoryById } from "../api";
 import { toast, toastWithId } from "../components/Toast";
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
@@ -75,6 +76,8 @@ async function pick(namespace: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The read at the submit answers the row the drawer shows, unless a case says otherwise.
+  vi.mocked(getMemory).mockResolvedValue(ROW);
   useStore.setState({ authed: true, whoami: person, myNamespaces: MINE, identity: source, view: "memories" });
 });
 afterEach(() => {
@@ -138,11 +141,31 @@ describe("ProposeToNamespaceDialog", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  // Fails when the dialog leaves out that a proposal of a memory whose expiry removes its
+  // text carries that expiry, or says it of a memory whose expiry does anything else.
+  it("says the proposal's text goes with its source's when the source's expiry removes its text", () => {
+    const said = "The copy's text is removed when this memory's expiry passes.";
+    const shown = (row: MemoryDetail) => {
+      const view = render(
+        <ProposeToNamespaceDialog onClose={vi.fn()} source={source} memoryKey="deploy/freeze" row={row} />,
+      );
+      const text = screen.getByRole("dialog", { name: "Propose to namespace" }).textContent ?? "";
+      view.unmount();
+      return text;
+    };
+    const expiring = { ...ROW, expires_at: "2099-01-01T00:00:00Z" };
+    expect(shown({ ...expiring, on_expire: "anonymize" })).toContain(`The original stays here. ${said}`);
+    for (const row of [ROW, expiring, { ...expiring, on_expire: "tombstone" }, { ...ROW, on_expire: "anonymize" }]) {
+      expect(shown(row)).not.toContain(said);
+    }
+  });
+
   it("proposes the memory and says it waits, with a way to that namespace's proposals", async () => {
     const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
     await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", ROW));
+    expect(getMemory).toHaveBeenCalledWith(source, "deploy/freeze");
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
@@ -159,6 +182,47 @@ describe("ProposeToNamespaceDialog", () => {
       "proposals",
       "deploy/freeze",
     ]);
+  });
+
+  // Fails when the dialog proposes the row its drawer read earlier without reading the
+  // memory again: a write since is another version, a scrub in place keeps the version
+  // and changes the value, and a memory past its expiry reads as gone.
+  it.each<[string, MemoryDetail]>([
+    ["written since the drawer read it", { ...ROW, version: 4 }],
+    ["saved again under another id", { ...ROW, memory_id: "m9" }],
+    ["scrubbed under the same version", { ...ROW, value: "[REDACTED]" }],
+    ["that reads as gone", { found: false } as MemoryDetail],
+  ])("proposes nothing of a memory %s", async (_case, now) => {
+    vi.mocked(getMemory).mockResolvedValueOnce(now);
+    const onClose = open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    expect(await screen.findByText(MEMORY_CHANGED)).toBeInTheDocument();
+    expect(proposeMemoryTo).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // Fails when the proposal is built from the drawer's earlier read: the row the server
+  // serves now holds the expiry the proposal carries.
+  it("proposes the row it read again, not the drawer's", async () => {
+    const now = { ...ROW, expires_at: "2099-01-01T00:00:00Z", on_expire: "anonymize" };
+    vi.mocked(getMemory).mockResolvedValueOnce(now);
+    open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", now));
+  });
+
+  // Fails when a read that did not answer lets the drawer's earlier row through.
+  it("proposes nothing when the memory cannot be read again", async () => {
+    vi.mocked(getMemory).mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
+    const onClose = open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(proposeMemoryTo).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   // Fails when a proposal states the name of a restricted namespace, or of one whose

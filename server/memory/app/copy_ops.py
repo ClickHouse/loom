@@ -39,6 +39,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteOutput,
 )
 from server.memory.app import after_write, labels, pin_guard
+from server.memory.app.expiry import anonymizes
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import admission, lock, protection, review_policy, trust
 from server.memory.domain import labels as label_rules
@@ -56,6 +57,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
+from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store import pg_memory, protection_gate, review_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
@@ -68,21 +70,21 @@ if TYPE_CHECKING:
     from server.memory.store import IdentityKey, MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
-# so its lifecycle, usage, lock and expiry start over, and it holds no capture
+# so its lifecycle, usage, lock and capture timer start over, and it holds no capture
 # origin (no capture token for that namespace wrote it). Its label columns are its own
 # (`copied_memory_row`'s `label`), never the source's as stored, and it cites no run: no
 # read checks `derived_from_run`, and the destination's snapshot refuses a namespace that
 # holds a row citing one during an upgrade (`labels_not_in_release`). Everything else —
 # facets, validity anchors, sensitivity, grounding (a `cited` source's excepted, see
 # `copied_memory_row`), attestation (bound to the content, which is the same) — is carried
-# from the source.
+# from the source. The expiry is neither: `copied_memory_row` carries one that anonymizes
+# the source and resets any other (`_NO_EXPIRY`).
 _COPY_RESETS: dict[str, Any] = {
     "user_id": "-",
     "session_id": "-",
     "run_id": "-",
     "derived_from_run": "",
     "tombstoned_at": None,
-    "expires_at": None,
     "capture_demote_days": None,
     "pinned": 0,
     "status": "active",
@@ -102,12 +104,12 @@ _COPY_RESETS: dict[str, Any] = {
     "lock_until": None,
     "locked_by": "",
     "locked_at": None,
-    "on_expire": "",
-    "expire_reason": "",
     "source_class": "imported",
     "capture_origin": "",
     "capture_sha256": "",
 }
+# The expiry columns of a copy that carries none of its source's.
+_NO_EXPIRY: dict[str, Any] = {"expires_at": None, "on_expire": "", "expire_reason": ""}
 
 
 def copied_memory_row(
@@ -142,7 +144,14 @@ def copied_memory_row(
     copy also drops the mark of the automatic clean-up, which never took it. `label`: the
     label columns the copy stores (`labels.label_columns`); without it the copy stores
     none, whatever the source's columns hold. `user_id`: the user the copy is filed under,
-    the person of its label's person entry, '-' for a label with none."""
+    the person of its label's person entry, '-' for a label with none.
+
+    An expiry that anonymizes the source (`expiry.anonymizes`) is a promise to remove its
+    text, which the copy holds too: the copy carries the source's `expires_at`,
+    `on_expire` and `expire_reason`. An expiry that deletes or demotes the source is that
+    row's own and is not carried. A `medium` or `high` copy then takes the sensitive
+    retention window as a memory.set of its text does (`sensitive_retention`): one with no
+    expiry starts a window, and a carried end later than the window is pulled in."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -157,7 +166,10 @@ def copied_memory_row(
         review.update(grounding="", evidence="")
     trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
     trace = set_aside_marked(trace, src.memory_type, src.tags)
-    return build_memory_version_row(
+    # No override for a carried expiry: the builder carries the source's three columns and
+    # drops a blacklist sweep's marker from the reason.
+    expiry = {} if anonymizes(src) else _NO_EXPIRY
+    row = build_memory_version_row(
         src,
         org=org,
         namespace=namespace,
@@ -174,8 +186,22 @@ def copied_memory_row(
         last_reinforced_at=stamp,
         cross_promoted_from_memory_id=uuid_or_none(from_memory_id),
         cross_promoted_from_namespace=from_namespace,
-        **{**_COPY_RESETS, "user_id": user_id, **review, **(label or label_scope.head_defaults())},
+        **{
+            **_COPY_RESETS,
+            **expiry,
+            "user_id": user_id,
+            **review,
+            **(label or label_scope.head_defaults()),
+        },
     )
+    row["expires_at"], row["on_expire"], _ = sensitive_retention(
+        sensitivity=row["sensitivity"],
+        expires_at=row["expires_at"],
+        on_expire=row["on_expire"],
+        now=stamp,
+        settings=settings,
+    )
+    return row
 
 
 async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | None:
@@ -617,11 +643,13 @@ async def handle_memory_cross_promote(
         fresh=True,
         scope=request_scope(),
     )
-    if src is None:
+    # The id read keeps a row past its expiry, which reads as gone, as memory.get reads it.
+    if src is None or protection.expired(src):
         raise NotFoundError(
             f"source memory {input.from_memory_id!r} not found in "
             f"{input.from_org}/{input.from_namespace}"
         )
+    _refuse_redacted(src)
 
     import json as _json
 
@@ -745,13 +773,18 @@ async def handle_memory_copy_to(
         session_id=input.from_session_id,
     )
     src = await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, scope=request_scope()
+        identity,
+        input.memory_key,
+        fresh=True,
+        include_expired=False,  # a row past its expiry reads as gone here, as to memory.get
+        scope=request_scope(),
     )
     if src is None:
         raise NotFoundError(
             f"source memory {input.memory_key!r} not found in "
             f"{input.from_org}/{input.from_namespace}"
         )
+    _refuse_redacted(src)
 
     target_key = input.target_key or src.memory_key
     target_memory_id = str(_uuid.uuid4())
@@ -812,6 +845,16 @@ async def handle_memory_copy_to(
         target_namespace=input.to_namespace,
         target_key=target_key,
     )
+
+
+def _refuse_redacted(src: MemoryRow) -> None:
+    """Refuse a copy by hand of a redacted row (422, `reason` `redacted`): a redaction,
+    and the shell an `anonymize` expiry leaves, hold a marker in place of the row's text,
+    and a copy would store the marker as an unredacted memory of the destination. Asked
+    before the copy's label is computed or anything is embedded. A copy rule leaves such
+    a source out (`copy_outcome.source_exclusion`)."""
+    if src.redacted_at is not None:
+        raise ValidationError("a redacted memory holds no text to copy", reason="redacted")
 
 
 async def _shared_label(

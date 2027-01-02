@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getMemoryById,
   listMemories,
@@ -451,11 +451,8 @@ describe("proposeMemoryTo", () => {
     session_id: "s1",
   };
 
-  // Fails when the proposal is written live, under the source row's writer, over another
-  // proposal of the key, without the fields the row carries, or with a source other than
-  // the row it was proposed from: the row's own source is one the other namespace's review
-  // cannot read.
-  it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
+  /** `proposeMemoryTo` over a server that takes every proposal, and the requests it got. */
+  async function accepting() {
     vi.stubGlobal("localStorage", {
       getItem: vi.fn(() => null),
       setItem: vi.fn(),
@@ -470,6 +467,15 @@ describe("proposeMemoryTo", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const { proposeMemoryTo } = await import("./api");
+    return { proposeMemoryTo, fetchMock };
+  }
+
+  // Fails when the proposal is written live, under the source row's writer, over another
+  // proposal of the key, without the fields the row carries, or with a source other than
+  // the row it was proposed from: the row's own source is one the other namespace's review
+  // cannot read.
+  it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
+    const { proposeMemoryTo, fetchMock } = await accepting();
     expect(await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", row)).toMatchObject({ status: "proposed" });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("/v1/memory.set");
@@ -497,6 +503,55 @@ describe("proposeMemoryTo", () => {
     const sent = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body));
     expect(sent.source_trace).toBeUndefined();
     expect(sent.source_class).toBe("imported");
+  });
+
+  describe("of a row whose expiry removes its text", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-09-18T09:00:00Z"));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // Fails when the proposal is written with no expiry, so its text would stay once the
+    // source's is removed, or when an expiry that deletes or demotes the row is sent.
+    it("carries an expiry that removes the row's text, and no other", async () => {
+      const { proposeMemoryTo, fetchMock } = await accepting();
+      // A time with no zone is UTC, as the server stores it.
+      const expiring = {
+        ...row,
+        expires_at: "2026-09-18 10:00:00",
+        on_expire: "anonymize",
+        expire_reason: "task done",
+      };
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", expiring);
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...expiring, on_expire: "tombstone" });
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...expiring, expires_at: null });
+      // Half a second left, with a reason a write may not send.
+      const marked = { ...expiring, expires_at: "2026-09-18 09:00:00.500", expire_reason: "blacklist.sweep:p1" };
+      await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", marked);
+      const [carried, deleted, unset, last] = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+      expect(carried).toMatchObject({ ttl_seconds: 3600, on_expire: "anonymize", expire_reason: "task done" });
+      for (const sent of [deleted, unset]) {
+        for (const field of ["ttl_seconds", "on_expire", "expire_reason"]) expect(sent).not.toHaveProperty(field);
+      }
+      expect(last).toMatchObject({ ttl_seconds: 1, on_expire: "anonymize" });
+      expect(last).not.toHaveProperty("expire_reason");
+    });
+
+    // Fails when the row is proposed with no expiry because the time could not be read, so
+    // the proposal's text would stay, or is proposed once that expiry has passed, when the
+    // row reads as gone and the server's own copy answers it as missing.
+    it("proposes nothing when the expiry cannot be carried", async () => {
+      const { proposeMemoryTo, fetchMock } = await accepting();
+      const proposed = (expires_at: string) =>
+        proposeMemoryTo("dev", "team", "ops", "deploy/freeze", { ...row, expires_at, on_expire: "anonymize" });
+      await expect(proposed("2026-09-18 08:00:00")).rejects.toThrow("expiry has passed by this device's clock");
+      await expect(proposed("2026-09-18 09:00:00")).rejects.toThrow("expiry has passed by this device's clock");
+      await expect(proposed("soon")).rejects.toThrow("expiry could not be read");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });
 

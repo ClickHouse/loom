@@ -7103,9 +7103,9 @@ settings:
   # stays ''. [restart]
   # memory_sensitivity_autodetect: true
 
-  # `medium`/`high` rows get expires_at = now + N days on the set and bulk paths (a
-  # shorter caller expiry wins) and, if the caller set none, this on_expire. 0 = off.
-  # [restart]
+  # `medium`/`high` rows get expires_at = now + N days on the set and bulk paths and on
+  # a copy into another namespace (a shorter caller or carried expiry wins) and, if the
+  # row has none, this on_expire. 0 = off. [restart]
   # memory_sensitive_retention_days: 0
 
   # `on_expire` given to a sensitive row whose caller set none. [restart]

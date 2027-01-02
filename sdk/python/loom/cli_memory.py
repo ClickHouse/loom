@@ -763,14 +763,18 @@ with no review. A copy rule (`loom copy-rule`) proposes memories for review inst
 KEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,
 under `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the
 source and writer on the target. The copy is a new memory that names its source, which is
-left as it was; a later change to the source does not reach the copy. `--agent` names the
-source's writer, without it the one written last is copied; `--user-id` and `--session-id`
-narrow it. `--reason` is kept in the audit row as its length alone.
+left as it was; a later change to the source does not reach the copy. The copy carries
+the source's expiry when that expiry removes the text (`on_expire` `anonymize`), and no
+other expiry of its source. `--agent` names the source's writer, without it the one
+written last is copied; `--user-id` and `--session-id` narrow it. `--reason` is kept in
+the audit row as its length alone.
 
 `--json` prints the operation's answer.
 
 Exit codes: 0 when the copy was written, 1 when the server refused the call (404
-`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.
+`RESOURCE_NOT_FOUND` when the namespace holds no live memory KEY or the memory is past its
+expiry, 422 `VALIDATION_FAILED` with `reason` `redacted` for a redacted memory), 2 for a
+usage error.
 """
 
 

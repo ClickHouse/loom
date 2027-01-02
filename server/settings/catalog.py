@@ -6368,8 +6368,8 @@ class MemorySettings(BaseModel):
     # labelled). Off = every row stays ''.
     memory_sensitivity_autodetect: bool = True
     # `medium`/`high` rows get expires_at = now + N days on the set and bulk
-    # paths (a shorter caller expiry wins) and, if the caller set none, this
-    # on_expire. 0 = off.
+    # paths and on a copy into another namespace (a shorter caller or carried
+    # expiry wins) and, if the row has none, this on_expire. 0 = off.
     memory_sensitive_retention_days: int = 0
     # `on_expire` given to a sensitive row whose caller set none.
     memory_sensitive_on_expire: Literal["tombstone", "demote", "anonymize"] = "anonymize"

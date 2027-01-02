@@ -346,7 +346,9 @@ class MemoryCrossPromoteInput(BaseModel):
     once the call answers. A 'high' or episodic copy gets no search document, as from
     memory.set, and no search returns it. A profile copy gets none either, and
     loom_search's profile leg finds it as it finds any profile section. The copy is
-    labelled as memory.copy_to labels it.
+    labelled as memory.copy_to labels it. It carries the source's expiry as a
+    memory.copy_to copy does, and a source past its expiry or redacted is refused as
+    memory.copy_to refuses it.
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -372,7 +374,8 @@ class MemoryCrossPromoteInput(BaseModel):
 
 
 class MemoryCrossPromoteOutput(BaseModel):
-    promoted: bool  # always true: a source not found or deleted is refused with 404
+    # Always true: a source not found, deleted or past its expiry is refused with 404.
+    promoted: bool
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str
@@ -401,7 +404,10 @@ class MemoryCopyToInput(BaseModel):
     and is embedded in the call under the deployment's embedder, so a search finds it
     once the call answers. A 'high' or episodic copy gets no search document, as from memory.set,
     and no search returns it. A profile copy gets none either, and loom_search's profile
-    leg finds it as it finds any profile section.
+    leg finds it as it finds any profile section. The copy carries the source's expiry,
+    with its reason, when `on_expire` is `anonymize`, and no other expiry of its source;
+    a source past its expiry is not found (404) and a redacted one is refused (422,
+    reason `redacted`).
     """
 
     from_org: str = Field(..., description="Org (source and target share it).")
@@ -432,7 +438,8 @@ class MemoryCopyToInput(BaseModel):
 
 
 class MemoryCopyToOutput(BaseModel):
-    copied: bool  # always true: a source not found or deleted is refused with 404
+    # Always true: a source not found, deleted or past its expiry is refused with 404.
+    copied: bool
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str

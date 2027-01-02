@@ -60,6 +60,7 @@ def held(**over: Any) -> dict[str, Any]:
         "memory_key": "runbook/deploy",
         "status": "active",
         "tombstoned_at": None,
+        "redacted_at": None,
         "content_sha256": SAME,
         "cross_promoted_from_memory_id": SOURCE_ID,
         "cross_promoted_from_namespace": SOURCE_NS,
@@ -229,6 +230,32 @@ def test_a_source_with_no_hash_is_not_proposed_over_its_decided_or_undecided_cop
         )
     # A key the destination does not hold this source's copy at is still new.
     assert outcome(src=src) == Outcome("would_apply", "", "")
+
+
+@pytest.mark.parametrize("sha256", [SAME, OTHER], ids=["same_hash", "another_hash"])
+def test_a_redacted_copy_that_is_deleted_rejected_or_undecided_is_not_written_again(
+    sha256: str,
+) -> None:
+    """A redacted copy is one whose text `memory.redact` or an `anonymize` expiry removed
+    from the destination, and a run writes nothing over it. Its hash is the source's or
+    another: the marker's, which an expiry leaves, or the one `memory.redact` keeps, of a
+    text the source no longer holds. Fails when a run would write again over the copy a
+    person removed or rejected, or the one that waits for review, because the hashes
+    differ."""
+    row = held(content_sha256=sha256, redacted_at=NOW)
+    assert outcome({**row, "tombstoned_at": NOW}) == Outcome("refused", "removed", COPY_ID)
+    assert outcome({**row, "status": "rejected"}) == Outcome("refused", "rejected", COPY_ID)
+    assert outcome({**row, "status": "proposed"}) == Outcome("noop", "pending", COPY_ID)
+
+
+def test_a_redacted_copy_that_was_accepted_is_kept() -> None:
+    """An accepted copy answers by its hash, redacted or not, and nothing is written over
+    it. The shell an `anonymize` expiry left holds the marker's hash and is kept as a copy
+    of another text; a copy `memory.redact` scrubbed keeps the hash of its text."""
+    assert outcome(held(content_sha256=OTHER, redacted_at=NOW)) == Outcome(
+        "noop", "diverged", COPY_ID
+    )
+    assert outcome(held(redacted_at=NOW)) == Outcome("already_copied", "", COPY_ID)
 
 
 def test_a_copy_that_needs_no_write_answers_before_a_collision() -> None:

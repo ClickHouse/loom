@@ -8,7 +8,7 @@ import { copyMemoryTo, type Identity } from "../api";
 import { humanizeError } from "../lib/errorWords";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
-import { memoryTargets } from "./ProposeToNamespaceDialog";
+import { COPY_TEXT_EXPIRES, memoryTargets } from "./ProposeToNamespaceDialog";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
@@ -23,9 +23,19 @@ interface Props {
   /** False for a memory no search returns (a 'high' one or an episodic one): its copy has
    *  no search document either. */
   searchable: boolean;
+  /** The memory's expiry removes its text: a live copy and a proposal both carry it. */
+  textExpires: boolean;
 }
 
-export function CopyToNamespaceDialog({ open, onOpenChange, onPropose, source, memoryKey, searchable }: Props) {
+export function CopyToNamespaceDialog({
+  open,
+  onOpenChange,
+  onPropose,
+  source,
+  memoryKey,
+  searchable,
+  textExpires,
+}: Props) {
   // The same namespaces Propose to namespace offers.
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
@@ -99,6 +109,7 @@ export function CopyToNamespaceDialog({ open, onOpenChange, onPropose, source, m
                 admin review first, choose Propose to namespace.
               </>
             )}
+            {textExpires && <> {COPY_TEXT_EXPIRES}</>}
           </p>
           <Select
             id="copy-target-namespace"
