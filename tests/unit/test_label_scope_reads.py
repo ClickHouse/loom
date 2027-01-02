@@ -1188,6 +1188,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "and the whole namespace, of every row, for the private notes' cache key, which no "
         "reply serves"
     ),
+    "server.memory.store.reads:whole_rows": (
+        "reads whole, by (memory_id, version) and the names alone, the heads "
+        "`pending_heads_by_keys` located under the same request's label scope (every row "
+        "for server passes and the team publication); the Postgres authority's heads are "
+        "whole already and are returned as located"
+    ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
@@ -1688,9 +1694,10 @@ PLAIN_SCOPE: dict[str, str] = {
         "it, and no kept version is returned"
     ),
     "server.memory.store.reads:pending_heads_by_keys": (
-        "with `every_row` alone: the owner's proposal rules, the team publication and the "
-        "expiry of captures decide for the namespace whatever the request's caller reads, "
-        "and `run.grade` names only the decisions whose row its grader reads; a person's "
+        "with `every_row` alone: server passes (an internal `Decider`: the owner's proposal "
+        "rules, the team maintenance rule and the expiry of captures) and the team "
+        "publication decide for the namespace whatever the request's caller reads, and "
+        "`run.grade` names only the decisions whose row its grader reads; a person's "
         "decision reads the pending rows its label scope admits"
     ),
     "server.memory.store.reads:kind_heads_for_write": (

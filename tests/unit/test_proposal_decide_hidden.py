@@ -2,7 +2,8 @@
 admits, on clickhouse-local against the real table and under the Postgres authority: a key
 whose pending rows carry a removal entry the caller does not hold answers field for field
 as a key no row holds, whatever hash, decider or number of rows, the scan cap counts none
-of those rows, and none of them is decided."""
+of those rows, and none of them is decided. The server passes and the team publication
+still act on such rows, whatever the request's caller reads."""
 
 from __future__ import annotations
 
@@ -24,8 +25,6 @@ from tests.unit.test_proposal_decide import (
     needs_clickhouse,
 )
 from tests.unit.test_proposal_decide import bench as bench  # the fixture
-
-pytestmark = needs_clickhouse
 
 _TEXT = "a fact on trial"
 _WRITER = "process:writer"
@@ -108,6 +107,7 @@ async def _as_missing(
     return missing, hidden
 
 
+@needs_clickhouse
 @pytest.mark.parametrize("decision", ["reject", "accept", "reopen"])
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 async def test_a_hidden_proposal_answers_as_a_key_no_row_holds(
@@ -122,6 +122,7 @@ async def test_a_hidden_proposal_answers_as_a_key_no_row_holds(
     assert hidden == missing
 
 
+@needs_clickhouse
 async def test_the_scan_cap_counts_no_hidden_proposal(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,6 +142,7 @@ async def test_the_scan_cap_counts_no_hidden_proposal(
     assert (table[("k", _id(1))][0], table[("k", _id(2))]) == ("rejected", ("proposed", 1))
 
 
+@needs_clickhouse
 async def test_a_row_rewritten_under_a_hidden_label_between_the_reads_answers_as_missing(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -194,7 +196,8 @@ def _postgres_authority(bench: _Bench, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", written)
 
 
-@pytest.mark.parametrize("decision", ["reject", "accept"])
+@needs_clickhouse
+@pytest.mark.parametrize("decision", ["reject", "accept", "reopen"])
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 async def test_under_postgres_a_hidden_proposal_answers_as_a_key_no_row_holds(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, shape: str, decision: str
@@ -209,37 +212,102 @@ async def test_under_postgres_a_hidden_proposal_answers_as_a_key_no_row_holds(
     assert hidden == missing
 
 
-async def test_under_postgres_a_whole_head_the_scope_hides_is_not_returned(
+def _whole_head(key: str, removed: list[str]) -> dict[str, Any]:
+    """A pending copy as the Postgres authority holds its head: whole, with its removals."""
+    return {
+        "memory_id": _id(1),
+        "org": "o",
+        "namespace": "n",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_type": "semantic",
+        "value": _TEXT,
+        "confidence": 0.5,
+        "pinned": 0,
+        "created_at": "2026-01-01T00:00:00",
+        "status": "proposed",
+        "version": 1,
+        "content_sha256": sha256_value(_TEXT),
+        "reach_removed": removed,
+    }
+
+
+async def test_the_team_publication_reads_a_copy_hidden_from_the_request_s_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`whole_rows` over the Postgres authority's heads, which are whole: a head the
-    request's label scope hides is left out, as the rules' read keeps it (`every_row`).
-    Fails when the hidden head is returned to a person's decision."""
+    """Under the Postgres authority, the team publication rule judges a key whose pending
+    copy carries a removal entry the request's caller does not hold. Its selection
+    (`candidates`) and its guard under the rule's claim (`publication`) both read that
+    copy, as they read every copy of the namespace. Fails when either read leaves the copy
+    out by the caller's label scope, which leaves the group unpublished."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
     from server.core import pg
-    from server.memory.store import reads
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.proposal_policy import TeamPromotion
+    from server.memory.store import pg_memory
 
     _hides_the_removal(monkeypatch)
+    head = _whole_head("tips/a", [_REMOVAL])
+    digest = head["content_sha256"]
+
+    async def live_key_heads(
+        org: str, namespace: str, keys: Sequence[str], *, status: str = "", **_: Any
+    ) -> list[dict[str, Any]]:
+        return [dict(head)] if head["memory_key"] in keys and status == head["status"] else []
+
+    @asynccontextmanager
+    async def claimed(*_a: Any, **_k: Any) -> Any:
+        yield True
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(team, "_groups", AsyncMock(return_value={digest: ["tips/a"]}))
+    monkeypatch.setattr(team, "_supported", AsyncMock(return_value={_id(1)}))
+    monkeypatch.setattr(team.team_contribution, "qualifies", lambda *_: True)
+    monkeypatch.setattr(team.team_contribution, "enough_contributors", lambda *_: True)
+    monkeypatch.setattr(team.leases, "holding", claimed)
+    rule = TeamPromotion(topic="lesson", key_prefix="tips/", min_contributors=2)
+    located = [
+        {"memory_key": "tips/a", "memory_id": _id(1), "version": 1, "content_sha256": digest}
+    ]
+    groups = await team.candidates("o", "n", rule, located, {"tips/a"}, object())
+    assert {key: [r.memory_id for r in rows] for key, rows in groups.items()} == {
+        "tips/a": [_id(1)]
+    }
+    async with team.publication("o", "n", groups, object()) as guards:
+        assert guards == {}  # None when the guard's read misses the copy
 
-    def head(n: int, removed: list[str]) -> dict[str, Any]:
-        return {
-            "memory_id": _id(n),
-            "org": "o",
-            "namespace": "n",
-            "agent": "a",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": f"k{n}",
-            "memory_type": "semantic",
-            "value": _TEXT,
-            "confidence": 0.5,
-            "pinned": 0,
-            "created_at": "2026-01-01T00:00:00",
-            "status": "proposed",
-            "version": 1,
-            "reach_removed": removed,
-        }
 
-    heads = [head(1, []), head(2, [_REMOVAL])]
-    assert list(await reads.whole_rows("o", "n", heads)) == [_id(1)]
-    assert list(await reads.whole_rows("o", "n", heads, every_row=True)) == [_id(1), _id(2)]
+_CAPTURE_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
+    "status, requires_review, actor, content_sha256, version, source_class, reach_removed, "
+    "created_at"
+)
+
+
+@needs_clickhouse
+async def test_capture_expiry_rejects_a_capture_hidden_from_the_request_s_caller(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer's waiting capture carries a removal entry the request's caller does not
+    hold. Its expiry, a server pass that chose the capture from the writer's queue, rejects
+    it all the same. Fails when the pass reads the capture under the caller's label scope
+    and leaves it waiting."""
+    from server.memory.app import capture_review
+    from server.memory.domain.capture_review import EXPIRED, Queued
+
+    _hides_the_removal(monkeypatch)
+    sha = sha256_value(_TEXT)
+    await bench.ch.execute(
+        f"INSERT INTO loom.memory ({_CAPTURE_COLUMNS}) VALUES ('o', 'n', 'a', '-', 's1', "
+        f"'{_id(1)}', 'k', '{_TEXT}', '{{}}', 'proposed', 1, '{_WRITER}', '{sha}', 1, "
+        f"'extracted', ['{_REMOVAL}'], '2001-01-01 00:00:00')"
+    )
+    await capture_review._reject("o", "n", _WRITER, [(Queued("k", sha, 0), EXPIRED)], ch=bench.ch)
+    assert (await bench.table())[("k", _id(1))][0] == "rejected"
+    assert [[s["memory_key"] for s in batch] for batch in bench.audits] == [["k"]]

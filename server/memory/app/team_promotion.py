@@ -121,7 +121,7 @@ async def candidates(
         )
         if len(current) > cap:
             return {}
-        whole = await memory.whole_rows(org, namespace, current, every_row=True, ch=ch)
+        whole = await memory.whole_rows(org, namespace, current, ch=ch)
         supported = await _supported(org, namespace, list(whole.values()), ch)
 
     valid = {

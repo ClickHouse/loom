@@ -2581,10 +2581,11 @@ async def pending_heads_by_keys(
     a decision is written from the answer; under Postgres, the authority's heads, which
     are whole rows, judged by `admits` (the read holds no bound). Publication excludes
     ambiguous keys before applying the cap so their identities cannot displace other keys.
-    `every_row` reads every row of the namespace whatever its caller may read, for the
-    namespace's own rules and a server pass that chose its rows (`proposals.apply_policy`,
-    the team publication, capture expiry). The read holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    `every_row` reads every row of the namespace whatever its caller may read, for server
+    passes (an internal `Decider`: the owner's rules, the team maintenance rule, capture
+    expiry) and the team publication, which decide for the namespace. The read holds the
+    request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
@@ -2632,29 +2633,25 @@ async def whole_rows(
     namespace: str,
     heads: Sequence[dict[str, Any]],
     *,
-    every_row: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, MemoryRow]:
     """The whole row of each located head, by memory id, for a caller that writes a
     version from it: read by its exact (memory_id, version) without FINAL, sequentially
     consistent. A head that is whole already (the Postgres authority's) is not read
-    again, and is returned only where the request's label scope admits it (`admits`),
-    unless its heads were read with `every_row` (`pending_heads_by_keys`). The pairs are
-    read by the scope's names alone, so the read holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    again. The pairs are read by the scope's names alone, so the read holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     if not heads:
         return {}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    label = label_scope.without_requested(label)
     if all(_is_full_row(h) for h in heads):
-        kept = heads if every_row else [h for h in heads if label_scope.admits(h, label)]
-        return {str(h["memory_id"]): _hydrate(h) for h in kept}
+        return {str(h["memory_id"]): _hydrate(h) for h in heads}
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
         "pairs": [(str(h["memory_id"]), int(h["version"])) for h in heads],
     }
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    label = label_scope.without_requested(label)
     fetched = await ch.query_all(
         label_scope.fill(_BULK_FETCH_WHOLE_SQL, label, params, table="loom.memory")
         + f"\n        {_SEQUENTIAL}",

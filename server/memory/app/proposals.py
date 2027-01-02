@@ -814,9 +814,7 @@ async def _picked(
             out[key] = _undecided(key, code, status=status)
         else:
             chosen[key] = named
-    whole = await memory_repo.whole_rows(
-        org, namespace, list(chosen.values()), every_row=every_row, ch=ch
-    )
+    whole = await memory_repo.whole_rows(org, namespace, list(chosen.values()), ch=ch)
     for key, named in chosen.items():
         if (row := whole.get(str(named["memory_id"]))) is not None:
             out[key] = row
