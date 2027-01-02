@@ -70,8 +70,8 @@ def _returned(entry: CodeUnit, name: str, st: _SearchState) -> _Return | None:
         and target.text == result.text
     ):
         start = first + declaration.start_point[0]
-        lines = (*range(start, first + declaration.end_point[0] + 1), *returned)
-        return _Return(parsed, arguments, lines)
+        # Code between the call and return can change the caller's output object.
+        return _Return(parsed, arguments, tuple(range(start, returned[-1] + 1)))
     return None
 
 

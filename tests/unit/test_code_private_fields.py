@@ -135,7 +135,8 @@ async def test_a_guarded_return_shows_the_call_and_the_deciding_branch() -> None
         assert (result.start_line, result.end_line) == (unit.start_line, unit.end_line)
         assert result.next == f"code.symbol name={unit.symbol}"
     assert res.units[2].body == (
-        "22\t    const reply = this.#accept(n, options, report);\n24\t    return reply;\n"
+        "22\t    const reply = this.#accept(n, options, report);\n"
+        "23\t    this.last = reply;\n24\t    return reply;\n"
     )
     assert res.units[1].body == "".join(
         f"{n}\t{line}" for n, line in enumerate(_HELPER.splitlines(True), 28) if n <= 37 and n != 31
@@ -409,6 +410,80 @@ async def test_recording_unrelated_metadata_can_precede_the_private_call() -> No
     )
     entry.end_line += 1
     assert (await _reply(rows, _LONG, long=True)).result.deferred_source
+
+
+@pytest.mark.parametrize("ext", ["ts", "js"])
+@pytest.mark.parametrize(
+    "reset",
+    [
+        "Object.assign(report, { refused: false });",
+        "report['refused'] = false;",
+        "if (report) clear(options);",
+    ],
+)
+async def test_a_caller_reset_stays_between_the_private_call_and_return(
+    ext: str, reset: str
+) -> None:
+    rows = _rows(long=True, ext=ext)
+    rows[2].body = rows[2].body.replace("this.last = reply;", reset)
+    res = (await _reply(rows, _LONG, long=True)).result
+    _charge_annotations(res, spent=10, reserve=204, token_budget=res.tokens_returned + 204)
+    assert not res.units[1].elided and "report.refused = true;" in res.units[1].body
+    assert f"23\t    {reset}\n24\t    return reply;" in res.units[2].body
+
+
+@pytest.mark.parametrize("ext", ["ts", "js"])
+@pytest.mark.parametrize(
+    "read",
+    ["report.count", "report['count']", "report?.count", "options.report.count", "report[key]"],
+)
+async def test_the_caller_can_supply_an_input_to_the_guard(ext: str, read: str) -> None:
+    rows = _rows(long=True, ext=ext)
+    rows[2].body = rows[2].body.replace(
+        "    const reply", "    if (report) report.count = 0;\n    const reply"
+    )
+    rows[2].end_line += 1
+    rows[1].body = rows[1].body.replace("n * 2", read)
+    res = (await _reply(rows, _LONG, long=True)).result
+    assert not res.deferred_source
+
+
+@pytest.mark.parametrize(
+    ("binding", "argument", "keep"),
+    [
+        ("let { label = this.label } = options;", "n", False),
+        ("let { label = this.label } = options;", "label", True),
+        ("const { label } = options;", "sizeOf({ label })", True),
+        ("const { label = getLabel() } = options;", "n", True),
+        ("const { label } = options; reset(n);", "n", True),
+        ("const { label } = getOptions();", "n", True),
+    ],
+)
+async def test_a_preview_keeps_bindings_for_the_decision(
+    binding: str, argument: str, keep: bool
+) -> None:
+    rows = _rows(long=True)
+    rows[1].body = rows[1].body.replace(
+        "    const size = n", f"    {binding}\n    const size = {argument}"
+    )
+    rows[0].end_line += 1
+    rows[1].end_line += 1
+    res = (await _reply(rows, _LONG, long=True)).result
+    assert res.deferred_source
+    page = res.deferred_source.apply(res.units)
+    assert page and f"30\t    const size = {argument}" in page[1].body
+    assert (binding in page[1].body) is keep
+
+
+async def test_a_blank_line_inside_a_template_is_part_of_the_value() -> None:
+    rows = _rows(long=True)
+    rows[1].body = rows[1].body.replace("n * 2", "`a\n\nb`.length")
+    rows[0].end_line += 2
+    rows[1].end_line += 2
+    res = (await _reply(rows, _LONG, long=True)).result
+    assert res.deferred_source
+    page = res.deferred_source.apply(res.units)
+    assert page and "30\t\n31\tb`.length;" in page[1].body
 
 
 @pytest.mark.parametrize("use", ["reset(options);", "const alias = options; alias.report = {};"])
