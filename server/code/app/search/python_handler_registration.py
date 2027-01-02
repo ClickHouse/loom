@@ -318,6 +318,16 @@ def _generator_import(trees: list[ast.Module], name: str) -> bool:
     return binding_counts(bindings)[name] == expected <= 1
 
 
+def _method_aliases(owner: ast.ClassDef, methods: set[str]) -> bool:
+    """Class assignments shadow inherited methods without an attribute write."""
+    definitions = {n for n in owner.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    scope = _binding_nodes(ast.Module(body=owner.body, type_ignores=[]))
+    bindings = binding_counts(
+        n for n in scope if n not in definitions and not isinstance(n, ast.arg)
+    )
+    return not methods.isdisjoint(bindings)
+
+
 def _result_proof(
     units: list[CodeUnit],
     registration: CodeUnit,
@@ -342,6 +352,8 @@ def _result_proof(
     counts = binding_counts(n for n in scope if not isinstance(n, ast.arg))
     counts.update(a.arg for a in ast.iter_child_nodes(factory.args) if isinstance(a, ast.arg))
     classes = [n for n in factory.body if isinstance(n, ast.ClassDef) and n.name == result]
+    if len(classes) == 1 and _method_aliases(classes[0], methods):
+        return False
     generator = ""
     if len(classes) == 1 and classes[0].decorator_list:
         match classes[0].decorator_list:

@@ -3487,6 +3487,40 @@ async def test_a_factory_class_can_inherit_its_initializer_and_entry_from_differ
         assert order[2].unit_id == "round_off"
 
 
+@pytest.mark.parametrize(
+    ("binding", "promoted"),
+    [
+        ("apply_rules = fixed_round", False),
+        ("if enabled: apply_rules = fixed_round", False),
+        ("__init__ = configure", False),
+        ("other = fixed_round", True),
+        ("def helper(self, apply_rules): return apply_rules", True),
+        ("def helper(self): apply_rules = fixed_round; return apply_rules", True),
+    ],
+)
+async def test_a_class_assignment_can_replace_the_entry(binding: str, promoted: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[
+        0
+    ].body = (
+        "    def apply_rules(self, data): return self.RULES['round'](self, self.data['round'])\n"
+    )
+    rows[3] = _class_factory("self.data = data; self.meter = meter")
+    rows[3].body = rows[3].body.replace(
+        "    return Runner", f"        {binding}\n    return Runner"
+    )
+    rows[3].end_line += 1
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, data): return 7", 3)
+    rows[6].start_line = rows[6].end_line = 15
+    rows.append(_unit("plans", "", "from cart.api import Job, fixed_round, configure", 2, "other"))
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}"))
+    if promoted:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("where", ["ranked", "decorator", "module"])
 @pytest.mark.parametrize("member", ["apply_rules", "run", "__init__", "unrelated"])
 async def test_a_decorator_can_replace_the_entry_or_its_delegate(where: str, member: str) -> None:
