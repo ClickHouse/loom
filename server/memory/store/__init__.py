@@ -90,7 +90,9 @@ from server.memory.store.entities import (
     read_unentitied_rows,
 )
 from server.memory.store.history import (
+    Anonymized,
     LabelTerms,
+    anonymized_through,
     copy_traces,
     earliest_readable_version,
     earliest_version_in_namespace,
@@ -304,6 +306,8 @@ from server.memory.store.usage import record_usage_event
 __all__ = [
     "agent_key_at",
     "agent_keys_through",
+    "Anonymized",
+    "anonymized_through",
     "_hydrate",
     "_MEMORY_FINAL_PROJECTION",
     "next_version",

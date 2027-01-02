@@ -1112,6 +1112,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     window = {"retention_days": 30, "now_s": 1_700_000_000} if c["user_id"] else {}
     await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
+    # Its read of the versions an `anonymize` expiry wrote, under both names of a key.
+    await M.anonymized_through(ORG, NS, [(AGENT, "-", "-", "k1")], ch=ch)
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7),
         skipping=("superseded", "tombstoned"),

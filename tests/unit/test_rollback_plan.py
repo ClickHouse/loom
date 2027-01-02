@@ -74,6 +74,11 @@ def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
     }
 
 
+async def _no_expiry(*_a: object, **_k: object) -> dict:
+    """No key holds a version an `anonymize` expiry wrote, under either of its names."""
+    return {}
+
+
 async def _no_refusal(*_a: object, **_k: object) -> Checked:
     """`refuse_before_writes` of a plan no blacklist pattern or deletion refuses."""
     return Checked({}, 0)
@@ -257,6 +262,7 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
 
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _live_heads)
+    monkeypatch.setattr(store, "anonymized_through", _no_expiry)
     monkeypatch.setattr(store, "insert_embedding_rows", _stubs)
     monkeypatch.setattr(embedding, "get_embedder", lambda: SimpleNamespace(dim=3, model_name="m"))
     inserted: list[dict] = []
@@ -567,6 +573,7 @@ class _History:
         monkeypatch.setattr(suite_gate, "_reader", _reader)
         monkeypatch.setattr(store, "fetch_version_rows", _versions)
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
+        monkeypatch.setattr(store, "anonymized_through", _no_expiry)
         monkeypatch.setattr(store, "insert_embedding_rows", _nothing)
         monkeypatch.setattr(store, "conflict_marks", _no_marks)
 
@@ -1083,6 +1090,7 @@ async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_link
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     monkeypatch.setattr(pg_memory, "revisions_at", _held)
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
+    monkeypatch.setattr(store, "anonymized_through", _no_expiry)
     monkeypatch.setattr(store, "conflict_marks", AsyncMock(return_value={}))
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
     monkeypatch.setattr(apart_turns, "retire_links_of", _retire)

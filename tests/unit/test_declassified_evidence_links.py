@@ -943,6 +943,10 @@ def _rollback(
     async def marks(*a: Any, **kw: Any) -> dict[Any, Any]:
         return {}
 
+    async def expiries(*a: Any, **kw: Any) -> dict[Any, Any]:
+        # No `anonymize` expiry wrote a version of these keys, under either name.
+        return {}
+
     async def insert(rows: list[Any], read: list[Any], **kw: Any) -> int:
         kw.get("on_send", _nothing)()
         if meanwhile:
@@ -957,6 +961,7 @@ def _rollback(
     monkeypatch.setattr("server.memory.store.fetch_version_rows", versions)
     monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", heads)
     monkeypatch.setattr("server.memory.store.conflict_marks", marks)
+    monkeypatch.setattr("server.memory.store.anonymized_through", expiries)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", insert)
     # The graph settle a written row starts reads tables this world does not hold.
     monkeypatch.setattr(rb.graph_write_marks, "note_rows", lambda rows: None)

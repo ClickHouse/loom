@@ -1,6 +1,9 @@
 """The instant of `namespace.rollback`, against a live Loom + ClickHouse. It is inclusive
 to the microsecond: a rollback to the recorded time of a version keeps that version. A key
-an `anonymize` expiry rewrote after it goes back to the version the expiry wrote."""
+an `anonymize` expiry rewrote after it goes back to the version the expiry wrote, and a key
+whose version then such an expiry covers under the key's other name is not put back. In
+these cases its head under the name planned is the delete a labelled write left, which
+stays, and the head removed is the other name's, of a key created there since."""
 
 from __future__ import annotations
 
@@ -15,6 +18,13 @@ import pytest
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.integration._rollback_moved_key import (
+    assert_left,
+    assert_put_back,
+    assert_removed,
+    rolled_back_over_later_writes,
+    rolled_back_to_before_the_move,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -214,3 +224,27 @@ async def test_rollback_to_before_an_anonymize_expiry_writes_the_expirys_version
         assert "a private note" not in served and "written again" not in served, rows
         again = await call("namespace.rollback", as_of=as_of, memory_keys=[key])
         assert (again["reinstate"], again["remove"], again["sample"]) == (0, 0, []), again
+
+
+async def test_a_rollback_leaves_a_key_an_expiry_under_its_other_name_covers(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """A key written in a namespace, then stored in the namespace's derived shadow by a
+    labelled write and anonymized there by its timer: a rollback to the recorded time of
+    the first version puts that version back under neither name, and `memory.history`
+    serves no text of the key (`_rollback_moved_key`)."""
+    assert_left(await rolled_back_to_before_the_move(monkeypatch, mint_test_token))
+
+
+async def test_a_rollback_over_an_expired_key_written_again_puts_back_only_what_no_expiry_covers(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """The same key, written twice more after its expiry: both values are stored in the
+    shadow, over the expiry's version. A rollback to the recorded time of the first of
+    those writes puts that value back, above the expiry's version, which covers nothing of
+    it. A rollback to the recorded time of the key's first version then puts no version
+    back: the namespace's head stays the delete the labelled write left, and the shadow's
+    head, of a key created there since, is removed (`_rollback_moved_key`)."""
+    later, first = await rolled_back_over_later_writes(monkeypatch, mint_test_token)
+    assert_put_back(later)
+    assert_removed(first)

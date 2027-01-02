@@ -891,6 +891,12 @@ async def _no_marks(*_a: Any, **_k: Any) -> dict[Any, Any]:
     return {}
 
 
+async def _no_expiries(*_a: Any, **_k: Any) -> dict[Any, Any]:
+    """No key holds a version an `anonymize` expiry wrote, which a rollback reads for the
+    keys it is about to put back."""
+    return {}
+
+
 @pytest.mark.asyncio
 async def test_a_rollback_announces_revisions_revivals_and_tombstones(
     monkeypatch: pytest.MonkeyPatch, announced: list[Any]
@@ -919,6 +925,7 @@ async def test_a_rollback_announces_revisions_revivals_and_tombstones(
 
     monkeypatch.setattr(memory_repo, "fetch_version_rows", fetch)
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads_now)
+    monkeypatch.setattr(memory_repo, "anonymized_through", _no_expiries)
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", noop)
     monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", noop)
     monkeypatch.setattr(memory_repo, "fence_vectors", noop)
@@ -972,6 +979,7 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
 
     monkeypatch.setattr(memory_repo, "fetch_version_rows", fetch)
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_heads)
+    monkeypatch.setattr(memory_repo, "anonymized_through", _no_expiries)
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", noop)
     monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", noop)
     monkeypatch.setattr(memory_repo, "fence_vectors", noop)

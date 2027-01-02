@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.memory.store as store
-from server.core import audit_label, label_scope, leases, request_work
+from server.core import audit_label, label_scope, leases, naming, request_work
 from server.core import ch as ch_module
 from server.core.diagnostics import codes_only
 from server.core.past_time import record_bound_ns
@@ -72,6 +72,8 @@ def memory_row(namespace: str, key: str, version: int, value: object, label: Any
         version=version,
         pinned=False,
         created_at=datetime(2026, 1, 1),
+        # As every writer stores it: an expiry's version keeps this time.
+        updated_at=datetime(2026, 1, 1),
         expires_at=None,
         **over,
     )
@@ -91,10 +93,26 @@ def _state(row: Any) -> tuple[Any, ...]:
     return row.value, row.label_set_id, tuple(row.input_namespaces), row.tombstoned_at is None
 
 
+def _marked(row: Any) -> bool:
+    """Whether `row` carries the marker of an `anonymize` expiry."""
+    return bool(row.redaction_reason.startswith(ANONYMIZED_REASON))
+
+
+def _wrote(marked: Iterable[Any]) -> int:
+    """The newest version an expiry wrote, of one key's live versions that carry the
+    marker under one name, as the history tells it (`store.Anonymized`): the oldest of
+    them, and a later one whose stamp is not older than its last edit."""
+    rows = sorted(marked, key=lambda r: r.version)
+    return max(r.version for r in rows if r is rows[0] or memory_rollback._by_an_expiry(r))
+
+
 class World:
     """The namespace's and its shadow's history and heads as the rollback's reads find
     them, as the change read returns them (`store.rollback_change_rows`), with each read
-    noted with whether the request counted it (`codes_only` is off), a required suite over
+    noted with whether the request counted it (`codes_only` is off), the versions that
+    carry an expiry's marker under the keys' other name, which the change read reads,
+    folded into the request's statement figures as the heads and versions read are
+    (`request_work.note_ch_summary`), a required suite over
     `notes/` that holds every text when `required`, the heads only a person may change
     (`protected`), and the plans `apply_rollback` was handed, whose moves it writes over the
     heads as the real apply does: a statement counted for each key and each row written
@@ -172,26 +190,32 @@ class World:
             rows = []
             after, upto = (page.after, page.upto) if page else (None, None)
             known = [*self.heads, *self.at, *self.history]
-            for key in sorted({k for ns, k in known if ns == namespace}):
-                if (
+
+            def asked(key: str) -> bool:
+                # The statement's key filter: the keys named, within the page.
+                return not (
                     memory_keys
                     and key not in memory_keys
                     or after
                     and key <= after[-1]
                     or upto
                     and key > upto[-1]
-                ):
+                )
+
+            # As the client folds the summary of what the statement's `other` leg read:
+            # every live version that carries the marker under the other name of the
+            # keys asked, whoever reads it.
+            if marked := self._marked_under(naming.other_key_name(namespace), asked):
+                summary(marked)
+            for key in sorted({k for ns, k in known if ns == namespace}):
+                if not asked(key):
                     continue
                 head, was = self.heads.get((namespace, key)), self._then(namespace, key, version_at)
                 v_now, v_at = (head.version if head else 0), (was.version if was else 0)
                 if v_now == v_at:
                     continue
-                # A head that holds what the version then held, a delete over a delete too.
-                if (
-                    head
-                    and was
-                    and (_state(head) == _state(was) or head.tombstoned_at and was.tombstoned_at)
-                ):
+                # A delete over a delete holds what the version then held.
+                if head and was and head.tombstoned_at and was.tombstoned_at:
                     continue
                 gone = bool(head and head.tombstoned_at)
                 row = {
@@ -208,6 +232,9 @@ class World:
                     ),
                     "settled": int(not head or (not was and gone)),
                 }
+                # A version then that an expiry under the key's other name covers, which
+                # no plan puts back: the key is planned as one with no version then.
+                withheld = bool(head) and self._withheld(namespace, key, was)
                 if terms is not None:
                     # The statement's terms: the keys the caller sees change, or those whose
                     # head it does not read.
@@ -223,8 +250,19 @@ class World:
                     if not terms.unread:
                         row["protected_now"] &= int(now)
                         row["settled"] = int(not head or gone and not then)
+                        # The call writes the keys whose head the caller reads.
+                        withheld = withheld and now
                         # A key that comes into the caller's reads: the version then alone.
                         row["one_row"] = int(bool(head) and then and not now)
+                # A head the protection keeps stays counted as one.
+                withheld = withheld and not row["protected_now"]
+                # A head that holds what the version then held, unless no plan puts that
+                # version back: a copy of it written since is removed as any head is.
+                if head and was and _state(head) == _state(was) and not withheld:
+                    continue
+                row["withheld_then"] = int(withheld)
+                # A delete over a version then no plan puts back is gone already.
+                row["settled"] |= int(withheld and gone)
                 rows.append(row)
             # Counted over every key, past the bound too.
             counts = {
@@ -336,6 +374,26 @@ class World:
             summary(found.values())
             return found
 
+        async def _marked_through(
+            org: str, namespace: str, keys: Iterable[Any], **_k: object
+        ) -> dict[tuple[str, ...], store.Anonymized]:
+            # The apply's history read: the live versions that carry the marker of an
+            # `anonymize` expiry, of each key asked, under each of its two names: the
+            # newest, and the newest an expiry wrote.
+            asked = {key[-1] for key in keys}
+            found: dict[tuple[str, ...], store.Anonymized] = {}
+            for name in naming.key_names(namespace):
+                note("expiries", name)
+                marked = self._marked_under(name, asked.__contains__)
+                summary(marked)
+                by_key: dict[tuple[str, ...], list[Any]] = {}
+                for r in marked:
+                    at = (name, r.agent, r.user_id, r.session_id, r.memory_key)
+                    by_key.setdefault(at, []).append(r)
+                for at, rows in by_key.items():
+                    found[at] = store.Anonymized(max(r.version for r in rows), _wrote(rows))
+            return found
+
         async def _cover(org: str, namespace: str, *, ch: object) -> suite_holds.Cover:
             note("cover", namespace)
             if not self.required:
@@ -413,6 +471,7 @@ class World:
         monkeypatch.setattr(memory_rollback.protection_gate, "of", _guarded)
         monkeypatch.setattr(store, "fetch_version_rows", _versions)
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
+        monkeypatch.setattr(store, "anonymized_through", _marked_through)
         monkeypatch.setattr(suite_holds, "required_cover", _cover)
         monkeypatch.setattr(suite_gate, "_reader", _reader)
         monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
@@ -440,16 +499,31 @@ class World:
         if was is None:
             return None
         held = [*self.history.get((namespace, key), []), self.heads.get((namespace, key))]
-        marked = [
-            r
-            for r in held
-            if r is not None
-            and r.version > was.version
-            and r.redaction_reason.startswith(ANONYMIZED_REASON)
-        ]
+        marked = [r for r in held if r is not None and r.version > was.version and _marked(r)]
         if marked and was.tombstoned_at:
             return None
         return max(marked, key=lambda r: r.version, default=was)
+
+    def _withheld(self, namespace: str, key: str, was: Any) -> bool:
+        """Whether `was`, a key's version as of the instant under `namespace`, is one no
+        rollback puts back: live, without the marker of an `anonymize` expiry, and at or
+        below a version an expiry wrote under the key's other name (`_wrote`)."""
+        if was is None or was.tombstoned_at or _marked(was):
+            return False
+        covers = self._marked_under(naming.other_key_name(namespace), lambda k: k == key)
+        return bool(covers) and _wrote(covers) >= was.version
+
+    def _marked_under(self, namespace: str, asked: Callable[[str], bool]) -> list[Any]:
+        """Each live version stored under `namespace`, of a key `asked` admits, that
+        carries the marker of an `anonymize` expiry, once: a delete that carries it is a
+        copy of the version it removed."""
+        heads = [r for (ns, _), r in self.heads.items() if ns == namespace]
+        found = {
+            (r.memory_key, r.version): r
+            for r in [*self._rows(namespace), *heads]
+            if asked(r.memory_key) and _marked(r) and not r.tombstoned_at
+        }
+        return list(found.values())
 
     def _stamp(self) -> int:
         """The version of the next row written: past `clock`, when set."""
@@ -646,7 +720,10 @@ def pass_done() -> Any:
 class ApplyWorld:
     """`apply_rollback` over the heads and versions of one name, the namespace or its
     shadow, as the store reads them, with the rows it inserts and the pattern hits it
-    counts. `apply` applies a plan of the shadow, or of `name`."""
+    counts. `apply` applies a plan of the shadow, or of `name`. A head of `under` is held
+    under the name it is keyed by, and every other read of a key of that name finds none;
+    `marked` holds the version an `anonymize` expiry wrote of a key in the history of a
+    name, and `copies` the newest live copy of it there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
@@ -655,6 +732,10 @@ class ApplyWorld:
 
         self.versions: dict[tuple[str, int], Any] = {}
         self.heads: dict[str, Any] = {}
+        # By (name, key).
+        self.under: dict[tuple[str, str], Any] = {}
+        self.marked: dict[tuple[str, str], int] = {}
+        self.copies: dict[tuple[str, str], int] = {}
         self.inserted: list[dict[str, Any]] = []
         self.hits = AsyncMock()
         test = self
@@ -663,7 +744,11 @@ class ApplyWorld:
             return [test.versions[p] for p in pairs if p in test.versions]
 
         async def _heads(keys: list, **_k: object) -> dict:
-            return {k: test.heads[k[-1]] for k in keys if k[-1] in test.heads}
+            named = {name for name, _ in test.under}
+            found = {k: test.under[k[1], k[-1]] for k in keys if (k[1], k[-1]) in test.under}
+            return found | {
+                k: test.heads[k[-1]] for k in keys if k[1] not in named and k[-1] in test.heads
+            }
 
         async def _nothing(*_a: object, **_k: object) -> None:
             return None
@@ -676,6 +761,22 @@ class ApplyWorld:
 
         class _CH:
             async def query_all(self, sql: str, params: dict | None = None, **_: object) -> list:
+                if "ids" in (params or {}):
+                    # The history's marked versions of each key asked, by name.
+                    asked = {(name, i[-1]) for name in params["names"] for i in params["ids"]}
+                    return [
+                        {
+                            "namespace": name,
+                            "agent": "a",
+                            "user_id": "-",
+                            "session_id": "-",
+                            "memory_key": key,
+                            "wrote": version,
+                            "newest": test.copies.get((name, key), version),
+                        }
+                        for (name, key), version in test.marked.items()
+                        if (name, key) in asked
+                    ]
                 keys = (params or {}).get("keys", [])
                 # A read of heads notes none of their labels, as the store's does not.
                 with audit_label.unnoted():
