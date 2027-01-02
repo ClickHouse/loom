@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
+from server.core.ch import decision_reads
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
@@ -18,7 +19,7 @@ from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import current_record_sql
-from server.memory.domain.record_writers import writer_hidden
+from server.memory.domain.record_writers import writer_hidden, writer_high
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import (
     _build_where,
@@ -40,6 +41,7 @@ from server.memory.domain.search_types import (
     row_namespace,
 )
 from server.memory.store import lexical_pool
+from server.memory.store.record_query import served_by_authority
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -274,7 +276,9 @@ async def _search_memory_records(
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
     # is not served, nor one past its `valid_to`, as memory.record.query serves it, nor
-    # one whose writer's memory row at the key it leaves out (`writer_hidden`).
+    # one whose writer's memory row at the key it leaves out (`writer_hidden`) or is
+    # `high` in any version (`writer_high`), under any scope. Both are tested in the
+    # statement, before its LIMIT, so such a record takes no served one's place.
     where = [
         "r.org = {org:String}",
         names_sql(q, params, alias="r", table=""),
@@ -287,6 +291,7 @@ async def _search_memory_records(
         label_of(q), params, alias="r", keyed=False, row_terms=writer_bounds
     ):
         where.append(hidden)
+    where.append(f"NOT {writer_high(q.namespace, params, alias='r', row_terms=writer_bounds)}")
     where += _record_identity_where(q, params)
     recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)
@@ -417,9 +422,7 @@ async def _search_memory_records(
         LIMIT {{limit:UInt32}}
     """
     try:
-        rows = await _call_retrying_empty_block(
-            lambda: ch.query_all(sql, params=params), leg="records"
-        )
+        rows = await _judged_record_rows(ch, q, sql, params)
     except Exception as e:  # noqa: BLE001 — the records leg is additive; fail open
         degradations.partial("memory.search", "records_leg_dropped", e)
         log.warning("_search_memory_records failed (fail-open): %s", e)
@@ -427,6 +430,21 @@ async def _search_memory_records(
 
     _note_records(rows)
     return _record_hits(rows)
+
+
+async def _judged_record_rows(
+    ch: _CHClient, q: SearchQuery, sql: str, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The rows the records leg's statement answers. It judges each record by its
+    writer's memory row, so it is sent as a decision statement. Under the Postgres
+    authority ClickHouse holds the versions of that row delivered to it, so the rows are
+    then judged by their writers' memory heads there (`served_by_authority`); a check
+    that fails drops the leg."""
+    with decision_reads():
+        rows = await _call_retrying_empty_block(
+            lambda: ch.query_all(sql, params=params), leg="records"
+        )
+    return await served_by_authority(q.org, q.namespace, rows, key="parent_memory_key")
 
 
 def _record_rank_terms(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str]:

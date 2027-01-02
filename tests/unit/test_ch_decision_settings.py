@@ -355,6 +355,7 @@ from server.memory.store import (
     decision_sources,
     entity_records,
     hidden_keys,
+    high_identity_keys,
     history,
     holds_high_head,
     keys_held_in_scope,
@@ -3769,6 +3770,17 @@ async def _record_conflicts(client: _SettingsRecorder) -> None:
     await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
 
 
+async def _record_conflicts_quoted_writers(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the writers of the records a page of record
+    conflicts quotes: each is judged by its memory head there, so the read of the writers
+    decides which of the page's rows are served."""
+    quoting = {"schema_name": "vendor", "memory_key": "k1", "prid": _A_RECORD, "irid": _A_RECORD}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: True)
+        await record_query.quoting_served("acme", "team", [quoting], client)  # type: ignore[arg-type]
+    assert client.sent[-1][0].startswith("SELECT DISTINCT toString(record_id) AS rid")
+
+
 async def _record_query(client: _SettingsRecorder) -> None:
     """memory.record.query for a request whose label scope leaves out a removal, now and
     at a past time: its statement leaves out the records whose writer's memory row carries
@@ -3791,6 +3803,80 @@ async def _record_query(client: _SettingsRecorder) -> None:
         patch.setattr(past_time, "_fence", no_erasure)
         await records._matching(query, await label_scope.scope("acme", ["team"]))
         await past_time_records.query_at(query, Instants("record", 1_700_000_000_000_000_000))
+
+
+async def _record_reads_under_a_plain_scope(client: _SettingsRecorder) -> None:
+    """memory.record.query now and at a past time, the start of the record history and
+    memory.record.conflicts, for a request whose label scope leaves out no row: each
+    statement leaves out the record of a memory whose row is `high` in any version, so it
+    decides what the read serves under any scope."""
+    from server.core.past_time import Instants
+    from server.memory.app import past_time, past_time_records
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    label = LabelScope(targets=("team",))
+    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
+    conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(records, "get_client", lambda: client)
+        patch.setattr(past_time_records, "get_client", lambda: client)
+        patch.setattr(past_time, "_fence", no_erasure)
+        await records._matching(query, label)
+        await past_time_records.query_at(query, Instants("record", 1_700_000_000_000_000_000))
+    await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
+    await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
+
+
+_A_RECORD = "00000000-0000-4000-8000-00000000000b"
+
+
+async def _record_history_versions(client: _SettingsRecorder) -> None:
+    """The versions memory.record.history reads of a record, under a label scope that
+    leaves out no row, and those a read for an audience left out: each statement leaves
+    out the record of a memory whose row is `high` in any version. The field states, read
+    for the versions served, decide nothing and are not recorded."""
+
+    class _Versions:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if "loom.memory_record_versions" in sql:
+                return await client.query_all(sql, params, **kw)
+            return []
+
+    label = LabelScope(targets=("team",))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(records, "get_client", _Versions)
+        await records._record_rows("acme", "team", [_A_RECORD], history=True)
+    await record_query.history_audience_cost("acme", "team", _A_RECORD, label, ch=client)  # type: ignore[arg-type]
+
+
+async def _record_audience_cost(client: _SettingsRecorder) -> None:
+    """The records a memory.record.query for an audience left out: the statement leaves
+    out the record of a memory whose row is `high` in any version, as the page does."""
+    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
+    await record_query.audience_cost(query, LabelScope(targets=("team",)), ch=client)  # type: ignore[arg-type]
+
+
+async def _search_records_leg(client: _SettingsRecorder) -> None:
+    """The records leg of memory.search, for one agent's private rows: its statement
+    leaves out, before its LIMIT, a record whose writer's memory row the search's label
+    scope leaves out or is `high` in any version."""
+    from server.memory.app.retrieval.side_legs import _search_memory_records
+    from server.memory.domain.search_types import SearchQuery
+
+    query = SearchQuery(
+        org="acme",
+        namespace="team",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[],
+        top_k=5,
+        query_text="vendor rating",
+        label=LabelScope(targets=("team",)),
+    )
+    await _search_memory_records(client, query)  # type: ignore[arg-type]
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:
@@ -6304,8 +6390,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "record history start under a removal": _record_history_start,
     # The record conflicts leave out the rows that quote those records.
     "record conflicts under a removal": _record_conflicts,
+    "writers of the records a page of record conflicts quotes": _record_conflicts_quoted_writers,
     # A record query's page leaves out those records before its LIMIT.
     "record query under a removal": _record_query,
+    # memory.record.query and memory.record.conflicts leave out the record of a `high`
+    # memory, under any label scope.
+    "record reads under a scope that leaves out no row": _record_reads_under_a_plain_scope,
+    "record history versions": _record_history_versions,
+    "record query audience cost": _record_audience_cost,
+    # The records leg of a search judges each record by its writer's memory row.
+    "search records leg": _search_records_leg,
+    # A record write judges the key's active record by its writer's versions.
+    "high versions of a record's writer": lambda c: high_identity_keys(
+        "acme",
+        "team",
+        [("a", "-", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

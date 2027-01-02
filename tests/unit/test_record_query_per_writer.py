@@ -73,6 +73,7 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[KeptCH, list[
     store = KeptCH(
         tmp_path,
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
@@ -291,6 +292,7 @@ def _setup(
     values = ", ".join(rows)
     return [
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         ddl("memory_record_fields"),
@@ -527,11 +529,12 @@ async def test_under_postgres_a_past_time_query_waits_for_the_writers_rows_first
     row carries the removal, is then not served, and the history starts at agent-b's. A
     barrier that refuses (past the wait, or under a parked delivery) answers 503
     PROJECTION_BEHIND with no statement sent. A reader who lacks none waits at no barrier
-    and is served agent-a's record. Fails when a statement is sent before the wait: a
-    writer's row whose removal is not published yet leaves its record served or
-    counted."""
+    and is served agent-a's record, whose writer's memory head the authority does not
+    hold as `high`. Fails when a statement is sent before the wait: a writer's row whose
+    removal is not published yet leaves its record served or counted."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
+    from server.memory.store import pg_records
 
     events: list[str] = []
 
@@ -563,8 +566,12 @@ async def test_under_postgres_a_past_time_query_waits_for_the_writers_rows_first
         query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA)
         return await past_time_records.query_at(query, instants)
 
+    async def no_high_head(org: str, namespace: str, keys: Any) -> set[Any]:
+        return set()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    monkeypatch.setattr(pg_records, "high_writers", no_high_head)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(past_time, "_fence", no_erasure)
     monkeypatch.setattr(past_time_records, "get_client", lambda: ch)

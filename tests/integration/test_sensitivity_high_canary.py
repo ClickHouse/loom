@@ -757,3 +757,182 @@ async def test_the_sweep_command_retires_a_live_embedding_row_under_a_live_high_
     assert [(bool(t), text, int(dim)) for t, text, dim, _ in stored] == [(True, "", 0)]
     assert int(stored[0][3]) > int(leftover["version"])
     assert _high_heads() == 1  # the memory itself is as it was
+
+
+# A typed record holds the fields of the memory row it is written for. Each case below
+# registers a schema of its own, so a read of one schema serves that case's records alone.
+_DESK_FIELDS = [
+    {"name": "vendor", "type": "string", "required": True},
+    {"name": "extension", "type": "string"},
+]
+# Every word of it stands in each desk record that states an extension, so the search
+# records leg ranks them.
+_DESK_QUERY = "vendor desk phone extension"
+_HARBOUR = "the harbour vendor desk beside the ferry quay"
+_ORCHARD = "orchard fruit vendor desk on the north road"
+
+
+def _ok(r: httpx.Response) -> dict:
+    assert r.status_code == 200, r.text[:300]
+    return dict(r.json())
+
+
+def _desk_schema(base: str, token: str) -> dict[str, str]:
+    """Register a desk schema under a name of its own; returns the fields every record
+    call on it carries."""
+    at = {"org": ORG, "namespace": NAMESPACE}
+    name = f"vault_desk_{uuid.uuid4().hex[:6]}"
+    body = {**at, "name": name, "fields": _DESK_FIELDS, "created_by": "canary"}
+    _ok(_post(base, token, "memory_schema.register", body))
+    return {**at, "schema_name": name}
+
+
+def _desk_write(
+    base: str,
+    token: str,
+    at: dict[str, str],
+    key: str,
+    fields: dict[str, str],
+    *,
+    agent: str = "canary",
+    if_record_version: str | None = None,
+) -> httpx.Response:
+    """memory.record.write of `fields` at `key` by `agent`."""
+    body: dict = {**at, "agent": agent, "memory_key": key}
+    body["fields"] = {name: {"value": value} for name, value in fields.items()}
+    if if_record_version is not None:
+        body["if_record_version"] = if_record_version
+    return _post(base, token, "memory.record.write", body)
+
+
+def _set_row(base: str, token: str, key: str, value: str) -> None:
+    """memory.set of the canary's row at `key`. An episodic row is served by no search
+    leg, so no memory hit of a key stands in for its record's."""
+    ident = {"org": ORG, "namespace": NAMESPACE, "agent": "canary", "memory_key": key}
+    _ok(_post(base, token, "memory.set", {**ident, "value": value, "memory_type": "episodic"}))
+
+
+def test_the_typed_record_of_a_memory_with_a_high_version_is_left_out_of_the_record_reads(
+    control_plane_url: str, token: str
+) -> None:
+    """Two keys, each with its writer's memory row and two typed records of that writer,
+    the second superseding the first with another extension. Every read serves both keys.
+    Then one key's row gets a `high` version, and memory.record.query (with no time field
+    and at a record time before that version), memory.record.history,
+    memory.record.conflicts and the search records leg serve the other key alone. Fails
+    when a read serves a record, a version or a conflict of the key whose row is `high`,
+    or stops serving the other key's."""
+    base = control_plane_url
+    at = _desk_schema(base, token)
+    high, plain = (f"counter_{k}_{uuid.uuid4().hex[:6]}" for k in ("high", "plain"))
+    both = {high, plain}
+    stated = {
+        high: (_HARBOUR, "phone extension 2291", "phone extension 4417"),
+        plain: (_ORCHARD, "phone extension 3308 before noon", "phone extension 9026 after noon"),
+    }
+    ids: dict[str, list[str]] = {}
+    for key, (vendor, first, second) in stated.items():
+        _set_row(base, token, key, f"the {key} rota is kept by the front office")
+        written = [
+            _ok(_desk_write(base, token, at, key, {"vendor": vendor, "extension": extension}))
+            for extension in (first, second)
+        ]
+        ids[key] = [str(out["record_id"]) for out in written]
+
+    def queried(**when: str) -> set[str]:
+        out = _ok(_post(base, token, "memory.record.query", {**at, **when}))
+        return {str(row["memory_key"]) for row in out["rows"]}
+
+    def versions(key: str) -> list[set[str]]:
+        """The record ids memory.record.history serves for each of the two records of
+        `key`."""
+        asked = {"org": ORG, "namespace": NAMESPACE}
+        answers = [
+            _ok(_post(base, token, "memory.record.history", {**asked, "record_id": record_id}))
+            for record_id in ids[key]
+        ]
+        return [{str(row["record_id"]) for row in out["rows"]} for out in answers]
+
+    def own_versions(key: str) -> list[set[str]]:
+        return [{record_id} for record_id in ids[key]]
+
+    def quoted() -> set[str]:
+        out = _ok(_post(base, token, "memory.record.conflicts", at))
+        return {str(row["memory_key"]) for row in out["rows"]}
+
+    def hits() -> set[str]:
+        ident = {"org": ORG, "namespace": NAMESPACE, "agent": "canary"}
+        search = {**ident, "query": _DESK_QUERY, "search_mode": "temporal", "top_k": 10}
+        out = _ok(_post(base, token, "memory.search", {**search, "fresh": True}))
+        return {str(h["memory_key"]) for h in out["results"] if h.get("source") == "record"}
+
+    # A record reaches a read's table a moment after its write under some stores.
+    _wait(lambda: queried() == both)
+    _wait(lambda: quoted() == both)
+    _wait(lambda: hits() == both)
+    _wait(lambda: all(versions(key) == own_versions(key) for key in both))
+    before = datetime.now(UTC).isoformat()
+
+    _set_row(base, token, high, f"the {high} cabinet token is {_CANARY_SECRET}")
+    _wait(lambda: queried() == {plain})
+    _wait(lambda: queried(known_as_of=before) == {plain})
+    _wait(lambda: quoted() == {plain})
+    _wait(lambda: hits() == {plain})
+    _wait(lambda: versions(high) == [set(), set()])
+    assert versions(plain) == own_versions(plain)
+
+
+def test_a_write_by_another_writer_over_the_record_of_a_high_memory_answers_as_a_first_write(
+    control_plane_url: str, token: str
+) -> None:
+    """A key whose writer's memory row is `high` in one version and holds that writer's
+    typed record, and a key that holds no record. Another writer's memory.record.write
+    answers the same at both: the same refusal of an `if_record_version` that names a
+    version, and with `"absent"` the same reply, which names no superseded record, folds
+    nothing and counts no conflict. The record it stores at the first key holds no value
+    of the record it superseded. Fails when the write's refusal or reply differs between
+    the two keys, or when the stored record keeps a field of the other writer's record."""
+    base = control_plane_url
+    at = _desk_schema(base, token)
+    held, fresh = (f"counter_{k}_{uuid.uuid4().hex[:6]}" for k in ("held", "fresh"))
+    extension = f"phone extension {uuid.uuid4().hex[:8]}"
+    _set_row(base, token, held, f"the {held} rota is kept by the front office")
+    _ok(_desk_write(base, token, at, held, {"vendor": _HARBOUR, "extension": extension}))
+    _set_row(base, token, held, f"the {held} cabinet token is {_CANARY_SECRET}")
+
+    def by_peer(key: str, version: str) -> httpx.Response:
+        """The other writer's write at `key`, which states a vendor and no extension."""
+        return _desk_write(
+            base,
+            token,
+            at,
+            key,
+            {"vendor": _ORCHARD},
+            agent="canary-peer",
+            if_record_version=version,
+        )
+
+    def refused(key: str) -> dict:
+        r = by_peer(key, "1")
+        assert r.status_code == 409, r.text[:300]
+        return dict(r.json()["detail"])
+
+    # The row's `high` version reaches the write's read a moment after its write under
+    # some stores.
+    _wait(lambda: refused(held) == refused(fresh))
+    refusal = refused(fresh)
+    assert (refusal["code"], refusal["current_version"]) == ("PRECONDITION_FAILED", "")
+    first, over = _ok(by_peer(fresh, "absent")), _ok(by_peer(held, "absent"))
+    unlike = ("record_id", "memory_key")
+    assert {k: v for k, v in over.items() if k not in unlike} == {
+        k: v for k, v in first.items() if k not in unlike
+    }
+    assert (over["superseded_record_id"], over["fold"], over["conflicts"]) == ("", {}, 0)
+
+    def stored() -> dict | None:
+        rows = _ok(_post(base, token, "memory.record.query", at))["rows"]
+        return next((row for row in rows if row["record_id"] == over["record_id"]), None)
+
+    row = wait_until(stored, max_wait=20.0, interval=0.5)
+    assert row["memory_key"] == held
+    assert extension not in json.dumps(row)

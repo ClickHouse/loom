@@ -2605,7 +2605,8 @@ class MemoryRedactOutput(BaseModel):
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
     # redacted versions they were written with, counting those the caller's labels admit:
     # records, not rows. A later call, a repeat included, also deletes and counts those an
-    # earlier call kept for the key's live head at that time. 0 for any other memory.
+    # earlier call kept for the key's live head at that time. 0 for any other memory, and
+    # for one whose row is `high` in any version.
     records_deleted: int = 0
 
 

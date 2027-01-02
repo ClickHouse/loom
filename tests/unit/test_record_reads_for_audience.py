@@ -4,8 +4,9 @@ request's label scope, what both the caller and the audience read, admits, and c
 under `withheld.label` the records, or versions, of the label sets the caller reads and
 the audience does not, among those the page would have held. A record written for one
 user is served to no audience and counted nowhere, so the leg reads partly searched; so
-does a read whose count failed or that no count can judge. A query at a time refuses an
-audience.
+does a read whose count failed or that no count can judge. A record of a memory whose
+row is `high` in any version is out of the count as it is out of the read. A query at a
+time refuses an audience.
 
 Namespace `plans` holds record `a`, and its derived shadow record `b`, labelled with set 7
 (a namespace `r`). A scope that reads set 7 serves both; one that withholds it for the
@@ -65,8 +66,9 @@ FENCE = [past_time.Fence()]
 
 @pytest.fixture
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> clickhouse_local.KeptCH:
-    """The record tables, the history its view fills, the client every read takes, and an
-    erasure ledger that answers `FENCE[0]`."""
+    """The record tables, the history its view fills, the memory rows with the history of
+    their versions, which a record read judges a record's writer by, the client every read
+    takes, and an erasure ledger that answers `FENCE[0]`."""
 
     async def fence(*_: Any) -> past_time.Fence:
         return FENCE[0]
@@ -75,6 +77,9 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> clickhouse_local.Kept
     monkeypatch.setattr(past_time, "_fence", fence)
     local = clickhouse_local.KeptCH(
         tmp_path,
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.view("memory_versions_mv"),
         clickhouse_local.ddl("memory_records"),
         clickhouse_local.ddl("memory_record_fields"),
         clickhouse_local.ddl("memory_record_versions"),
@@ -195,6 +200,51 @@ async def test_a_record_of_one_user_is_served_to_no_audience_and_marks_the_leg(
     assert out.coverage is not None and out.coverage.withheld == {}
     assert _legs(out) == [("memory", "partial", "audience", 2)]
     assert not out.coverage.complete
+
+
+@pytest.fixture
+async def high(ch: clickhouse_local.KeptCH, held: dict[str, str]) -> str:
+    """Beside `a` and `b`, the id of a record written for the user alice at a key where
+    its writer's memory row was `high` in an earlier version."""
+    writer = {"user_id": "alice", "session_id": "-"}
+    row = {"org": ORG, "namespace": NS, "agent": "agent-a", "memory_key": "u", **writer}
+    row |= {"memory_id": str(uuid.uuid4()), "value": '"a fact"'}
+    versions = [{**row, "version": 1, "sensitivity": "high"}, {**row, "version": 2}]
+    await ch.insert("loom.memory", versions)
+    return await _record(ch, "u", "2026-03-01 12:00:00", identity_agent="agent-a", **writer)
+
+
+@pytest.mark.usefixtures("audience", "high")
+async def test_a_query_for_an_audience_counts_no_record_of_a_high_memory(scoped: Any) -> None:
+    """memory.record.query for an audience over `a`, `b` and a record of one user whose
+    writer's memory row was `high` in an earlier version. The answer serves `a` and `b`
+    and reads complete, with the leg searched: the count beside the page leaves the
+    record out as the page does. Fails when the coverage of a read for an audience
+    counts the record."""
+    scoped(READS)
+    out = await records.handle_memory_record_query(_query())
+    assert {row.memory_key for row in out.rows} == {"a", "b"}
+    assert out.coverage is not None and out.coverage.withheld == {}
+    assert _legs(out) == [("memory", "searched", None, 2)]
+    assert out.coverage.complete
+
+
+@pytest.mark.usefixtures("audience")
+async def test_a_history_for_an_audience_counts_no_version_of_a_record_of_a_high_memory(
+    high: str, scoped: Any
+) -> None:
+    """memory.record.history for an audience of a record of one user whose writer's
+    memory row was `high` in an earlier version, and of an id that names no record. Both
+    answer the same: no version, nothing withheld and the leg searched. Fails when the
+    coverage of the two histories differs."""
+    scoped(READS)
+    answers = []
+    for record_id in (high, str(uuid.uuid4())):
+        ask = MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=record_id)
+        out = await records.handle_memory_record_history(ask)
+        assert out.rows == [] and out.coverage is not None
+        answers.append((out.coverage.withheld, _legs(out), out.coverage.complete))
+    assert answers[0] == answers[1] == ({}, [("memory", "searched", None, 0)], True)
 
 
 async def test_the_caller_alone_reads_every_record_it_reads(

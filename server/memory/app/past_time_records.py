@@ -14,7 +14,12 @@ only the records the request reads now (`record_query._read_now`): a record whos
 current row the scope leaves out, or the key's active record when the request may not read
 its writer's memory row, since a version written before that row took a removal lacks it,
 is left out before the statement's LIMIT, so the page is that of a namespace that never
-held the record. A scope whose condition reads no label column leaves out no record.
+held the record. A scope whose condition reads no label column leaves out no record by
+its label. Under any scope the statement leaves out, the same way, the record of a memory
+whose row is `high` in any version (`record_query._not_high`). Under the Postgres
+authority ClickHouse holds the versions delivered to it, so the page's records are then
+judged by their writers' memory heads there (`record_query.served_by_authority`), as the
+head check below drops a record: counted nowhere.
 
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since
@@ -42,7 +47,6 @@ from __future__ import annotations
 
 import json
 import time
-from contextlib import nullcontext
 from typing import Any
 
 from server.core import label_scope
@@ -77,10 +81,10 @@ from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
-    judges_writers,
     record_field_states,
     record_heads,
     record_history_start,
+    served_by_authority,
 )
 from server.memory.store.rows import version_time
 from server.settings import settings
@@ -179,7 +183,7 @@ async def _history_start(
     `label` admits, of the records the request reads now, the records of the fenced users
     left out. A fence over the whole namespace answers as a history that holds nothing.
     The read waited at the delivery barrier before its first statement where it judges
-    the writers' rows (`admit_record_read`)."""
+    the writers' rows by their label (`admit_record_read`)."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
@@ -202,7 +206,6 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     # again without their records.
     first = _build_record_query_at(input, instants.record_ns, instants.world, label)
     await admit_record_read(org, namespace, label)
-    judged = judges_writers(label, namespace)
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
         sql, params = (
@@ -212,9 +215,9 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
             if users or extractor
             else first
         )
-        deciding = decision_reads() if judged else nullcontext()
-        # the caller's filters shape the statement: the caller-shaped ceilings apply
-        with sequential_reads(), caller_shaped(), deciding:
+        # The statement judges the records by their writers' memory rows: a decision
+        # statement. The caller's filters shape it: the caller-shaped ceilings apply.
+        with sequential_reads(), caller_shaped(), decision_reads():
             return [dict(r) for r in await get_client().query_all(sql, params=params)]
 
     # A fence over the whole namespace drops every record, counted nowhere.
@@ -222,7 +225,8 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
         org, namespace, started_s, read, what="the records"
     )
     rows = read_rows or []
-    page = rows[: input.limit]
+    # Under the Postgres authority the writers' rows are judged by their heads there too.
+    page = await served_by_authority(org, namespace, rows[: input.limit])
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}

@@ -1,14 +1,16 @@
-"""The condition that judges an active record of `loom.memory_records` by its writer's
-memory row at the key (`writer_hidden`), for the reads that serve, list or count active
-records (docs/architecture/labels.md). Pure: the condition's text, its values bound in the
-caller's parameters."""
+"""The conditions that judge a record of `loom.memory_records` by its writer's memory row
+at the key: by that row's label (`writer_hidden`), for the reads that serve, list or count
+active records (docs/architecture/labels.md), and by whether any version of the row is
+`high` (`writer_high`), for memory.record.query, memory.record.history,
+memory.record.conflicts and the search records leg (docs/architecture/security.md,
+Sensitivity). Pure: the condition's text, its values bound in the caller's parameters."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, naming
 
 # Each identity, by namespace and key, whose row there the request's label condition
 # leaves out: the newest version, of any type and deleted or not, judged after FINAL
@@ -63,4 +65,61 @@ def writer_hidden(
         f"NOT ({col}status = 'active'\n"
         f"       AND ({col}namespace, {col}memory_key, {col}identity_agent, {col}user_id, "
         f"{col}session_id)\n           IN ({writers}))"
+    )
+
+
+# Each writer (agent, user and session) and key whose memory row is labelled `high` in a
+# version stored under the namespace or its derived shadow (`{high_names}`): live or
+# deleted, earlier or later, under any memory id, so no FINAL. No skip index reads
+# `sensitivity`, so the test comes first (`PREWHERE`) and the key columns are read for the
+# versions that pass it. `/*high_at*/` names the writers and keys a statement asks of,
+# which with those names complete the table's sort key up to the version: the read is
+# then a keyed one, and the `sensitivity` test reads the granules the key leaves.
+_HIGH_WRITERS = """
+    SELECT agent, user_id, session_id, memory_key
+    FROM loom.memory_versions
+    PREWHERE sensitivity = 'high'
+    WHERE org = {org:String}
+      AND namespace IN {high_names:Array(String)}/*high_at*/"""
+
+
+def high_writers_sql(terms: Sequence[str] = ()) -> str:
+    """`_HIGH_WRITERS` with `terms` at its `/*high_at*/` place, each a condition over a
+    version's own columns, added with `AND`: the one text of the test for a `high`
+    version, which `writer_high` puts in a record read's statement and
+    `reads.high_identity_keys` sends for the writers and keys it names. A caller binds
+    `{org}`, `{high_names}` (`naming.key_names`) and what its terms name."""
+    return _HIGH_WRITERS.replace("/*high_at*/", "".join(f"\n      AND {term}" for term in terms))
+
+
+def writer_high(
+    namespace: str,
+    params: dict[str, Any],
+    *,
+    alias: str = "",
+    writers: str = "",
+    row_terms: Sequence[str] = (),
+) -> str:
+    """The condition that holds of a record of `namespace` (columns `identity_agent`,
+    `user_id`, `session_id` and `memory_key` under the table alias `alias`, '' for none)
+    whose writer's memory row at the key is `high` in any version, its names bound in
+    `params` beside `{org}`. The reads that take it (memory.record.query,
+    memory.record.history, memory.record.conflicts and the search records leg) serve no
+    such record, whatever its status and whatever the request's label scope reads: a
+    typed record holds the fields of the row it is written for, and the row's own reads
+    leave a `high` row out or audit it. Every version counts that is stored under the
+    namespace or its derived shadow, the two names a key is held under
+    (`naming.key_names`). `writers` is a subquery of the (agent, user_id, session_id,
+    memory_key) a statement asks of, the writers of the records at the key or of the ids
+    it names: the versions are then read by the table's sort key. With none, every
+    version under the two names is tested. `row_terms` are terms over a version's own
+    columns that the writer's row of every record the statement keeps passes, as
+    `writer_hidden` takes them. A record with no key, or whose writer has no row at the
+    key, has no row to be `high`."""
+    params["high_names"] = naming.key_names(namespace)
+    asked = [f"(agent, user_id, session_id, memory_key) IN ({writers})"] if writers else []
+    col = f"{alias}." if alias else ""
+    return (
+        f"({col}memory_key != '' AND ({col}identity_agent, {col}user_id, {col}session_id, "
+        f"{col}memory_key)\n       IN ({high_writers_sql([*asked, *row_terms])}))"
     )

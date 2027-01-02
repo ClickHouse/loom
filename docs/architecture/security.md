@@ -5525,7 +5525,47 @@ no search leg returns it. The other reads that could serve its value follow thre
   `facts.path`, as by `memory.backlinks` (which names a `high` key's shared entities and
   neighbours from them), `namespace.summary`'s top entities, `memory.outline`,
   `namespace.taxonomy`'s communities, the graph export and search's graph mode and
-  expansion.
+  expansion. The [typed record](../features/memory/writing.md#typed-records) written for a
+  row that is `high` in any version, the record at the row's key under its writer's agent,
+  user and session, is left out too, whatever its status and whatever the request's label
+  scope reads. `memory.record.query`, with a time field or none, leaves it out of what it
+  matches, `memory.record.history` serves no version of it, `memory.record.conflicts` lists
+  no conflict that quotes it, and the search records leg returns no hit for it. Each read
+  leaves the record out in its statement, before its `LIMIT`, so the record takes no place
+  in a page, `truncated` does not count it and a read for an audience counts it nowhere. The
+  ClickHouse statement a read sends is the same whether or not such a record passes its
+  filters, and `memory.record.query`, `memory.record.history`, `memory.record.conflicts`, a
+  keyed record write (`memory.record.write`, `decision.record` and the kind record ops) and
+  a `memory.redact` of a decision's or a kind's row hold the request's store figures back
+  for every request. A `memory.record.write` by another writer reads the key as holding no
+  record: it answers as a first write of the key, names no record in `superseded_record_id`,
+  takes `if_record_version: "absent"` for it, keeps none of the record's values and stores
+  no conflict row, and the record is superseded all the same. A write by the record's own
+  writer answers the empty `fold` of a first write, `conflicts: 0` and in `field_count` the
+  fields it states, stores no conflict row, and keeps the record's values in a record these
+  reads leave out. A record is judged by the versions of its own writer's row, and the
+  values it keeps from a record it was folded onto are part of it, judged with it and not by
+  that earlier record's writer. Each read judges the versions of the row the store holds:
+  live or deleted, earlier or later, under any memory id of the writer at the key, and under
+  the namespace or its derived shadow, so the record is left out while a `high` version of
+  its writer's row is stored. Under the Postgres authority they are the versions delivered
+  to ClickHouse and the row's head there; no read waits for a delivery. The statements that
+  read the head (`pg_records._WRITER_HIGH`, `pg_records.high_writers`) read
+  `loom.memory_current`, which holds a row's newest version alone; a version that is not the
+  newest is judged from ClickHouse once its delivery lands there
+  ([delivery](storage-authority.md#delivery)), and a keyed write judges the delivered
+  versions as it read them before it waited for the key's lock.
+  `memory.record.query` with no time field and `memory.record.write` test that head where
+  they read the record's own head; `memory.record.history`, a query at a past time, the
+  conflict read and the search records leg test it with a statement of their own, sent when
+  theirs answered a row, so a record only the head hides is dropped after their statement:
+  it is in no count of what the read served, and `truncated` says what the statement found.
+  Where a query at a past time says the record history starts, and what a read for an
+  audience counts as withheld, follow the delivered versions alone. So a row the sweep
+  labels `high` keeps its record out of the next read, and a later version below `high`
+  leaves it out while the `high` version is stored, under the Postgres authority once that
+  version is delivered to ClickHouse. A record with no key, and one whose writer has no row
+  at the key, is judged by its own label alone.
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is

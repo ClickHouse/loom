@@ -2793,12 +2793,12 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `record_id` | `str` | The new record's id; every write mints a fresh one. |
-| `field_count` | `int` | Typed field rows written, including fields kept from the record this write folded onto. |
+| `field_count` | `int` | Typed field rows written, including fields kept from the record this write folded onto; over the writer's own record of a memory whose row is `high` in any version, the fields the write states. |
 | `memory_key` | `str` | The logical key the record landed on: the caller's, or one derived from the schema's identity fields, or "" (anonymous — no supersession). |
 | `key_source` | `Literal['caller', 'identity', 'anonymous']` | Where `memory_key` came from: the caller, the identity fields, or none. |
 | `fold` | `dict[str, Any]` | What the write changed against the record it folded onto: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]}; empty when there was none. |
-| `superseded_record_id` | `str` | The record this write folded onto, now `superseded`; empty when there was none, as when the key's active record had passed its `valid_to`. |
-| `conflicts` | `int` | Field disagreements with the record this write folded onto, written to the conflicts table. |
+| `superseded_record_id` | `str` | The record this write folded onto, now `superseded`; empty when there was none, as when the key's active record had passed its `valid_to`, and over another writer's record of a memory whose row is `high` in any version. |
+| `conflicts` | `int` | Field disagreements with the record this write folded onto, written to the conflicts table; 0 over the record of a memory whose row is `high` in any version. |
 | `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
 | `source_class` | `str` | `imported` or `external` when `fold` can hold text copied from outside Loom: the record written or the one it folded onto was copied, or names no class; '' otherwise. |
 

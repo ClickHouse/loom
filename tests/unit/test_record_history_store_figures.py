@@ -9,10 +9,11 @@ read takes that granule whole. A condition that reads a label column applies aft
 that leaves out rows of the namespace first judges the record by its writer's memory row:
 for a record the reader may not read it reads the record and that row and stops, and for
 an unknown id it finds no record and reads the versions. So the rows and statements the
-history reads depend on a row the reader is not served, and the request holds its store
-figures back, decided by the scope and the org before the first statement: the answer is
-that of a world without the row. Under the plain filter, in an org that holds no labelled
-row, the history keeps its figures."""
+history reads depend on a row the reader is not served. Under any scope its statement also
+reads the versions of the record's writer's memory row, to leave out the record of a row
+that is `high` in one, so the rows it reads follow a record it does not serve in an org
+with no labelled row too. Every request holds its store figures back, decided before the
+first statement: the answer is that of a world without the row."""
 
 from __future__ import annotations
 
@@ -120,6 +121,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         store = _Sent(
             path,
             ddl("memory"),
+            ddl("memory_versions"),
             ddl("memory_records"),
             ddl("memory_record_versions"),
             view("memory_record_versions_mv"),
@@ -247,16 +249,17 @@ async def test_a_history_by_a_reader_who_lacks_a_removal_holds_its_figures_back(
     assert sent[True] != sent[False]
 
 
-async def test_a_plain_history_in_an_org_with_no_labelled_row_keeps_its_figures(
+async def test_a_history_in_an_org_with_no_labelled_row_holds_its_figures_back(
     world: Build,
 ) -> None:
-    """In an org that holds no labelled row no derived shadow holds a row and every reader
-    of the namespace reads every version, so the history under the plain filter keeps its
-    store figures, and a reader of a shadow's set holds them back. Fails when the history
-    holds them back whatever the org, or keeps them for a reader of a shadow's set."""
+    """In an org that holds no labelled row, the history under the plain filter and for a
+    reader of a shadow's set holds its store figures back, as in any other org: its
+    statement reads the versions of the record's writer's memory row whatever the org
+    holds. Fails when the history decides its figures by the org's label state, and keeps
+    them under the plain filter there."""
     _, reader, possible, record_id = await world("unlabelled")
     possible[0] = False
-    assert await _history(record_id) == (SERVED, False)
+    assert await _history(record_id) == (SERVED, True)
     reader[0] = SET_READER
     assert await _history(record_id) == (SERVED, True)
 
@@ -279,11 +282,13 @@ async def test_under_postgres_a_history_by_a_reader_who_lacks_a_removal_holds_it
     world: Build, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority the history judges the record by its head there
-    (`pg_records.hidden_heads`), one Postgres statement whatever the id. For a record whose
-    head the reader may not read it then sends ClickHouse nothing, and for an id no record
-    holds it reads the versions and their fields. Both requests hold their store figures
-    back, and the answers are the same. Fails when the history keeps its figures, which
-    then tell the two apart by their ClickHouse part."""
+    (`pg_records.hidden_heads`), one Postgres statement whatever the id. For a record
+    whose head the reader may not read it then sends ClickHouse nothing, and for an id no
+    record holds it reads the versions and their fields, which answer no row, so the
+    authority is asked nothing more. Both requests hold their store figures back, and the
+    answers are the same. Fails when the history keeps its figures, which then tell the
+    two apart by their ClickHouse part, or when it asks the authority of a head before
+    its ClickHouse statement answered a row."""
     answers: dict[bool, Any] = {}
     sent: dict[bool, tuple[int, list[str]]] = {}
     record_id = ""

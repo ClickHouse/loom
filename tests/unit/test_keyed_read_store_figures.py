@@ -10,10 +10,12 @@ own name holds them back in an org that may hold a labelled row: a table sorts b
 name, so once the parts merge, a granule at the edge of a namespace's rows can hold rows of
 a derived shadow sorted beside it, which a read at any key there reads too. A read of a
 key's or an id's heads whatever its caller reads (a write's head read, its own-writer read,
-the pair read under both names, a Postgres record write's head) holds them back in an org
-that may hold a labelled row, and an id's org-wide holder lookup and the reach checks of
-the holders it finds run apart from the request: uncounted, on copies of its memos, noting
-nothing on it.
+the pair read under both names) holds them back in an org that may hold a labelled row, and
+an id's org-wide holder lookup and the reach checks of the holders it finds run apart from
+the request: uncounted, on copies of its memos, noting nothing on it. A keyed record
+write's read of the record it replaces (the key's active records on ClickHouse, the key's
+head under Postgres) holds them back in every org: what it reads and what the write does
+next follow a record that memory.record.query may leave out whatever the org holds.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
 shadow or that leaves rows of the namespace out by their removals, or, in an org that may
@@ -22,10 +24,12 @@ keeps its store figures, under either memory authority; a write's head read or o
 read that keeps them in an org that may hold a labelled row; a read under the plain filter
 or a shadow's name, a write's head read or an own-writer read that holds them back in an
 org that holds none; a choice
-that follows whether the read found a row; a `memory.get_by_id`, `memory.update_by_id`,
-`memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
-caller is not served from no row; a check of a namespace an in-process caller named that
-counts in nothing; a failure of a gate check of the org-wide scope or of the publication
+that follows whether the read found a row; a keyed record write's read of the record it
+replaces that keeps them in an org that holds no labelled row; a `memory.get_by_id`,
+`memory.update_by_id`, `memory.dedup_resolve` or Postgres `memory.record.write` whose
+figures tell a row its caller is not served from no row; a check of a namespace an
+in-process caller named that counts in nothing; a failure of a gate check of the
+org-wide scope or of the publication
 requests read that leaves the request unmarked as answered unverified; a lookup that
 reads those requests for a caller whose scopes read no requested row; a scope the lookup
 builds for a holder that fills the request's memos (a gate check, an item load and its
@@ -358,9 +362,6 @@ WRITE_READS: dict[str, Read] = {
     "live_heads_of_key": lambda ch: memory_repo.live_heads_of_key(
         IDENTITY, "k", scope=WHOLE_NAMESPACE, strong=True, ch=ch
     ),
-    "active_records_of_key": lambda ch: records.active_records_of_key(
-        ORG, NS, "schema", "k", ch=ch
-    ),
     "heads_by_ids_for_write": lambda ch: memory_repo.heads_by_ids_for_write(ORG, NS, [MID], ch=ch),
     "settling_heads_by_ids": lambda ch: reads.settling_heads_by_ids(ORG, NS, [MID], ch=ch),
     "kind_heads_for_write": lambda ch: kind_heads_for_write(ORG, NS, ["k"], ch=ch),
@@ -385,6 +386,27 @@ async def test_a_read_whatever_the_caller_reads_holds_its_figures_back_where_lab
     asked = org_labels(possible)
     assert await _withheld(WRITE_READS[name]) is possible
     assert set(asked) == {ORG}
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_record_writes_read_of_the_keys_active_records_holds_its_figures_back(
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """A keyed record write's read of the key's active records under both names holds the
+    request's store figures back in an org that may hold a labelled row and in one that
+    holds none, without asking which the org is. Fails when the read decides the figures
+    by the org's label state."""
+    scope_of(PLAIN)
+    asked = org_labels(possible)
+
+    async def read(ch: RecordingCH) -> Any:
+        return await records.active_records_of_key(ORG, NS, "schema", "k", ch=ch)
+
+    assert await _withheld(read)
+    assert asked == []
 
 
 @pytest.mark.parametrize("name", ["label_heads_by_identity_keys", "live_heads_of_key"])
@@ -1596,9 +1618,9 @@ async def test_a_postgres_record_write_beside_a_hidden_head_tells_none(
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """In an org that may hold a labelled row the keyed write's answer holds its store
-    figures back, the same with and without a head it is not served; in one that holds
-    none, where no head is hidden from any reader, it keeps them."""
+    """The keyed write's answer holds its store figures back, the same with and without
+    a head it is not served, in an org that may hold a labelled row and in one that
+    holds none. Fails when the write decides its figures by the org's label state."""
     scope_of(PLAIN)
     org_labels(possible)
     head = {"held": False}
@@ -1617,7 +1639,4 @@ async def test_a_postgres_record_write_beside_a_hidden_head_tells_none(
         with _request() as work:
             await records_app.write_record(asked)
             timing[held] = (server_timing_header(1, narrowed=False), work.store_parts_withheld)
-    if possible:
-        assert timing[False] == timing[True] == ("app;dur=1", True)
-    else:
-        assert not timing[False][1] and "pg;" in timing[False][0]
+    assert timing[False] == timing[True] == ("app;dur=1", True)

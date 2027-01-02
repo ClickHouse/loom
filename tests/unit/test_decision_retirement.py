@@ -1175,6 +1175,7 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
                 json.dumps(other),
                 datetime(2026, 1, 1),
                 namespace="n",
+                writer=("other", "-", "-"),
             )
         ]
 

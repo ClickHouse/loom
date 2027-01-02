@@ -136,7 +136,7 @@ from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
-from server.memory.store import protection_gate, record_query
+from server.memory.store import pg_records, protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
@@ -1633,7 +1633,8 @@ async def _purge_kind_records(
     how many of them the caller's label scope admits by the removal entries each carries
     (`label_scope.kept_rows`) and, under ClickHouse, by its writer's newest memory row at
     the key (`record_query.hidden_records`), as a record read judges it and as
-    memory.delete counts: every record goes, served or not.
+    memory.delete counts, and none where that row is `high` in any version
+    (`_key_is_high`): every record goes, served or not.
     The records are read and purged under the target of the version's namespace, where
     every record is stored with the row it was written with: a record carries no label
     that names a namespace (`memory.record.write` refuses one), and a write of a kind's
@@ -1644,12 +1645,17 @@ async def _purge_kind_records(
     count; a redaction of one purges the records that state its text and no text of the
     target's versions. A version of any other memory reads no record table, and a key
     with no record of its writer reads nothing more. A failed read or purge raises: the
-    redaction is not reported as made with a record left."""
+    redaction is not reported as made with a record left. A redaction that reads the
+    record tables holds the request's store figures back before it does
+    (`request_work.withhold_store_parts`), decided by the target's kind: what it reads
+    next follows the key's records, one the count leaves out among them."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
     if not schemas:
         return 0
+    # A redaction of a row that may have typed records reports no store figures.
+    request_work.withhold_store_parts()
     home = naming.target_of(target.namespace)
     writer = (target.agent, target.user_id, target.session_id, target.memory_key)
     records = await memory_repo.kind_records((org, home, *writer), schemas)
@@ -1686,16 +1692,34 @@ async def _purge_kind_records(
             memory_keys=[target.memory_key],
         )
     )
+    # Every record is its writer's at the key: the reads that take
+    # `record_writers.writer_high` serve none of them where a version of that row is `high`.
+    high = await _key_is_high((org, home, *writer))
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, home, "record")
-    gone = set(record_ids) - hidden
+    gone = set() if high else set(record_ids) - hidden
     purged = [
         {"namespace": home, "reach_removed": r.reach_removed}
         for r in records
         if r.record_id in gone
     ]
     return len(await label_scope.kept_rows(org, home, purged))
+
+
+async def _key_is_high(key: IdentityKey) -> bool:
+    """Whether the memory row at `key` (org, namespace, agent, user, session and memory
+    key) is `high` in any version: a version ClickHouse holds (`high_identity_keys`), or
+    under the Postgres authority the row's head there, deleted or not, which ClickHouse
+    may not hold yet (`pg_records.high_writers`), as a record read judges it
+    (`record_query.served_by_authority`). Each is one keyed read, sent whatever the other
+    answers."""
+    import server.memory.store as memory_repo
+
+    written = key[2:]
+    held = written in await memory_repo.high_identity_keys(key[0], key[1], [written])
+    ahead = pg.enabled() and written in await pg_records.high_writers(key[0], key[1], [key[5]])
+    return held or ahead
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:

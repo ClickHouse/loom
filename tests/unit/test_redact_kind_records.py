@@ -24,7 +24,7 @@ import pydantic
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -106,6 +106,19 @@ def _target(**over: Any) -> HistoryTarget:
         "memory_type": "decision",
     }
     return HistoryTarget.from_row({**row, **over})
+
+
+@pytest.fixture(autouse=True)
+def no_high_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither store holds a `high` version of the key whose records a purge counts:
+    ClickHouse no version (`high_identity_keys`), the Postgres authority no head
+    (`pg_records.high_writers`), until a test says one does."""
+
+    async def none(org: str, namespace: str, keys: Any, **_kw: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr("server.memory.store.high_identity_keys", none)
+    monkeypatch.setattr(pg_records, "high_writers", none)
 
 
 def _live(version: int = 20, name: str = "team") -> dict[str, Any]:
@@ -357,6 +370,7 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
                 lock_until=None,
                 redacted_at=None,
                 content_sha256=_sha("new"),
+                sensitivity="",
             )
         ]
 
@@ -403,6 +417,10 @@ async def _count_purged(
     journal: dict[str, list[tuple[int, str, bool]]] | None = None,
     removed: Mapping[str, Sequence[str]] | None = None,
     writer_removed: Sequence[str] | None = None,
+    high: bool = False,
+    asked: list[Any] | None = None,
+    head_high: bool = False,
+    asked_head: list[Any] | None = None,
 ) -> tuple[int, list[str]]:
     """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
     target `team`'s version 10 by default, the first named the target), the key's
@@ -411,8 +429,12 @@ async def _count_purged(
     carrying the removal entries `removed` names for it, with the live `heads` by name;
     returns the count and the ids purged. With `writer_removed`, the removal entries the
     writer's newest memory row at the key carries, which a record read judges its records
-    by (`record_query.hidden_records`). With `journal`, under the Postgres authority,
-    whose journal holds those versions by name, read through `pg_memory.key_versions`."""
+    by (`record_query.hidden_records`). With `high`, a version of that row ClickHouse
+    holds is `high` (`high_identity_keys`); `asked` takes the identity keys each such read
+    names. With `journal`, under the Postgres authority, whose journal holds those
+    versions by name, read through `pg_memory.key_versions`; with `head_high`, the
+    writer's head there is `high` (`pg_records.high_writers`), and `asked_head` takes the
+    keys each such read names."""
     by_name = {
         name: [
             {"version": v, "sha": _sha(text), "tomb": int(tomb), "red": int(v in scrubbed)}
@@ -449,7 +471,22 @@ async def _count_purged(
         row = {"namespace": "team", "reach_removed": list(writer_removed or ())}
         return {k: row for k in keys}
 
+    async def high_versions(org: str, namespace: str, keys: Any, **_kw: Any) -> set[Any]:
+        assert (org, namespace) == ("acme", "team")
+        assert list(keys) == [("agent-1", "u1", "-", _KEY)]
+        if asked is not None:
+            asked.append(list(keys))
+        return set(keys) if high else set()
+
+    async def high_heads(org: str, namespace: str, keys: Any) -> set[Any]:
+        assert (org, namespace) == ("acme", "team")
+        if asked_head is not None:
+            asked_head.append(list(keys))
+        return {("agent-1", "u1", "-", _KEY)} if head_high else set()
+
     monkeypatch.setattr(record_query, "label_heads_by_identity_keys", label_heads)
+    monkeypatch.setattr("server.memory.store.high_identity_keys", high_versions)
+    monkeypatch.setattr(pg_records, "high_writers", high_heads)
     ch.install(monkeypatch)
 
     async def bump(*_a: Any) -> None:
@@ -830,6 +867,48 @@ async def test_a_purged_record_its_writers_newer_row_hides_is_not_counted(
     assert purged == (1 if holds else 0, [_rid(11)])
 
 
+@pytest.mark.parametrize(
+    ("authority", "high"),
+    [
+        ("clickhouse", "a version ClickHouse holds"),
+        ("clickhouse", ""),
+        ("postgres", "a version ClickHouse holds"),
+        ("postgres", "the authority's head"),
+        ("postgres", "both"),
+        ("postgres", ""),
+    ],
+)
+async def test_a_purged_record_of_a_memory_with_a_high_version_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch, authority: str, high: str
+) -> None:
+    """`decision.record` writes X at 10 with record 11 and Y at 20, the live head, which
+    is not `high`. The row is `high` in a version ClickHouse holds, in the authority's head
+    alone (a head ClickHouse does not hold yet, deleted or not, so no live head carries
+    it), in both, or in neither. An admin redacts version 10: record 11 goes, and
+    `records_deleted` counts it only where the row is `high` in neither. Each call asks
+    ClickHouse for the versions of the key's writer once and, under Postgres, the
+    authority for the writer's head once, whatever the other answers. Fails when the count
+    judges a record by the live heads, by ClickHouse's versions alone or by the
+    authority's head alone, or when one read follows the other's answer."""
+    team = [(10, "x", False), (20, "y", False)]
+    asked: list[Any] = []
+    asked_head: list[Any] = []
+    purged = await _count_purged(
+        monkeypatch,
+        {"team": team},
+        [(_rid(11), 11, "x")],
+        _live(20),
+        high=high in ("a version ClickHouse holds", "both"),
+        asked=asked,
+        head_high=high in ("the authority's head", "both"),
+        asked_head=asked_head,
+        journal={"team": team} if authority == "postgres" else None,
+    )
+    assert purged == (0 if high else 1, [_rid(11)])
+    assert asked == [[("agent-1", "u1", "-", _KEY)]]
+    assert asked_head == ([[_KEY]] if authority == "postgres" else [])
+
+
 async def test_a_record_of_overlapping_calls_stays_with_its_unscrubbed_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1008,6 +1087,25 @@ async def test_a_decision_without_a_record_reads_nothing_more(
     assert len(ch.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("target", "held"),
+    [(_target(), True), (_target(memory_type="fact", tags=["team"]), False)],
+    ids=["a decision with no record", "a plain fact"],
+)
+async def test_a_redaction_that_reads_the_record_tables_holds_its_store_figures_back(
+    monkeypatch: pytest.MonkeyPatch, target: HistoryTarget, held: bool
+) -> None:
+    """A redaction as a request, of a decision's row with no record under the key and of a
+    memory of no kind. The first holds the request's store figures back before its record
+    read, as one that deletes records does; the second reads no record table and keeps
+    them. Fails when the figures follow what the record read finds."""
+    RecordingCH().on("argMin(record_json, version)", []).install(monkeypatch)
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        assert await curation._purge_kind_records("acme", target, [10], _live()) == 0
+    assert work.store_parts_withheld is held
+
+
 async def test_a_repeat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a purge the record read no longer returns the record: the repeat answers 0
     and issues no delete. A table whose count twin finds no row is not deleted from."""
@@ -1054,6 +1152,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
             lock_until=None,
             redacted_at=None,
             content_sha256=_sha("new"),
+            sensitivity="",
         )
 
     async def no_profiles(*_a: Any, **_k: Any) -> list[Any]:
@@ -1458,7 +1557,9 @@ async def test_under_postgres_the_journal_is_read_for_the_target_heads_id_alone(
     monkeypatch.setattr(pg_memory, "key_versions", journal)
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
     _postgres_records(monkeypatch, ch)
-    shadow_head = SimpleNamespace(memory_id="00000000-0000-0000-0000-0000000000ee", version=30)
+    shadow_head = SimpleNamespace(
+        memory_id="00000000-0000-0000-0000-0000000000ee", version=30, sensitivity=""
+    )
     heads = {**_live(), "team~derived": shadow_head}
 
     assert await curation._purge_kind_records("acme", _target(), [10], heads) == 1
@@ -1692,6 +1793,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
             lock_until=None,
             redacted_at=None,
             content_sha256=_sha("new"),
+            sensitivity="",
         )
 
     async def no_rows(*_a: Any, **_k: Any) -> list[Any]:

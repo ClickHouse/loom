@@ -1302,11 +1302,13 @@ Such a record holds the fields its version's text was built from, so it is delet
 the version: `memory.record.history` of that record returns nothing. `records_deleted`
 counts the deleted records the caller's labels admit, as a record read judges them: by the
 removal entries each record carries, and by those of its writer's newest memory row at the
-key. A record they hide is deleted all the same. It is 0 for any other memory. A later
-call, a repeat included, also deletes and counts the records an earlier call kept for the
-live head of that time. The redacted version row stays as the marker. A record and the row
-its record op writes with it are stored in the namespace itself: a write of a decision's
-or another kind's row under a label apart from the namespace is refused
+key. A record they hide is deleted all the same. It is 0 for any other memory, and for one
+whose row is `high` in any version, whose record `memory.record.query`,
+`memory.record.history`, `memory.record.conflicts` and the search records leg leave out. A
+later call, a repeat included, also deletes and counts the records an earlier call kept
+for the live head of that time. The redacted version row stays as the marker. A record and
+the row its record op writes with it are stored in the namespace itself: a write of a
+decision's or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), a `memory.move` of one included, and so is a copy of one
 (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) whose label would store it
 apart; a `namespace.restore` leaves such a row of its file out. A `memory.consolidate`

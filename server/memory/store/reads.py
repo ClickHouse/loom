@@ -64,6 +64,7 @@ from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.record_writers import high_writers_sql
 from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.search_types import KeyRowsPastCeiling
 from server.memory.domain.session_memory import Head
@@ -1611,6 +1612,59 @@ async def label_heads_by_identity_keys(
             "keys",
         )
     return {identity_key(r): r for r in rows}
+
+
+_HIGH_VERSIONS_SQL = (
+    high_writers_sql(
+        [
+            "(agent, user_id, session_id, memory_key) "
+            "IN {ids:Array(Tuple(String, String, String, String))}"
+        ]
+    )
+    + f"\n    LIMIT 1 BY agent, user_id, session_id, memory_key\n    {_SEQUENTIAL}"
+)
+
+
+async def high_identity_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _Reads | None = None,
+) -> set[tuple[str, str, str, str]]:
+    """Of `keys`, each the writer (agent, user_id and session_id) and memory key of a row
+    of `org` in `namespace`: those whose writer holds at the key, under the namespace or
+    its derived shadow (`key_names`), a version labelled 'high': live or deleted, earlier
+    or later, under any memory id (a key deleted and written again gets a new one). A
+    typed record holds the fields of the row it is written for, so a record write judges
+    the key's active record by every version of that row, as the statements that take
+    `record_writers.writer_high` do, and a redaction counts the records it deletes so.
+    The statement is the text those take (`record_writers.high_writers_sql`) over the
+    writers and keys `{ids}` names, one row each (`LIMIT 1 BY`). A guard: every version
+    under those names counts, whatever the request's label scope reads and whatever the
+    org holds, so every request that asks of a key holds its store figures back
+    (`request_work.withhold_store_parts`). Its answer decides what a write keeps and
+    answers, so each statement is a decision statement at sequential consistency, as
+    `label_heads_by_identity_keys` reads the same rows' heads. Under Postgres ClickHouse
+    holds the versions the authority delivered, and the caller judges the authority's
+    head beside them. The identities are bound a slice at a time, so a long page fits its
+    field."""
+    if not keys:
+        return set()
+    # A read of a writer's versions for a `high` one reports no store figures.
+    request_work.withhold_store_parts()
+    params: dict[str, Any] = {
+        "org": org,
+        "high_names": key_names(namespace),
+        "ids": sorted(set(keys)),
+    }
+    with query_step_tag("high_versions"), decision_reads():
+        rows = await query_all_sliced(ch or _default_client(), _HIGH_VERSIONS_SQL, params, "ids")
+    high = {
+        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        for r in rows
+    }
+    return set(keys) & high
 
 
 async def live_ids_by_identity_keys(

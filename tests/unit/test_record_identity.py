@@ -147,11 +147,14 @@ class _CH:
         return None  # no active record for the key: nothing to fold onto
 
     async def query_all(self, sql, params=None):
-        """The label head of the writer's memory row at the key (`keys`), or the key's
-        active records under each name: `query_one`'s, under the target."""
+        """The label head of the writer's memory row at the key (`keys`), the `high`
+        versions of a record's writer's row (none), or the key's active records under
+        each name: `query_one`'s, under the target."""
         if "keys" in params:
             self.row_reads.append(params["keys"])
             return [self._label_head(*k) for k in params["keys"] if self.row_removals]
+        if "loom.memory_versions" in sql:
+            return []
         row = await self.query_one(sql, params)
         if row is None:
             return []
@@ -359,16 +362,20 @@ class _KindCH(_CH):
         p = params or {}
         self.reads.append(p)
         if "agent" not in p:  # key-wide: the newest record of any writer
-            found = next(iter(self.records.values()), None)
+            writer = next(iter(self.records), None)
         else:
-            found = self.records.get((p["agent"], p["user_id"], p["session_id"]))
-        if found is None:
+            writer = (p["agent"], p["user_id"], p["session_id"])
+        if writer not in self.records:
             return None
+        agent, user_id, session_id = writer
         return {
             "rid": "rec-0",
             "mid": None,
-            "record_json": json.dumps(found),
+            "record_json": json.dumps(self.records[writer]),
             "created_at": WRITTEN,
+            "identity_agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
         }
 
 
@@ -511,6 +518,7 @@ def _vendor_records(
     kept = KeptCH(
         tmp_path,
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("memory_records"),
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),

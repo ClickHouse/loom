@@ -227,7 +227,7 @@ class World:
                         r["created_at"],
                         namespace=name,
                         source_class=r.get("source_class", ""),
-                        user_id=r["user_id"],
+                        writer=(r["identity_agent"], r["user_id"], r["session_id"]),
                     )
                 )
         return found
