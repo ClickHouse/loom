@@ -20,7 +20,13 @@ _INLINE = re.compile(r"(?<!\x60)\x60([a-z]\w*)\([^()\x60]*\)\x60(?!\x60)")
 
 def _call(query: str, package: str) -> str:
     entry = rf"(?<![\w.]){re.escape(package)}\.[a-z]\w*"
-    if not re.search(entry + r"\b", query):
+    # Count candidates before parsing. A nested call or an indexed
+    # result can be the real question even if the setup looks simpler.
+    if (
+        not re.search(entry + r"\b", query)
+        or len(re.findall(r"(?<![\w.])\w+\s*\(", query)) != 1
+        or len(re.findall(r"\.[a-z]\w*\s*\(", query)) > 1
+    ):
         return ""
     names = _INLINE.findall(query)
     names.extend(

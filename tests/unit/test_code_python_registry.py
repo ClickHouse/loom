@@ -113,6 +113,40 @@ def test_only_one_call_in_an_embedded_expression_can_move_a_method(query: str) -
 
 
 @pytest.mark.parametrize(
+    "other",
+    [
+        "filters.apply('top(sort(rows))', data)",
+        "filters.apply('top(rows)[0]', data)",
+        "filters.apply('top(rows)', data)",
+        "filters.apply(other, data)",
+        "top(rows)[0]",
+    ],
+)
+async def test_the_call_in_setup_must_not_hide_the_requested_operation(other: str) -> None:
+    rows = _rows()
+    rows[4].symbol = "filters.runtime::Filters::run_top"
+    rows[4].body = "    def run_top(self, rows): return rows[0]\n"
+    state = _state()
+    query = f"I use `filters.apply('bottom(rows)', data)`. What does `{other}` return?"
+    ranked = await _order_window(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert rows[4].unit_id in {u.unit_id for u in ranked[:5]}
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [
         ("name[4:]", "name[5:]"),
