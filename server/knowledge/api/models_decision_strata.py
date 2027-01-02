@@ -247,7 +247,7 @@ class DecisionLabelInput(BaseModel):
     # With `list`: sets per page (1-50).
     limit: int = Field(default=20, ge=1, le=50)
     # With `list` and `claim`: the `next_cursor` of the call before, to read on from where
-    # it stopped; a claim's is read only for you, with the same `item_kind`.
+    # it stopped; read only for you, by the same action with the same `item_kind`.
     cursor: str = Field(default="", max_length=4096)
     # Required with `get`, `label`, `adjudicate` and `release`: the item.
     item_id: str = Field(default="", max_length=64)

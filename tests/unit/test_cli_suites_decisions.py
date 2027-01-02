@@ -170,6 +170,10 @@ PRECISION_ITEM = _item(
 )
 
 
+# What the fake's `list` cursors start with: past any set id, as a sealed cursor can be.
+_LIST_CURSOR = "sealed-after-"
+
+
 class _Server:
     """A deployment's two decision sample operations. Each body is read through the
     operation's input model and kept without the session's own identity, and each answer
@@ -213,11 +217,13 @@ class _Server:
         return self.sample
 
     def _page(self, asked: DecisionLabelInput) -> tuple[list[dict[str, Any]], str]:
-        """A page of `list`: the items of the first `limit` sets past `cursor`, by set id."""
+        """A page of `list`: the items of the first `limit` sets past `cursor`, by set id,
+        and a cursor the client cannot compare with a set id, as the sealed one is."""
         held = [item for item in self.held if item["item_kind"] == asked.item_kind]
-        after = sorted({item["set_id"] for item in held if item["set_id"] > asked.cursor})
+        past = asked.cursor.removeprefix(_LIST_CURSOR)
+        after = sorted({item["set_id"] for item in held if item["set_id"] > past})
         page = after[: asked.limit]
-        more = page[-1] if len(after) > asked.limit else ""
+        more = _LIST_CURSOR + page[-1] if len(after) > asked.limit else ""
         return [item for item in held if item["set_id"] in page], more
 
     def _refused(self, asked: DecisionLabelInput) -> tuple[int, dict[str, Any]] | None:
@@ -496,7 +502,7 @@ def test_list_reads_every_page_of_the_sets_you_hold(
     listed = {"action": "list", "task_id": "", "item_kind": "labelling", "limit": 1}
     assert server.calls == [
         (LABEL, {**SCOPE, **listed}),
-        (LABEL, {**SCOPE, **listed, "cursor": ITEM}),
+        (LABEL, {**SCOPE, **listed, "cursor": _LIST_CURSOR + ITEM}),
     ]
     code, out, _ = _run(capsys, "label", "--list", "--json")
     answer = json.loads(out)
@@ -743,7 +749,7 @@ def test_out_reads_the_sets_revisions_up_to_the_page_that_holds_it(
     code, _, err = _run(capsys, "label", "--item", ITEM, "--out", str(path))
     assert (code, err) == (0, "")
     assert json.loads(path.read_text())["revisions"] == REVISIONS
-    assert [sent.get("cursor") for _, sent in server.calls] == [None, None, before]
+    assert [sent.get("cursor") for _, sent in server.calls] == [None, None, _LIST_CURSOR + before]
 
 
 def test_submit_sends_the_files_version_and_a_resubmit_sends_the_saved_one(

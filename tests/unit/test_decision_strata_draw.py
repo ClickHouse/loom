@@ -33,7 +33,11 @@ from server.core.errors import (
 from server.core.paths import MIGRATIONS_DIR
 from server.core.per_item_scope import Items, Rows
 from server.erasure.store import census, mutations, predicates
-from server.knowledge.api.models_decision_strata import DecisionSampleInput, SampleRuleIn
+from server.knowledge.api.models_decision_strata import (
+    DecisionSampleInput,
+    DecisionSampleOutput,
+    SampleRuleIn,
+)
 from server.knowledge.app import decision_strata as app
 from server.knowledge.app import document_reads
 from server.knowledge.app.copy_freshness import Withheld
@@ -502,11 +506,37 @@ async def test_a_close_copies_the_task_row_and_a_second_close_writes_nothing(
 
     monkeypatch.setattr(app.store, "insert_rows", insert_rows)
     monkeypatch.setattr(app.store, "task", task)
-    closed = await app.close(_input("close", task_id="t1"))
+    closed = await app.close(_input("close", task_id="t1"), stored[-1])
     assert written == [closed] and closed == {**stored[0], "state": "closed"}
     stored.append(closed)
-    assert await app.close(_input("close", task_id="t1")) is closed
+    assert await app.close(_input("close", task_id="t1"), stored[-1]) is closed
     assert len(written) == 1
+
+
+@pytest.mark.parametrize("action", ["close", "report"])
+async def test_a_close_or_a_report_sent_a_cursor_it_refuses_writes_nothing(
+    action: str, held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a close or a report writes its row before the cursor it was sent is
+    refused: the 422 would answer a write no audit row records. An item id written as a
+    cursor, and one answered for another task, are each refused before any write."""
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: Sequence[dict[str, Any]]) -> None:
+        written.extend(rows)
+
+    async def task(org: str, namespace: str, task_id: str) -> dict[str, Any]:
+        return _task_row()
+
+    monkeypatch.setattr(app.store, "insert_rows", insert_rows)
+    monkeypatch.setattr(app.store, "task", task)
+    with acting_as(principal("admin", subject="ana@example.com", namespaces=("policies",))):
+        other = app.sealed_cursor(app.cursor_scope(app.SAMPLE_OP, "acme", "policies", "t2"), "a1")
+        for cursor in ("a1", other):
+            sent = _input(action, task_id="t1", include_items=True, cursor=cursor)
+            with pytest.raises(CursorInvalidError):
+                await app.handle_decision_sample(sent)
+    assert written == []
 
 
 # --- the draw -------------------------------------------------------------------------------
@@ -1677,12 +1707,17 @@ async def test_get_lists_the_items_the_callers_read_admits(task_store: dict[str,
     ((address, copy),) = task_store["known"][0][1]
     assert document_reads._copy_pair(address, copy) == ("policies-mirror", "doc://p1#src")
 
-    last = await app.get(_input(include_items=True, limit=1, cursor=out.next_cursor), _task_row())
+    last = await _read(_input(include_items=True, limit=1, cursor=out.next_cursor), _task_row())
     assert [(i.item_id, i.namespace, i.access, i.source_uri) for i in last.items] == [
         ("b2", "policies", "per_item", "doc://p1"),
     ]
     # The last page reads on past c3, whose copy the reader's list refuses, to the end.
     assert (last.next_cursor, task_store["page"]) == ("", ("c3", 4))
+
+
+async def _read(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
+    """`get`'s answer to `input`, read on from its `cursor` as the handler opens it."""
+    return await app.get(input, row, after=app.items_after(input, str(row["task_id"])))
 
 
 def _paged(monkeypatch: pytest.MonkeyPatch, rows: Sequence[dict[str, Any]]) -> None:
@@ -1718,7 +1753,7 @@ async def test_a_page_reads_on_past_the_items_the_callers_read_does_not_admit(
     first = await app.get(_input(include_items=True, limit=2), _task_row())
     assert [i.item_id for i in first.items] == ["a1", "d4"]
     assert first.next_cursor not in ("", "b2", "c3")
-    last = await app.get(_input(include_items=True, limit=2, cursor=first.next_cursor), _task_row())
+    last = await _read(_input(include_items=True, limit=2, cursor=first.next_cursor), _task_row())
     assert ([i.item_id for i in last.items], last.next_cursor) == (["e5"], "")
 
 
@@ -1748,7 +1783,7 @@ async def test_the_pages_are_the_same_whatever_items_they_leave_out(
         pages: list[dict[str, Any]] = []
         cursor = ""
         while True:
-            out = await app.get(_input(include_items=True, limit=1, cursor=cursor), _task_row())
+            out = await _read(_input(include_items=True, limit=1, cursor=cursor), _task_row())
             pages.append(out.model_dump(exclude={"next_cursor"}))
             if not (cursor := out.next_cursor):
                 break
@@ -1778,11 +1813,49 @@ async def test_a_cursor_reads_on_only_the_list_it_was_answered_for(
         other_task = _task_row() | {"task_id": "t2"}
         for sent, row in (("a1", _task_row()), (cursor, other_task)):
             with pytest.raises(CursorInvalidError):
-                await app.get(_input(include_items=True, limit=1, cursor=sent), row)
-        page = await app.get(_input(include_items=True, limit=1, cursor=cursor), _task_row())
+                await _read(_input(include_items=True, limit=1, cursor=sent), row)
+        page = await _read(_input(include_items=True, limit=1, cursor=cursor), _task_row())
         assert ([i.item_id for i in page.items], page.next_cursor) == (["d4"], "")
     with admin("bo@example.com"), pytest.raises(CursorInvalidError):
-        await app.get(_input(include_items=True, limit=1, cursor=cursor), _task_row())
+        await _read(_input(include_items=True, limit=1, cursor=cursor), _task_row())
+
+
+async def test_a_page_reads_on_from_no_cursor_of_a_claim_or_of_another_namespace(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page reads on from a cursor sealed for another list: a label claim's
+    of the same task, whose place is in its labeller's hash order, or a page's of the
+    task's id in another namespace. Each is refused 422 `CURSOR_INVALID`."""
+    _paged(monkeypatch, [_item("a1", "doc://a"), _item("d4", "doc://d")])
+    ana = "ana@example.com"
+    label_op = "knowledge.suites.decision_label"
+    claim = app.cursor_scope(label_op, "acme", "policies", "t1", "claim", "labelling", ana)
+    elsewhere = app.cursor_scope(app.SAMPLE_OP, "acme", "drafts", "t1")
+    with acting_as(principal("admin", subject=ana, namespaces=("policies", "drafts"))):
+        for sent in (app.sealed_cursor(claim, [7, "a1"]), app.sealed_cursor(elsewhere, "a1")):
+            with pytest.raises(CursorInvalidError):
+                await _read(_input(include_items=True, limit=1, cursor=sent), _task_row())
+
+
+async def test_a_page_holds_its_store_figures_back(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page of items answers its store figures: it reads on past the items
+    the caller's read does not admit, so the figures would count them."""
+    task_store["hidden"].add(("policies", "doc://b"))
+    _paged(monkeypatch, [_item("a1", "doc://a"), _item("b2", "doc://b"), _item("d4", "doc://d")])
+    read_page = app.store.items_page
+    withheld: list[bool] = []
+
+    async def items_page(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        withheld.append(request_work.store_parts_withheld())
+        return await read_page(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "items_page", items_page)
+    with request_work.bind(request_work.RequestWork()):
+        out = await app.get(_input(include_items=True, limit=1), _task_row())
+    assert [i.item_id for i in out.items] == ["a1"]
+    assert withheld and all(withheld)
 
 
 def test_a_draw_takes_no_cursor() -> None:

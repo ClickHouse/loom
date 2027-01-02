@@ -72,20 +72,22 @@ reviewed as the namespace's, and a standing review of it counts in `precision_re
 for every admin whose label admits its row; while the move holds it in both, it is drawn
 once, as the namespace's. Its item still names the per-item copy it was first said in,
 which no reader is admitted to once its source is collection-wide, so it is listed to no
-one, not claimed, and, as a per-item item, counted in no figure, the stored report's or any caller's. A narrowing takes a decision of the
-namespace's own documents out of the namespace into the mirror, with its edges and review
-records: whole, with its id, or a part of it copied under a new id
-([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). Each
-precision item of the namespace is read in the mirror too, by its key and id, whatever the
-key. An item drawn before then names the decision at the key it left: one that moved whole
-and kept its key, as it does until every live server moves it under an item's key, and as
-a decision of an item's key does when narrowed back to that item (one a widening brought
-into the namespace), is read in the mirror at that key, and is listed and counted as the
-decision in the mirror is below. Any other such item names a key and id no store holds: it
-is listed to no one, not claimed, and its review counts in no figure. The decision in the mirror, whatever its key, is a decision drawn from the mirror
-whose item names the namespace's document it was first said in: it is listed, and its
-review is read and counts, in `precision_reviewed` and in a report's answer, only for a
-caller the list of the item it governs from admits, never in the stored report.
+one, not claimed, and, as a per-item item, counted in no figure, the stored report's or
+any caller's. A narrowing takes a decision of the namespace's own documents out of the
+namespace into the mirror, with its edges and review records: whole, with its id, or a
+part of it copied under a new id ([narrowing a
+source](../../architecture/decision-lineage.md#narrowing-a-source)). Each precision item
+of the namespace is read in the mirror too, by its key and id, whatever the key. An item
+drawn before then names the decision at the key it left: one that moved whole and kept its
+key, as it does until every live server moves it under an item's key, and as a decision of
+an item's key does when narrowed back to that item (one a widening brought into the
+namespace), is read in the mirror at that key, and is listed and counted as the decision
+in the mirror is below. Any other such item names a key and id no store holds: it is
+listed to no one, not claimed, and its review counts in no figure. The decision in the
+mirror, whatever its key, is a decision drawn from the mirror whose item names the
+namespace's document it was first said in: it is listed, and its review is read and
+counts, in `precision_reviewed` and in a report's answer, only for a caller the list of
+the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -218,10 +220,15 @@ open). `list` with no open task answers `none`; every other action then answers 
   set the caller's read admits follows, and `none_left` says the claim took nothing and
   no such set is left past `cursor`, so nothing there can be taken now. Neither tells of
   a set the caller's read refuses. The cursor reads on only for the caller that was
-  answered it, for the same task and `item_kind`: any other answers 422
-  `CURSOR_INVALID`, and the caller starts again without one.
+  answered it, for a claim of the same task and `item_kind`: any other, a `list`
+  cursor among them, answers 422 `CURSOR_INVALID`, and the caller starts again without
+  one.
 - `list` reads the caller's claimed items of `item_kind`, a page of `limit` sets by set
-  id (1 to 50, default 20); pass its `next_cursor` as `cursor` for the next page.
+  id (1 to 50, default 20). It reads the sets again before it answers, as every action
+  but `release` does, and reads on past the sets that releases until the page holds
+  `limit` sets the caller keeps; its `next_cursor`, sealed as a claim's is, stands at
+  the last of them. Pass it as `cursor` for the next page: it reads on only for a
+  `list` by the same caller of the same task and `item_kind`.
 - `get`, `label`, `adjudicate` and `release` need `item_id` (422 without it).
 - `get` reads one claimed item by reference: its address, revision, set, the turns of
   its pinned revision, and the caller's label with its `label_version`. It never shows

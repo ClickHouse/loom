@@ -173,16 +173,24 @@ async def require_fleet() -> None:
 
 
 async def handle_decision_sample(input: DecisionSampleInput) -> DecisionSampleOutput:
+    """The action `input` names. A close is gated on the fleet before any statement. The
+    task's `cursor` is opened once the task is read and before any write (`items_after`),
+    so a close or a report it refuses writes nothing."""
     if input.action == "draw":
         return await draw(input)
-    row = await (close(input) if input.action == "close" else _named_task(input))
+    if input.action == "close":
+        await require_fleet()
+    row = await _named_task(input)
     if row is None:
         return DecisionSampleOutput(
             state="none", public_default_origins=list(RELEASED_DEFAULT_ORIGINS)
         )
-    if input.action == "report":
-        return await report(input, row)
-    return await get(input, row)
+    after = items_after(input, str(row["task_id"]))
+    if input.action == "close":
+        row = await close(input, row)
+    elif input.action == "report":
+        return await report(input, row, after=after)
+    return await get(input, row, after=after)
 
 
 def sample_audit_subject(input: DecisionSampleInput, response: dict[str, Any]) -> dict[str, Any]:
@@ -788,14 +796,11 @@ async def _named_documents(
 # --- get and close --------------------------------------------------------------------------
 
 
-async def close(input: DecisionSampleInput) -> dict[str, Any] | None:
-    """Close the task `input` names: the fleet gate first, before any statement, then a
-    newer task row with `state = 'closed'` that copies every column of the one it
-    replaces. A closed task is answered unchanged; a namespace with no task answers None
-    and nothing is written."""
-    await require_fleet()
-    row = await _named_task(input)
-    if row is None or row["state"] == "closed":
+async def close(input: DecisionSampleInput, row: dict[str, Any]) -> dict[str, Any]:
+    """Close the task `row` reads, which `input` names, once its caller passed the fleet
+    gate: a newer task row with `state = 'closed'` that copies every column of the one it
+    replaces. A closed task is answered unchanged and nothing is written."""
+    if row["state"] == "closed":
         return row
     closed = {**row, "org": input.org, "namespace": input.namespace, "state": "closed"}
     await store.insert_rows([closed])
@@ -857,17 +862,16 @@ async def _read_of(
 
 
 async def get(
-    input: DecisionSampleInput, row: dict[str, Any], *, read: _Read | None = None
+    input: DecisionSampleInput, row: dict[str, Any], *, after: str = "", read: _Read | None = None
 ) -> DecisionSampleOutput:
     """The task `row` reads, its progress per origin, its stored latest report, which
     counts no per-item item or decision and none that carries a label, and, with
     `include_items`, a page of the items the caller's own read admits (`_items_page`) past
-    the position `cursor` carries, sealed for the caller and the task (`opened_cursor`,
-    checked before any read); from `read` when one is given, else from one `_read`."""
+    item id `after`, the position its `cursor` carries (`items_after`), with the next
+    page's cursor sealed for the caller and the task; from `read` when one is given, else
+    from one `_read`."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
-    scope = cursor_scope(SAMPLE_OP, input.org, input.namespace, task_id)
-    after = str(opened_cursor(scope, input.cursor)) if input.cursor else ""
     if read is None:
         read = await _read(input.org, input.namespace, task_id)
     out = DecisionSampleOutput(
@@ -885,8 +889,23 @@ async def get(
         return out
     page, last = await _items_page(input.org, input.namespace, task_id, after, input.limit)
     out.items = [item_out(input.namespace, r) for r in page]
-    out.next_cursor = "" if last is None else sealed_cursor(scope, last)
+    out.next_cursor = "" if last is None else sealed_cursor(_items_scope(input, task_id), last)
     return out
+
+
+def _items_scope(input: DecisionSampleInput, task_id: str) -> list[str]:
+    """What a cursor of the task's item pages is bound to (`cursor_scope`)."""
+    return cursor_scope(SAMPLE_OP, input.org, input.namespace, task_id)
+
+
+def items_after(input: DecisionSampleInput, task_id: str) -> str:
+    """The item id the page of the task `task_id` that `input` asks for reads on after:
+    the position its `cursor` carries, sealed for the caller and the task, '' without
+    one; refused as `opened_cursor` refuses it. It reads nothing, so a caller opens it
+    before any write."""
+    if not input.cursor:
+        return ""
+    return str(opened_cursor(_items_scope(input, task_id), input.cursor))
 
 
 async def _items_page(
@@ -1062,11 +1081,13 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
 # --- report ---------------------------------------------------------------------------------
 
 
-async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
+async def report(
+    input: DecisionSampleInput, row: dict[str, Any], *, after: str = ""
+) -> DecisionSampleOutput:
     """Score the task `row` reads, open or closed, store the result as its latest report,
-    and answer as `get` does with the figures it computed. Every figure is a count over
-    items, so no reply names a per-item item's address, and nothing but the report row is
-    written.
+    and answer as `get` does, its items past item id `after`, with the figures it
+    computed. Every figure is a count over items, so no reply names a per-item item's
+    address, and nothing but the report row is written.
 
     The stored figures count only what every admin's read serves: no per-item item, one
     drawn from a mirror's document, no per-item decision, and no item, sampled decision or
@@ -1150,7 +1171,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         if counted
         else reported
     )
-    out = await get(input, row, read=_Read(rows, heads.keys(), reviews, answered))
+    out = await get(input, row, after=after, read=_Read(rows, heads.keys(), reviews, answered))
     out.caller_counted = counted
     out.caller_unchecked = unchecked + caller.unchecked
     return out

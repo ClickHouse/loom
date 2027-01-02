@@ -3409,7 +3409,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 | `item_kind` | `Literal['labelling', 'precision']` | `'labelling'` | With `list` and `claim`: documents to label, or mined decisions to review. |
 | `count` | `int` | `5` | With `claim`: how many sets (documents) or items (decisions) to take (1-10). |
 | `limit` | `int` | `20` | With `list`: sets per page (1-50). |
-| `cursor` | `str` | `''` | With `list` and `claim`: the `next_cursor` of the call before, to read on from where it stopped; a claim's is read only for you, with the same `item_kind`. |
+| `cursor` | `str` | `''` | With `list` and `claim`: the `next_cursor` of the call before, to read on from where it stopped; read only for you, by the same action with the same `item_kind`. |
 | `item_id` | `str` | `''` | Required with `get`, `label`, `adjudicate` and `release`: the item. |
 | `decisions` | `list[GoldDecisionIn]` | *(computed)* | With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal names the first decision that does not validate. |
 | `revisions` | `dict[str, int]` | *(computed)* | With `label` and `adjudicate`: the revision each item the decisions are read from was read at, by item id, as `get` and `list` answer it: the item's own, and that of every item a `same_as` pointer names (at most 8). |
