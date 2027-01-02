@@ -5,13 +5,16 @@ the history of its shared copies, and nothing else. The set searched is the as-o
 (`server.memory.store.past_time_search`): each key's head at the record bound, chosen,
 scoped and fenced in one statement, less every key that may not come back by meaning
 (deleted since, redacted or anonymized, `high` in any version, written by a
-consolidation). Two legs rank it: the stored vectors whose text is unchanged since the
-bound, and the words of each head's text. Their orders are fused by reciprocal rank,
-and the candidates then pass the guards of a read of each key
+consolidation). A key deleted since stays where the guards count it as a gap before they
+read the delete: under a label scope, where a readable head today is one the retention
+window removes or the history lacks; for a caller with nothing to leave out, where the
+window removes the delete, its head today. Two legs rank it: the stored vectors whose text
+is unchanged since the bound, and the words of each head's text. Their orders are fused by
+reciprocal rank, and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. Every field of a hit that describes the
-version served comes from the version row. A served hit only the words leg returned
-whose text has its stored vector is given that vector's similarity (`_measure_words_hits`).
+version served comes from the version row. A served hit only the words leg returned whose
+text has its stored vector is given that vector's similarity (`_measure_words_hits`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -215,6 +218,7 @@ def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet
         run_id=input.run_id,
         session_ids=tuple(str(s) for s in input.session_ids),
         exclude_keys=tuple(str(k) for k in input.exclude_keys),
+        stated_dates_only=input.stated_dates_only,
     )
     return search, ReadRule(served, served, expiry_applies=True, ends_apply=True)
 
@@ -321,10 +325,14 @@ def _heads_today_by() -> HeadsToday:
     leg (`ch.caller_shaped_read_deadline_s`), and at least `_HORIZON_FLOOR_S`. No margin
     bounds when the guards read: a leg waits for its slots before its deadline starts, an
     attempt may be retried, and the shared legs run after. So the guards refuse a request
-    whose set tested the window when they read past the horizon with a window in force
-    (`search_outlived_horizon`), and otherwise count every key the set could miss. The
-    margin trades those refusals against the keys the set keeps whose head falls due after
-    the guards read, which the label check drops."""
+    whose set tested a readable head today against the window when they read past the
+    horizon with a window in force (`search_outlived_horizon`), and otherwise count every
+    key the set could miss. The set of a caller with nothing to leave out tests its
+    deletes alone at the horizon and is not refused: read past it, a delete that falls due
+    after the horizon still ends its key, a `retention_window` count the search may miss,
+    which depends on no version the caller may not read. The margin trades those refusals
+    against the keys the set keeps whose head falls due after the guards read, which the
+    label check drops."""
     margin_s = max(math.ceil(caller_shaped_read_deadline_s()), _HORIZON_FLOOR_S)
     return HeadsToday(int(time.time()) + margin_s, past_time.window_fallback())
 
@@ -599,8 +607,11 @@ class _Ranked:
     # full.
     unseen_private: float | None
     unseen_shared: float | None
-    # The second the set of the namespace's own rows tested the retention window at, which
-    # the guards refuse to read past (`read_ranked`); None where it tested none.
+    # The second the set of the namespace's own rows tested the readable heads today,
+    # and for a reader of the shadow the life of each name's version at the time asked,
+    # against the retention window at, which the guards refuse to read past
+    # (`read_ranked`); None where it tested none, as for a caller with nothing to leave
+    # out, whose set tests its deletes alone at that second.
     horizon_s: int | None
 
     def of(self, key: KeyId) -> _Fused:

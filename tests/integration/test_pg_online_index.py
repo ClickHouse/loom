@@ -599,3 +599,106 @@ async def test_a_dropped_index_is_dropped_once_and_never_built_again(
     assert await _migrate(connect, tmp_path) == []
     assert not await conn.fetchval(exists)
     assert await conn.fetchval("SELECT count(*) FROM loom_router.pg_migrations") == 3
+
+
+_PARTITIONED = """CREATE TABLE loom_router.journal_like (
+    org text COLLATE "C" NOT NULL, k text COLLATE "C" NOT NULL, n bigint NOT NULL
+) PARTITION BY RANGE (n);
+CREATE TABLE loom_router.journal_like_01 PARTITION OF loom_router.journal_like
+FOR VALUES FROM (0) TO (1000);
+CREATE TABLE loom_router.journal_like_02 PARTITION OF loom_router.journal_like
+FOR VALUES FROM (1000) TO (2000);
+CREATE TABLE loom_router.journal_like_03 PARTITION OF loom_router.journal_like
+FOR VALUES FROM (2000) TO (3000);
+INSERT INTO loom_router.journal_like SELECT 'org', 'k' || (g % 10), g
+FROM generate_series(0, 2999) g;
+"""
+_PARTITIONED_INDEX = """-- loom:online-index loom_router.journal_like_by_k ON loom_router.journal_like (org, k)
+CREATE INDEX CONCURRENTLY journal_like_by_k ON loom_router.journal_like
+USING btree (org COLLATE "C", k COLLATE "C");
+"""
+_PARTITIONED_DROP = """-- loom:drop-online-index loom_router.journal_like_by_k
+DROP INDEX CONCURRENTLY IF EXISTS loom_router.journal_like_by_k;
+"""
+# Each partition's index of the table's index, with the partition's oid and whether it
+# is valid and ready.
+_PARTITION_INDEXES = """
+SELECT t.relname::text AS partition, t.oid::bigint AS partition_oid, c.relname::text AS name,
+       c.oid::bigint AS oid, i.indisvalid AND i.indisready AND i.indislive AS usable
+FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid
+JOIN pg_index i ON i.indexrelid = c.oid JOIN pg_class t ON t.oid = i.indrelid
+WHERE h.inhparent = to_regclass('loom_router.journal_like_by_k')
+ORDER BY t.relname
+"""
+_INDEXES_ON_PARTITIONS = """
+SELECT count(*) FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indrelid
+WHERE h.inhparent = 'loom_router.journal_like'::regclass
+"""
+
+
+async def test_a_partitioned_tables_index_is_built_on_each_partition_and_adopted(
+    database: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the runner leaves a partition of a populated partitioned table without the
+    index, keeps an interrupted build's invalid partition index, misses a partition attached
+    after its passes, builds anything on a second run, or cannot drop the index."""
+    import asyncpg
+
+    conn, connect = database
+    (tmp_path / "001_table.sql").write_text(_PARTITIONED)
+    assert await _migrate(connect, tmp_path) == ["001_table.sql"]
+    index = pg_online_index.parse(_PARTITIONED_INDEX)
+    assert index is not None
+    prefix = pg_online_index.partition_prefix(index)
+    first = await conn.fetchval("SELECT 'loom_router.journal_like_01'::regclass::oid::bigint")
+    # An interrupted build's partition index: present under the runner's name, invalid.
+    with pytest.raises(asyncpg.exceptions.UniqueViolationError):
+        await conn.execute(
+            f'CREATE UNIQUE INDEX CONCURRENTLY "{prefix}{first}" '
+            "ON loom_router.journal_like_01 (org, k)"
+        )
+    interrupted = await conn.fetchval(
+        "SELECT i.indexrelid::bigint FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+        "WHERE c.relname = $1 AND i.indrelid = $2::bigint::oid AND NOT i.indisvalid",
+        f"{prefix}{first}",
+        first,
+    )
+    assert interrupted is not None
+
+    attached: list[str] = []
+    locked = pg_online_index._locked
+
+    async def attach_then_lock(migrating: Any, what: str, sql: str) -> None:
+        # A partition attached after the passes, ahead of its hour, and empty.
+        if sql.startswith("CREATE INDEX") and not attached:
+            await conn.execute(
+                "CREATE TABLE loom_router.journal_like_04 PARTITION OF loom_router.journal_like "
+                "FOR VALUES FROM (3000) TO (4000)"
+            )
+            attached.append("journal_like_04")
+        await locked(migrating, what, sql)
+
+    monkeypatch.setattr(pg_online_index, "_locked", attach_then_lock)
+    (tmp_path / "002_index.sql").write_text(_PARTITIONED_INDEX)
+    assert await _migrate(connect, tmp_path) == ["002_index.sql"]
+    assert attached == ["journal_like_04"]
+    monkeypatch.setattr(pg_online_index, "_locked", locked)
+
+    children = [dict(row) for row in await conn.fetch(_PARTITION_INDEXES)]
+    assert [c["partition"] for c in children] == [f"journal_like_0{n}" for n in range(1, 5)]
+    assert all(c["usable"] for c in children)
+    assert [c["name"] for c in children[:3]] == [
+        f"{prefix}{c['partition_oid']}" for c in children[:3]
+    ]
+    assert children[0]["oid"] != interrupted
+    assert await conn.fetchval(_INDEXES_ON_PARTITIONS) == 4
+    assert await pg_online_index.ready(conn, index) is True
+
+    assert await _migrate(connect, tmp_path) == []
+    assert [dict(row) for row in await conn.fetch(_PARTITION_INDEXES)] == children
+
+    (tmp_path / "003_drop.sql").write_text(_PARTITIONED_DROP)
+    assert await _migrate(connect, tmp_path) == ["003_drop.sql"]
+    assert await conn.fetchval("SELECT to_regclass('loom_router.journal_like_by_k')") is None
+    assert await conn.fetchval(_INDEXES_ON_PARTITIONS) == 0
+    assert await _migrate(connect, tmp_path) == []

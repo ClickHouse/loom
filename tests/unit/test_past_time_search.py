@@ -517,9 +517,10 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     window_fallback: int | None,
 ) -> None:
     """Under a scope that reads label columns the set reads each key's heads today, and
-    keeps a key it leaves out for a hidden version where a readable head today is above
-    every version it reads or the window removes one: the head check answers for that key
-    before the label check, as in a namespace without the hidden version. The heads and
+    keeps a key it leaves out for a hidden version, or for a delete that ended it after
+    the bound, where a readable head today is above every version it reads or the window
+    removes one: the head check answers for that key before the label check and before
+    the rule reads the delete, as in a namespace without the hidden version. The heads and
     the versions it reads are judged by label in their aggregates alone, so no filter of
     the statement tests a label column, and the window is tested only where one may
     apply, at the second the search passes (`HeadsToday`), which the set reports
@@ -543,8 +544,30 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     assert ("w_ns" in params) == (window_fallback is not None)
     assert params.get("now_s") == (None if window_fallback is None else 0)
     assert labelled.due_by_s == params.get("now_s")
+    # A delete that ended the key leaves it out unless the head check answers for it.
+    assert "WHERE (newest_delete < head_version AND " in sql
+    assert (
+        "newest_delete < head_version"
+        not in sql.split("LEFT ANY JOIN (", 1)[0].split("HAVING", 1)[1]
+    )
+
+
+@pytest.mark.parametrize("window_fallback", [None, 0, 30])
+def test_the_as_of_set_with_nothing_to_leave_out_lets_no_delete_the_window_removes_end_a_key(
+    window_fallback: int | None,
+) -> None:
+    """For a scope with nothing to leave out the set reads no head today, and a delete the
+    retention window removes as a head ends no key: where it is the key's head today the
+    guards count the key `retention_window` before they read it. The window is tested only
+    where one may apply, at the second the search passes (`HeadsToday`), and the set
+    carries no horizon for the guards to refuse past. Fails when every delete above the
+    key's head ends it, or when the set reads the heads today."""
     plain = _as_of(window_fallback=window_fallback)
-    assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
+    assert "loom.memory FINAL" not in plain.sql
+    windowed = window_fallback is not None
+    assert ("tombstoned_at IS NOT NULL AND NOT (w_days > 0 AND (" in plain.sql) == windowed
+    assert "newest_delete < head_version AND " in plain.sql
+    assert plain.params.get("now_s") == (0 if windowed else None)
     assert plain.due_by_s is None
 
 
@@ -569,26 +592,48 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     monkeypatch: pytest.MonkeyPatch, window_fallback: int | None
 ) -> None:
     """For a request that reads a shadow the statement that judges each name apart keeps
-    a key its tests leave out for a hidden version where the same tests over the versions
-    the request may read pass and a readable head today under a name is above that name's
-    readable versions, or the window removes one, with the head those tests pick. On
-    ClickHouse a row key whose stored head is another person's kept version takes its
+    a key its tests leave out for a hidden version, or for a delete that ended it after
+    the bound, where the same tests over the versions the request may read pass and a
+    readable head today under a name is above that name's readable versions, or the
+    window removes one, with the head those tests pick. Each pick puts first a name
+    whose head today the check serves, judged from that name's readable head today and
+    newest readable delete, whose head at the bound is of a life the window has not
+    passed where one may apply, and which states its start under stated dates alone, and
+    the anonymizing expiry is tested against the highest head of the names that count.
+    On ClickHouse a row key whose stored head is another person's kept version takes its
     head from its history (`past_time._heads_taken`), judged by label in a selected
     column, and under the Postgres authority the stored heads are judged by label in
-    their aggregates; either way no filter tests a label column, and the window is tested
-    only where one may apply. Fails when that statement leaves such a key out whatever its
-    readable heads today are, compares one name's head with the other's versions, or
-    reads only the stored heads on ClickHouse, which gives a row key under a kept version
-    no head."""
+    their aggregates; either way no filter tests a label column, and the window is
+    tested only where one may apply. Fails when that statement leaves such a key out
+    whatever its readable heads today are, compares one name's head with the other's
+    versions, picks a name whatever the check answers for its head today, the window for
+    the life of its head at the bound or its stated start under stated dates alone,
+    tests the anonymizing expiry against the picked head alone, or reads only the stored
+    heads on ClickHouse, which gives a row key under a kept version no head."""
     shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
     sql, params = shadowed.sql, shadowed.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
     assert "FROM loom.memory FINAL" in heads and "FROM loom.memory_versions FINAL" in heads
     assert "AS readable" in heads
     assert "AS live_ns" in heads and "AS live_shadow" in heads
-    assert "OR (readable AND (live_ns > newest_ns OR live_shadow > newest_shadow" in sql
-    assert "HAVING named OR readable" in sql
+    assert "AS head_ns" in heads and "AS head_shadow" in heads
+    # The heads are joined onto each name's row, so the test is in aggregates.
+    grouped = "HAVING named OR (readable AND (max(live_ns) > newest_ns OR max(live_shadow) >"
+    assert grouped in sql
     assert "if(named, named_version, read_version) AS head_version" in sql
+    # A name whose head today the check serves goes first in each pick, and the tests of
+    # the versions the request may read read no delete that ended the key.
+    assert sql.count("argMaxIf(n_head_version, bitOr(bitShiftLeft(toUInt128(") == 2
+    # The anonymizing expiry is tested against the highest head, which no pick moves.
+    assert "anonymized_through < maxIf(n_head_version, " in sql
+    assert "max(n_anonymized_read) < maxIf(n_head_version, " in sql
+    # A name is found only where its head at the bound is of a life the window has not
+    # passed, where one may apply, and, under stated dates alone, states its start.
+    aged = window_fallback is not None
+    assert ("AS n_head_aged" in sql) == aged and ("AND NOT n_head_aged" in sql) == aged
+    stated = _as_of(_SHADOWED, window_fallback=window_fallback, stated_dates_only=True).sql
+    assert "n_head_stated" not in sql and "AND n_head_stated" in stated
+    assert "AS n_newest_delete" in sql and ", ns_held)" not in sql
     for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):
         assert f"AS {read}" in sql, read
     # About the record alone a name's newest readable version at the bound decides there in a

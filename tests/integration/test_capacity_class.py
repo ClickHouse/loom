@@ -1,9 +1,11 @@
 """The capacity class on a running server. A platform admin declares it through
-`settings.set`, and the `capacity_class` check of ops.health shows the org admin of any
-org the same deployment-wide block, which names no org and judges the counts it carries.
-A viewer is refused ops.health and an org admin the setting, and ops.incidents lists a
-class incident only past 80% of the class. The counts are the whole deployment's, which
-other tests grow, so the state is judged from them, not assumed.
+`settings.set`. The `capacity_class` check of ops.health shows a platform admin a
+deployment-wide block that names no org and judges the counts it carries, and shows the
+org admin of one org among several the same judgement without the counts, which cover
+every org's rows. A viewer is refused ops.health and an org admin the setting, and
+ops.incidents lists a class incident only past 80% of the class. The counts are the whole
+deployment's, which other tests grow, so the state is judged from them, not assumed. The
+`clickhouse_parts` check of the same answer reads the insert limits ClickHouse applies.
 
 Needs a running server (LOOM_BASE_URL) that checks bearers; skips otherwise.
 """
@@ -23,8 +25,6 @@ from tests.integration._resources import auth_on_sync, unique_org
 
 NAME = "capacity_class"
 SETTINGS_SET = "/v1/admin/settings.set"
-# The block's fields that hold between two reads: the counts move with other tests' writes.
-STABLE = ("class", "state", "bound_used", "bound", "next_class", "next_run", "classes", "slos")
 # How long a process's `capacity_class` readiness answer can lag the setting: the check's
 # five-minute cache (`server/boot.py`), and the probe that replaces a lapsed answer.
 READINESS_LAG_S = 300.0 + 30.0
@@ -55,8 +55,8 @@ async def declared(
 
 
 async def _class_check(base: str, org: str, token: str) -> dict[str, Any]:
-    """The `capacity_class` check an org admin of `org` reads, once the process that
-    answers has adopted the declared class."""
+    """The `capacity_class` check the holder of `token` reads in `org`, once the process
+    that answers has adopted the declared class."""
 
     async def adopted() -> dict[str, Any] | None:
         r = await _post(base, token, "/v1/ops.health", {"org": org})
@@ -73,27 +73,60 @@ def _judged(data: dict[str, Any]) -> capacity_class.Judgement:
     return capacity_class.judge("10m", seen)
 
 
+def _operator_check(base: str, mint_test_token: Callable[..., str]) -> Any:
+    """The `capacity_class` check a platform admin reads, with the counts."""
+    org = unique_org("class-operator")
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="olga"
+    )
+    return _class_check(base, org, token)
+
+
 @pytest.mark.asyncio
-async def test_org_admins_of_two_orgs_read_the_same_deployment_block(
+async def test_a_platform_admin_reads_the_counts_and_org_admins_the_same_judgement_without(
     declared: str, mint_test_token: Callable[..., str]
 ) -> None:
-    orgs = (unique_org("class-a"), unique_org("class-b"))
-    checks = [
-        await _class_check(
-            declared, org, mint_test_token(org=org, namespaces=["*"], roles=["org_admin"])
-        )
-        for org in orgs
-    ]
-    first, second = (c["data"] for c in checks)
-    assert all(isinstance(first[k], int) for k in ("vectors", "documents", "namespaces"))
+    operator = await _operator_check(declared, mint_test_token)
+    counted = operator["data"]
+    assert all(isinstance(counted[k], int) for k in ("vectors", "documents", "namespaces"))
     # The block, its state and every mark included, is the judgement of its own counts.
-    j = _judged(first)
-    assert first == capacity_class.summary(j), checks[0]
-    assert checks[0]["status"] == ("warn" if capacity_class.warns(j) else "ok"), checks[0]
-    assert {k: first[k] for k in STABLE} == {k: second[k] for k in STABLE}
-    # A deployment-wide aggregate: neither answer names either org.
-    text = json.dumps(checks)
+    j = _judged(counted)
+    assert counted == capacity_class.summary(j), operator
+    assert operator["status"] == ("warn" if capacity_class.warns(j) else "ok"), operator
+    orgs = (unique_org("class-a"), unique_org("class-b"))
+    admins = [mint_test_token(org=org, namespaces=["*"], roles=["org_admin"]) for org in orgs]
+    # Each org in the namespace directory, whatever else the deployment holds.
+    for org, admin in zip(orgs, admins, strict=True):
+        body = {"org": org, "namespace": "class", "owner_email": ""}
+        r = await _post(declared, admin, "/v1/namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    checks = [await _class_check(declared, org, a) for org, a in zip(orgs, admins, strict=True)]
+    first, second = (c["data"] for c in checks)
+    # Each org admin shares the deployment with the other org: no count or share.
+    assert first == {**capacity_class.uncounted_summary(j), "figures": "withheld"}, checks[0]
+    assert first == second and checks[0]["status"] == operator["status"], checks
+    assert checks[0]["detail"].endswith("the figures that count every org's rows are withheld")
+    # A deployment-wide aggregate: no answer names either org.
+    text = json.dumps([operator, *checks])
     assert not [org for org in orgs if org in text]
+
+
+@pytest.mark.asyncio
+async def test_the_parts_check_reads_the_insert_limits_clickhouse_applies(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when the statement that reads each judged table's parts_to_throw_insert and
+    max_parts_in_total fails on ClickHouse, which the check shows only as `limits_read`
+    false and a judgement at the engine's defaults."""
+    org = unique_org("parts-limits")
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="petra"
+    )
+    r = await _post(control_plane_url, token, "/v1/ops.health", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+    (parts,) = [c for c in r.json()["checks"] if c["name"] == "clickhouse_parts"]
+    assert parts["data"]["limits_read"] is True, parts
+    assert "not read" not in parts["detail"], parts
 
 
 @pytest.mark.asyncio
@@ -120,7 +153,7 @@ async def test_a_class_incident_is_listed_only_past_80_percent_of_the_class(
     once that answer lapses. `tests/unit/test_readiness.py` judges the check itself."""
     org = unique_org("class-incidents")
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"])
-    check = await _class_check(declared, org, admin)
+    check = await _operator_check(declared, mint_test_token)
 
     async def listed() -> list[dict[str, Any]]:
         r = await _post(declared, admin, "/v1/ops.incidents", {"org": org})

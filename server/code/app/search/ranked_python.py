@@ -39,11 +39,11 @@ def source_lines(u: CodeUnit) -> list[str]:
     return retained_source_lines(row) or []
 
 
-def plain_function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDef | None:
+def adjacent_source(unit: CodeUnit, duplicates: list[CodeUnit]) -> str | None:
+    """Join ranked pieces only across an exact continuation of the same declaration."""
     parts = [u for u in duplicates if u.symbol == unit.symbol and u.path == unit.path]
     if len(parts) >= _MAX_PIECES:
         return None
-    name = bare_name(unit.symbol)
     lines: list[str] = []
     end = 0
     for piece in sorted([unit, *parts], key=lambda u: u.start_line):
@@ -63,7 +63,14 @@ def plain_function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDe
             return None
         lines.extend(source)
         end = piece.end_line
-    fn = python_function("".join(lines))
+    return "".join(lines)
+
+
+def plain_function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDef | None:
+    if not (source := adjacent_source(unit, duplicates)):
+        return None
+    name = bare_name(unit.symbol)
+    fn = python_function(source)
     if not isinstance(fn, ast.FunctionDef) or fn.name != name:
         return None
     method = unit.symbol.count("::") == 2

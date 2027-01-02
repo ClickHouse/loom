@@ -24,7 +24,7 @@ ClickHouse Loom: el plano de contexto para agentes de programación. Memoria, í
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · Español · Русский
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · Español · Русский · हिन्दी · العربية
   <br>
   <a href="https://loom.clickhouse.com/docs/es/use-cases/">Documentación</a>
   <!-- /languages -->

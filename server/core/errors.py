@@ -3145,8 +3145,9 @@ class BackendUnavailableError(LoomServerError):
     namespaces' derived shadows, together, wait on their publication to ClickHouse: which
     tombstones of moved documents to leave out could not be told, so nothing was listed.
     Parked deliveries count and wait for an operator, who retries or removes them, as the
-    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
-    counts them; docs/operations/postgres.md); resend once they are published.
+    Postgres operations page describes (`postgres.parked_knowledge_deliveries` in health
+    read with a platform admin's token counts them; docs/operations/postgres.md); resend
+    once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be

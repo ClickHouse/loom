@@ -60,6 +60,12 @@ def prefix_twins_for(base_label: str) -> list[tuple[str, int, str]]:
     return out
 
 
+def has_twin(rows: list[dict[str, Any]]) -> bool:
+    """Whether a row of a chunk insert has a configured twin."""
+    labels = {str(r.get("embedding_model") or "") for r in rows}
+    return any(prefix_twins_for(label) for label in labels)
+
+
 def twin_rows(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """The projected twin rows of a chunk insert, grouped by twin table.
     Rows whose label has no configured twin contribute nothing."""

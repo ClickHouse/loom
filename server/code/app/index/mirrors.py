@@ -272,12 +272,12 @@ async def readiness_check() -> readiness.CheckResult:
     """Ready once the warm-up has queued its clones and no clone is running or
     queued here. A failed clone does not count: its remote fails alike on every
     replica, and doctor names it. With the warm-up off nothing is queued at boot,
-    so this waits only for the clones reads start."""
+    so this waits only for the clones reads start. `/v1/health/ready` answers anyone: the
+    reason counts no mirror, as the clones queued at boot count every org's repositories."""
     if _warms_up() and not _LISTED.is_set():
         return readiness.result(False, "mirror warm-up has not listed its clones yet")
     status = await asyncio.to_thread(mirror_status)  # walks the mirror directories
-    cloning = status.get("cloning", 0)
-    return readiness.result(not cloning, f"mirrors cloning: {cloning}")
+    return readiness.result(not status.get("cloning", 0), "a mirror is cloning on this host")
 
 
 # ---- warm-up and the host loop ------------------------------------------------

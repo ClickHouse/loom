@@ -18,7 +18,14 @@ may still land behind one it read, and plans its records and mentions a pool rea
 time, off the event loop. A suggestion row is stored once for every admin of the
 namespace, so the mentions and co-mentions are read only from the items every reader of
 it reads, whatever grants or settings change later: those with no label set and no removal
-entry.
+entry, less the copies a read of the namespace withholds now (`copy_freshness.withheld`,
+read once a window); a window that cannot learn what is withheld plans nothing. Each
+window also checks a page of the open suggestions again from the position its watermark
+keeps (`_recheck`), so a suggestion or a count those items no longer bear out is served
+for at most one lap of them; a suggestion whose mention only a withheld copy names is kept
+for when the copy is served again. The watermark names no entity: each position ends in a
+hash, and a row an earlier build wrote with an address or key in a position is written
+again on the namespace's next window.
 """
 
 from __future__ import annotations
@@ -28,10 +35,10 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import batched
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
@@ -39,7 +46,7 @@ from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
 from server.identity.app import namespace_ontology
-from server.knowledge.app import entity_link_reads
+from server.knowledge.app import copy_freshness, entity_link_reads
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import passing
 from server.memory.app.provenance import writer_actor
@@ -52,7 +59,9 @@ from server.memory.domain.entity_suggest import (
     PAIRS_PER_PASS_MAX,
     POOL_MAX,
     SETTLE_SECONDS,
+    PairCut,
     PairEvidence,
+    PairKind,
     PairRow,
     keep_open,
     merged,
@@ -73,6 +82,10 @@ log = logging.getLogger(__name__)
 _SOURCE_CLASS: Final = "derived"
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
 _BACKOFF_SECONDS: Final = 1.0  # not a setting: the pause before each further try grows by it
+# not a setting: the open suggestions a window checks again, half a co-mention read's
+# pairs, so a page's counts and its mentions' own counts mostly take one read
+RECHECK_PAGE: Final = entity_link_reads.CO_MENTION_PAIRS_MAX // 2
+_NO_POSITION: Final = ("", 0)
 
 
 @dataclass
@@ -86,6 +99,10 @@ class NamespaceOutcome:
     outranked: int = 0
     dropped_over_cap: int = 0
     aged_out: int = 0
+    # open suggestions checked again: those given a new count, and those deleted as no
+    # item every reader reads names their mention
+    recounted: int = 0
+    unmentioned: int = 0
     # whether a window was full, or more open suggestions are past the cap than a pass
     # drops, so the namespace has more to do
     full: bool = False
@@ -101,6 +118,8 @@ class NamespaceOutcome:
             outranked=self.outranked + done.outranked,
             dropped_over_cap=self.dropped_over_cap + done.dropped_over_cap,
             aged_out=self.aged_out + done.aged_out,
+            recounted=self.recounted + done.recounted,
+            unmentioned=self.unmentioned + done.unmentioned,
             full=done.full,
         )
 
@@ -117,6 +136,8 @@ class Progress:
     outranked: int = 0
     dropped_over_cap: int = 0
     aged_out: int = 0
+    recounted: int = 0
+    unmentioned: int = 0
     waiting: str = ""
     behind: bool = False
 
@@ -129,6 +150,8 @@ class Progress:
         self.outranked += done.outranked
         self.dropped_over_cap += done.dropped_over_cap
         self.aged_out += done.aged_out
+        self.recounted += done.recounted
+        self.unmentioned += done.unmentioned
         self.behind = self.behind or done.full
 
 
@@ -227,12 +250,21 @@ class _Plan:
 
 
 async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOutcome:
-    """One namespace's window: plan, filter, write, cap and age out, then the
-    watermark (docs/architecture/entity-identity.md#the-suggestion-pass)."""
+    """One namespace's window: plan, filter, write, cap, age out and check a page of the
+    open suggestions again, then the watermark
+    (docs/architecture/entity-identity.md#the-suggestion-pass). Raises StampsUnread, and
+    writes nothing, when what a read of the namespace withholds cannot be learned."""
     out = NamespaceOutcome()
     kinds = await namespace_ontology.load_entity_kinds(org, namespace)
     if not kinds:
         return out
+    # The copies no reader of the namespace is served now feed no pair. A window that
+    # cannot tell which they are plans nothing: leaving every copy out would move the
+    # watermark past their mentions and delete what their mentions opened.
+    held = await copy_freshness.withheld(org, [namespace])
+    if held.refuses(namespace):
+        raise copy_freshness.StampsUnread("the namespace's withhold state was not read")
+    exclude = held.sql if held else None
     with pipeline_actor(ACTOR):
         actor = writer_actor()
         upto = time.time_ns() - SETTLE_SECONDS * 1_000_000_000
@@ -241,11 +273,18 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
         with sequential_reads():
             w = await entity_pairs.read_watermark(org, namespace, ch=ch)
             forms = await entity_link_reads.mention_forms_since(
-                org, namespace, w.links, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
+                org,
+                namespace,
+                w.links,
+                upto=upto,
+                limit=PAIRS_PER_PASS_MAX,
+                exclude=exclude,
+                ch=ch,
             )
-            changed = await records.changed_since(
+            read = await records.changed_since(
                 org, namespace, w.records, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
             )
+        changed = [r for r, _ in read]
         out.full = len(forms) >= PAIRS_PER_PASS_MAX or len(changed) >= PAIRS_PER_PASS_MAX
         plans = await _mention_plans(ch, org, namespace, kinds, [f.address for f in forms])
         out.mentions = len(forms)
@@ -255,17 +294,24 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
             kind_plan = plans.setdefault(kind, _Plan(kind))
             kind_plan.planned += plan.planned
             kind_plan.window |= plan.window
-        rows = await _rows(ch, org, namespace, list(plans.values()), actor, out)
+        rows = await _rows(ch, org, namespace, list(plans.values()), actor, out, exclude)
         await entity_pairs.insert(rows, ch=ch)
         out.dropped_over_cap, over = await _cap(ch, org, namespace, actor)
         out.full = out.full or over
         out.aged_out = await _age_out(ch, org, namespace)
-        # Each window is read in position order: its last row is where the next starts.
-        moved = entity_pairs.Watermark(
-            (forms[-1].version, forms[-1].address) if forms else w.links,
-            (changed[-1].version, changed[-1].kind, changed[-1].key) if changed else w.records,
+        checked, out.recounted, out.unmentioned = await _recheck(
+            ch, org, namespace, w.recheck, exclude, actor=actor
         )
-        if moved != w:
+        # Each window is read in position order: its last row is where the next starts.
+        # `moved` keeps the flag `w` was read with, so `!=` compares the positions alone.
+        moved = w._replace(
+            links=(forms[-1].version, forms[-1].hash) if forms else w.links,
+            records=(read[-1][0].version, read[-1][0].kind, read[-1][1]) if read else w.records,
+            recheck=checked,
+        )
+        # A row an earlier build wrote names the address and key it last read: it is
+        # written again though nothing moved, or a quiet namespace would keep the name.
+        if w.rewrite or moved != w:
             await entity_pairs.write_watermark(org, namespace, moved, ch=ch)
     metrics.record_entity_suggestions("open", out.opened)
     metrics.record_entity_suggestions("dropped", out.outranked + out.dropped_over_cap)
@@ -447,6 +493,7 @@ async def _rows(
     plans: Sequence[_Plan],
     actor: str,
     out: NamespaceOutcome,
+    exclude: Callable[[dict[str, Any]], str] | None,
 ) -> list[dict[str, Any]]:
     """The rows to insert for `plans`, counting in `out` the suggestions they open,
     refresh and outrank. A pair planned twice is written once. A pair no decision or kept
@@ -478,7 +525,7 @@ async def _rows(
             ch=ch,
         )
         wanted, outranked = keep_open(existing, free, limit=limit, full_pools=plan.full_pools)
-        counts = await _co_mentions(ch, org, namespace, wanted)
+        counts = await _co_mentions(ch, org, namespace, wanted, exclude)
         for e, n in zip(wanted, counts, strict=True):
             row = suggestions.get(e.ends)
             if row is not None and _same_evidence(row, e, n):
@@ -569,10 +616,16 @@ def _end_keys(org: str, end: str, mention: str, owned: Mapping[str, Sequence[str
 
 
 async def _co_mentions(
-    ch: _CHClient, org: str, namespace: str, pairs: Sequence[PairEvidence]
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    pairs: Sequence[PairEvidence],
+    exclude: Callable[[dict[str, Any]], str] | None,
 ) -> list[int]:
-    """Per pair, the namespace's items every reader of it reads that mention both ends:
-    one alias read and one count per CO_MENTION_PAIRS_MAX pairs."""
+    """Per pair, the namespace's items every reader of it reads, less those `exclude`
+    leaves out, that mention both ends: one alias read and one count per
+    CO_MENTION_PAIRS_MAX pairs. A mention paired with itself counts the items that name
+    it."""
     out: list[int] = []
     step = entity_link_reads.CO_MENTION_PAIRS_MAX
     for start in range(0, len(pairs), step):
@@ -589,6 +642,7 @@ async def _co_mentions(
                 )
                 for e in part
             ],
+            exclude=exclude,
             ch=ch,
         )
     return out
@@ -621,3 +675,100 @@ async def _age_out(ch: _CHClient, org: str, namespace: str) -> int:
         with governance_journal.not_journalled("entity.suggestion_expiry"):
             await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
     return len(cuts)
+
+
+async def _recheck(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    after: tuple[str, int],
+    exclude: Callable[[dict[str, Any]], str] | None,
+    *,
+    actor: str,
+) -> tuple[tuple[str, int], int, int]:
+    """Check RECHECK_PAGE of the namespace's open suggestions no decision holds again, in
+    position order past `after` (`entity_pairs.OPEN_AFTER`), against the items every reader
+    of it reads now, less those `exclude` leaves out: a suggestion of a mention and a record
+    whose mention no item every reader reads names is deleted, every version up to the one
+    read, and any other whose count moved takes a new version with it. A mention only
+    copies `exclude` leaves out name keeps its suggestion, counted without them, so it is
+    served whole again once they are. A `mention_record` pair's mention is its end no
+    record of the namespace answers; with both ends answered neither is, and with none
+    either may be. One read of the page under sequential consistency, so it holds this
+    window's writes, one record read per kind, then one alias read, for the page's pairs,
+    and a count per CO_MENTION_PAIRS_MAX of its pairs and mentions: mostly one, two when
+    pairs with neither end answered bring it past that (750 at most); with `exclude`, one
+    more count for the mentions it left unnamed. Returns the position the next window
+    starts from (empty past the last suggestion), and how many were given a new count and
+    how many deleted."""
+    with sequential_reads():
+        read = await entity_pairs.open_after(org, namespace, after, RECHECK_PAGE, ch=ch)
+    if not read:
+        return _NO_POSITION, 0, 0
+    page = [r for r, _ in read]
+    refs = {
+        a: ref
+        for r in page
+        if r.pair_kind == "mention_record"
+        for a in r.ends
+        if (ref := parse_address(a)) is not None
+    }
+    by_kind: dict[str, set[str]] = defaultdict(set)
+    for ref in refs.values():
+        by_kind[ref.kind].add(ref.key)
+    found = {
+        r.address
+        for kind, keys in sorted(by_kind.items())
+        for r in await records.by_keys(
+            org,
+            [namespace],
+            kind,
+            sorted(keys),
+            history_days=settings.knowledge_entity_catalog_history_days,
+            ch=ch,
+        )
+    }
+    mentions = [
+        [a for a in r.ends if a not in found] if r.pair_kind == "mention_record" else []
+        for r in page
+    ]
+    named = sorted({m for ms in mentions for m in ms})
+    evidence = [
+        PairEvidence(
+            r.kind,
+            r.left,
+            r.right,
+            cast(PairKind, r.pair_kind),
+            r.name_score,
+            r.shared_keys,
+            r.person_keys,
+            ms[0] if len(ms) == 1 else "",
+        )
+        for r, ms in zip(page, mentions, strict=True)
+    ]
+    counts = await _co_mentions(ch, org, namespace, [*evidence, *_probes(named)], exclude)
+    bare = [m for m, n in zip(named, counts[len(page) :], strict=True) if not n]
+    if bare and exclude is not None:
+        # a mention only a withheld copy names keeps its suggestion for when it is served
+        again = await _co_mentions(ch, org, namespace, _probes(bare), None)
+        bare = [m for m, n in zip(bare, again, strict=True) if not n]
+    now_ns = time.time_ns()
+    cuts: list[PairCut] = []
+    rows: list[dict[str, Any]] = []
+    for r, ms, n in zip(page, mentions, counts[: len(page)], strict=True):
+        if ms and all(m in bare for m in ms):
+            cuts.append(PairCut(r.kind, r.left, r.right, r.version))
+        elif n != r.co_mentions:
+            rows.append(_restated(org, replace(r, co_mentions=n), "open", "", now_ns, actor))
+    await entity_pairs.insert(rows, ch=ch)
+    if cuts:
+        with governance_journal.not_journalled("entity.suggestion_recheck"):
+            await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
+    last, h = read[-1]
+    checked = _NO_POSITION if len(read) < RECHECK_PAGE else (last.kind, h)
+    return checked, len(rows), len(cuts)
+
+
+def _probes(mentions: Sequence[str]) -> list[PairEvidence]:
+    """Each mention paired with itself, which counts the items that name it."""
+    return [PairEvidence("", m, m, "mention_record", 0.0, mention=m) for m in mentions]

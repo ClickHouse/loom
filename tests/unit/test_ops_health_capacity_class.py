@@ -46,6 +46,8 @@ def _health(monkeypatch: pytest.MonkeyPatch, ch: _CH, admitted: str) -> Any:
 
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
     monkeypatch.setattr(settings, "capacity_class", admitted)
+    # With auth off the caller reads the deployment's figures (test_ops_health_deployment_figures).
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     return asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
 
 
@@ -92,7 +94,7 @@ def test_a_failed_read_says_what_to_check_under_either_authority(
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "fetch", away)
-    check = asyncio.run(ops_mod._capacity_class_check(ch))
+    check = asyncio.run(ops_mod._capacity_class_check(ch, shown=True))
     assert check.status == "fail"
     assert check.repair == (
         "check SELECT on system.parts and loom.namespaces, and under the Postgres authority "

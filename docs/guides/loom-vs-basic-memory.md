@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Basic Memory
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Basic Memory's facts are from its repository and license, read on that date._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Basic Memory's facts are from its repository and license, read on that date._
 
 Basic Memory stores notes as Markdown that a person and an MCP client both edit, locally or in a hosted workspace. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials.
 
