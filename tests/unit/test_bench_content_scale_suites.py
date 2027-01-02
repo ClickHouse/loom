@@ -140,7 +140,8 @@ def _corpus(tmp_path: Path, lines: int, empty: Collection[int] = ()) -> Path:
 
 def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> tuple[Path, dict[str, Any]]:
     """The deal a run's load of the corpus's `total` documents past line `after` leaves,
-    over a few writer buckets a namespace, and the run's results, which record it."""
+    over a few writer buckets a namespace, and the run's results, which record it and a load
+    that landed each document whole."""
     entries = {
         ns: SimpleNamespace(writer_buckets=1 + n % 3) for n, ns in enumerate(load.NAMESPACES)
     }
@@ -148,7 +149,8 @@ def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> tuple[Path, di
     folder.mkdir()
     dealt = loaders.deal_texts(path, after, total, entries, folder, 0)
     sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
-    results = {"deal": {"corpus": "real", "sizes": sizes}}
+    unlanded: dict[str, list[int]] = {cause: [] for cause in gates.UNLANDED}
+    results = {"deal": {"corpus": "real", "sizes": sizes}, "loaded": {"unlanded": unlanded}}
     (tmp_path / "h1.json").write_text(json.dumps(results))
     return folder, results
 
@@ -182,14 +184,28 @@ def test_each_writer_process_takes_a_run_of_the_load_s_documents_as_long_as_the_
     assert max(lengths) - min(lengths) <= 1
 
 
+# Documents the run left out, inside the window: the last document and, at 4 processes, the
+# one that would start the second run among them. The erasure leg deleted them, the load
+# recorded them as not landed whole, or some of each, 8 by both.
+_GONE = [8, 257, 600, 1_008]
+_LEFT_OUT = {
+    "erasure": (_GONE, {}),
+    "load": ([], {"refused": [8, 600], "vectors_dropped": [257, 1_008]}),
+    "both": ([8, 257], {"refused": [600], "vectors_dropped": [8, 1_008]}),
+}
+
+
+@pytest.mark.parametrize("by", sorted(_LEFT_OUT))
 @pytest.mark.parametrize("processes", [1, 3, 4])
-def test_the_documents_the_erasure_leg_deleted_are_left_out(tmp_path: Path, processes: int) -> None:
+def test_the_documents_the_run_left_out_are_not_written(
+    tmp_path: Path, processes: int, by: str
+) -> None:
     path = _corpus(tmp_path, 1_100, _EMPTY)
     folder, results = _dealt(tmp_path, path, 6, 1_000)
-    # Inside the window: the last document and, at 4 processes, the one that would start
-    # the second run among them.
-    gone = [8, 257, 600, 1_008]
-    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": gone}
+    gone = _GONE
+    deleted, unlanded = _LEFT_OUT[by]
+    results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": deleted}
+    results["loaded"]["unlanded"].update(unlanded)
 
     # By default, every document the run left live.
     count = suites.live_documents(results)
@@ -202,7 +218,7 @@ def test_the_documents_the_erasure_leg_deleted_are_left_out(tmp_path: Path, proc
     assert max(lengths) - min(lengths) <= 1
     assert all(p.first not in gone for p in found)
     # Each writer is told the ones its own run holds, to skip them.
-    assert [sorted(p.deleted) for p in found] == [
+    assert [sorted(p.skipped) for p in found] == [
         [d for d in gone if p.first <= d < p.end] for p in found
     ]
     with pytest.raises(RuntimeError, match="holds 996 documents the run left live, fewer"):
@@ -244,16 +260,17 @@ class _Written(Exception):
     """The suite's writes, stopped where they would start."""
 
 
-def _migration_writes(monkeypatch: pytest.MonkeyPatch) -> list[suites.Piece]:
+def _migration_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[suites.Piece], list[str]]:
     """The runs the migration suite hands its writers, which raise `_Written` in place of
-    any write; none where it stops before."""
+    any write, and the sources it registers in its Postgres; none where it stops before."""
     runs: list[suites.Piece] = []
+    registered: list[str] = []
 
     async def fresh_directory() -> None:
         pass
 
     async def register_source(org: str, namespace: str, name: str) -> None:
-        pass
+        registered.append(name)
 
     async def write_main(main: Any, services: Any, args: Any, found: list[suites.Piece]) -> Any:
         runs.extend(found)
@@ -262,7 +279,7 @@ def _migration_writes(monkeypatch: pytest.MonkeyPatch) -> list[suites.Piece]:
     monkeypatch.setattr(suites, "fresh_directory", fresh_directory)
     monkeypatch.setattr(cm, "register_source", register_source)
     monkeypatch.setattr(suites, "write_main", write_main)
-    return runs
+    return runs, registered
 
 
 async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
@@ -270,13 +287,13 @@ async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
 ) -> None:
     path = _corpus(tmp_path, 100)
     _dealt(tmp_path, path, -1, 50)
-    runs = _migration_writes(monkeypatch)
+    runs, registered = _migration_writes(monkeypatch)
     args = SimpleNamespace(
         documents=51, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
     )
     with pytest.raises(RuntimeError, match="holds 50 documents the run left live, fewer"):
         await suites.migration(KEPT_SERVICES, args)
-    assert runs == []
+    assert runs == [] and registered == []
 
 
 async def test_the_migration_suite_writes_every_document_the_run_left_live_by_default(
@@ -285,16 +302,19 @@ async def test_the_migration_suite_writes_every_document_the_run_left_live_by_de
     path = _corpus(tmp_path, 100)
     _, results = _dealt(tmp_path, path, -1, 50)
     results[hosted.ERASURE_ENDS] = {"superseded": [], "deleted": [7]}
+    results["loaded"]["unlanded"] = {"refused": [12], "vectors_dropped": [30]}
     (tmp_path / "h1.json").write_text(json.dumps(results))
-    runs = _migration_writes(monkeypatch)
+    runs, registered = _migration_writes(monkeypatch)
     args = SimpleNamespace(
         documents=None, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
     )
     with pytest.raises(_Written):
         await suites.migration(KEPT_SERVICES, args)
-    read = [i for run in _read(path, runs) for i in run if i != 7]
-    assert read == [i for i in range(50) if i != 7]
-    assert [sorted(p.deleted) for p in runs] == [[7], []]
+    gone = (7, 12, 30)
+    read = [i for run in _read(path, runs) for i in run if i not in gone]
+    assert read == [i for i in range(50) if i not in gone]
+    assert [sorted(p.skipped) for p in runs] == [[7, 12], [30]]
+    assert registered == [suites.MIGRATION_SOURCE]
 
 
 def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
@@ -387,10 +407,12 @@ async def test_a_failed_writer_process_stops_the_others_at_once() -> None:
     assert multiprocessing.active_children() == []
 
 
-def _stub_writes(monkeypatch: pytest.MonkeyPatch, lost: set[int]) -> list[int]:
+def _stub_writes(monkeypatch: pytest.MonkeyPatch, lost: set[int]) -> tuple[list[int], list[int]]:
     """The documents the migration suite's writers hand main's writer, on a kept shard whose
-    load landed each document whole but those of `lost`, read at each batch."""
+    load landed each document whole but those of `lost`, read at each batch, and those the
+    writers read of the shard."""
     written: list[int] = []
+    asked: list[int] = []
 
     @contextlib.asynccontextmanager
     async def kept_shard(services: Any) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
@@ -400,8 +422,9 @@ def _stub_writes(monkeypatch: pytest.MonkeyPatch, lost: set[int]) -> list[int]:
         return {}
 
     async def landed(c: Any, ns: Any, keys: list[bytes]) -> dict[bytes, suites.Landed]:
-        lost_keys = {doc_address(uri_of(i)) for i in lost}
-        return {k: suites.Landed(1, 1, 8) for k in keys if k not in lost_keys}
+        index = {doc_address(uri_of(i)): i for i in range(100)}
+        asked.extend(index[k] for k in keys)
+        return {k: suites.Landed(1, 1, 8) for k in keys if index[k] not in lost}
 
     class Writer:
         def __init__(self, org: str, embedder: Any) -> None:
@@ -420,28 +443,31 @@ def _stub_writes(monkeypatch: pytest.MonkeyPatch, lost: set[int]) -> list[int]:
     monkeypatch.setattr(suites, "get_embedder", lambda: None)
     monkeypatch.setattr(cm, "Writer", Writer)
     monkeypatch.setattr(cm, "_beat", beat)
-    return written
+    return written, asked
 
 
-async def test_a_writer_skips_the_deleted_documents_and_stops_at_any_other_the_load_lost(
+async def test_a_writer_skips_the_documents_the_run_left_out_and_stops_at_any_other_lost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _corpus(tmp_path, 30)
-    lost = {3}
-    written = _stub_writes(monkeypatch, lost)
+    # Document 3 the load lost and recorded, and 5 the erasure leg deleted.
+    lost = {3, 5}
+    written, asked = _stub_writes(monkeypatch, lost)
     main = suites.Main("org-w", 8, 16, "ladder")
     args = SimpleNamespace(texts=str(path), batch=4, in_flight=1)
-    piece = suites.Piece(0, 0, 30, frozenset({3}))
+    piece = suites.Piece(0, 0, 30, frozenset({3, 5}))
 
     out = await suites.write_part(main, KEPT_SERVICES, args, piece)
-    assert sorted(written) == [i for i in range(30) if i != 3]
-    assert sum(out.documents.values()) == 29
+    assert sorted(written) == [i for i in range(30) if i not in lost]
+    assert sum(out.documents.values()) == 28
+    # Neither is read of the kept shard.
+    assert sorted(asked) == sorted(written)
 
-    # Document 1, which the erasure leg did not delete, is lost too: the first batch, the
-    # first namespace's four documents, holds it, and nothing is written.
+    # Document 1, which the run did not leave out, is lost too: the first batch, the first
+    # namespace's four documents, holds it, and nothing is written.
     written.clear()
     lost.add(1)
-    with pytest.raises(RuntimeError, match="did not land line 1 of --texts whole"):
+    with pytest.raises(RuntimeError, match="did not land line 2 of --texts whole and did not"):
         await suites.write_part(main, KEPT_SERVICES, args, piece)
     assert written == []
 
@@ -531,13 +557,25 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
         args = _args(tmp_path, "migration", results)
         args.texts = "corpus.jsonl"
         assert "load of the real corpus ended" in str(suites.refusal(args))
-    # A load that did not land each document it dealt whole.
-    for figure in suites.UNLANDED:
-        args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {figure: 2_000}})
-        args.texts = "corpus.jsonl"
-        assert f"did not land each whole: 2,000 {figure}" in str(suites.refusal(args))
-    landed = dict.fromkeys(suites.UNLANDED, 0)
-    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": landed})
+    # A load that left documents out at its caps, as only H2's does.
+    deal = {"deal": {"corpus": "real", "sizes": [["ns", 0, 150_000], ["ns", 1, 50_000]]}}
+    unlanded: dict[str, list[int]] = {"refused": [4], "vectors_dropped": [9]}
+    capped = {**KEPT, **deal, "loaded": {"left_out": 2_000, "unlanded": unlanded}}
+    args = _args(tmp_path, "migration", capped)
+    args.texts = "corpus.jsonl"
+    assert "the load left 2,000 out at its caps" in str(suites.refusal(args))
+    # A load that recorded more than a hundred thousandth of its documents as not landed
+    # whole: the third document is one past the bound.
+    unlanded["refused"].append(17)
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {"unlanded": unlanded}})
+    args.texts = "corpus.jsonl"
+    assert str(suites.refusal(args)) == (
+        "the run's load recorded 3 of its 200,000 documents as not landed whole (2 refused, "
+        "1 vectors_dropped), more than the 2 its gate allows"
+    )
+    # Two, at the bound, are left out.
+    unlanded["refused"].pop()
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {"unlanded": unlanded}})
     args.texts = "corpus.jsonl"
     monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
     monkeypatch.setattr(settings, "ch_port", 8123)

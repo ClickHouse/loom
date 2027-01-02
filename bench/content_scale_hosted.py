@@ -415,7 +415,7 @@ def legs(args: argparse.Namespace) -> tuple[str, ...]:
 Wanted = Callable[[int], bool]  # whether the load still wants the document of an index
 
 
-async def _nothing() -> None:
+async def _nothing(unlanded: Mapping[int, str]) -> None:
     return None
 
 
@@ -423,11 +423,12 @@ async def _nothing() -> None:
 class Batch:
     """A batch of the corpus: each document's index and chunks, `documents`, which gives
     the documents with their vectors, embedded only when it is awaited, and `landed`,
-    awaited once its writes are done."""
+    awaited once its writes are done, given those of its documents they did not land whole,
+    by index, each with its cause (`content_scale_load.Loaded.unlanded`)."""
 
     chunks: list[tuple[int, list[str]]]
     documents: Callable[[], Awaitable[list[corpus.Document]]]
-    landed: Callable[[], Awaitable[None]] = _nothing
+    landed: Callable[[Mapping[int, str]], Awaitable[None]] = _nothing
 
     def rows(self, namespace: str) -> int:
         """The chunks of the batch's documents that `namespace` holds."""
@@ -1131,15 +1132,17 @@ async def load_corpus(
     its namespace in its layout's group: `--in-flight` batches at once (`load.bounded`),
     each batch's namespaces at once, the next batch drawn and embedded while those write,
     and each of index below `Run.copy_below` into each neighbour org's namespace of the same
-    name. The first two batches are written alone. The first is not timed: it opens the
-    loader's connections and starts its executor's threads, a hold no later batch repeats.
-    The longest the loop was held at a time while the second ran (`longest_block`) sets how
-    many go at once after them with no `--in-flight` (`in_flight_for`). Once the batches
-    sent take the first namespace's rows past each of `marks`, the writes in flight drain
-    and `at_mark` runs with the mark, the load waiting; a mark the load never reaches is
-    left out. A namespace takes no documents once the batches sent hold its cap's rows
-    (`Run.caps`), and those left out are counted. The cap counts the ladder's own rows: the
-    neighbours' copies of a namespace are on its shard beside them."""
+    name; once a batch is written, its `landed` is told the documents of it the ladder's own
+    writes did not land whole. The first two batches are written alone. The first is not
+    timed: it opens the loader's connections and starts its executor's threads, a hold no
+    later batch repeats. The longest the loop was held at a time while the second ran
+    (`longest_block`) sets how many go at once after them with no `--in-flight`
+    (`in_flight_for`). Once the batches sent take the first namespace's rows past each of
+    `marks`, the writes in flight drain and `at_mark` runs with the mark, the load waiting;
+    a mark the load never reaches is left out. A namespace takes no documents once the
+    batches sent hold its cap's rows (`Run.caps`), and those left out are counted. The cap
+    counts the ladder's own rows: the neighbours' copies of a namespace are on its shard
+    beside them."""
     pending = sorted(marks)
     in_flight: int | None = run.args.in_flight
     warm = False  # whether the first batch, untimed, was written
@@ -1169,14 +1172,16 @@ async def load_corpus(
         found = await asyncio.gather(
             *(load.write_batch(run.entries[ns], d, run.layouts[ns]) for ns, d in by.items())
         )
+        unlanded: dict[int, str] = {}
         for (ns, written), got in zip(by.items(), found, strict=True):
             done.add(got)
+            unlanded |= load.unlanded_of(written, got)
             run.rows[ns] += got.chunks
             for d in written:
                 run.count(ns, d.index, d.directory, len(d.texts))
         run.chunks = done.chunks
         await mirror(run, [d for d in docs if d.index < run.copy_below])
-        await batch.landed()
+        await batch.landed(unlanded)
         done.seconds = time.monotonic() - started
         if time.monotonic() - shown > PROGRESS_S:
             shown = time.monotonic()
@@ -1208,7 +1213,7 @@ async def load_corpus(
         while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))
     return {
-        **{k: v for k, v in vars(done).items() if k != "counts"},
+        **{k: v for k, v in vars(done).items() if k not in ("counts", "unlanded")},
         "left_out": left_out,
         "in_flight": in_flight,
         "longest_block_s": longest,

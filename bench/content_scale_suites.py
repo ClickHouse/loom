@@ -113,7 +113,9 @@ def refusal(args: argparse.Namespace) -> str | None:
     """Why suite `args.name` may not start: no kept services in `--results`, a spend over
     its estimated hours that would pass what is left of the run's cap (`cap_refusal`), no
     Postgres authority, and what the suite itself needs: the migration suite, a load of the
-    real corpus that ended with every document it dealt landed whole, whose deal it reads."""
+    real corpus that ended, whose deal it reads, with no document left out at a cap and at
+    most `content_scale_gates.UNLANDED_SHARE` of its documents recorded as not landed
+    whole."""
     try:
         results = json.loads(Path(args.results).read_text())
         others = hosted.spend_files(args.spend_file or ())
@@ -138,12 +140,20 @@ def refusal(args: argparse.Namespace) -> str | None:
                 "the migration suite writes the documents the run's load landed: --results "
                 "names a run whose load of the real corpus ended"
             )
-        # Refused before any spend; a document lost another way stops its writer at its
-        # batch (`write_part`).
-        if lost := [f"{loaded[k]:,} {k}" for k in UNLANDED if loaded.get(k)]:
+        # Only a shard's cap leaves a document out, and H1's one shard has none.
+        if loaded.get("left_out"):
             return (
                 "the migration suite writes the documents the run's load dealt, and the load "
-                f"did not land each whole: {', '.join(lost)}"
+                f"left {loaded['left_out']:,} out at its caps"
+            )
+        # The recorded ones are left out (`skipped`); one the load did not record stops its
+        # writer at its batch (`write_part`).
+        documents, lost = documents_dealt(results), unlanded(results)
+        if len(lost) > (bound := gates.UNLANDED_SHARE * documents):
+            causes = ", ".join(f"{len(loaded['unlanded'][c]):,} {c}" for c in gates.UNLANDED)
+            return (
+                f"the run's load recorded {len(lost):,} of its {documents:,} documents as not "
+                f"landed whole ({causes}), more than the {bound:,.0f} its gate allows"
             )
         return migration_refusal(services, args)
     if args.name == "leakage":
@@ -554,8 +564,6 @@ MIGRATION_WAREHOUSE = "ladder-migration"
 # The source whose documents one namespace holds, under the source hold: the smallest.
 MIGRATION_SOURCE = "ladder-source"
 SOURCE_NAMESPACE = load.NAMESPACES[-1]
-# The load's figures that count documents it dealt and did not land whole.
-UNLANDED = ("refused", "vectors_dropped", "left_out")
 # The ladder's namespaces on the kept shard, by name: the permissions suite's mirror
 # namespace, placed in the same org, is not one.
 _PLACEMENT = (
@@ -678,7 +686,10 @@ class ShardVectors:
             return
         cell = ch.get_client()
         rows = [{k: v for k, v in c.items() if k != "embedding"} for c in copies]
-        # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads them.
+        # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads
+        # them. The send-by deadline stamp_rows answers goes unchecked: it guards against a
+        # retention change after the read, and the bench org's retention does not change
+        # during a suite.
         await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", rows)
         names = list(rows[0])
         bound: dict[bytes, list[tuple[Any, ...]]] = {}
@@ -712,12 +723,12 @@ class ShardVectors:
 @dataclass(frozen=True)
 class Piece:
     """A writer process's documents: the corpus's lines from `first`, which starts at byte
-    `offset`, up to `end`, and those of them the run's erasure leg deleted."""
+    `offset`, up to `end`, less those of them the run left out (`skipped`)."""
 
     first: int
     offset: int
     end: int
-    deleted: frozenset[int]
+    skipped: frozenset[int]
 
 
 @contextlib.asynccontextmanager
@@ -747,15 +758,32 @@ def deal_folder(args: argparse.Namespace) -> Path:
     return Path(args.deal_dir) if args.deal_dir else Path(args.results).with_suffix(".deal")
 
 
+def documents_dealt(results: Mapping[str, Any]) -> int:
+    """The documents the run's load dealt."""
+    return sum(int(n) for *_, n in results["deal"]["sizes"])
+
+
 def deleted(results: Mapping[str, Any]) -> set[int]:
     """The load's documents the run's erasure leg deleted, saved before it ended them
     (`content_scale_hosted.ERASURE_ENDS`)."""
     return set((results.get(hosted.ERASURE_ENDS) or {}).get("deleted", ()))
 
 
+def unlanded(results: Mapping[str, Any]) -> set[int]:
+    """The documents the run's load recorded as not landed whole, whatever the cause
+    (`content_scale_loaders.tallied`)."""
+    return {i for found in results["loaded"]["unlanded"].values() for i in found}
+
+
+def skipped(results: Mapping[str, Any]) -> set[int]:
+    """The load's documents the run left out: those its load recorded as not landed whole,
+    and those its erasure leg deleted."""
+    return unlanded(results) | deleted(results)
+
+
 def live_documents(results: Mapping[str, Any]) -> int:
-    """The documents the run's load dealt, less those its erasure leg deleted."""
-    return sum(int(n) for *_, n in results["deal"]["sizes"]) - len(deleted(results))
+    """The documents the run's load dealt, less those it left out (`skipped`)."""
+    return documents_dealt(results) - len(skipped(results))
 
 
 def deal_files(folder: Path, sizes: Sequence[Sequence[Any]]) -> list[loaders.BucketKey]:
@@ -785,10 +813,10 @@ def pieces(folder: Path, results: Mapping[str, Any], count: int, parts: int) -> 
     documents as its line and the line's offset, each bucket's file in the corpus's order
     (`content_scale_loaders.deal_texts`, `deal_files`): merged, they are the load's
     documents in that order, and a run's lines that hold none are those the load skipped,
-    blank or with no text. The documents the run's erasure leg deleted are not counted
-    (`deleted`): a run's lines hold them, and each piece names its own for its writer to
-    skip. RuntimeError where the deal holds fewer."""
-    gone = deleted(results)
+    blank or with no text. The documents the run left out are not counted (`skipped`): a
+    run's lines hold them, and each piece names its own for its writer to skip. RuntimeError
+    where the deal holds fewer."""
+    gone = skipped(results)
     keys = deal_files(folder, results["deal"]["sizes"])
     dealt = (
         pair
@@ -821,8 +849,8 @@ async def write_part(
 ) -> cm.Written:
     """The documents of `piece`'s lines written into main's tables as the fixture's
     documents (`content_scale_main`), `args.batch` of a namespace's a write and
-    `args.in_flight` writes at once, skipping those the erasure leg deleted. Only the
-    piece's lines of the corpus are read. RuntimeError at the first batch that holds any
+    `args.in_flight` writes at once, skipping those the run left out (`Piece.skipped`). Only
+    the piece's lines of the corpus are read. RuntimeError at the first batch that holds any
     other document whose live version the load did not land whole."""
     async with kept_shard(services) as (c, placed):
         types = await copy_types()
@@ -834,20 +862,18 @@ async def write_part(
             docs = {doc_address(uri_of(i)): (i, t) for i, t in read}
             ns = placed[namespace]
             whole = await landed(c, ns, list(docs))
-            # A lost document fails the suite here, in its first minutes, rather than at the
-            # count once every process has written for hours.
-            if lost := {i for k, (i, _) in docs.items() if k not in whole} - piece.deleted:
+            # A document the load lost and did not record fails the suite at its batch, rather
+            # than at the count once every process has written.
+            if lost := [i for k, (i, _) in docs.items() if k not in whole]:
                 raise RuntimeError(
-                    f"the load did not land line {min(lost)} of --texts whole "
-                    f"({len(lost):,} documents of a batch of {namespace})"
+                    f"the load did not land line {min(lost) + 1} of --texts whole and did not "
+                    f"record it ({len(lost):,} documents of a batch of {namespace})"
                 )
             found = sorted((docs[k], k, d) for k, d in whole.items())
             if any(d.width != main.dims for *_, d in found):
                 # The cutover cuts the served vector to the content width: only a loaded
                 # vector of that width comes out of it as the load landed it.
                 raise RuntimeError(f"the load landed vectors other than {main.dims} wide")
-            if not found:
-                return
             tags = (source_tag(MIGRATION_SOURCE),) if namespace == SOURCE_NAMESPACE else ()
             batch = [cm.fixture_doc(i, namespace, uri_of(i), t, tags) for (i, t), _, _ in found]
             vectors = ShardVectors(main, ns, {uri_of(i): (k, d) for (i, _), k, d in found}, types)
@@ -857,6 +883,8 @@ async def write_part(
         def jobs() -> Iterator[Awaitable[None]]:
             reading: dict[str, list[tuple[int, str]]] = {}
             for i, text, _ in lines:
+                if i in piece.skipped:
+                    continue
                 namespace = load.namespace_of(i)
                 read = reading.setdefault(namespace, [])
                 read.append((i, text))
@@ -1009,12 +1037,12 @@ def migration_refusal(services: Kept, args: argparse.Namespace) -> str | None:
 
 
 async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
-    """The migration section (`gates.migration`): the documents the run's load left live,
-    or the first `--documents` of them (`pieces`), written into main's tables as an org
-    with the fixture's shares (`content_scale_main`), every publication its writes left
-    owed delivered, then the cutover's run (`content_cutover_run.run`) onto a content
-    database of its own on the kept writer service, whose warehouse names its ClickHouse
-    Cloud service, timed."""
+    """The migration section (`gates.migration`): the documents the run's load left live
+    and whole, or the first `--documents` of them (`pieces`), with those it left out counted
+    by cause (`skipped`), written into main's tables as an org with the fixture's shares
+    (`content_scale_main`), every publication its writes left owed delivered, then the
+    cutover's run (`content_cutover_run.run`) onto a content database of its own on the kept
+    writer service, whose warehouse names its ClickHouse Cloud service, timed."""
     await fresh_directory()
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None  # always a cut of the served model
@@ -1071,6 +1099,10 @@ async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
         "trained": int(trained["n"]),
         "codes_written": int(codes["n"]),
         "documents": documents,
+        "skipped": {
+            **{c: len(results["loaded"]["unlanded"][c]) for c in gates.UNLANDED},
+            "deleted": len(deleted(results)),
+        },
         "chunks": written.chunks,
         "live_chunks": written.live_chunks,
         "namespaces": len(report.copied),

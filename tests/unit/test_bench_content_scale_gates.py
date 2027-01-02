@@ -241,6 +241,10 @@ def passing_results() -> dict[str, Any]:
             "trained": True,
             "codes_written": True,
         },
+        "landed": [
+            {"corpus": "real", "documents": 10**8, "refused": 3, "vectors_dropped": 1},
+            {"corpus": "generator", "documents": 10**8, "refused": 0, "vectors_dropped": 0},
+        ],
         "org_fanout": {"shards": 8, "points": [_org_point(n) for n in ORG_CHUNKS]},
         "restore": {
             "serving_s": 3 * 3600.0,
@@ -2868,10 +2872,38 @@ def test_migration_records_steps_8_and_9_and_fails_without_them_or_the_copied_ro
         assert details == ["not measured"] * failing
 
 
+def test_each_runs_load_lands_all_but_a_hundred_thousandth_of_its_documents_whole() -> None:
+    rows = passing_results()["landed"]
+
+    found = gates.landed({"landed": rows}, MODEL)
+
+    assert found.verdict == "pass"
+    assert [(c.name, c.detail) for c in found.checks] == [
+        (
+            "the real corpus's load",
+            "4 of 100,000,000 documents not landed whole (3 refused, 1 vectors_dropped), "
+            "at most 1,000",
+        ),
+        (
+            "the generator corpus's load",
+            "0 of 100,000,000 documents not landed whole (0 refused, 0 vectors_dropped), "
+            "at most 1,000",
+        ),
+    ]
+    # At the bound it passes; one past it, either run's load fails.
+    rows[0] |= {"refused": 999, "vectors_dropped": 1}
+    assert gates.landed({"landed": rows}, MODEL).verdict == "pass"
+    rows[1]["vectors_dropped"] = 1_001
+    found = gates.landed({"landed": rows}, MODEL)
+    assert found.verdict == "fail" and "writer defect" in found.then
+    assert [c.name for c in found.checks if c.verdict == "fail"] == ["the generator corpus's load"]
+    assert [c.detail for c in gates.landed({}, MODEL).checks] == ["not measured"]
+
+
 def test_h1_fails_its_permissions_erasure_passes_and_migration_until_they_are_measured() -> None:
     model = gates.Model.from_json(passing_model())
     results = passing_h1()
-    unmeasured = ("permissions", "erasure_passes", "migration")
+    unmeasured = ("permissions", "erasure_passes", "migration", "landed")
     for name in unmeasured:
         del results[name]
 

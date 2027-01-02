@@ -250,6 +250,11 @@ FEED_DRAIN_S = 3600.0
 MASKING_BAND = 0.5
 MERGE_RATE_BAND = 0.5
 MIGRATION_HOURS = 24.0
+# The causes a hosted rung's load records a document it did not land whole under: the writer
+# refused it, or dropped a vector of it. Of the documents it dealt, a load may record at
+# most `UNLANDED_SHARE` (1,000 at 10^8); more is a writer defect, not noise.
+UNLANDED = ("refused", "vectors_dropped")
+UNLANDED_SHARE = 1e-5
 # What the migration suite counts the cutover copied of its fixture, by step: the documents,
 # their versions and the guarded tables' rows (step 2), the code rows (step 4), and the held
 # versions' keys, the originals and the erasure waits (step 6).
@@ -1279,6 +1284,29 @@ def erasure_lookup(results: Results, model: Model) -> GateResult:
 
 
 # --- the hosted rungs ---------------------------------------------------------------------
+def landed(results: Results, model: Model) -> GateResult:
+    """Each hosted run's load, a row a run: the documents it recorded as not landed whole,
+    by cause (`UNLANDED`), at most `UNLANDED_SHARE` of those it dealt. The suites that read
+    the load leave those out. A rung with no row fails as not measured."""
+    rows = results.get("landed") or []
+    if not rows:
+        return outcome("landed", [_missing("the load's documents not landed whole")])
+    checks = []
+    for row in rows:
+        total = sum(row[cause] for cause in UNLANDED)
+        bound = UNLANDED_SHARE * row["documents"]
+        causes = ", ".join(f"{row[cause]:,} {cause}" for cause in UNLANDED)
+        checks.append(
+            _check(
+                f"the {row['corpus']} corpus's load",
+                total <= bound,
+                f"{total:,} of {row['documents']:,} documents not landed whole ({causes}), "
+                f"at most {bound:,.0f}",
+            )
+        )
+    return outcome("landed", checks, ["find the writer defect that refused or dropped them"])
+
+
 def filtered_draws(share: float, model: Model) -> int | None:
     """The draws a share's point needs: the rig's spread gives each wide share's, rung L's
     the narrowest's (from the model, None where it gives none)."""
@@ -2514,6 +2542,7 @@ LINES: dict[str, Line] = {
     "faults": faults,
     "erasure_lookup": erasure_lookup,
     "filtered_rows": filtered_rows,
+    "landed": landed,
     "visibility": visibility,
     "permissions": permissions,
     "erasure_passes": erasure_passes,
@@ -2610,6 +2639,7 @@ GATES = {
         Gate("dimensions", ("L",), elsewhere="bench/prefix_dims.py"),
         Gate("vocabulary", ("L",), elsewhere="bench/glossary_retrieval.py"),
         Gate("filtered_rows", ("H1", "H2")),
+        Gate("landed", ("H1", "H2")),
         Gate("visibility", ("H1",)),
         Gate("permissions", ("H1",), (PERMISSION_FEEDS,)),
         Gate("erasure_passes", ("H1",), (MASKING, ERASURE_AT_SCALE)),

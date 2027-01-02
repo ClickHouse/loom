@@ -101,6 +101,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import vector_lists
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.vector_lists import Candidate, Generation, Rescored, SliceStats
 from server.knowledge.store import vector_codes
 from server.llm import embedding_route
@@ -2402,6 +2403,42 @@ async def test_each_neighbour_holds_the_documents_below_the_loads_copy_mark(monk
         for o, ns, docs in written:
             if o == org:
                 assert {load.namespace_of(i) for i in docs} == {ns}
+
+
+async def test_a_batch_is_told_the_documents_the_ladders_writes_did_not_land_whole(
+    monkeypatch,
+) -> None:
+    lost = {3: "refused", 12: "vectors_dropped"}
+
+    async def write_batch(entry, docs, layout):
+        # A neighbour's copies are not the ladder's documents: their refusals are not told.
+        mine = entry.org == load.ORG
+        unlanded = {
+            doc_address(d.uri): lost.get(d.index, "refused")
+            for d in docs
+            if d.index in lost or not mine
+        }
+        return load.Loaded(documents=len(docs), chunks=len(docs), unlanded=unlanded)
+
+    told: list[dict[int, str]] = []
+
+    async def landed(unlanded: Any) -> None:
+        told.append(dict(unlanded))
+
+    async def at_mark(n: int) -> None:
+        raise AssertionError("no checkpoint was asked for")
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    run = _h2_run()
+    run.copy_below = 20
+    org = load.neighbour(1)
+    run.entries = {ns: SimpleNamespace(org=load.ORG, namespace=ns) for ns in load.NAMESPACES}
+    run.neighbours = {org: {ns: SimpleNamespace(org=org, namespace=ns) for ns in load.NAMESPACES}}
+    batch = replace(hosted.generator_batch(list(corpus.documents(SPEC, 0, 20))), landed=landed)
+
+    await hosted.load_corpus(run, _feed(batch), (), at_mark)
+
+    assert told == [lost]
 
 
 async def test_an_org_point_searches_each_class_warm_and_fully_cold(monkeypatch) -> None:

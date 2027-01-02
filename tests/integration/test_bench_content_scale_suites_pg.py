@@ -6,14 +6,16 @@ written into a mirror namespace of the ladder's org, one in ten shared anew upst
 drained through the server's drain from the stub change list; an expired token and a new
 sequence each refusing the newly granted reader until a listing that started after them
 completed, and the feed resuming from that listing's cursor. The migration suite, after it
-on the same org: the load's documents, as its deal names them past a line with no text and a
-document the run's erasure leg deleted, written into main's tables with every kind of the
-fixture and the writer's author kind, on a Postgres directory of its own, with the vectors
-the load landed copied inside ClickHouse, a batch whose publication failed after its commit
-counted and delivered before the copy, then the cutover's run: the copy into a content
-database of its own, its slices trained and every live vector coded, each step's rows
-copied, the writer service's backup and step 9; and with no hold, the steps that copy the
-holds' rows failing as not measured."""
+on the same org: the load's documents, as its deal names them past a line with no text, a
+document the run's erasure leg deleted and two the load recorded as not landed whole,
+written into main's tables with every kind of the fixture and the writer's author kind, on a
+Postgres directory of its own, with the vectors the load landed copied inside ClickHouse, a
+batch whose publication failed after its commit counted and delivered before the copy, then
+the cutover's run: the copy into a content database of its own, its slices trained and every
+live vector coded, each step's rows copied, the writer service's backup and step 9; with no
+hold, the steps that copy the holds' rows failing as not measured; refused past a hundred
+thousandth of the load's documents recorded, and stopped at the batch of a document the load
+lost and did not record."""
 
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from server.clients import clickhouse_cloud
 from server.core import ch, content_directory, pg, shard_replaced_tables
 from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.app import access_scope, content_cutover_run
+from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
@@ -47,12 +50,15 @@ from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
 
-# The corpus's documents the migration suite writes: all but a few of the load's.
-DOCUMENTS = 4 * len(load.DEAL) - 3
+# The corpus's documents the migration suite writes: all but one of those the run left.
+DOCUMENTS = 4 * len(load.DEAL) - 5
 # A line of the corpus whose document has no text: the load skips it.
 EMPTY = 9
 # A document of the window the run's erasure leg deleted: the fixture writes the next one.
 GONE = 16
+# Documents of the window the load recorded as not landed whole: one the writer refused,
+# with no live version, and one that lost a vector. The fixture writes past them too.
+REFUSED, DROPPED = 20, 25
 # The fixture's shares on an org this small, so each kind falls on documents apart.
 SHARES = {
     "superseded": (10, 1),
@@ -92,7 +98,8 @@ async def _no_mark(n: int) -> None:
 async def _load(shards: Shards, tmp_path: Path) -> Path:
     """A small load of the ladder's org on its shard, and the corpus file it loaded, with
     the load's deal of it and the run's results beside it (`h1.deal`, `h1.json`), as a run
-    whose erasure leg deleted `GONE` leaves them."""
+    whose load did not land `REFUSED` and `DROPPED` whole and whose erasure leg deleted
+    `GONE` leaves them."""
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=5, dims=load.width(entries[hosted.FIXED]), topics=4, words=30)
     total = 4 * len(load.DEAL)
@@ -107,7 +114,15 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     )
     async with load.writing():
         await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
-        assert await load.end_versions(entries[load.namespace_of(GONE)], {corpus.uri_of(GONE)})
+        for i in (GONE, REFUSED):
+            assert await load.end_versions(entries[load.namespace_of(i)], {corpus.uri_of(i)})
+    entry = entries[load.namespace_of(DROPPED)]
+    shard = await content_directory.writer_client(shards.pooled[0])
+    await shard.execute(
+        "DELETE FROM vectors WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} "
+        "AND doc_key = {k:FixedString(16)} AND chunk = 0",
+        {"o": entry.org_id, "n": entry.ns_id, "k": doc_address(corpus.uri_of(DROPPED))},
+    )
     texts = tmp_path / "corpus.jsonl"
     lines = [
         {"text": f"document {i} holds these words " * 8, "path": f"d/{i}"} for i in range(total)
@@ -120,6 +135,7 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     sizes = [[ns, b, n] for (ns, b), n in sorted(dealt.sizes.items())]
     results = {
         "deal": {"corpus": "real", "sizes": sizes},
+        "loaded": {"unlanded": {"refused": [REFUSED], "vectors_dropped": [DROPPED]}},
         hosted.ERASURE_ENDS: {"superseded": [], "deleted": [GONE]},
     }
     (tmp_path / "h1.json").write_text(json.dumps(results))
@@ -220,6 +236,11 @@ async def _migrated(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Path
     section = await _migration(shards, monkeypatch, texts)
 
     assert section["documents"] == DOCUMENTS
+    # The documents the run left out, counted by cause, are not written; the one past them
+    # that ends the window is.
+    assert section["skipped"] == {"refused": 1, "vectors_dropped": 1, "deleted": 1}
+    assert not {corpus.uri_of(i) for i in (GONE, REFUSED, DROPPED)} & set(vectors["uris"])
+    assert corpus.uri_of(4 * len(load.DEAL) - 2) in vectors["uris"]
     assert section["namespaces"] == len(load.NAMESPACES)
     assert section["chunks"] > section["live_chunks"] >= DOCUMENTS - section["shares"]["deleted"]
     assert 0 < section["hours"] < gates.MIGRATION_HOURS
@@ -259,6 +280,25 @@ async def _migrated(shards: Shards, monkeypatch: pytest.MonkeyPatch, texts: Path
     assert line.verdict == "fail"
     assert _unmeasured(line) == ["held_keys copied", "hold_waits copied"]
 
+    # Two of the load's 39 documents recorded are more than a hundred thousandth of them:
+    # the suite is refused before it starts.
+    results = json.loads((texts.parent / "h1.json").read_text())
+    kept = {"writer": shards.writer, "search": shards.search, "database": shards.databases[0]}
+    ran = {"kept": {**kept, "services": {"svc-writer": 1.0}, "at": 0.0}, "spend_cap": {"usd": 1e9}}
+    refused = texts.parent / "refused.json"
+    refused.write_text(json.dumps({**results, **ran}))
+    args = Namespace(name="migration", results=str(refused), texts=str(texts), hours=1.0)
+    args.spend_file, args.cloud_service = None, "svc-writer"
+    assert suites.refusal(args) == (
+        "the run's load recorded 2 of its 39 documents as not landed whole (1 refused, 1 "
+        "vectors_dropped), more than the 0 its gate allows"
+    )
+    # A document the load lost and did not record stops the suite at its batch.
+    results["loaded"]["unlanded"]["vectors_dropped"] = []
+    (texts.parent / "h1.json").write_text(json.dumps(results))
+    with pytest.raises(RuntimeError, match=f"did not land line {DROPPED + 1} of --texts whole"):
+        await _migration(shards, monkeypatch, texts)
+
 
 async def _main_vectors(database: str) -> dict[str, Any]:
     """What main's vector copy holds of the migration's org: its rows and distinct tails
@@ -266,7 +306,8 @@ async def _main_vectors(database: str) -> dict[str, Any]:
     coordinates and the vector the load landed of its chunk on the ladder's shard
     `database` (its last chunk's for a chunk past them), the rows whose tail holds one
     value, and the lowest and highest ratio of a row's tail's spread to its leading
-    coordinates'; and the author kinds main's document and chunk rows of the org store."""
+    coordinates'; the author kinds main's document and chunk rows of the org store, and the
+    addresses of its documents."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     dims = parsed[0]
@@ -299,8 +340,13 @@ async def _main_vectors(database: str) -> dict[str, Any]:
         "UNION ALL SELECT author_kind FROM loom.chunks WHERE startsWith(org, {org:String}))",
         params,
     )
-    assert found is not None and off is not None and kinds is not None
-    return {**found, **off, **kinds}
+    uris = await ch.get_client().query_one(
+        "SELECT groupUniqArray(source_uri) AS uris FROM loom.documents "
+        "WHERE startsWith(org, {org:String})",
+        params,
+    )
+    assert found is not None and off is not None and kinds is not None and uris is not None
+    return {**found, **off, **kinds, **uris}
 
 
 async def test_the_suites_run_in_their_documented_order_on_one_load(
