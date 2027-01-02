@@ -702,7 +702,9 @@ async def copy_vectors(
     service that holds both, as many documents a statement as a parameter field holds the
     keys of."""
     cell = ch.get_client()
-    # The stamps a write of the namespace's rows takes (`ch.insert`), read as it reads them.
+    # The stamps a write of the namespace's rows takes (`ch.insert`), read once. The send-by
+    # deadline stamp_rows answers goes unchecked: it guards against a retention change after
+    # the read, and the bench org's retention does not change during a suite.
     stamped: dict[str, Any] = {"org": main.org, "namespace": namespace}
     await retention_stamps.stamp_rows(cell, "loom.chunk_ivf", [stamped])
     stamps = {c: int(stamped.get(c) or 0) for c in retention_stamps.STAMP_COLUMNS}
