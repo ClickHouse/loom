@@ -102,7 +102,12 @@ from server.memory.app.search.side_legs import (
     _launch_observation_leg,
     _launch_summary_leg,
 )
-from server.memory.app.search.supplemental import _run_set_expansion, _run_sub_queries
+from server.memory.app.search.supplemental import (
+    _run_set_expansion,
+    _run_sub_queries,
+    _stage_list_split,
+    cover_list_page,
+)
 from server.memory.app.search.telemetry import (
     _schedule_auto_touch,
     _staged,
@@ -129,7 +134,7 @@ async def _run_retrieval_stages(
     _key_match_task: asyncio.Task[Any] | None,
 ) -> None:
     """Phase 16: the retrieval pipeline over ctx, in order — vector legs, sub-queries, set
-    expansion, anchor and key-match pools, the shared-definition check, global fusion,
+    expansion, list split, anchor and key-match pools, the shared-definition check, global fusion,
     mention boost, chronological sort, rerank, chunk dedup, the assembler (which joins the
     side legs launched in phase 15), the iterative retry (recall credit is the
     orchestrator's, after the re-read decision). Leaves the served block in ctx.final_hits."""
@@ -157,6 +162,11 @@ async def _run_retrieval_stages(
         active=bool(ctx.set_expansion_phrases),
     )
     _clock.mark("set_expansion")
+
+    # An explicit list gets one small leg per item. Fusion scores the hits with the
+    # rest of the pool; seating later keeps one per item in the results.
+    await _stage_list_split(ctx)
+    _clock.mark("list_split")
 
     # Entity/temporal anchor additive pool.
     _not_fast = getattr(input, "recipe", "") != "fast"
@@ -187,7 +197,7 @@ async def _run_retrieval_stages(
     _clock.mark("shared_definitions")
 
     # Single global fusion pass over the COMPLETE pool (main + sub-query +
-    # anchor arms). Runs unconditionally so the main pool is always fused on
+    # list split + anchor arms). Runs unconditionally so the main pool is always fused on
     # the same path.
     # A short exact match must not take the only place from an eligible fact.
     ctx.all_hits = _apply_min_body_chars(ctx.all_hits, input)
@@ -669,6 +679,7 @@ async def _verdict(
     if any(id(hit) not in served_ids for hit in ctx.final_hits):
         ctx.final_hits = [hit for hit in ctx.final_hits if id(hit) in served_ids]
         record_page(ctx)
+    final_hits = cover_list_page(ctx, final_hits)
     return final_hits, calibration, abstain_verdict
 
 

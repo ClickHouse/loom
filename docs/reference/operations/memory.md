@@ -3082,6 +3082,7 @@ Search the namespace's memories.
 | `entity_type` | `str \| None` | `None` | Only memories whose entities include an entity of this type or a subtype; a name or an alias. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
 | `snippet_chars` | `int \| None` | `None` | Limit each full or excerpt hit to this many characters around query terms. |
+| `split_list` | `bool` | `False` | When true, an explicit list in the query gets one extra search per item, at most six and four hits each, and one hit for each item stays in the results; a fast recipe or a fast retrieval budget skips it (default false). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

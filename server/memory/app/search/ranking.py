@@ -19,6 +19,7 @@ from server.memory.app.search.scoring import (
     _effective_arm_boosts,
     _record_rerank_trail,
 )
+from server.memory.domain.list_split import sink_added_list_hits
 from server.memory.domain.search_sql import (
     EMBEDDINGS,
     agent_filter,
@@ -216,17 +217,26 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
     when it fails). Yields to chronological_intent (the date-sort above owns the order)."""
     from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank
 
+    # A list-split hit's cosine is to its item. Park it under the main pool before a
+    # reranker can spend a main slot on that cosine. With no reranker this is the
+    # order the assembler sorts.
+    ctx.all_hits = sink_added_list_hits(ctx.all_hits)
     input = ctx.input
     if not (ctx.endpoint and ctx.all_hits and not ctx.chronological_intent):
         return
     before = list(ctx.all_hits)
     # An exact identifier match is the answer (`pin_identifier_hits`) and the reranker never
     # reads the key it may have matched on: pinned rows keep their slots, the reranker
-    # orders the rows in the others.
+    # orders the rows in the others. A list-split hit stays too, so its item cosine
+    # cannot take a main slot.
     slots = [
         i
         for i, h in enumerate(before)
-        if not (h.score_components.get("identifier_match") or h.score_components.get("named_match"))
+        if not (
+            h.score_components.get("identifier_match")
+            or h.score_components.get("named_match")
+            or getattr(h, "_list_added", False)
+        )
     ]
     rest = [before[i] for i in slots]
     if len(rest) < 2:

@@ -24939,6 +24939,8 @@ export interface MemorySearchInput {
   coverage?: "summary" | "full";
   /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
+  /** When true, an explicit list in the query gets one extra search per item, at most six and four hits each, and one hit for each item stays in the results; a fast… */
+  split_list?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
