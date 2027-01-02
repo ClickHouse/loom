@@ -84,7 +84,12 @@ async def test_both_results_keep_source_and_cursor_order(query: str, target: str
         assert set(st.body_group) == {"Bag", "Bag.position", f"Bag.{target}"}
         ids = [u.unit_id for u in ranked]
         assert ids[0] == rows[0].unit_id
-        assert set(ids[:3]) == set(st.body_group)
+        assert st.direct_sources is not None
+        before = [u.unit_id for u in st.direct_sources[0]]
+        fixed = max(before.index("Bag"), before.index("Bag.position")) + 1
+        assert ids[:fixed] == before[:fixed]
+        assert ids[fixed] == f"Bag.{target}"
+        assert fixed < 4
         assert sorted(ids) == sorted(u.unit_id for u in rows)
         assert not order or order == ids
         order = ids
@@ -107,8 +112,8 @@ async def test_both_results_keep_source_and_cursor_order(query: str, target: str
         question=query,
     )
     assert st.result.tokens_returned <= cap
-    assert all(u.body and not u.elided for u in st.result.units[:3])
-    assert [u.unit_id for u in st.result.units[:3]] == order[:3]
+    assert all(u.body and not u.elided for u in st.result.units[:4])
+    assert [u.unit_id for u in st.result.units[:4]] == order[:4]
 
 
 @pytest.mark.parametrize(
@@ -234,6 +239,96 @@ async def test_follow_local_helpers_across_multiple_calls(write: str) -> None:
     st = _named()
     await place_python_protocols(cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _MEMBER, [])
     assert bool(st.body_group) == (write == "self.data = []")
+
+
+@pytest.mark.parametrize("replacement", ["super", "method", "alias", "earlier method"])
+async def test_other_methods_can_replace_a_constructor_helper(replacement: str) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = "    def __init__(self, data): self.build(data)\n"
+    _, setup = _type("Bag", cls.end_line, ("setup", "(self, data): self.data = data"))
+    cls.body += "    def setup(self, data):\n    build = setup\n"
+    cls.end_line += 2
+    rows.append(setup)
+    if replacement == "super":
+        cls.body = cls.body.replace("class Bag:", "class Bag(Parent):")
+        rows.extend(_type("Parent", 1, ("__init__", "(self, data): self.position = data.index")))
+        init.body = "    def __init__(self,data): super().__init__(data)\n"
+    elif replacement == "earlier method":
+        init.body = "    def __init__(self,data): self.build = other; self.build(data)\n"
+    else:
+        target = "setup" if replacement == "method" else "build"
+        rows.append(
+            CodeUnit(
+                unit_id="patch",
+                path=cls.path,
+                kind="other",
+                symbol="",
+                start_line=32,
+                end_line=32,
+                body=f"Bag.{target} = other\n",
+            )
+        )
+    st = _named()
+    assert (
+        await place_python_protocols(cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _MEMBER, [])
+        is rows
+    )
+    assert not st.body_group
+
+
+async def test_numeric_index_does_not_reserve_an_unrelated_method() -> None:
+    st = _named()
+    rows = _rows()
+    extra = rows[2]
+    extra.symbol = "util2::index"
+    ranked = await place_python_protocols(
+        cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _MEMBER, []
+    )
+    assert ranked[2].unit_id == "Bag.__contains__"
+    assert st.direct_sources and extra.unit_id not in st.direct_sources[1]
+    st = _named()
+    rows = _rows()
+    rows[1].body = rows[1].body.replace("def position(", "def index(")
+    rows[0].body = rows[0].body.replace("def position(", "def index(")
+    rows[0].symbol = "src.queue::Bag::index"
+    await place_python_protocols(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        rows,
+        _MEMBER.replace("bag.position", "bag.index"),
+        [],
+    )
+    assert st.direct_sources and rows[0].unit_id in st.direct_sources[1]
+
+
+async def test_a_larger_card_cannot_displace_the_named_call() -> None:
+    rows = _rows(True)
+    rows.insert(4, rows.pop(1))
+    for i, u in enumerate(rows, 1):
+        u.vector_rank = i
+        u.score = (1.0 if i <= 5 else 0.1) / i
+    st = _named()
+    ranked = await _order(st, rows, _BINARY)
+    assert [u.unit_id for u in ranked[:5]] == [u.unit_id for u in rows[:5]]
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=354,
+        track_path="",
+        embedder=None,
+        question=_BINARY,
+    )
+    assert st.result.tokens_returned <= 354
+    assert st.result.units[4].unit_id == "Bag.position"
+    assert st.result.units[4].body == rows[4].body
 
 
 @pytest.mark.parametrize(

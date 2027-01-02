@@ -368,7 +368,7 @@ def _dependencies(fn: _Function, owner: str) -> set[str] | None:
     for node, parent in parents.items():
         if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
             continue
-        if node.id == owner:
+        if node.id in {owner, "super"}:
             return None
         if node.id != receiver:
             continue
@@ -412,6 +412,8 @@ def _helpers(
                 local[key] = local[value]
     counts = binding_counts(ast.walk(cls))
     pending = set(indices)
+    used: set[str] = set()
+    chain = []
     if "__init__" in methods:
         pending.add(methods["__init__"])
     seen: set[int] = set()
@@ -421,13 +423,15 @@ def _helpers(
         i = pending.pop()
         seen.add(i)
         fn = _method(ranked[i], for_writes=i not in indices and i != methods.get("__init__"))
-        if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names | _LOOKUP):
+        if not isinstance(fn, ast.FunctionDef):
             return False
+        chain.append(fn)
         reads = _dependencies(fn, cls.name)
         if reads is None:
             return False
         for key in reads & local.keys():
             target = local[key]
+            used.update((key, target))
             if counts[key] != 1 or counts[target] != 1 or target in names | {"__new__", "__init__"}:
                 return False
             if target not in methods:
@@ -435,6 +439,11 @@ def _helpers(
                 continue
             if methods[target] not in seen:
                 pending.add(methods[target])
+    # A helper can be replaced through its alias before a later call.
+    protected = names | _LOOKUP | used
+    if any(writes_attribute(ast.walk(fn), protected) for fn in chain):
+        return False
+    names.update(used)
     for i in seen:
         needed[bare_name(ranked[i].symbol)] = i
     checked = {unnumbered(ranked[i].symbol) for i in seen}
@@ -652,15 +661,25 @@ async def place_python_protocols(
             or (st.result.budget is not None and not st.result.budget.left_ms())
         ):
             return ranked
-    names = set(re.findall(r"\b\w+\b", query))
+    names = set(re.findall(r"\b\w+\b", usage.subject))
     named = tuple(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if i == idx or bare_name(unnumbered(u.symbol)) in names
     )
     reserved = tuple(i for i in named if i not in selected or i < _FIRST_PAGE)
+    # A larger preceding card could push an affordable named body off
+    # the end of a short page even if its position stayed the same.
+    fixed = max(i + 1 for i in (idx, selected[0]) if i < _FIRST_PAGE)
     placed = _place(
-        st, ranked, usage.subject, hidden, selected, priority=(idx, *selected), reserved=reserved
+        st,
+        ranked,
+        usage.subject,
+        hidden,
+        selected,
+        priority=(idx, *selected),
+        reserved=reserved,
+        fixed=fixed,
     )
     if placed is not ranked:
         if usage.subject != query:
