@@ -36,7 +36,8 @@ interface Props {
 export const COPY_TEXT_EXPIRES = "The copy's text is removed when this memory's expiry passes.";
 
 /** What the dialog says when the memory is no longer the version its drawer shows. */
-export const MEMORY_CHANGED = "This memory changed since it was opened, so nothing was proposed. Reload it and try again.";
+export const MEMORY_CHANGED =
+  "This memory changed since it was opened, so nothing was proposed. Reload it and try again.";
 
 /** A row's version as text: the number is rounded past 2^53. */
 const versionOf = (row: MemoryDetail) => row.version_text ?? String(row.version ?? "");
