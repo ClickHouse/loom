@@ -793,3 +793,55 @@ async def test_a_default_writer_shows_the_entire_dispatch(outer: str, dispatch: 
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
     assert st.result.units[3].body == switch
     assert st.result.tokens_returned <= 700
+
+
+def _forwarded_callback(parameter: str, body: str, result: str = "") -> list[CodeUnit]:
+    rows = _rows()
+    source = rows[4]
+    caller = source.body.replace("collect(b, mode)", "collect(b, mode); emit(b, mode, replace)")
+    rows[4] = _unit("Load", caller, source.start_line)
+    header = f"func emit(b *builder, mode string, {parameter} func(*builder, string))"
+    rows.append(_unit("emit", f"{header}{result} {{ {body} }}", 1000))
+    replacement = """func replace(b *builder, mode string) {
+    b.sheet.Text = b.sheet.Summary()
+    b.sheet.Starts = nil
+}"""
+    rows.append(_unit("replace", replacement, 1010))
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("parameter", "body"),
+    [
+        ("collect", "collect(b, mode)"),
+        ("fn", "fn(b, mode)"),
+        ("fn", "collect := fn; collect(b, mode)"),
+        ("fn", "var collect = fn; collect(b, mode)"),
+        ("fn", "var _, collect = mode, fn; collect(b, mode)"),
+        ("fn", "_, collect := mode, fn; collect(b, mode)"),
+        ("fn", "if collect := fn; enabled(mode) { collect(b, mode) }"),
+        ("fn", "for _, collect := range []func(*builder, string){fn} { collect(b, mode) }"),
+        (
+            "fn",
+            "switch collect := any(fn).(type) { case func(*builder, string): collect(b, mode) }",
+        ),
+        ("emit", "emit(b, mode)"),
+    ],
+)
+async def test_a_local_callback_can_shadow_the_package_helper(parameter: str, body: str) -> None:
+    await _keeps_lead(_forwarded_callback(parameter, body), budget=700)
+
+
+async def test_a_named_result_can_shadow_the_package_helper() -> None:
+    rows = _forwarded_callback(
+        "fn", "collect = fn; collect(b, mode); return", " (collect func(*builder, string))"
+    )
+    await _keeps_lead(rows, budget=700)
+
+
+async def test_unshadowed_package_calls_still_reach_the_writer() -> None:
+    rows = _forwarded_callback("fn", 'if mode == "" { emit(b, "next", fn) }; collect(b, mode)')
+    st = _state()
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]

@@ -373,6 +373,20 @@ def _field_use(selector: Any) -> bool:
     )
 
 
+def _package_calls(node: Any, calls: dict[str, int]) -> dict[str, int]:
+    """A parameter or local binding can redirect a call to a different function."""
+    visible = calls.copy()
+    declaration = _field(node, "name")
+    for use in named_descendants(node, stop_at="func_literal"):
+        if (
+            use.type == "identifier"
+            and use != declaration
+            and use != _field(use.parent, "function")
+        ):
+            visible.pop(_text(use), None)
+    return visible
+
+
 def _branch(
     node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str]
 ) -> list[tuple[int, int]] | None:
@@ -384,6 +398,7 @@ def _branch(
     obj = params[position][0]
     if obj == "_":
         return []
+    forwarded = _package_calls(node, calls)
     body = list(named_descendants(_field(node, "body"), stop_at="func_literal"))
     matches = [
         n for n in body if n.type == "if_statement" and _collects(n, f"{obj}.{member}", fields)
@@ -429,7 +444,7 @@ def _branch(
             continue
         if parent.type == "argument_list":
             # Follow recursion among the helpers covered by this same check.
-            if calls.get(_text(parent.parent, "function")) != _parts(parent).index(use):
+            if forwarded.get(_text(parent.parent, "function")) != _parts(parent).index(use):
                 return None
             continue
         if parent.type != "selector_expression" or parent == _field(parent.parent, "function"):
@@ -624,15 +639,12 @@ def _writer(
     owner = method.symbol.rpartition("::")[0]
     if field_type(units, f"{package}::{typ}", member, embedded=False) != owner:
         return ()
-    declaration = _INERT.sub(" ", source.source.decode())
     calls = _calls(source.node, binding, result, bare_name(method.symbol))
-    if not 1 <= len(calls) <= 4:
+    if not 1 <= len(calls) <= 4 or _package_calls(source.node, calls) != calls:
         return ()
     matches = []
     for name in calls:
         symbol = f"{package}::{name}"
-        if re.search(rf"(?<![\w.]){name}\b(?!\()", declaration):
-            return ()
         if not (pair := _chunks(ranked, duplicates, symbol, producer.path)):
             return ()
         unit, head = pair
