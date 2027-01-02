@@ -1,0 +1,271 @@
+"""Keep the source for operations on one Python object in a behavior question."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_python_operations
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from tests.unit.test_code_python_operations import _other, _type
+from tests.unit.test_code_related_methods import _order, _state
+
+_INDEX = (
+    "With `data = [1, 2]`, I build `table = Table(parse(data), source=data)`. "
+    "What does `table[0].fields['size']` contain? What does `table[3]` return?"
+)
+_DECORATOR = (
+    "I use `@bus.register('emit', strict=True)` on a `Bus`. For `'bad'`, it raises `LookupError`. "
+    "If I call `Client({'emit': True}, bus=bus).send()`, what happens? "
+    "What does `bus.accepts('bad')` return?"
+)
+_PAIR = (
+    "I make `bus = queue.Bus(['A', 'B'])`. What does `bus.accepts('a')` return? "
+    "Which `.value` strings come from `bus.complete('b')`?"
+)
+
+
+def _named(name: str) -> _SearchState:
+    st = _state()
+    st.definition_rows = [
+        {
+            "chunk_id": name,
+            "symbol_ids": [name],
+            "kind": "function" if name == "other1" else "class_skeleton",
+            "path": "util1.py" if name == "other1" else "src/queue.py",
+            "scope": "util1::build" if name == "other1" else "src.queue::Bus",
+        }
+    ]
+    st.work["named_definitions"] = 1
+    return st
+
+
+def _index() -> list[CodeUnit]:
+    owner, init, get = _type(
+        "Table",
+        3,
+        (
+            "__init__",
+            "(self, values, *, source):\n"
+            "        self.items = {k: v for k, v in values}\n"
+            "        self.source = source",
+        ),
+        ("__getitem__", "(self, key):\n        return self.items.get(key, self.source[key])"),
+    )
+    rows = _other(7)
+    rows[0].via = "both"
+    rows[0].symbol = "util0::parse"
+    rows[1].symbol = "util1::build"
+    return [*rows[:2], owner, *rows[2:4], init, *rows[4:], get]
+
+
+def _bus() -> list[CodeUnit]:
+    owner, init, register, check, accepts, complete = _type(
+        "Bus",
+        6,
+        ("__init__", "(self, values=()): self.values = values"),
+        (
+            "register",
+            "(self, name, strict=False):\n"
+            "        def bind(fn):\n"
+            "            self.handlers[name] = (strict, fn)\n"
+            "            return fn\n"
+            "        return bind",
+        ),
+        ("check", "(self, name): return name in self.values"),
+        ("accepts", "(self, name): return self.check(name)"),
+        ("complete", "(self, prefix): return (v for v in self.values if self.check(v))"),
+    )
+    init.body = "# The registry starts empty.\n" + init.body
+    rows = _other(8)
+    rows[1].symbol = "util1::emit"
+    return [register, owner, rows[0], check, *rows[1:], accepts, init, complete]
+
+
+@pytest.mark.parametrize("query", [_INDEX, _DECORATOR, _PAIR])
+async def test_one_binding_supplies_the_missing_bodies_without_moving_named_results(
+    query: str,
+) -> None:
+    if query == _INDEX:
+        rows, resolved = _index(), "other1"
+        expected = ["other0", "other1", "Table", "Table.__init__", "Table.__getitem__"]
+        pair = ("Table.__init__", "Table.__getitem__")
+    elif query == _DECORATOR:
+        rows, resolved = _bus(), "Bus"
+        expected = ["Bus.register", "Bus", "Bus.accepts", "Bus.check", "other1"]
+        pair = ("Bus.register", "Bus.accepts")
+    else:
+        rows, resolved = _bus(), ""
+        rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+        expected = ["Bus.complete", "Bus.check", "Bus.accepts", "other0", "Bus.register"]
+        pair = ("Bus.complete", "Bus.accepts")
+    for rank, unit in enumerate(rows, 1):
+        unit.score = 1 / rank
+        unit.vector_rank = rank
+    original = [u.model_copy() for u in rows]
+    order: list[str] = []
+    for k in (1, 3, 5, 10):
+        st = _named(resolved) if resolved else _state()
+        ranked = await _order(st, rows, query, k=k)
+        ids = [u.unit_id for u in ranked]
+        assert ids[:5] == expected
+        assert not order or ids == order
+        order = ids
+        assert st.body_group == pair
+        assert st.direct_sources is not None
+        assert st.result.pool == ranked
+        assert [u.score for u in ranked] == [u.score for u in rows]
+        assert sorted(u.vector_rank for u in ranked) == list(range(1, len(rows) + 1))
+    assert rows == original
+    _, cap = budget_units(ranked[:5], 0)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.tokens_returned <= cap
+    assert all(u.body and not u.elided for u in st.result.units)
+    assert [u.unit_id for u in st.result.units] == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _INDEX.replace("table =", "table = other ="),
+        _INDEX.replace("Table(", "other.Table("),
+        _INDEX.replace("Table(", "make("),
+        _INDEX.replace("source=data", "invalid=data"),
+        _INDEX.replace(", source=data", ""),
+        _INDEX.replace("table[3]", "table[3] = item"),
+        _INDEX.replace("`table[3]` return", "`table[3]` = item do"),
+        _INDEX.replace("does `table[3]` return", "happens when I delete `table[3]`"),
+        _INDEX.replace("table[3]", "other[3]"),
+        _INDEX.replace("table[3]", "'table[3]'"),
+        _INDEX.replace("What does", "I reassign `table = other`. What does", 1),
+        _INDEX.replace("What does", "I set table = other. What does", 1),
+        _INDEX.replace("What does", "I change `Table.__getitem__`. What does", 1),
+        _INDEX.replace("What does", "I set `table.__class__ = Other`. What does", 1),
+        _INDEX.replace("What does", "I change `table`. What does", 1),
+        _INDEX + " Who calls `parse`?",
+        _INDEX + " Where is `Table` defined?",
+        _DECORATOR.replace("bus.accepts", "other.accepts"),
+        _DECORATOR.replace("bus.accepts('bad')", "bus.accepts()"),
+        _DECORATOR.replace("strict=True", "other=True"),
+        _DECORATOR.replace("on a", "beside a"),
+        _DECORATOR.replace("bus=bus", "bus=(bus := other)"),
+        _DECORATOR + " What does `another.accepts('bad')` return?",
+    ],
+)
+def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str) -> None:
+    rows, st = (_index(), _named("other1")) if "table" in query else (_bus(), _named("Bus"))
+    assert place_python_operations(st, rows, query, []) is rows
+    assert not st.body_group and not st.direct_sources
+
+
+@pytest.mark.parametrize("i", [2, 5, 9])
+@pytest.mark.parametrize("hidden", [True, False])
+def test_competing_source_cannot_identify_a_binding(i: int, hidden: bool) -> None:
+    rows, st = _index(), _named("other1")
+    other = rows[i].model_copy(update={"unit_id": "duplicate"})
+    if not hidden:
+        rows.append(other)
+    assert place_python_operations(st, rows, _INDEX, [other] if hidden else []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "part",
+    ["owner", "factory", "header", "hook", "duplicate", "write", "prefix", "outside", "partial"],
+)
+def test_conflicting_declarations_keep_the_order(part: str) -> None:
+    rows, st = _bus(), _named("Bus")
+    hidden: list[CodeUnit] = []
+    if part in {"owner", "factory"}:
+        hidden.append(
+            rows[1].model_copy(
+                update={
+                    "unit_id": "replacement",
+                    "symbol": "src.other::Bus",
+                    "path": "src/other.py",
+                    "kind": "function" if part == "factory" else "class_skeleton",
+                }
+            )
+        )
+    elif part == "header":
+        rows[1].body = rows[1].body.replace("class Bus:", "class Bus(metaclass=Factory):")
+    elif part == "hook":
+        rows[1].body += "    def __getattribute__(self, name): pass\n"
+        rows[1].end_line += 1
+    elif part == "duplicate":
+        hidden.append(
+            rows[-3].model_copy(update={"unit_id": "replacement", "symbol": rows[-3].symbol + "#2"})
+        )
+    elif part == "write":
+        rows[-2].body = rows[-2].body.replace("self.values =", "self.accepts =")
+    elif part == "prefix":
+        rows[-3].body = "    @staticmethod\n" + rows[-3].body
+    elif part == "outside":
+        rows[-3].end_line = rows[1].end_line + 1
+    else:
+        rows[-3].elided = True
+    assert place_python_operations(st, rows, _DECORATOR, hidden) is rows
+    assert not st.body_group and not st.direct_sources
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_an_expired_budget_leaves_the_page_untouched(available: bool) -> None:
+    st, rows = _state(), _index()
+    st.result.budget = Mock(
+        partial=False, allows=Mock(return_value=available), left_ms=Mock(return_value=0)
+    )
+    assert place_python_operations(st, rows, _INDEX, []) is rows
+    assert not st.body_group and not st.direct_sources
+
+
+async def test_a_short_page_keeps_the_earlier_source() -> None:
+    rows, st = _index(), _named("other1")
+    rows[0].body = "def parse(data): return " + repr("x" * 700) + "\n"
+    ranked = place_python_operations(st, rows, _INDEX, [])
+    assert ranked is not rows
+    cards, _ = budget_units(rows[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [rows[0], *cards[1:]]))
+    assert budget_units(rows[:5], cap)[0][0].body
+    assert budget_units(ranked[:5], cap, body_group=(3, 4))[0][0].elided
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_INDEX,
+    )
+    assert st.result.tokens_returned <= cap
+    assert all(u.body for u in st.result.units[:3])
+    assert [u.unit_id for u in st.result.units[:3]] == [u.unit_id for u in rows[:3]]
+
+
+def test_a_read_already_on_the_page_keeps_its_slot() -> None:
+    st, rows = _state(), _index()
+    rows[3], rows[-1] = rows[-1], rows[3]
+    query = "With `values = Table([1, 2], source=data)`, what does `values[2]` return?"
+    ranked = place_python_operations(st, rows, query, [])
+    assert ranked[:4] == rows[:4]
+    assert st.body_group == ("Table.__getitem__", "Table.__init__")
+    assert ranked[4].unit_id == "Table.__init__"

@@ -240,6 +240,12 @@ def place_python_operations(
         selected = select_instance(ranked, query, duplicates, resolved)
         if budget is not None and not budget.left_ms():
             return ranked
+    if not selected and "`" in query and ("=" in query or "@" in query):
+        from server.code.app.search.python_bound_operations import place_bound_operations
+
+        placed = place_bound_operations(st, ranked, query, duplicates)
+        if placed is not ranked:
+            return placed
     if not selected:
         budget = st.result.budget
         if (

@@ -1,0 +1,301 @@
+"""Select operations tied to one Python receiver in inline examples."""
+
+from __future__ import annotations
+
+import ast
+import re
+from typing import NamedTuple
+
+from server.code.api.models_search import SEARCH_MAX_RESULTS
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import asks_for_implementation, is_generated_file
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    namespace_access,
+    writes_attribute,
+)
+from server.code.app.search.python_callback import _known_prefix
+from server.code.app.search.python_local_helpers import _local_method, _supplied
+from server.code.app.search.python_operations import _methods, _names_owner
+from server.code.app.search.ranked_python import plain_function, production_source, source_lines
+from server.code.app.search.receiver_methods import (
+    _calls,
+    _consistent_outlines,
+    _Function,
+    _outline_source,
+    _unchanged,
+)
+from server.code.app.search.related_methods import _place
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
+from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.units import CodeUnit
+
+
+class _Example(NamedTuple):
+    owner: str
+    create: ast.Call | None
+    calls: dict[str, ast.Call]
+    subject: str
+
+
+def _binding(parts: list[str]) -> tuple[int, str, str, ast.Call | None] | None:
+    matches: list[tuple[int, str, str, ast.Call | None]] = []
+    for i in range(1, len(parts), 2):
+        text = parts[i].strip()
+        if assigned := re.fullmatch(r"([a-z_]\w*)\s*=\s*((?:\w+\.)*[A-Z]\w*)\s*\(.*\)", text):
+            match ast.parse(text).body:
+                case [ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call)] if (
+                    name == assigned[1] and ast.get_source_segment(text, call.func) == assigned[2]
+                ):
+                    matches.append((i, name, assigned[2], call))
+                case _:
+                    return None
+        elif (
+            (decorated := re.match(r"@([a-z_]\w*)\.\w+\(", text))
+            and i + 2 < len(parts)
+            and re.fullmatch(r" on (?:an? |the )?", parts[i + 1])
+            and re.fullmatch(r"[A-Z]\w*", parts[i + 2])
+        ):
+            matches.append((i, decorated[1], parts[i + 2], None))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _item(node: ast.expr, receiver: str) -> ast.Call | None:
+    # A projection after the subscript still reads the original object.
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            if node.value.id == receiver:
+                return ast.Call(func=node.value, args=[node.slice], keywords=[])
+            return None
+        node = node.value
+    return None
+
+
+def _example(query: str) -> _Example | None:
+    from server.code.app.search.function_question import _QUOTED_INPUT, asks_for_behavior_source
+
+    parts = query.split("`")
+    prose = " ".join(parts[::2])
+    if (
+        len(parts) % 2 == 0
+        or not 5 <= len(parts) <= 33
+        or "``" in query
+        or "#" in query
+        or any(re.search(r"""[='"]\s*$""", part) for part in parts[:-1:2])
+        or re.search(r"\b(?:setattr|delattr|exec|eval|mock|patch)\b", query)
+        or not asks_for_implementation(prose)
+        or not asks_for_behavior_source(query)
+        or not (binding := _binding(parts))
+    ):
+        return None
+    start, name, owner, create = binding
+    target = owner.rpartition(".")[2]
+    if (
+        re.search(rf"\b(?:{name}|{target})\b", prose)
+        or len(re.findall(rf"\b{target}\b", query)) != 1
+        or ("." in owner and len(re.findall(rf"\b{owner.partition('.')[0]}\b", query)) != 1)
+        or (create and any(isinstance(n, ast.NamedExpr) for n in ast.walk(create)))
+    ):
+        return None
+    calls: dict[str, ast.Call] = {}
+    for i in range(1, len(parts), 2):
+        text = parts[i].strip()
+        # A literal key in an input is not a request for a namesake function.
+        parts[i] = _QUOTED_INPUT.sub("''", text)
+        if (
+            i > start
+            and (other := re.match(r"([a-z_]\w*)\s*(?:\[|\.\w+\s*\()", text))
+            and other[1] != name
+        ):
+            return None
+        if (create and i == start) or not re.search(rf"\b{name}\b", text):
+            continue
+        if i < start or re.match(r"\s*[-+*/%@&|^<>]*=(?!=)", parts[i + 1]):
+            return None
+        node = ast.parse(text.removeprefix("@") if i == start else text, mode="eval").body
+        uses = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == name]
+        if len(uses) != 1:
+            return None
+        # Passing the object as an option is not another method call on it.
+        if isinstance(node, ast.Call) and any(
+            isinstance(n, ast.keyword) and n.arg and n.value is uses[0] for n in ast.walk(node)
+        ):
+            continue
+        rest = "".join(parts[i + 1 :: 2])
+        if i != start and not re.split(r"(?<=[.?!])\s+", rest, maxsplit=1)[0].endswith("?"):
+            return None
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.value is uses[0]
+        ):
+            if node.func.attr in calls or node.func.attr.startswith("__"):
+                return None
+            calls[node.func.attr] = node
+        elif create and (item := _item(node, name)):
+            if re.search(
+                r"\b(?:del|delete|set|assign to|replace|write to)\s*$", parts[i - 1], re.I
+            ):
+                return None
+            calls["__getitem__"] = item
+        else:
+            return None
+    if calls.keys() == {"__getitem__"} and create:
+        calls = {"__init__": create, **calls}
+    elif len(calls) != 2 or "__getitem__" in calls:
+        return None
+    return _Example(owner, create, calls, "`".join(parts))
+
+
+def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) -> int | None:
+    prefix, _, name = example.owner.rpartition(".")
+    owners = [
+        i
+        for i, u in enumerate((*ranked, *hidden))
+        if u.kind in {"class_skeleton", "function"}
+        and u.symbol.count("::") == 1
+        and bare_name(unnumbered(u.symbol)) == name
+        and production_source(u, methods=True)
+    ]
+    if len(owners) != 1 or owners[0] >= min(len(ranked), _POOL_KEEP):
+        return None
+    idx = owners[0]
+    outline = ranked[idx]
+    module = outline.symbol.partition("::")[0]
+    source = module.removeprefix("src.").removesuffix(".__init__")
+    # A named method must be declared directly on the class. For indexing
+    # also exclude inherited lookup and allocation.
+    bases = r"(?:object)?" if "__getitem__" in example.calls else r"[\w., \[\]]*"
+    if (
+        outline.kind != "class_skeleton"
+        or outline.via != "both"
+        or outline.granularity != "unit"
+        or len(outline.body) > MAX_BODY_CHARS
+        or is_generated_file(outline.path)
+        or (prefix and prefix not in {source, source.rpartition(".")[0]})
+        or not re.fullmatch(
+            rf"class {name}(?:\({bases}\))?:\s*", _outline_source(outline).partition("\n")[0]
+        )
+        or not _names_owner([outline, *ranked], hidden, module, name, name)
+    ):
+        return None
+    return idx
+
+
+def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
+    if not (fn := plain_function(unit, [])):
+        return None
+    # A copied docstring or comment can precede the physical lines.
+    # An unaccounted decorator can change dispatch.
+    source = "".join(source_lines(unit))
+    prefix = unit.body[: -len(source)]
+    if not _known_prefix(unit, source, fn) and any(
+        line.strip() and not line.lstrip().startswith("#") for line in prefix.splitlines()
+    ):
+        return None
+    args = fn.args.posonlyargs or fn.args.args
+    if (
+        not args
+        or args[0].arg != "self"
+        or binding_counts(ast.walk(fn))["self"] != 1
+        or any(namespace_access(n) for n in ast.walk(fn))
+        or writes_attribute(ast.walk(fn), {"__class__"})
+        or (call and _supplied(fn, call, bound=True) is None)
+    ):
+        return None
+    return fn
+
+
+def _members(
+    ranked: list[CodeUnit], hidden: list[CodeUnit], idx: int, example: _Example
+) -> tuple[tuple[int, ...], set[int]] | None:
+    outline = ranked[idx]
+    positions = [i for i, u in enumerate(ranked) if u.path == outline.path]
+    local = [ranked[i] for i in positions]
+    methods = _methods(local, outline.symbol)
+    required = {"__init__": example.create, **example.calls}
+    if not required.keys() <= methods.keys():
+        return None
+    selected = tuple(positions[methods[n]] for n in example.calls)
+    if (
+        max(selected) >= _POOL_KEEP
+        or any(ranked[i].via != "both" for i in selected)
+        or ("__getitem__" in example.calls and idx >= _FIRST_PAGE)
+        or ("__getitem__" not in example.calls and 0 not in selected)
+        or (idx >= _FIRST_PAGE and "." not in example.owner)
+    ):
+        return None
+    checked = [methods[n] for n in required]
+    symbols = {local[i].symbol for i in checked}
+    if any(
+        u.path == outline.path and unnumbered(u.symbol) in symbols for u in hidden
+    ) or not _consistent_outlines(local + hidden, hidden, {outline.symbol}, checked):
+        return None
+    chain: list[_Function] = []
+    for name, call in required.items():
+        if not (fn := _direct(local[methods[name]], call)):
+            return None
+        chain.append(fn)
+    # The initializer is already in the chain. A lookup can construct another
+    # instance through self.__class__ without replacing the receiver.
+    slots = {n: [i] for n, i in methods.items() if n != "__init__"}
+    if not _unchanged(local, slots, chain, hidden, read_method=_local_method):
+        return None
+    helpers = set().union(*(_calls(fn, include_discarded=True) for fn in chain))
+    keep = {positions[methods[n]] for n in helpers & methods.keys()}
+    return selected, {i for i in keep if i < _FIRST_PAGE}
+
+
+def place_bound_operations(
+    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.app.search.function_question import group_subject
+
+    budget = st.result.budget
+    if (
+        not query.endswith("?")
+        or len(query) > 2048
+        or len(ranked) + len(hidden) > 3 * _POOL
+        or any(u.namespace for u in hidden)
+        or st.result.path_prefix
+        or st.imported_id
+        or st.supporting_ids
+        or any(row.get("ambiguous_scope") for row in st.definition_rows)
+        or (budget is not None and not budget.allows(1))
+    ):
+        return ranked
+    try:
+        example = _example(query)
+    except (SyntaxError, ValueError, RecursionError):
+        return ranked
+    if (
+        not example
+        or (idx := _owner(ranked, hidden, example)) is None
+        or not (members := _members(ranked, hidden, idx, example))
+        or (budget is not None and not budget.left_ms())
+    ):
+        return ranked
+    selected, keep = members
+    if not group_subject(
+        example.subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)
+    ):
+        return ranked
+    ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    names = set(re.findall(r"\b\w+\b", query))
+    keep.update(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if u.unit_id in ids or (i not in selected and bare_name(unnumbered(u.symbol)) in names)
+    )
+    keep.update(i for i in selected if i < _FIRST_PAGE)
+    fixed = idx + 1 if idx < _FIRST_PAGE else 1
+    placed = _place(
+        st, ranked, example.subject, hidden, selected, fixed=fixed, reserved=tuple(keep)
+    )
+    if placed is not ranked:
+        st.group_question = example.subject
+        st.direct_sources = (
+            ranked,
+            frozenset(ranked[i].unit_id for i in keep if i < SEARCH_MAX_RESULTS),
+        )
+    return placed
