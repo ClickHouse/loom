@@ -106,7 +106,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. `run` exits 2 on every
+until rung L passes, so a fault rung L can find costs nothing. A fresh hosted run refuses
+results that record services still billing, which `drop` takes. `run` exits 2 on every
 refusal, and when one of its JSON input files is missing or holds no JSON object, the
 refusal names it. A hosted rung stops and drops its services once its spend reaches
 `--spend-cap-usd`. This harness runs rungs L, H1 and H2. The generator is load, not
@@ -789,14 +790,32 @@ def rig_refusal(args: argparse.Namespace) -> str | None:
     return None
 
 
+def billing_refusal(args: argparse.Namespace) -> str | None:
+    """Why a fresh hosted run may not write over `--out`: it records services still billing,
+    those a run kept (`kept`) or a killed run's (`running`), which `drop` and `guard` find
+    only there. OSError or ValueError naming `--out` when it holds no JSON object."""
+    if args.resume or not Path(args.out).exists():
+        return None
+    earlier = gates.read_object(args.out)
+    if "kept" in earlier or "running" in earlier:
+        return (
+            f"{args.out} records services still billing, which a fresh run would overwrite: "
+            f"take them with `content_scale.py drop --results {args.out}`, or continue that "
+            "run with --resume"
+        )
+    return None
+
+
 def _refused(args: argparse.Namespace) -> str | None:
     """Why `run` may not start. Each check returns its reason, or raises OSError or
-    ValueError naming an input file it cannot use, which `run` refuses on too."""
+    ValueError naming an input file it cannot use, which `run` refuses on too. A hosted rung
+    checks first that it would overwrite no record of services still billing."""
     rung = gates.RUNGS[args.rung]
     endpoints = (
         {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
     )
-    why = gates.hosted_refusal(rung, endpoints, args.approve_spend)
+    why = billing_refusal(args) if rung.hosted else None
+    why = why or gates.hosted_refusal(rung, endpoints, args.approve_spend)
     if why is None and rung.name == "H1":
         why = rung_l_refusal(args)
     if why is None and rung.name == "H3":
@@ -837,22 +856,30 @@ def saver(path: Path) -> Callable[[dict[str, Any]], None]:
 
 
 def run(args: argparse.Namespace) -> int:
+    """The rung `args` names, once no check refuses it (`_refused`). A hosted rung takes its
+    results' lock (`run_lock`) before its checks, which read a resumed run's results and
+    each service, so none reads a file a live run, a drop or a guard's reading writes. Rung
+    L's results are local: it takes no lock."""
+    if args.rung == "L":
+        return 2 if _refuses(args) else _rung_l(args)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with run_lock(out) as held:
+        if not held:
+            print(f"refused: {LOCK_HELD} {args.out}", file=sys.stderr)
+            return 2
+        return 2 if _refuses(args) else _hosted(args, out)
+
+
+def _refuses(args: argparse.Namespace) -> bool:
+    """Whether a check refuses `run` (`_refused`), printing why when one does."""
     try:
         why = _refused(args)
     except (OSError, ValueError) as e:  # an input file a check cannot use
         why = str(e)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
-        return 2
-    if args.rung == "L":
-        return _rung_l(args)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with run_lock(out) as held:
-        if not held:
-            print(f"refused: another run, or a drop, writes {args.out}", file=sys.stderr)
-            return 2
-        return _hosted(args, out)
+    return why is not None
 
 
 def _hosted(args: argparse.Namespace, out: Path) -> int:
@@ -925,6 +952,9 @@ def run_lock(path: Path) -> Iterator[bool]:
 
 # Why `drop` and `guard` leave the results of a run that holds its lock.
 RUN_LIVE = "the run is still running: it drops or keeps its services as it ends"
+# Why a hosted run does not start on results whose lock another process holds: a run holds
+# it while it lives, and a drop and each reading of a guard while they act.
+LOCK_HELD = "another run, a drop or a guard holds"
 
 
 @contextlib.contextmanager
