@@ -287,33 +287,28 @@ def _argument(
     return matches[0] if len(matches) == 1 else None
 
 
-def _uses_setup(fn: _Procedure, branch: Any, setup: set[Any]) -> bool:
-    """Distinguish a value tested or returned here from a write for a later loop."""
+def _can_exit(branch: Any) -> bool:
+    """A return inside a nested callback cannot finish the recursive worker."""
     pending = [branch]
     while pending:
         part = pending.pop()
         if part.type in _FUNCTIONS:
             continue
-        if part.type in _EXITS or part == part.parent.child_by_field_name("condition"):
-            if any(
-                ref.type in _LOCAL_NAMES and fn.function.calls._binding(ref) in setup
-                for ref in named_descendants(part)
-            ):
-                return True
-        else:
-            pending.extend(_children(part))
+        if part.type in _EXITS:
+            return True
+        pending.extend(_children(part))
     return False
 
 
-def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -> Any:
+def _last_alternative(steps: list[Any], recursion: int | None) -> Any:
     last = steps[0]
-    setup = set()
+    setup = False
     for stmt in steps[1:]:
         if recursion is not None:
             if stmt.end_byte > recursion:
                 break
             if stmt.type in {"variable_declaration", "lexical_declaration"}:
-                setup.update(_children(stmt))
+                setup = True
                 continue
             if stmt.type == "expression_statement":
                 # Include intervening effects only if another guard or exit follows.
@@ -321,9 +316,9 @@ def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -
             if stmt.type not in _EXITS:
                 if stmt.type != "if_statement":
                     break
-                if setup and not _uses_setup(fn, stmt, setup):
+                if setup and not _can_exit(stmt):
                     break
-                setup.clear()
+                setup = False
         last = stmt
         if stmt.type in _EXITS:
             break
@@ -367,7 +362,7 @@ def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | No
     recursion = min((site.start_byte for site in forwarded), default=None)
     if recursion is not None and recursion < step.end_byte:
         return None
-    last = _last_alternative(fn, steps[choices[0] :], recursion)
+    last = _last_alternative(steps[choices[0] :], recursion)
     branch = step.child_by_field_name("consequence")
     statements = _children(branch) if branch.type == "statement_block" else [branch]
     if not statements or statements[-1].type != "return_statement":

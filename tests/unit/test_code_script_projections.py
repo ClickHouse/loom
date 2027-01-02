@@ -727,6 +727,22 @@ async def test_a_scalar_conversion_can_precede_recursive_descent(guard: str) -> 
     assert worker.body.rstrip().endswith(guard)
 
 
+async def test_an_early_exit_can_be_independent_of_a_preceding_local() -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[9],
+        "return value;",
+        """const child = value.child;
+    if (!mode.lower) return value;
+    return menu(child, index, mode);""",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY.replace("fold: true", "fold: false"))
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 710)
+    assert page
+    assert page[0][1].body.rstrip().endswith("if (!mode.lower) return value;")
+
+
 async def test_a_result_buffer_for_recursion_leaves_the_scalar_answer_visible() -> None:
     rows = _rows(large=True)
     _replace(
