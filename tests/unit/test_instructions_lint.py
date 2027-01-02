@@ -756,7 +756,9 @@ def test_lint_commands_npm_defaults_and_last_make_target(tmp_path: Path) -> None
         tmp_path,
         {
             "AGENTS.md": "`npm run env` `npm run restart` `npm run start` "
-            "`pnpm run env` `yarn run restart` `npm --prefix web run start` `make gone`",
+            "`pnpm run env` `yarn run restart` `npm --prefix web run start` "
+            "`make scripts` `make scripts/build` `make gone`",
+            "scripts/build.sh": "echo ok",
             "package.json": "{}",
             "server.js": "",
             "web/package.json": "{}",

@@ -24,6 +24,8 @@ _BUILTINS = frozenset(
 """.split()
 )
 _MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
+# Common implicit Make rules can build an executable from a same-stem source.
+_MAKE_SOURCES = ".o .c .cc .C .cpp .p .f .F .m .r .s .S .mod .sh".split()
 _NAME = re.compile(r"[\w@][\w@.:/+%-]*")
 
 
@@ -283,10 +285,16 @@ class CommandChecks:
         if targets is None:
             return None
         for name in cmd.names:
-            if name in targets or _relative(posixpath.dirname(path), name) in self.tree:
+            if name in targets or any(_matches(p, name) for p in targets if "%" in p):
                 continue
-            if not any(_matches(pattern, name) for pattern in targets if "%" in pattern):
-                return True
+            target = _relative(posixpath.dirname(path), name)
+            if target is None:
+                return None
+            if not target or target in self.tree or self._is_directory(target):
+                continue
+            if any(target.removesuffix(".o") + ext in self.tree for ext in _MAKE_SOURCES):
+                return None
+            return True
         return False
 
 
