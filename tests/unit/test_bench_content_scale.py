@@ -305,6 +305,11 @@ def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
         capsys.readouterr().err
     )
     assert not out.exists()
+    # Rung L's rig check names the missing flag itself, whoever calls it.
+    args = cli.parser().parse_args(["run", "--out", str(out)])
+    assert cli.rig_refusal(args) == (
+        "rung L draws its corpus from the generator a rig calibrated: --rig"
+    )
 
 
 def _rig(tmp_path, checks: list[dict[str, str]], seed: int = 3) -> str:

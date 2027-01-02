@@ -106,17 +106,18 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. Any refusal exits 2, and
-names a JSON input file that is missing or holds no JSON object. It stops and drops its
-services once its spend reaches `--spend-cap-usd`. This harness runs rungs
-L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
-growth leg alone, take it whether its check passed or not, and rung L records the figures
-that read its neighbourhoods without judging them. The harness judges rung H3, which runs on
-the generator's vectors and refuses a generator whose rows are lighter than real ones at
-H1's checkpoints; H3's legs, which drive namespace moves and org deletion on content shards,
-are not in this harness yet, and the rung waits for searches served from content shards.
-Every run, the local one included, reads and writes only a stack of the ladder's own. `rig`
-and `run` measure: they are benchmark runs, not tests.
+until rung L passes, so a fault rung L can find costs nothing. Every refusal exits 2. When a
+JSON input file (`--model`, `--rig`, a resumed `--out`) is missing or holds no JSON object,
+the refusal names it. It stops and drops its services once its spend reaches
+`--spend-cap-usd`. This harness runs rungs L, H1 and H2. The generator is load, not
+evidence: rung L and H1's generator run, on its growth leg alone, take it whether its check
+passed or not, and rung L records the figures that read its neighbourhoods without judging
+them. The harness judges rung H3, which runs on the generator's vectors and refuses a
+generator whose rows are lighter than real ones at H1's checkpoints; H3's legs, which drive
+namespace moves and org deletion on content shards, are not in this harness yet, and the
+rung waits for searches served from content shards. Every run, the local one included, reads
+and writes only a stack of the ladder's own. `rig` and `run` measure: they are benchmark
+runs, not tests.
 
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
@@ -764,15 +765,17 @@ def _failing(checks: Sequence[gates.Check]) -> str:
 
 
 def rig_refusal(args: argparse.Namespace) -> str | None:
-    """Why rung L may not run on `--rig`'s generator: a resumed run's `--out` holds no run
-    of it, or one drawn with other figures. The run being resumed saved its spec and draw
-    before loading: a stack loaded from another generator or count holds documents the
-    truth would not, and rows of other readers, queries, writer rate or lexical weight are
-    not one run with the new ones. No flag sets the weight, so a file saved at another one
-    needs a fresh run. A file missing, holding no JSON object or, for `--rig`, no spec
-    raises, naming it (`content_scale_run.rig_generator`)."""
+    """Why rung L may not run on `--rig`'s generator: no `--rig`, or a resumed run's `--out`
+    holds no run of it, or one drawn with other figures. The run being resumed saved its
+    spec and draw before loading: a stack loaded from another generator or count holds
+    documents the truth would not, and rows of other readers, queries, writer rate or
+    lexical weight are not one run with the new ones. No flag sets the weight, so a file
+    saved at another one needs a fresh run. A file missing, holding no JSON object or, for
+    `--rig`, no spec raises, naming it (`content_scale_run.rig_generator`)."""
     from bench import content_scale_run
 
+    if not args.rig:
+        return "rung L draws its corpus from the generator a rig calibrated: --rig"
     _, generator = content_scale_run.rig_generator(args.rig)
     if not args.resume:
         return None
@@ -800,8 +803,6 @@ def _refused(args: argparse.Namespace) -> str | None:
         why = generator_refusal(args)
     if why is None and rung.hosted and rung.name not in gates.LEGS:
         why = f"rung {rung.name}'s legs are not in this harness yet"
-    if why is None and not rung.hosted and not args.rig:
-        why = "rung L draws its corpus from the generator a rig calibrated: --rig"
     # The build's capabilities refuse before a hosted run's own checks, which read its
     # corpus whole.
     why = why or gates.refusal(rung)
