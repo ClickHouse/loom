@@ -215,6 +215,12 @@ describe("upstream words", () => {
     expect(U.confirmOf("remove", change({ change: "retired" }), 1, U.rowReach(1)).title).toBe(
       "No longer rests on assumption/pg?",
     );
+    expect(U.confirmOf("remove", change({ change: "retired" }), 1, U.rowReach(1)).message).toBe(
+      "Removes your link to assumption/pg for every row at this key: 2 rows, 1 of them written by others, and settles their notes; the link stays if another author also holds it. Their text is not marked verified.",
+    );
+    expect(U.removeLinkConfirm("assumption/pg", undefined).message).toBe(
+      "Removes your link to assumption/pg for every row at this key; the link stays if another author also holds it.",
+    );
   });
 
   it("reports a run and each refusal", () => {
@@ -262,6 +268,14 @@ describe("upstream words", () => {
       "Settled by a server a release behind: this link's explanation and evidence were not kept, and it still rests on u.",
     );
     expect(U.behindLine(linked, "u")).toBeNull();
+    expect(U.otherAuthorsLine(linked, "u")).toBeNull();
+    expect(U.otherAuthorsLine({ ...linked, other_authors: 0 }, "u")).toBeNull();
+    expect(U.otherAuthorsLine({ ...linked, other_authors: 1 }, "u")).toBe(
+      "The link to u stays: 1 other author still holds it.",
+    );
+    expect(U.otherAuthorsLine({ ...linked, other_authors: 3 }, "u")).toBe(
+      "The link to u stays: 3 other authors still hold it.",
+    );
   });
 
   it("words the drawer's whole-row settles and the impact counts", () => {

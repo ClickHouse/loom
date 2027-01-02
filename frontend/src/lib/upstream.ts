@@ -256,7 +256,7 @@ export function confirmOf(
   if (kind === "remove")
     return {
       title: `No longer rests on ${key}?`,
-      message: `The link to ${key} goes for every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others, and their notes are settled. ${NOT_VERIFIED}`,
+      message: `Removes your link to ${key} for every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others, and settles their notes; the link stays if another author also holds it. ${NOT_VERIFIED}`,
       confirmLabel: "Remove the link",
     };
   if (kind === "repoint")
@@ -321,6 +321,14 @@ export function repointLine(result: LinkResult, upstreamKey: string): string | n
   if (kept?.reason === "other_successors" && kept.other_successors.length)
     return `Now rests on ${to}. ${upstreamKey} was also replaced by ${kept.other_successors.join(", ")}.`;
   return `Now rests on ${to}.`;
+}
+
+/** A tombstone whose edge stays live because other authors still hold rows of it, or null. */
+export function otherAuthorsLine(result: LinkResult, upstreamKey: string): string | null {
+  const n = result.other_authors ?? 0;
+  if (n <= 0) return null;
+  const who = n === 1 ? "1 other author still holds it" : `${n.toLocaleString()} other authors still hold it`;
+  return `The link to ${upstreamKey} stays: ${who}.`;
 }
 
 /** A settle a server a release behind ran as a plain re-link, or null when it ran it whole. */
@@ -430,7 +438,7 @@ export function removeLinkConfirm(
   if (c) return confirmOf("remove", c, 1, rowReach(c.also_settles_other_writers));
   return {
     title: `No longer rests on ${key}?`,
-    message: `The link to ${key} goes for every row at this key.`,
+    message: `Removes your link to ${key} for every row at this key; the link stays if another author also holds it.`,
     confirmLabel: "Remove the link",
   };
 }

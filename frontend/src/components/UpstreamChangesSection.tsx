@@ -274,9 +274,10 @@ export function UpstreamChangesSection({
         ],
         where,
       );
-      const line = U.behindLine(r, c.key) ?? U.repointLine(r, c.key);
+      const stayed = U.otherAuthorsLine(r, c.key);
+      const line = U.behindLine(r, c.key) ?? U.repointLine(r, c.key) ?? stayed;
       const also = otherSuccessors(r);
-      toast(line ?? U.resultLine(kind, 1, 0), "ok");
+      toast(line ?? U.resultLine(kind, 1, 0), stayed ? "info" : "ok");
       setNotice(line && also.length ? { from: memoryKey, line, also, change: c } : null);
     } catch (e) {
       toast(U.refusalLine(e, c.key), "error");

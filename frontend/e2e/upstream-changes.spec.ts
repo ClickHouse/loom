@@ -593,7 +593,7 @@ test("an expired upstream names no writer, has no Compare and removes its link a
   await expired.getByRole("button", { name: "No longer rests on assumption/region: plans/q1" }).click();
   const removal = page.getByRole("dialog", { name: "No longer rests on assumption/region?" });
   await expect(removal).toContainText(
-    "The link to assumption/region goes for every row at this key: 1 row, 0 of them written by others",
+    "Removes your link to assumption/region for every row at this key: 1 row, 0 of them written by others, and settles their notes; the link stays if another author also holds it.",
   );
   expect(links).toEqual([]);
   await removal.getByRole("button", { name: "Remove the link" }).click();

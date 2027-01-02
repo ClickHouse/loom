@@ -427,6 +427,62 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(screen.queryByRole("button", { name: U.restOnName("assumption/x2") })).toBeNull();
   });
 
+  it("says when the link stays because another author still holds it after removing from Links", async () => {
+    const clean = { ...FLAGGED, upstream_changes: [] };
+    vi.mocked(api.getMemory).mockResolvedValue(clean);
+    vi.mocked(memoryBacklinks).mockResolvedValue({
+      found: true,
+      links_in: [],
+      links_out: [{ memory_key: "assumption/x", relation: "depends_on", created_at: "2026-12-01 00:00:00" }],
+      digests: [],
+    });
+    vi.mocked(linkEdge).mockResolvedValue({
+      linked: false,
+      from_key: "decisions/db",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      other_authors: 1,
+      notes_settled: [],
+    });
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [writer], identity });
+    render(<MemoryInspector identity={identity} memoryKey="decisions/db" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText(clean.value as string);
+    await userEvent.click(screen.getByRole("button", { name: /Links/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "No longer rests on assumption/x" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      ...U.removeLinkConfirm("assumption/x", undefined),
+      danger: true,
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("The link to assumption/x stays: 1 other author still holds it.", "info"),
+    );
+  });
+
+  it("announces removal as done when no other author holds the link", async () => {
+    const clean = { ...FLAGGED, upstream_changes: [] };
+    vi.mocked(api.getMemory).mockResolvedValue(clean);
+    vi.mocked(memoryBacklinks).mockResolvedValue({
+      found: true,
+      links_in: [],
+      links_out: [{ memory_key: "assumption/x", relation: "depends_on", created_at: "2026-12-01 00:00:00" }],
+      digests: [],
+    });
+    vi.mocked(linkEdge).mockResolvedValue({
+      linked: false,
+      from_key: "decisions/db",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      other_authors: 0,
+      notes_settled: [],
+    });
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [writer], identity });
+    render(<MemoryInspector identity={identity} memoryKey="decisions/db" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText(clean.value as string);
+    await userEvent.click(screen.getByRole("button", { name: /Links/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "No longer rests on assumption/x" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.noLongerRestsOn("assumption/x"), "ok"));
+  });
+
   it("names the other upstreams above Save when the tab's group opened the editor", async () => {
     useStore.setState({ inspectedSection: { editFrom: "assumption/x" } });
     await open({ ...FLAGGED, upstream_changes: [change(), revisedY] });

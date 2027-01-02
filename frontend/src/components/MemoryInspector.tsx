@@ -209,6 +209,7 @@ import {
   lineNames,
   noLongerRestsOn,
   nowRestsOn,
+  otherAuthorsLine,
   refusalLine,
   rememberRow,
   rememberSettled,
@@ -2002,7 +2003,8 @@ export function MemoryInspector({
         tombstone: true,
       });
       rememberSettled(r.notes_settled, { namespace: identity.namespace, fromKey: memoryKey });
-      toast(noLongerRestsOn(key), "ok");
+      const stayed = otherAuthorsLine(r, key);
+      toast(stayed ?? noLongerRestsOn(key), stayed ? "info" : "ok");
     } catch (e) {
       toast(refusalLine(e, key), "error");
     }

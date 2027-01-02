@@ -288,6 +288,21 @@ describe("the drawer's Upstream changes section", () => {
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining(U.confirmOf("still", c, 1, U.rowReach(2))));
   });
 
+  it("says when removing a flagged link leaves it live because other authors still hold it", async () => {
+    vi.mocked(linkEdge).mockResolvedValue({
+      linked: false,
+      from_key: "decisions/db",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      other_authors: 2,
+      notes_settled: [],
+    });
+    const c = change({ change: "retired", successor: null });
+    section({ changes: [c] });
+    await userEvent.click(screen.getByRole("button", { name: U.lineNames.noLongerRestsOn("assumption/x") }));
+    expect(toast).toHaveBeenLastCalledWith("The link to assumption/x stays: 2 other authors still hold it.", "info");
+  });
+
   // Fails if a set-aside upstream, which a later server sends, reads as an identifier,
   // offers a Compare with no second text or loses its Still holds.
   it("words a set-aside upstream, offers Still holds, and no Compare", async () => {
