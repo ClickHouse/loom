@@ -2029,18 +2029,18 @@ exist:
   call that names a namespace with no members. Its audit rows move no account's last
   activity there or in an evidence pack's `grants` file.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent), and the counts of `audit.summary`, leave the namespace's rows
-  out in their statements for each caller the gate refuses at viewer, before a group, a
-  sum or a limit, and `events.tail` or `audit.summary` naming it answers as for a
-  namespace with no rows. A number keyed by nothing inside a namespace is whole:
-  `fleet.cost` grouped by org includes its rows. When the restricted set of an org they
-  read cannot be read, the reads that leave rows out answer 503; `fleet.cost` grouped by
-  org does not ask for it. `audit.summary` also leaves out, as an org-wide `audit.list`
-  does, the rows of a namespace whose default label the request does not hold and of a
-  collection the caller cannot read, an erasure row under `-` that names one, and a row
-  that names a labelled row the caller's label scope does not admit. Such a row counts for
-  no event type and moves no first or last time
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
+  statements for each caller the gate refuses at viewer, before a group, a sum or a
+  limit, and `events.tail` or `audit.summary` naming it answers as for a namespace with
+  no rows. `fleet.cost` grouped by org counts the namespaces of each org the caller may
+  read: a row that took the others would tell their cost beside the rows grouped by
+  namespace. When the restricted set of an org they read cannot be read, the reads that
+  leave rows out answer 503. `audit.summary` also leaves out, as an org-wide
+  `audit.list` does, the rows of a namespace whose default label the request does not
+  hold and of a collection the caller cannot read, an erasure row under `-` that names
+  one, and a row that names a labelled row the caller's label scope does not admit. Such
+  a row counts for no event type and moves no first or last time
   ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
@@ -5979,13 +5979,26 @@ its isolation lives in ClickHouse:
   ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
   wildcard reaching one, and `list` names a grant that a later configuration makes reach
   one.
-- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
-  row's value and hash, a redacted value and every value of a key that was ever `high` are
-  NULL, rejected and deleted rows are absent. A conversation turn has no label and is
+- The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high` row's
+  value and hash, a redacted value and every value of a key that was ever `high` are NULL,
+  rejected and deleted rows are absent. The two memory views also serve a row or a version
+  whose value they withhold without the tags about its text: its set-aside note, the words
+  a person gave when setting the memory aside, which a redaction drops with the value it
+  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text; a tag
+  that holds one of the three prefixes, in any case, is one of them. The `sensitivity`
+  column still names the row's level. A conversation turn has no sensitivity label and is
   served as written, as `conversation.get` serves it. The memory and conversation views
   read the tables erasure deletes from, which the
-  [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep
-  their rows with the erased user's identity scrubbed.
+  [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep their
+  rows with the erased user's identity scrubbed.
+- Neither memory view lists a row that carries a label removal. A Loom read hides such a
+  row from a reader who does not hold the removed namespace once the removal lapsed
+  ([lapsed removals](labels.md#lapsed-removals)); a SQL user carries no label scope, and a
+  view cannot tell whether a removal lapsed. So the two views leave out every row that
+  carries one, and the history every version of a key whose newest version carries one, as
+  a count kept for every reader of a namespace counts only rows that carry none
+  ([reading labelled rows](labels.md#reading-labelled-rows)). A conversation turn is stored
+  with no removal.
 
 Why a scope table and not one row policy per user: ClickHouse ORs a table's permissive
 policies, so a policy per user on every view needs one more policy `TO ALL EXCEPT` every

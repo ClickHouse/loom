@@ -74,6 +74,28 @@ describe("historyChange", () => {
     ]);
   });
 
+  it("leaves out a tag that holds a label's prefix in another case or past its start, and a people tag in another case", () => {
+    // The server drops a tag that holds a label's prefix anywhere and a people tag that
+    // starts with its prefix, each compared in lower case.
+    const listed = ["kind:observation"];
+    const spelled = ["Sensitivity:Medium", " attribute:health", "team-attribute:eu", "Decision:Owner:ka"];
+    const full = next({ tags: [...listed, ...spelled] });
+    const redacted = {
+      ...full,
+      version: 3,
+      value: null,
+      tags: listed,
+      content_sha256: "s-marker",
+      redacted_at: "2026-01-03T00:00:00Z",
+    };
+    expect(historyChange(redacted, [full])).toEqual([]);
+    expect(historyChange({ ...full, version: 4 }, [redacted])).toEqual([]);
+    // Between two versions served with their text every tag is compared.
+    expect(historyChange({ ...full, version: 3, tags: listed }, [full])).toEqual([
+      `tags ${spelled.map((t) => `−${t}`).join(" ")}`,
+    ]);
+  });
+
   it("names a second verifier within the same second", () => {
     const v1 = next({ verified_at: "2026-01-02T00:00:00Z", verified_by: "human:reviewer1" });
     expect(historyChange({ ...v1, version: 3, verified_by: "human:reviewer2" }, [v1])).toEqual([

@@ -362,6 +362,7 @@ from server.memory.store import (
     label_item_sets,
     label_rows_by_keys,
     label_sets,
+    memory_shadows_holding_other_sets,
     publication_requests,
     read_chunks,
     read_entity_summaries,
@@ -6204,6 +6205,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team~derived",
         [7],
         ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow's memory row of a set no longer stored decides whether a coding session's
+    # receipts there are judged.
+    "shadows' memory rows of other label sets": lambda c: memory_shadows_holding_other_sets(
+        "acme",
+        {"team~derived": frozenset({7}), "ops~derived": frozenset()},
         ch=c,  # type: ignore[arg-type]
     ),
     # A live shared copy at a key no memory row holds decides whether a trace's hit that
