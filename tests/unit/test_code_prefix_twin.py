@@ -98,6 +98,13 @@ class _CH:
         self.inserts.append((table, rows))
 
 
+def _repo() -> tuple[Any, _CH]:
+    ch = _CH()
+    repo = CodeRepo.__new__(CodeRepo)
+    repo._ch = ch
+    return repo, ch
+
+
 def _chunk(cid: str, vec: list[float], *, tomb: Any = None) -> dict[str, Any]:
     return {
         "org": "o",
@@ -130,9 +137,7 @@ def _chunk(cid: str, vec: list[float], *, tomb: Any = None) -> dict[str, Any]:
 
 
 def test_chunk_insert_fans_a_projected_copy_out_to_the_twin(twin_configured: None) -> None:
-    ch = _CH()
-    repo = CodeRepo.__new__(CodeRepo)
-    repo._ch = ch
+    repo, ch = _repo()
     rows = [_chunk("c1", [3.0, 4.0, 1.0, 1.0]), _chunk("c2", [], tomb=1)]
     asyncio.run(CodeRepo.insert_rows(repo, "code_chunks", rows))
     tables = [t for t, _ in ch.inserts]
@@ -158,20 +163,11 @@ def test_without_a_configured_twin_the_insert_is_what_it_was(
     monkeypatch.setattr(settings, "code_vector_tables", "")
     vt.reset()
     built = threads_of(monkeypatch, pt, "twin_rows")
-    ch = _CH()
-    repo = CodeRepo.__new__(CodeRepo)
-    repo._ch = ch
+    repo, ch = _repo()
     asyncio.run(CodeRepo.insert_rows(repo, "code_chunks", [_chunk("c1", [1.0, 0.0, 0.0, 0.0])]))
     assert [t for t, _ in ch.inserts] == ["loom.code_chunks"]
     # No twin to build, so no hop to the twin thread.
     assert built == []
-
-
-def _repo() -> tuple[Any, _CH]:
-    ch = _CH()
-    repo = CodeRepo.__new__(CodeRepo)
-    repo._ch = ch
-    return repo, ch
 
 
 @pytest.fixture
@@ -185,17 +181,18 @@ def wide_twin(monkeypatch: pytest.MonkeyPatch):
 async def test_a_large_insert_builds_its_twin_rows_without_holding_the_event_loop(
     wide_twin: None,
 ) -> None:
-    """An embed recovery pass's insert: two thousand 3,072-dimension rows, each cut to a
+    """An embed recovery pass's insert: four thousand 3,072-dimension rows, each cut to a
     512-dimension twin."""
     served = [math.sin(i) for i in range(3072)]
+    # Built before the clock starts, so `took` is the insert's alone: a collection while
+    # the rows are built would widen the bound.
+    rows = [_chunk(f"c{i}", served) for i in range(4000)]
     repo, ch = _repo()
     start = time.perf_counter()
-    _, lag = await worst_lag(
-        CodeRepo.insert_rows(repo, "code_chunks", [_chunk(f"c{i}", served) for i in range(2000)])
-    )
+    _, lag = await worst_lag(CodeRepo.insert_rows(repo, "code_chunks", rows))
     took = time.perf_counter() - start
-    rows = ch.inserts[1][1]
-    assert len(rows) == 2000 and rows[-1]["embedding"] == prefix.project(served, 512)
+    twins = ch.inserts[1][1]
+    assert len(twins) == 4000 and twins[-1]["embedding"] == prefix.project(served, 512)
     # Built on the loop, the twin rows would stall it for as long as they took.
     assert lag < max(0.05, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
 

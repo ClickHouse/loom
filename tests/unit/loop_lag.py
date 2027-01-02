@@ -41,14 +41,18 @@ async def worst_lag[T](step: Awaitable[T]) -> tuple[T, float]:
     ticking = asyncio.create_task(beat())
     await asyncio.sleep(0)  # the heartbeat starts before the step
     # No garbage collection while the step runs: a full one holds the loop whatever the
-    # step does, about 0.2 s in a test process's heap.
+    # step does, about 0.2 s in a test process's heap. It comes back as it was.
+    collecting = gc.isenabled()
     gc.disable()
     try:
         got = await step
     finally:
         done.set()
-        await ticking
-        gc.enable()
+        try:
+            await ticking
+        finally:
+            if collecting:
+                gc.enable()
     return got, max(lags, default=0.0)
 
 
