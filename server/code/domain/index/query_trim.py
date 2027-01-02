@@ -80,6 +80,14 @@ _QUALIFIED_RE = re.compile(
 # Tokens that cannot name a subject: a bare number, or a hex fragment of a
 # commit / fiddle hash (letters a–f with at least one digit, 4+ chars).
 _NOISE_RE = re.compile(r"^(?:[0-9]+|(?=.*[0-9])[0-9a-f]{4,})$")
+# A markdown link URL (`[label](https://...)` or `[label](docs/foo.rst)`) or an
+# angle-bracketed autolink (`<https://...>`): rare URL segments must not displace
+# subject tokens when a long report is trimmed, while link text stays readable.
+_MD_LINK_URL_RE = re.compile(
+    r"\[([^\]\n]*+)\]\((?:(?:https?://|mailto:|#|/)[^)\s]*+|[^)\s]*+\.(?:md|mdx|rst|html?|txt)(?:#[^)\s]*+)?)\)"
+    r"|<https?://[^\s<>]++>",
+    re.IGNORECASE,
+)
 # What a report pastes beside its prose: a fenced block, a `{{{ }}}` block, a
 # `<details>` block and an HTML comment, each opened at the start of a line, at any
 # indent: under a list item the block is indented as the item's text is. Inside a
@@ -142,6 +150,12 @@ def strip_boilerplate(text: str) -> tuple[str, int]:
     if n == 0:
         return text, 0
     return " ".join(cleaned.split()), n
+
+
+def strip_markdown_urls(text: str) -> str:
+    """Drop markdown link targets (`[label](url)` -> `label`) and autolinks (`<url>`)."""
+    cleaned = _MD_LINK_URL_RE.sub(lambda m: m.group(1) or " ", text)
+    return text if cleaned == text else " ".join(cleaned.split())
 
 
 def _prose_lines(text: str) -> list[str]:
@@ -266,6 +280,7 @@ def plan(
     if cap <= 0 or len(raw_tokens) <= cap:
         return TrimPlan(lexical_query, query, raw_tokens[:LEXICAL_TOKEN_CAP])
     cleaned_q, dropped = strip_boilerplate(query)
+    cleaned_q = strip_markdown_urls(cleaned_q)
     cleaned_lex = cleaned_q if not extra_terms else cleaned_q + " " + " ".join(extra_terms)
     all_tokens = code_tokens(cleaned_lex)
     work["query_trimmed_tokens_in"] = len(raw_tokens)
