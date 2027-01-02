@@ -4066,3 +4066,204 @@ def test_cli_remove_error_releases_confirmed_removal(
     _fake_binary(tmp_path, binary.name, body)
     assert _uninstall("--client", client, "--force") == 0
     assert path.read_text() == replacement
+
+
+@pytest.mark.parametrize("key", ["privateKey", "accessKey", "sessionKey"])
+def test_phase3_redacts_camel_case_secret_keys(key: str) -> None:
+    from server.cli.install_diff import redact_text, unified_diff
+
+    for text in (
+        json.dumps({key: "EXISTING-SECRET"}) + "\n",
+        f'{key} = "EXISTING-SECRET"\n',
+    ):
+        assert "EXISTING-SECRET" not in redact_text(text)
+        preview = unified_diff(Path("client.jsonc"), text, text + "\n")
+        assert "EXISTING-SECRET" not in preview
+        assert "<redacted>" in preview
+
+
+@pytest.mark.parametrize(
+    "param",
+    [
+        "accessToken",
+        "refresh_token",
+        "clientSecret",
+        "sessionKey",
+        "x-api-key",
+        "token",
+        "key",
+        "auth",
+    ],
+)
+def test_redacts_secret_query_parameters(param: str) -> None:
+    from server.cli.install_diff import redact_text, unified_diff
+
+    url = f"https://example.test/mcp?{param}=EXISTING-SECRET&toolset=coding"
+    text = json.dumps({"url": url}) + "\n"
+    rendered = redact_text(text)
+    assert "EXISTING-SECRET" not in rendered
+    assert f"{param}=<redacted>" in rendered
+    assert "toolset=coding" in rendered
+    preview = unified_diff(Path("client.jsonc"), text, text + "\n")
+    assert "EXISTING-SECRET" not in preview
+
+
+def test_reinstall_preserves_capture_hook_copied_into_owned_event(home: Path) -> None:
+    args = ("--client", "cursor", "--record-sessions")
+    assert _install(*args) == 0
+    path = hooks.hook_config("cursor")
+    doc = json.loads(path.read_text())
+    capture = next(
+        entry for entry in doc["hooks"]["sessionEnd"] if hooks._CAPTURE.search(entry["command"])
+    )
+    copied = dict(capture)
+    copied["command"] += " --mine"
+    doc["hooks"]["preToolUse"].append(copied)
+    path.write_text(json.dumps(doc))
+    before = _complete_snapshot(home)
+
+    assert _install(*args) == 1
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("event", ["preToolUse", "sessionEnd"])
+def test_reinstall_preserves_exact_duplicate_hook_copy(home: Path, event: str) -> None:
+    args = ("--client", "cursor", "--record-sessions")
+    assert _install(*args) == 0
+    path = hooks.hook_config("cursor")
+    doc = json.loads(path.read_text())
+    doc["hooks"][event].append(dict(doc["hooks"][event][-1]))
+    path.write_text(json.dumps(doc))
+    before = _complete_snapshot(home)
+
+    assert _install(*args) == 1
+    assert _complete_snapshot(home) == before
+
+
+def test_no_record_sessions_fallback_releases_capture_ownership(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli.install_receipt import load_receipt
+
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = hooks.hook_config("cursor")
+    doc = json.loads(path.read_text())
+    capture = next(
+        entry for entry in doc["hooks"]["sessionEnd"] if hooks._CAPTURE.search(entry["command"])
+    )
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert _install("--client", "cursor", "--no-record-sessions") == 1
+    receipt = load_receipt()
+    assert all(
+        not (
+            change["kind"] == "hook_entry"
+            and change.get("role") == "capture"
+            and change.get("path") == str(path)
+        )
+        and change["kind"] != "capture_wrapper"
+        for entry in receipt["installs"].values()
+        for change in entry["changes"]
+    )
+
+    copy = {**capture, "command": capture["command"] + " --mine"}
+    doc = json.loads(path.read_text())
+    doc.setdefault("hooks", {}).setdefault("sessionEnd", []).append(copy)
+    path.write_text(json.dumps(doc))
+    assert _uninstall("--all", "--force") == 1
+    remaining = json.loads(path.read_text())["hooks"]["sessionEnd"]
+    assert copy in remaining
+
+
+def test_failed_tokenless_claude_reinstall_keeps_old_settings_and_receipt(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    args = ("--client", "claude-code", "--no-hook", "--no-record-sessions")
+    assert _install(*args) == 0
+    config = cli.claude_config_path()
+    settings = cli.claude_settings_path()
+    receipt = home / ".loom" / "install-receipt.json"
+    before = (config.read_bytes(), settings.read_bytes(), receipt.read_bytes())
+    _fake_binary(tmp_path, "claude", "import sys\nraise SystemExit(1)\n")
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("", "fixture"))
+    monkeypatch.setattr(cli, "_needs_token", lambda url: "")
+
+    assert _install(*args, token="", server_url="http://127.0.0.1:7777") == 1
+    assert (config.read_bytes(), settings.read_bytes(), receipt.read_bytes()) == before
+
+
+def test_tokenless_claude_install_refuses_key_used_by_another_server(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "claude-code", "--no-hook", "--no-record-sessions") == 0
+    config = cli.claude_config_path()
+    assert "Bearer ${LOOM_API_KEY}" in json.dumps(json.loads(config.read_text())["mcpServers"])
+    before = _complete_snapshot(home)
+    log_before = log.read_text()
+    monkeypatch.setattr(cli, "resolve_token", lambda token: ("", "fixture"))
+    monkeypatch.setattr(cli, "_needs_token", lambda url: "")
+
+    assert (
+        _install(
+            "--client",
+            "claude-code",
+            "--name",
+            "local",
+            "--no-hook",
+            "--no-record-sessions",
+            token="",
+            server_url="http://127.0.0.1:7777",
+        )
+        == 1
+    )
+    assert _complete_snapshot(home) == before
+    assert log.read_text() == log_before
+
+
+@pytest.mark.parametrize("flags", [(), ("--diff",)])
+def test_uninstall_keeps_env_for_drifted_claude_registration_in_home_profile(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    assert _install("--client", "claude-code", "--no-hook", "--no-record-sessions") == 0
+    assert cli.claude_config_path() == home / ".claude.json"
+    assert cli.claude_settings_path() == home / "settings.json"
+    assert (home / "settings.json").is_file()
+    doc = json.loads((home / ".claude.json").read_text())
+    doc["mcpServers"]["loom"]["headers"]["X-Editor"] = "mine"
+    (home / ".claude.json").write_text(json.dumps(doc))
+    before = _complete_snapshot(home)
+
+    assert _uninstall("--client", "claude-code", *flags) == 1
+    assert _complete_snapshot(home) == before
+    assert _uninstall("--client", "claude-code", "--force") == 0
+    assert not (home / "settings.json").exists()
+
+
+def test_codex_dotted_triple_quoted_rollback_restores_url(tmp_path: Path) -> None:
+    import tomllib
+
+    path = tmp_path / "config.toml"
+    before = (
+        b'mcp_servers.loom.url = """\n'
+        b'https://old.test/mcp"""\n'
+        b'mcp_servers.loom.bearer_token_env_var = "LOOM_API_KEY"\n'
+        b'editor = "old"\n'
+    )
+    after = b'mcp_servers.loom.url = """\nhttps://new.test/mcp/"""\neditor = "mine"\n'
+    path.write_bytes(after)
+    cli._undo_cli_registration("codex", path, "loom", before, after)
+
+    restored = path.read_text()
+    assert "https://new.test" not in restored
+    assert tomllib.loads(restored) == {
+        "mcp_servers": {
+            "loom": {
+                "url": "https://old.test/mcp",
+                "bearer_token_env_var": "LOOM_API_KEY",
+            }
+        },
+        "editor": "mine",
+    }

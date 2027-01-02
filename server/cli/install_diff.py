@@ -20,11 +20,9 @@ _JSON_CHARACTER = re.compile(
     r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
     r"|\\u[0-9a-fA-F]{4}|\\.|[^\\]"
 )
-_URL_QUERY_SECRET = re.compile(
-    r"(?i:([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=))([^&#\s\"']+)"
-)
+_URL_QUERY = re.compile(r"(?i:([?&]([^=&#\s\"']+)=)([^&#\s\"']+))")
 _URL_TEXT = re.compile(
-    r""""(?:\\.|[^"\\])*"|'[^']*'|""" + _URL_USERINFO.pattern + "|" + _URL_QUERY_SECRET.pattern
+    r""""(?:\\.|[^"\\])*"|'[^']*'|""" + _URL_USERINFO.pattern + "|" + _URL_QUERY.pattern
 )
 _JSON_SCALAR = re.compile(r'"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null')
 _JSON_TOKEN = re.compile(r"//[^\n]*|/\*.*?\*/|" + _JSON_SCALAR.pattern + r"|[^\s]", re.DOTALL)
@@ -81,7 +79,8 @@ class InstallPreview:
 
 
 def _sensitive_key(key: str) -> bool:
-    lower = key.strip().lower()
+    key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
+    lower = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).strip().lower()
     if lower.endswith("_env_var"):
         return False
     return any(part in lower for part in _SENSITIVE_PARTS)
@@ -154,6 +153,16 @@ def _redact_header_arguments(text: str) -> str:
     return text
 
 
+def _query_param_secret(name: str) -> bool:
+    return _sensitive_key(name) or name.lower() in ("key", "auth")
+
+
+def _query_secret_spans(value: str) -> list[tuple[int, int]]:
+    return [
+        match.span(3) for match in _URL_QUERY.finditer(value) if _query_param_secret(match.group(2))
+    ]
+
+
 def _redact_uri_token(match: re.Match[str]) -> str:
     text = match.group()
     try:
@@ -162,12 +171,16 @@ def _redact_uri_token(match: re.Match[str]) -> str:
         value = text
     if value == text:
         text = _URL_USERINFO.sub(r"\1<redacted>@", text)
-        return _URL_QUERY_SECRET.sub(r"\1<redacted>", text)
-    spans = [
-        secret.span(2)
-        for pattern in (_URL_USERINFO, _URL_QUERY_SECRET)
-        for secret in pattern.finditer(value)
-    ]
+        return _URL_QUERY.sub(
+            lambda pair: (
+                pair.group(1) + "<redacted>"
+                if _query_param_secret(pair.group(2))
+                else pair.group(0)
+            ),
+            text,
+        )
+    spans = [secret.span(2) for secret in _URL_USERINFO.finditer(value)]
+    spans += _query_secret_spans(value)
     if not spans:
         return text
     # Keep the original spelling of escaped separators and other JSON bytes.

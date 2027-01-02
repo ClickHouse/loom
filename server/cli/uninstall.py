@@ -415,7 +415,11 @@ class _Run:
         if cli == "codex":
             env["CODEX_HOME"] = str(path.parent)
         elif path == Path.home() / ".claude.json":
-            env.pop("CLAUDE_CONFIG_DIR", None)
+            configured = env.get("CLAUDE_CONFIG_DIR")
+            if configured and Path(configured).expanduser().resolve() == path.parent.resolve():
+                env["CLAUDE_CONFIG_DIR"] = str(path.parent)
+            else:
+                env.pop("CLAUDE_CONFIG_DIR", None)
         else:
             env["CLAUDE_CONFIG_DIR"] = str(path.parent)
         return env
@@ -859,15 +863,30 @@ class _Run:
                 return
             self._remove_plugin(change)
 
-    def _remove_env_key(self, change: dict[str, Any]) -> None:
-        from server.cli.doctor_client import claude_dir
+    def _kept_claude_settings(self) -> set[Path]:
+        kept: set[Path] = set()
+        for _, entry in install_entries(self.receipt):
+            changes = entry.get("changes", [])
+            if not any(
+                isinstance(item, dict)
+                and item.get("kind") == "cli_server"
+                and item.get("cli") == "claude"
+                and (
+                    Path(str(item.get("path", ""))),
+                    str(item.get("server_name", "")),
+                )
+                in self.plan.kept_servers
+                for item in changes
+            ):
+                continue
+            for item in changes:
+                if isinstance(item, dict) and item.get("kind") == "env_key":
+                    kept.add(Path(str(item.get("path", ""))))
+        return kept
 
+    def _remove_env_key(self, change: dict[str, Any]) -> None:
         path = Path(change["path"])
-        if self.client == "claude-code" and any(
-            claude_dir(Path.home(), self._cli_environment("claude", server)) / "settings.json"
-            == path
-            for server, _ in self.plan.kept_servers
-        ):
+        if self.client == "claude-code" and path in self._kept_claude_settings():
             self._kept_change = True
             return
         key = change["key"]

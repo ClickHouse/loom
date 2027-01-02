@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Mapping
@@ -172,6 +173,9 @@ def _shell_words(argv: list[str]) -> str:
 # (visible in `ps`) or a printed command line.
 _CLAUDE_CODE_TOKEN_ENV = "LOOM_API_KEY"
 _CLAUDE_CODE_AUTH = "Bearer ${" + _CLAUDE_CODE_TOKEN_ENV + "}"
+_CLAUDE_CODE_TOKEN_REFERENCE = re.compile(
+    r"\$(?:\{" + _CLAUDE_CODE_TOKEN_ENV + r"\}|" + _CLAUDE_CODE_TOKEN_ENV + r"\b)"
+)
 
 
 def _claude_mcp_add_argv(*, name: str, mcp_url: str, bearer: bool = True) -> list[str]:
@@ -843,6 +847,97 @@ def _install_one(
     return True
 
 
+def _claude_value_uses_token(value: object) -> bool:
+    if isinstance(value, str):
+        return _CLAUDE_CODE_TOKEN_REFERENCE.search(value) is not None
+    if isinstance(value, dict):
+        return any(_claude_value_uses_token(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_claude_value_uses_token(item) for item in value)
+    return False
+
+
+def _claude_config_text(preview: InstallPreview | None = None) -> str | None:
+    path = claude_config_path()
+    if preview is not None:
+        return preview.read(path)
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _claude_registrations_using_token(text: str | None) -> list[str]:
+    if not text:
+        return []
+    from server.cli.jsonc_edit import JsoncEditError, load_object
+
+    try:
+        doc = load_object(text)
+    except (JsoncEditError, ValueError):
+        return []
+    servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+    if not isinstance(servers, dict):
+        return []
+    return sorted(str(name) for name, entry in servers.items() if _claude_value_uses_token(entry))
+
+
+def _claude_settings_token() -> tuple[bool, object]:
+    try:
+        doc = json.loads(claude_settings_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return False, None
+    env = doc.get("env") if isinstance(doc, dict) else None
+    if not isinstance(env, dict) or _CLAUDE_CODE_TOKEN_ENV not in env:
+        return False, None
+    return True, env[_CLAUDE_CODE_TOKEN_ENV]
+
+
+def _claude_key_conflict(name: str, token: str) -> str | None:
+    users = [
+        server
+        for server in _claude_registrations_using_token(_claude_config_text())
+        if server != name
+    ]
+    if not users:
+        return None
+    present, current = _claude_settings_token()
+    if present == bool(token) and (not present or current == token):
+        return None
+    return (
+        f"claude-code: existing MCP server(s) {', '.join(users)} use "
+        f"${{{_CLAUDE_CODE_TOKEN_ENV}}}; refusing to change the shared setting "
+        "(remove them or use their server name)"
+    )
+
+
+def _refuse_shared_claude_key(args: argparse.Namespace, token: str, clients: list[str]) -> bool:
+    if "claude-code" not in clients:
+        return False
+    conflict = _claude_key_conflict(getattr(args, "name", "loom"), token)
+    if conflict is None:
+        return False
+    print(f"ERROR: {conflict}", file=sys.stderr)
+    return True
+
+
+def _claude_capture_token_guard(
+    token: str, preview: InstallPreview | None, name: str, mcp_failed: bool
+) -> bool:
+    if token:
+        return False
+    users = _claude_registrations_using_token(_claude_config_text(preview))
+    if not mcp_failed:
+        users = [server for server in users if server != name]
+    if not users:
+        return False
+    print(
+        f"claude-code: kept {_CLAUDE_CODE_TOKEN_ENV} for existing MCP server(s) {', '.join(users)}",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _install_claude_code_capture(
     server_url: str,
     token: str,
@@ -850,6 +945,8 @@ def _install_claude_code_capture(
     dry_run: bool,
     record_sessions: bool | None = None,
     preview: InstallPreview | None = None,
+    name: str = "loom",
+    mcp_failed: bool = False,
 ) -> bool:
     """Configure the Claude Code capture *plugin* (conversation hooks) by
     writing LOOM_BASE_URL + LOOM_API_KEY into Claude Code's settings.json `env`,
@@ -893,6 +990,9 @@ def _install_claude_code_capture(
                 file=sys.stderr,
             )
             return False
+
+    if _claude_capture_token_guard(token, preview, name, mcp_failed):
+        return True
 
     env = object_section(existing, "env", path)
     env["LOOM_BASE_URL"] = server_url.rstrip("/")
@@ -1161,6 +1261,8 @@ def _check_install_conflicts(
     from server.cli.install_receipt import ReceiptError, ReceiptRecorder
 
     args._mcp_paths = mcp_paths
+    if _refuse_shared_claude_key(args, token, clients):
+        return False
     planned_args = argparse.Namespace(**vars(args))
     planned_args.dry_run = True
     planned_args._blocked_mcp = set()
@@ -1627,6 +1729,8 @@ def _perform_install(
                 dry_run=args.dry_run,
                 record_sessions=record_sessions,
                 preview=preview,
+                name=args.name,
+                mcp_failed="claude-code" in mcp_failed,
             )
         except (OSError, ValueError) as exc:
             print(

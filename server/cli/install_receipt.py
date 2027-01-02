@@ -404,6 +404,25 @@ def _hook_fingerprints(client: str, entry: Any, entries: list[Any]) -> dict[str,
     }
 
 
+def _hook_owner_matches(
+    hook: Any,
+    original: list[Any],
+    digest: str,
+    owners: list[tuple[str, dict[str, Any]]],
+) -> bool:
+    for client, change in owners:
+        if digest == change.get("fingerprint"):
+            return True
+        if client == "gemini" and isinstance(hook, dict):
+            fingerprints = _hook_fingerprints("gemini", hook, original)
+            if all(
+                fingerprints.get(key) == change.get(key)
+                for key in ("group_fingerprint", "nested_fingerprints")
+            ):
+                return True
+    return False
+
+
 def _copy_hook_fingerprints(source: dict[str, Any], target: dict[str, Any]) -> None:
     for field in (
         "nested_fingerprints",
@@ -910,63 +929,55 @@ class ReceiptRecorder:
 
         from server.cli import install_hooks
 
-        owned_events: dict[Path, set[str]] = {}
+        owners: dict[tuple[Path, str, str], list[tuple[str, dict[str, Any]]]] = {}
+        paths: set[Path] = set()
         for _, entry in install_entries(self.receipt):
-            for change in entry["changes"]:
-                if change["kind"] != "hook_entry":
+            client = str(entry.get("client", ""))
+            for change in entry.get("changes", []):
+                if change.get("kind") != "hook_entry":
                     continue
-                path = Path(change["path"])
-                owned_events.setdefault(path, set()).add(change["event"])
-                before = self._before_text(path)
-                after = self._read_text(path)
-                if before == after:
-                    continue
-                keys = ["hooks", change["event"]]
-                original = _nested(_parse_client_json("", before), keys)
-                updated = _nested(_parse_client_json("", after), keys)
+                path = Path(str(change.get("path", "")))
+                event = str(change.get("event", ""))
+                role = str(change.get("role", "code"))
+                owners.setdefault((path, event, role), []).append((client, change))
+                paths.add(path)
+        for path in sorted(paths):
+            before = self._before_text(path)
+            after = self._read_text(path)
+            if before == after:
+                continue
+            hooks_before = _nested(_parse_client_json("", before), ["hooks"])
+            if not isinstance(hooks_before, dict):
+                continue
+            hooks_after = _nested(_parse_client_json("", after), ["hooks"])
+            for event, original in hooks_before.items():
                 if not isinstance(original, list):
                     continue
+                updated = hooks_after.get(event) if isinstance(hooks_after, dict) else None
                 kept = (
                     Counter(map(fingerprint, updated)) if isinstance(updated, list) else Counter()
                 )
-                pattern = (
-                    install_hooks._CAPTURE if change["role"] == "capture" else install_hooks._OURS
-                )
+                used: set[str] = set()
                 for hook in original:
                     digest = fingerprint(hook)
+                    role = (
+                        "capture" if install_hooks._ours(hook, install_hooks._CAPTURE) else "code"
+                    )
+                    candidates = owners.get((path, event, role), [])
                     if kept[digest]:
                         kept[digest] -= 1
+                        if candidates and _hook_owner_matches(hook, original, digest, candidates):
+                            used.add(role)
                         continue
-                    if not install_hooks._ours(hook, pattern) or (
-                        change["role"] == "code"
-                        and install_hooks._ours(hook, install_hooks._CAPTURE)
-                    ):
+                    if not candidates or role in used:
+                        conflict = f"{path}: unowned hooks in {event} would be removed"
+                        if conflict not in self.conflicts:
+                            self.conflicts.append(conflict)
                         continue
-                    if entry["client"] == "gemini" and isinstance(hook, dict):
-                        fingerprints = _hook_fingerprints("gemini", hook, original)
-                        if all(
-                            fingerprints[key] == change.get(key)
-                            for key in ("group_fingerprint", "nested_fingerprints")
-                        ):
-                            continue
-                    if digest != change["fingerprint"]:
+                    if not _hook_owner_matches(hook, original, digest, candidates):
                         self.conflicts.append(f"{path}: hook entry changed since install")
-                        break
-        for path, events in owned_events.items():
-            before = _nested(_parse_client_json("", self._before_text(path)), ["hooks"])
-            after = _nested(_parse_client_json("", self._read_text(path)), ["hooks"])
-            if not isinstance(before, dict):
-                continue
-            for event in before.keys() - events:
-                original = before[event]
-                if not isinstance(original, list):
-                    continue
-                updated = after.get(event) if isinstance(after, dict) else None
-                kept = (
-                    Counter(map(fingerprint, updated)) if isinstance(updated, list) else Counter()
-                )
-                if Counter(map(fingerprint, original)) - kept:
-                    self.conflicts.append(f"{path}: unowned hooks in {event} would be removed")
+                        continue
+                    used.add(role)
 
     def _managed(
         self, change: dict[str, Any], *, client: str, replace_claude_env: bool = False
@@ -1123,17 +1134,13 @@ class ReceiptRecorder:
                 )
         return changes
 
-    def _removed_capture(self, clients: list[str], hook_failed: set[str]) -> set[str]:
+    def _removed_capture(self, clients: list[str]) -> set[str]:
         from server.cli import install_hooks
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
         removed = set()
 
-        paths = {
-            install_hooks.hook_config(c)
-            for c in clients
-            if c in HOOK_INSTALL_CLIENTS and c not in hook_failed
-        }
+        paths = {install_hooks.hook_config(c) for c in clients if c in HOOK_INSTALL_CLIENTS}
         for _, entry in install_entries(self.receipt):
             current = None
             for change in entry["changes"]:
@@ -1258,7 +1265,7 @@ class ReceiptRecorder:
             for old in entry.get("changes", []):
                 if isinstance(old, dict) and old.get("fingerprint"):
                     self._prior_fingerprints.setdefault(_identity(old), old["fingerprint"])
-        removed = self._removed_capture(clients, hook_failed) | self._removed_bundle_files()
+        removed = self._removed_capture(clients) | self._removed_bundle_files()
         if replace_claude_env and "claude-code" in clients:
             removed |= self._removed_claude_token(claude_settings_path())
         changed = forget_changes(self.receipt, removed)

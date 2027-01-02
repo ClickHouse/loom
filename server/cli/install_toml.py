@@ -82,9 +82,23 @@ def _toml_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
+def _assignment_end(lines: list[str], start: int, equal: int) -> int | None:
+    """The last line of the value starting after `equal` on `start`, when it parses."""
+    rhs = lines[start][equal + 1 :]
+    for end in range(start, len(lines)):
+        if end > start:
+            rhs += lines[end]
+        try:
+            tomllib.loads("value =" + rhs)
+        except tomllib.TOMLDecodeError:
+            continue
+        return end
+    return None
+
+
 def _dotted_assignments(
     text: str, lines: list[str], table: tuple[str, ...]
-) -> list[tuple[int, int, tuple[str, ...], tuple[str, ...]]]:
+) -> list[tuple[int, int, int, tuple[str, ...], tuple[str, ...]]]:
     """Locate assignments to the table from a parent, including the document root."""
     masked = _STRINGS.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), text)
     scope: tuple[str, ...] | None = ()
@@ -97,7 +111,9 @@ def _dotted_assignments(
             equal = line.index("=")
             key = scope + _parts(lines[index][:equal] + "= true")
             if key[: len(table)] == table:
-                assignments.append((index, equal, scope, key))
+                end = _assignment_end(lines, index, equal)
+                if end is not None:
+                    assignments.append((index, end, equal, scope, key))
         depth += line.count("[") + line.count("{") - line.count("]") - line.count("}")
     return assignments
 
@@ -115,15 +131,17 @@ def restore_dotted_toml_table(before: str, fresh: str, table: tuple[str, ...]) -
         del parent[table[-1]]
     else:
         parent[table[-1]] = old
-    for index, equal, _, key in assignments:
+    for start, end, equal, _, key in reversed(assignments):
         desired = _value_at(expected, key)
-        rhs = lines[index][equal + 1 :]
+        rhs = lines[start][equal + 1 :]
+        for line in lines[start + 1 : end + 1]:
+            rhs += line
         try:
             current = tomllib.loads("value =" + rhs)["value"]
         except tomllib.TOMLDecodeError:
             return None
         if desired is None:
-            lines[index] = ""
+            lines[start : end + 1] = [""] * (end - start + 1)
         elif desired != current:
             comment = next(
                 (
@@ -133,11 +151,11 @@ def restore_dotted_toml_table(before: str, fresh: str, table: tuple[str, ...]) -
                 ),
                 len(rhs),
             )
-            start = len(rhs) - len(rhs.lstrip(" \t"))
-            end = len(rhs[:comment].rstrip(" \t\r\n"))
-            lines[index] = (
-                lines[index][: equal + 1] + rhs[:start] + _toml_value(desired) + rhs[end:]
-            )
+            leading = len(rhs) - len(rhs.lstrip(" \t"))
+            trailing = len(rhs[:comment].rstrip(" \t\r\n"))
+            lines[start : end + 1] = [
+                lines[start][: equal + 1] + rhs[:leading] + _toml_value(desired) + rhs[trailing:]
+            ]
     updated = "".join(lines)
     actual = tomllib.loads(updated)
     if old is None and not parent and len(table) > 1:
@@ -149,8 +167,9 @@ def restore_dotted_toml_table(before: str, fresh: str, table: tuple[str, ...]) -
     # The CLI can drop keys or move fields between dotted assignments and headers.
     # Restore the whole managed table from the first dotted assignment's scope.
     lines, removed = _table_lines(fresh, table, include_children=True)
-    removed.update(index for index, _, _, _ in assignments)
-    start, _, scope, _ = assignments[0]
+    for start, end, _, _, _ in assignments:
+        removed.update(range(start, end + 1))
+    start, _, _, scope, _ = assignments[0]
     prefix = ".".join(map(_toml_value, table[len(scope) :]))
     replacement = "".join(
         f"{prefix}.{_toml_value(key)} = {_toml_value(value)}\n"
