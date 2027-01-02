@@ -302,6 +302,43 @@ async def test_a_private_worker_can_undo_the_installation_through_a_helper(call:
     assert not st.body_group
 
 
+@pytest.mark.parametrize("top_k", [8, 10])
+async def test_a_larger_page_keeps_the_constructor_validation(top_k: int) -> None:
+    source = _SOURCE.replace(
+        "if (factor !== 0)",
+        'if (factor > 2) throw new RangeError("factor too large")\n    if (factor !== 0)',
+    )
+    st, hits = _pool(source)
+    previous = [hits[0], *hits[2:]]
+    ranked = await _order(st, hits, _QUERY)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=top_k,
+        bodies="auto",
+        token_budget=2048,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    index = next(i for i, u in enumerate(previous) if u.symbol.endswith("::constructor"))
+    assert "factor too large" in st.result.units[index].body
+
+
+@pytest.mark.parametrize("call", ["this.#disable()", "this.#disable?.()"])
+async def test_the_installed_arrow_can_call_a_helper_that_changes_the_result(call: str) -> None:
+    source = _SOURCE.replace(
+        "  #install() {",
+        '  #disable() { Reflect.deleteProperty(this, "total") }\n\n  #install() {',
+    ).replace("      const scaled", f"      {call}\n      const scaled")
+    st, hits = _pool(source, split_class=True)
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:-1]]
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("visible", [False, True])
 async def test_a_worker_predicate_can_be_outside_the_pool(visible: bool) -> None:
     source = _SOURCE.replace(

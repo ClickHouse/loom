@@ -254,12 +254,12 @@ def _stable(
     return True
 
 
-def _receiver_calls(method: _Function) -> set[str] | None:
+def _receiver_calls(body: Any) -> set[str] | None:
     """Find direct calls on this instance outside callbacks installed for later."""
     from server.code.domain.extract.lang_typescript_nodes import _unwrap
 
     calls: set[str] = set()
-    for node in named_descendants(method.body, stop_at="arrow_function"):
+    for node in named_descendants(body, stop_at="arrow_function"):
         if node.type != "call_expression":
             continue
         fn = _unwrap(node.child_by_field_name("function"))
@@ -299,7 +299,7 @@ def _other_methods(
             or not span[0] < unit.start_line <= unit.end_line <= span[1]
             or not (source := _method([unit]))
             or not (method := _parse(source, st.result.budget))
-            or _receiver_calls(method) != set()
+            or _receiver_calls(method.body) != set()
         ):
             return None
         methods[symbol] = method
@@ -338,6 +338,13 @@ def _installed(
     dependencies = {name for name in assigned if name.startswith("#") and worker.arguments(name)}
     first = caller.body.parent.child_by_field_name("name").text.decode()
     if first in assigned or target not in assigned or not dependencies:
+        return False
+    # The worker invokes these arrows after construction. Another call
+    # from an arrow could replace the method used by the next operation.
+    if any(
+        _receiver_calls(assigned[name].parent.child_by_field_name("right")) != set()
+        for name in {*dependencies, target}
+    ):
         return False
     protected = {*dependencies, first, target}
     return all(
@@ -412,14 +419,14 @@ def _trace(
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
-        or _receiver_calls(init) != set()
-        or _receiver_calls(entry.method) != {private}
+        or _receiver_calls(init.body) != set()
+        or _receiver_calls(entry.method.body) != {private}
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
         or not (assigned := _assignments(init))
-        or (setup := _receiver_calls(ctor)) is None
+        or (setup := _receiver_calls(ctor.body)) is None
         or helper not in setup
-        or (calls := _receiver_calls(body)) is None
+        or (calls := _receiver_calls(body.body)) is None
     ):
         return ()
     others = _other_methods(st, pool, cls, span, setup - {helper}, calls - assigned.keys())
@@ -469,4 +476,15 @@ async def installed_methods(
         example.subject, page, tuple(ranked[i].unit_id for i in selected)
     ):
         return None
-    return selected, example.subject, owners
+    # A longer page can already contain constructor checks or another
+    # implementation. Keep those positions even when grouping the calls.
+    prefix = unnumbered(cls.symbol) + "::"
+    methods = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if i not in selected
+        and u.kind == "function"
+        and u.path == cls.path
+        and u.symbol.startswith(prefix)
+    )
+    return selected, example.subject, owners + methods
