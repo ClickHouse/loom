@@ -137,11 +137,16 @@ names its own user, which another server may not have), under the Postgres autho
 out the partition key of the memory tables and of the tenant-partitioned tables without a
 vector index ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)), and waits
 for every mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
-Under the Postgres authority a view of `server/core/schema/mode_views.py` gets its variant
-after a file that redefines it and at the end of every run
-([conversation state](../architecture/storage-layout.md#conversation-state)): a migration
+Under the Postgres authority the runner sends the variant of a view of
+`server/core/schema/mode_views.py` in the place of a file's statement that creates or
+replaces the view, so such a statement does not store the file's ClickHouse-only text in a
+view whose tables exist, and the variant takes none of the errors the file tolerates. A
+statement that runs before a table the variant reads exists is sent as written, and the end
+of a run that applied its files puts the variant into a view that lacks it
+([conversation state](../architecture/storage-layout.md#conversation-state)). A migration
 that changes such a view's columns changes the variant too, which
-`tests/unit/test_mode_views.py` checks.
+`tests/unit/test_mode_views.py` checks, and replaces the view after the statements of the
+same file that the variant needs, since the variant is sent at the view's statement.
 
 Under the Postgres authority a run that is not dry, with files pending or not, ends by
 dropping `memory_code_link_queue_mv` once the code-link worker's first pass has run. The

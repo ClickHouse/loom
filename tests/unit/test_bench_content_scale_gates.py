@@ -2225,6 +2225,119 @@ def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_
     assert daily["daily posting step CPU"].detail == "the model gives no line"
 
 
+REFUSED = "find why the writer refused the leg's supersedes and run the leg again"
+COMPACTION = "derive the compaction bound's cost again and revisit its approval"
+
+
+def test_erasure_passes_record_refused_supersedes_and_name_them_for_a_low_cpu() -> None:
+    results = passing_results()
+    # Most supersedes refused: the passes masked too few versions for the CPU's line.
+    results["erasure_passes"] |= {
+        "masking_cpu_s": 2.0,
+        "ended": {"deleted": 50, "superseded": 10, "refused": 40},
+    }
+
+    found = _line("erasure_passes", results)
+
+    by = {c.name: c for c in found.checks}
+    assert (by["supersedes refused"].verdict, by["supersedes refused"].detail) == (
+        "recorded",
+        "40 of 50",
+    )
+    assert by["masking CPU"].verdict == "fail"
+    assert found.then == f"{REFUSED}; {COMPACTION}"
+    landed = passing_results()
+    landed["erasure_passes"]["ended"] = {"deleted": 50, "superseded": 50, "refused": 0}
+    assert "supersedes refused" not in {c.name for c in _line("erasure_passes", landed).checks}
+
+
+@pytest.mark.parametrize(
+    ("change", "then"),
+    [
+        ({"patch_parts": {"written": True, "applied": False, "folded": True}}, [COMPACTION]),
+        ({"compacted_left": 3}, [COMPACTION]),
+        ({"hours": [{"table": "vectors", "part_versions": 9}]}, [COMPACTION]),
+        ({"masking_cpu_s": 30.0}, [COMPACTION]),
+        ({"daily_mask_cpu_s": 10.0}, [REFUSED, COMPACTION]),
+        ({"masking_cpu_s": 2.0, "compacted_left": 3}, [REFUSED, COMPACTION]),
+    ],
+    ids=["patch-parts", "compacted-row", "part-versions", "cpu-over", "daily-under", "both"],
+)
+def test_erasure_passes_name_refused_supersedes_only_for_a_cpu_under_its_line(change, then) -> None:
+    # A refused supersede masks fewer versions: it can pull a CPU under its line and explains
+    # no other fail. The bound's own remedy stays in every case.
+    results = passing_results()
+    results["erasure_passes"] |= {
+        "ended": {"deleted": 1000, "superseded": 999, "refused": 1},
+        **change,
+    }
+
+    found = _line("erasure_passes", results)
+
+    assert found.verdict == "fail"
+    assert found.then == "; ".join(then)
+
+
+def test_erasure_passes_keep_the_bound_remedy_alone_for_a_low_cpu_with_no_refusals() -> None:
+    results = passing_results()
+    results["erasure_passes"]["masking_cpu_s"] = 2.0
+
+    found = _line("erasure_passes", results)
+
+    assert found.then == COMPACTION
+
+
+@pytest.mark.parametrize(
+    ("unseen", "failed", "drain"),
+    [(40, 60, True), (0, 60, False), (40, 0, False)],
+    ids=["unseen-after-failed-passes", "all-seen", "no-failed-pass"],
+)
+def test_visibility_names_the_drain_when_documents_went_unseen_while_its_passes_failed(
+    unseen, failed, drain
+) -> None:
+    results = passing_results()
+    results["visibility"] |= {
+        "vector_p99_s": 900.0,
+        "unseen": unseen,
+        "drain_failed_passes": failed,
+    }
+
+    found = _line("visibility", results)
+
+    vector = found.checks[0]
+    assert vector.verdict == "fail"
+    noted = f"{unseen} documents unseen, {failed} drain passes failed"
+    assert (noted in vector.detail) == drain
+    # A harness fault, not the embedder's share.
+    assert ("drain's passes failed" in found.then) == drain
+    assert ("embedder a larger share" in found.then) == (not drain)
+
+
+DRAIN = "find why the drain's passes failed (the run's stderr) and run the leg again"
+SHARE = "give the embedder a larger share or tune the writer's batch"
+
+
+@pytest.mark.parametrize(
+    ("vector_p99_s", "then"),
+    [(300.0, [SHARE]), (900.0, [DRAIN, SHARE])],
+    ids=["vector-in-time", "vector-late"],
+)
+def test_visibility_names_the_drain_only_for_a_late_vector(vector_p99_s, then) -> None:
+    # Unembedded documents explain a late vector, not a slow write, whose remedy stays.
+    results = passing_results()
+    results["visibility"] |= {
+        "vector_p99_s": vector_p99_s,
+        "write_p99_ms": 5000.0,
+        "unseen": 3,
+        "drain_failed_passes": 1,
+    }
+
+    found = _line("visibility", results)
+
+    assert found.verdict == "fail"
+    assert found.then == "; ".join(then)
+
+
 @pytest.mark.parametrize(
     ("name", "key", "value"),
     [
