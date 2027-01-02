@@ -331,6 +331,34 @@ async def test_the_static_call_and_its_implementation_get_body_space_before_the_
 
 
 @pytest.mark.parametrize(
+    "question",
+    [
+        "What's the result of Labels.shorten(\"A garden\", 5) if I don't pass the suffix? "
+        f"What does {_CALL} return?",
+        f"What does other. /* comment */ {_CALL} return?",
+        f"I set Labels = another. What does {_CALL} return?",
+    ],
+)
+async def test_a_hidden_qualifier_or_second_call_keeps_both_decisions(question: str) -> None:
+    first, direct, target = _overloads()
+    st = _state(2)
+    st.definition_rows = [first]
+    prefer_literal_overload(st, [(first, 1.0), (direct, 0.9), (target, 0.8)], question)
+    assert st.definition_rows == [first]
+    rows, st = _ranked(), _state(2)
+    await _order(st, rows, question)
+    assert not st.body_group
+
+
+async def test_a_new_outline_part_can_start_on_the_delegated_method() -> None:
+    rows, st = _ranked(), _state(2)
+    rows[0].end_line = rows[5].start_line - 1
+    rows[6].start_line = rows[5].start_line
+    await _order(st, rows, _QUESTION)
+    assert st.body_group == ("2", "6")
+
+
+@pytest.mark.parametrize(
     "issue",
     [
         "receiver",

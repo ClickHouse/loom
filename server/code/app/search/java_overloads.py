@@ -48,6 +48,7 @@ def _arguments(text: str, owner: str, name: str) -> tuple[str, ...]:
         return args if len(args) == 1 else ()
     if (
         len(args) < 2
+        or any(token in text for token in ("/*", "*/", "//"))
         or not re.fullmatch(r"[A-Z]\w*", owner)
         or not (target := re.search(rf"(?<![\w.$]){owner}\s*\.$", before))
         or before[: target.start()].rstrip().endswith((".", "::"))
@@ -65,6 +66,11 @@ def _quote(match: re.Match[str]) -> str:
     if len(value) == 3 and ord(value[1]) <= 0xFFFF:
         return "'x'"
     return "#"
+
+
+def _mask(query: str) -> str:
+    # A pair of contractions can otherwise turn the first call into a quoted string.
+    return _LITERAL.sub(_quote, re.sub(r"(?<=\w)'(?=\w)", "’", query))
 
 
 def _parameters(method: _Method) -> dict[str, str]:
@@ -147,7 +153,7 @@ def prefer_literal_overload(st: _SearchState, fused: list[tuple[_Row, float]], q
         or not asks_for_behavior_source(query)
     ):
         return
-    text = _LITERAL.sub(_quote, query)
+    text = _mask(query)
     names = [str(row.get("scope", "")).rpartition(".")[2] for row in rows]
     for i, (row, name) in enumerate(zip(rows, names, strict=True)):
         owner = str(row.get("scope", "")).rpartition("::")[2].rpartition(".")[0]
@@ -192,7 +198,11 @@ def _declares(outline: CodeUnit, unit: CodeUnit, method: _Method) -> bool:
         or outline.namespace
         or outline.granularity != "unit"
         or len(outline.body) > MAX_BODY_CHARS
-        or not outline.start_line < unit.start_line <= unit.end_line <= outline.end_line
+        or not outline.start_line <= unit.start_line <= unit.end_line <= outline.end_line
+        or (
+            outline.start_line == unit.start_line
+            and not outline.body.startswith(continuation_prefix("//"))
+        )
     ):
         return False
     header = outline.body.removeprefix(continuation_prefix("//")).partition("\n")[0]
@@ -284,8 +294,7 @@ def select_static_overload(
         or unit.symbol != f"{root.symbol}.{direct.name}"
         or not direct.declaration.startswith("public static ")
         or len(params := _parameters(direct)) <= 1
-        or _arguments(_LITERAL.sub(_quote, query), direct.owner, direct.name)
-        != tuple(params.values())
+        or _arguments(_mask(query), direct.owner, direct.name) != tuple(params.values())
         or not _declares(root, unit, direct)
         or not (kinds := _forwarded(unit, direct, params))
         or not group_subject(query, ranked[:_FIRST_PAGE], (unit.unit_id,))
