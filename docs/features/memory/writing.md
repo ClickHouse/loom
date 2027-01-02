@@ -918,10 +918,10 @@ for an import.
   its key under any session is written with no chunks and not counted, though a dry run
   counts it. A server that does not cut chunks answers no `chunked` or `clipped`, and the
   items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
-  cuts none, so it is found by its excerpt alone. The chunks are embedded
-  before the answer, so a call of long items can outlast the SDKs' default per-attempt
-  timeout of 60 seconds: send at most about 240,000 characters of text a call and give it
-  120 seconds (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.
+  cuts none, so it is found by its excerpt alone. The chunks are embedded before the
+  answer, so a call of long items can outlast the SDKs' default per-attempt timeout of 60
+  seconds: send at most about 240,000 characters of text a call and give it 120 seconds
+  (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
