@@ -979,7 +979,9 @@ A mention that names no record, only a name, never resolves to one. The `entity_
 records whose names score best, and pairs two records whose names score alike or that hold one key without being one
 identity, as suggestions for a namespace admin; the mention's outcome is then `suggested`. The name score is
 deterministic, and a pair is never derived from two other pairs
-([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)).
+([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)). A suggestion is stored once for every
+admin of the namespace, so the worker reads only the mentions of items every reader of the namespace reads: an item
+with a label, or one that carries a removal entry, opens no suggestion and counts in no pair's evidence.
 
 | Setting                                                    | Default | What it bounds                                                                            |
 | ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
@@ -1001,18 +1003,18 @@ Limits:
 ### Entity suggestions and decisions on addresses
 
 A namespace admin reviews the suggestions in the dashboard's Review queue → **Entity suggestions**, or with
-`entity.suggestions` (`loom call entity.suggestions kind=person`). Each pair lists its two addresses, lesser first,
-what each end is, and the evidence: the names of the match keys both ends hold (never their values), the name score
-(0 to 1) and the items of the namespace that mention both (1000 means 1000 or more). A record end shows up to three of
-its names, its origin, its partition and whether it is live or retired. A name-only mention shows its text and one item
-the admin can read that mentions it, named as a links read names it, which may sit in another namespace the admin
-reads; none when none of the first three items read that mention it is one the admin can read. `state` lists the open
-suggestions (the default), the decided ones with the decision in force, or the dropped ones with why (`over_cap` or
-`outranked`); `kind` narrows the list to one entity kind. `open_total` and `dropped_total` count the namespace's
-suggestions under the same filters. A suggestion a decision in force holds is decided, even when the commit failed
-before settling it, so it is listed as decided and not counted as open. A decided one with no decision in force is one
-whose revoke failed before opening it again: a revoke by both addresses finishes it, and the dashboard offers that
-revoke. A page holds 1 to 200 pairs (`limit`, 50 by default); `next_cursor` continues it with the same filters. The
+`entity.suggestions` (`loom call entity.suggestions kind=person`). Each pair lists its two addresses, lesser first, what
+each end is, and the evidence: the names of the match keys both ends hold (never their values), the name score (0 to 1)
+and the items of the namespace that every reader of it reads that mention both (1000 means 1000 or more). A record end
+shows up to three of its names, its origin, its partition and whether it is live or retired. A name-only mention shows
+its text and one item the admin can read that mentions it, named as a links read names it, which may sit in another
+namespace the admin reads; none when none of the first three items read that mention it is one the admin can read.
+`state` lists the open suggestions (the default), the decided ones with the decision in force, or the dropped ones with
+why (`over_cap` or `outranked`); `kind` narrows the list to one entity kind. `open_total` and `dropped_total` count the
+namespace's suggestions under the same filters. A suggestion a decision in force holds is decided, even when the commit
+failed before settling it, so it is listed as decided and not counted as open. A decided one with no decision in force
+is one whose revoke failed before opening it again: a revoke by both addresses finishes it, and the dashboard offers
+that revoke. A page holds 1 to 200 pairs (`limit`, 50 by default); `next_cursor` continues it with the same filters. The
 answer depends on what the admin can read when it is asked, so a retry with the same idempotency key reads again.
 
 `entity.decide` takes two entity addresses of one kind in `entity` and `other`, with the same `dry_run` and `reason`
@@ -1085,8 +1087,8 @@ kinds and its `open_total` the open suggestions across them, so `loom worklist` 
 - **A typed path follows every open triple.** `facts.path` with `labeled` or `relations` crosses a triple on its
   interval alone, so it can cross one whose row was deleted. `facts.list`, `facts.related`, a walk and a path over
   pairs do not: they serve a fact only while a live row states it.
-- **A rollback restates no triple.** A triple a revision ended stays ended when `memory.rollback` or
-  `namespace.rollback` brings the earlier value back: it is listed again once a later write states it.
+- **A rollback restates no triple.** A triple a revision ended stays ended when `namespace.rollback` brings the
+  earlier value back: it is listed again once a later write states it.
 - **The neighbours of a hub cost its triples.** `facts.related` sums every triple an entity is an end of before it
   ranks, with the test or without it. On synthetic rows an entity with 100,000 triples, a tenth of them stated by
   deleted rows, answered in 0.5 s (0.2 s where the test does not apply). Where the entity's strongest neighbours

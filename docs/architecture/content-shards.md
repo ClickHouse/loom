@@ -2266,15 +2266,22 @@ again. The keys are handed over rather than staged again from heads, since a run
 batch that never reached its head insert only by its segments, which its own delete on
 `segments` takes.
 
-The daily step (`content_masking.mask_postings`) reads the handed runs and sends each
-posting table one lightweight delete of those runs' keys of the ended states
-(`census.CONTENT_DAILY_MASKS`), matched on their first 8 bytes, `doc_key8`. It leaves a
-deleted version a restore made live again or can still make live, as a run's deletes do,
-counting the restore markers inserted after the settle time and the orphan lag before the
-shard's clock. Once both deletes have returned it drops each run's partition, its `handed`
-row with it, and writes the shard's `postings` mark in `pass_marks` (org and namespace 0). A
-failed delete drops nothing: the next step names the same runs. A handed run's keys stay for
-the table's 30-day TTL, and the runs handed just after a step wait for the next, due one
+The daily step (`content_masking.mask_postings`) reads the handed runs, each with its keys
+of the ended states (`census.CONTENT_DAILY_MASKS`), and deletes those keys from each posting
+table a page at a time, one lightweight delete a table a page, matched on their first 8
+bytes, `doc_key8`. A page holds at most a million keys, a set of about 160 MiB, and run
+numbers that fit one form field: runs go side by side while their keys fit, and a run of
+more keys, such as a restage's, goes a key range at a time in key order, each range's last
+key recorded in the run's partition (a `paged` row) once both its deletes have returned.
+Each delete leaves a deleted version a restore made live again or can still make live, as a
+run's deletes do, counting the restore markers inserted after the settle time and the orphan
+lag before the shard's clock. Once both deletes of a page of whole runs have returned the
+step drops those runs' partitions, each `handed` row with its partition; a run paged by key
+range drops its partition once both deletes of its last range have. Once every page has, the
+step writes the shard's `postings` mark in `pass_marks` (org and namespace 0). A failed
+delete leaves its page and those after it: the next step starts at that page, past the last
+range a run recorded, and sends no page before it again. A handed run's keys stay for the
+table's 30-day TTL, and the runs handed just after a step wait for the next, due one
 `content_compaction_interval_hours` later. A step that fails runs again at the compaction
 worker's next look, or the masking pass's next run with reclaim off, until one goes through,
 but a failed shard the worker's cursor has no room to name waits for the next pass. So the
@@ -2289,18 +2296,23 @@ pass whose step fails on it names it in the `late` shards of its worker status; 
 row names the step's error. No key leaves before the TTL, 30 days after its run was handed
 over. Once the keys have waited the TTL less the interval and two days, and at least a day
 past the interval, 27 days at the default interval and 15 at 336 hours, and as long since
-the shard's last restage, the step first stages every ended version of each `active` or
-`draining` namespace on the shard again from its heads, whenever they were written, one
+the shard's last restage began, the step first stages every ended version of each `active`
+or `draining` namespace on the shard again from its heads, whenever they were written, one
 namespace at a time in one run it hands over to itself, and writes the shard's `restaged`
-mark; then it deletes as it always does. A step that comes an interval after the last does
-not restage. A version whose handed run the TTL took is so found again by its newest head. A
-shard whose step is tried only once an interval still restages two days before the TTL can
-take a key, and a step restages again each time as long passes with no step gone through, so
-the TTL never takes a restage's run before a later restage stages its versions again. A
-restage that fails drops its run, and the next step restages again. The step stages them
-itself rather than setting the namespaces' masking watermarks back, which an hourly run in
-flight would write over. An erased version keeps its erased head until a step has deleted
-its postings and pairs: the compaction pass deletes an erased head only in a run whose daily
+mark at when the restage began; then it deletes as it always does, the restage's run a key
+range at a time. A step that comes an interval after the last does not restage. A version
+whose handed run the TTL took is so found again by its newest head. A shard whose step is
+tried only once an interval still restages two days before the TTL can take a key, and a
+step restages again each time as long passes with no step gone through, so the TTL never
+takes a restage's run before a later restage stages its versions again. A restage records in
+its run's partition when it began and each namespace once staged (`restaging` rows), so one
+cut short, by the pass's time or a failure, keeps its run, and the next step stages only the
+namespaces it has not recorded. One that began longer ago than the margin is not gone on
+with, since the TTL could take its first keys before the next restage: the step drops its
+run, which no step reads, and begins another in a new run. The step stages them itself
+rather than setting the namespaces' masking watermarks back, which an hourly run in flight
+would write over. An erased version keeps its erased head until a step has deleted its
+postings and pairs: the compaction pass deletes an erased head only in a run whose daily
 step went through, and below the masking watermark its namespace had as that step began
 (step 2 of [the compaction pass](#the-compaction-pass)). A version with no head row left is
 not found again: a batch that never reached its head insert, whose segments its run deleted,
@@ -2338,11 +2350,17 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed, which each look runs again,
-its daily step and its rewrite only if none went through since the pass started, and those
-whose rewrite waits for a writer replica, whose rewrite each look runs again alone, until it
-goes through ([with a writer replica down](#with-a-writer-replica-down)). A pass runs within
-`content_compaction_pass_seconds`. A run of a shard first runs the masking pass's [daily
+pass's start in its cursor, with the shards whose run failed, each with the compaction
+bound the pass took for it, which each look runs again with that bound, its daily step and
+its rewrite only if none went through since the pass started, and those whose rewrite waits
+for a writer replica, whose rewrite each look runs again alone, until it goes through ([with
+a writer replica down](#with-a-writer-replica-down)). A pass runs within
+`content_compaction_pass_seconds`, and takes the shards in id order from the first past the
+last shard the pass before it finished, whose run returned whether or not it failed, round
+to that one; the cursor keeps that shard. A pass cut short leaves the rest of the cursor as
+it was, so the next look starts another pass from past the last shard this one finished:
+passes cut short each time still reach every shard in turn, within as many passes as it
+takes to get through them all. A run of a shard first runs the masking pass's [daily
 step](#the-daily-step), then works on the namespaces the masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
@@ -2422,16 +2440,17 @@ about 360 PB. Its size is its stored bytes over every shard, each read at the sh
 hour the metering worker metered them ([metering](#metering)), over
 `content_source_pb_bytes` (3,675 bytes a chunk at 4.1×10^10 chunks a PB). A shard takes the
 shortest bound of the orgs with an active namespace on it, and the interval when its
-metering read fails. Each run writes the shard's `rewrite` mark in `pass_marks` (org and
-namespace 0) when step 6 returns, and step 6 runs once the bound less one interval has
-passed since, so no masked row waits past the bound while the writer service's replicas
-answer. The bound never delays an erasure's effect: the head check refuses an erased
-version's rows from the erasure's acknowledgement, the masking pass deletes its postings and
-pairs within a compaction interval ([the daily step](#the-daily-step)) and its other rows
-within the hour, and the rewrite takes every plaintext row of it out of storage within the
-bound. A daily step that keeps failing leaves the postings and pairs of the versions it has
-not deleted past the bound, and `loom doctor` fails the shard from a day past the interval
-([the daily step](#the-daily-step)).
+metering read fails. A look that runs a failed shard again takes the bound the pass took
+for it, which the worker's cursor keeps, and reads no stored bytes. Each run writes the
+shard's `rewrite` mark in `pass_marks` (org and namespace 0) when step 6 returns, and step 6
+runs once the bound less one interval has passed since, so no masked row waits past the
+bound while the writer service's replicas answer. The bound never delays an erasure's
+effect: the head check refuses an erased version's rows from the erasure's acknowledgement,
+the masking pass deletes its postings and pairs within a compaction interval ([the daily
+step](#the-daily-step)) and its other rows within the hour, and the rewrite takes every
+plaintext row of it out of storage within the bound. A daily step that keeps failing leaves
+the postings and pairs of the versions it has not deleted past the bound, and `loom doctor`
+fails the shard from a day past the interval ([the daily step](#the-daily-step)).
 
 ### With a writer replica down
 
@@ -2467,9 +2486,8 @@ rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves
 so the line reads nothing and warns that no shard runs the pass: masked rows stay in their
 parts until merges, and erased heads, finished hold waits, unreferenced access groups and
 the centres of slices with an erased version are kept. A waiting shard whose rewrite then
-fails moves to the failed shards, which the line does not check. The pass's worker status
-lists the waiting shards too (`deferred`), but the status row cuts that field at 200
-characters, so it names only the first few.
+fails keeps waiting. The pass's worker status lists the waiting shards too (`deferred`), but
+the status row cuts that field at 200 characters, so it names only the first few.
 
 ### The space pass
 

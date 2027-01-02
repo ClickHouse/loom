@@ -2396,10 +2396,10 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     (`held_configuration_rows`) tell that the served embedder cannot embed or count: the
     environment's serves (nothing saved in Settings → Models & keys is committed, a reset
     to the environment's is, or there is no table or database yet) and cannot
-    (`served_refusal`, `_encoder_refusal`: it counts with cl100k and that encoding does not
-    load), or the committed saved configuration's embedder cannot embed with the keys it
-    holds and the environment's, or cannot count (`_saved_refusal`). They are read where
-    the environment's embedder cannot embed or count, and where it does not count with
+    (`embedder.start_refusal`: it cannot embed, or it counts with cl100k and that encoding
+    does not load), or the committed saved configuration's embedder cannot embed with the
+    keys it holds and the environment's, or cannot count (`_saved_refusal`). They are read
+    where the environment's embedder cannot embed or count, and where it does not count with
     cl100k while that encoding's file is not cached here (`_provider.cl100k_cached`): a
     saved configuration's embedder may count with it, and the file is this replica's, not
     the configuration's. A committed row the load refuses to start on raises its
@@ -2422,13 +2422,12 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     from server.core.error_summary import error_summary
     from server.core.secrets_at_rest import SealingUnavailable
     from server.embedding._provider import cl100k_cached
-    from server.embedding.embedder import CL100K_PROVIDERS, served_provider, served_refusal
+    from server.embedding.embedder import CL100K_PROVIDERS, served_provider, start_refusal
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
-    provider = served_provider()
-    refused = served_refusal() or _encoder_refusal(provider)
-    if refused is None and (provider in CL100K_PROVIDERS or cl100k_cached()):
+    refused = start_refusal()
+    if refused is None and (served_provider() in CL100K_PROVIDERS or cl100k_cached()):
         return
     await pg_profile.check_recorded_deployment(ch)
     try:
@@ -2478,34 +2477,23 @@ def _saved_refusal(
     whether it counts with cl100k where that encoding does not load. None where that
     embedder embeds, and where the gateway check refuses the configuration: its keys are
     not installed then, model work is held and `require_embedder` lets the process start."""
-    from server.embedding.embedder import embedder_refused
+    from server.embedding.embedder import cl100k_refusal, embedder_refused
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
 
     if gateway_refusal(setup):
         return None
     served = setup_embedder(setup)
     if served.reason is None:
-        return _encoder_refusal(served.provider)
+        return cl100k_refusal(served.provider)
     return embedder_refused(served.model, served.provider, served.reason, served)
 
 
-def _encoder_refusal(provider: str | None) -> TokenEncoderUnavailable | None:
-    """Why an embedder from `provider` cannot count its inputs: it counts with cl100k and
-    that encoding does not load (`_provider.encoder_refusal`). None otherwise, and the
-    encoding is then neither loaded nor fetched for another provider."""
-    from server.embedding._provider import encoder_refusal
-    from server.embedding.embedder import CL100K_PROVIDERS
-
-    return encoder_refusal() if provider in CL100K_PROVIDERS else None
-
-
 def require_embedder() -> None:
-    """Refuse to start a process whose served embedder cannot embed (`served_refusal`),
-    or counts with cl100k where that encoding does not load (`_encoder_refusal`), rather
-    than serve with every embedding call failing. Runs once the saved model
-    configuration is loaded, the first point its keys are known. In the server,
-    `require_embedder_before_enrolling` has refused before enrolling where the
-    configurations it read tell the same refusal.
+    """Refuse to start a process whose served embedder cannot embed, or counts with cl100k
+    where that encoding does not load (`embedder.start_refusal`), rather than serve with
+    every embedding call failing. Runs once the saved model configuration is loaded, the
+    first point its keys are known. In the server, `require_embedder_before_enrolling` has
+    refused before enrolling where the configurations it read tell the same refusal.
 
     Skipped while the gateway check refuses the committed configuration: its keys are
     not installed, model work is held until a replacement is saved, so nothing embeds,
@@ -2513,7 +2501,7 @@ def require_embedder() -> None:
     too while the committed configuration is sealed under a sealing root this process does
     not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
     known, and model work is held until the refresh loop opens and applies it."""
-    from server.embedding.embedder import served_provider, served_refusal
+    from server.embedding.embedder import start_refusal
     from server.insights.app.provider_runtime import (
         refused_configuration,
         sealed_configuration_held,
@@ -2534,7 +2522,7 @@ def require_embedder() -> None:
             sealed_configuration_unread(),
         )
         return
-    if (refused := served_refusal() or _encoder_refusal(served_provider())) is not None:
+    if (refused := start_refusal()) is not None:
         _refuse_embedder(refused)
 
 

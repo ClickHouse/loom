@@ -16029,6 +16029,8 @@ export interface KnowledgeSourceBotThreads {
   keep_channels?: string[];
   /** Bot and member ids, as `exclude_authors` names them, whose threads are kept in any channel; none by default. */
   keep_authors?: string[];
+  /** Channel name prefixes, such as `alerts-` (1-80 characters once casefolded, no whitespace or `#`, matched case-insensitively), whose channels' bot-only threads… */
+  keep_channel_prefixes?: string[];
 }
 
 export interface RuleOut {
@@ -16320,7 +16322,7 @@ export interface KnowledgeSourceInspectOutput {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
@@ -16500,7 +16502,7 @@ export interface KnowledgeSourceEntry {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
