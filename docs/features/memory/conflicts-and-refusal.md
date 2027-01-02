@@ -1575,6 +1575,15 @@ A `dry_run` call makes the same LLM call per cluster, writes no memory, and reco
 consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
 its merges can differ from the preview.
 
+A summary has no position in a source run and no reader list of its own. The preview
+and the merge leave memories with a `seq` or a nonempty `readers` list at their own
+keys. If apply finds that a member gained either field since the preview, it skips
+the cluster as `changed` before writing the summary. If it finds the change while
+retiring sources, it keeps the summary, leaves the changed member in place and
+returns `applied` with `members_left_live`.
+If an interrupted apply saved a summary that has since gained either field, a retry
+leaves the remaining sources in place.
+
 Resolve a conflict before you merge similar memories. The preview and the merge leave
 out memories with an open conflict. **Allow both** also keeps each approved value at
 its own key, even when only one side would be in the cluster. If the keys match or one is

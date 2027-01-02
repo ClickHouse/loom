@@ -40,8 +40,8 @@ async def test_the_candidates_are_read_under_the_per_item_mode_none(
                 {"memory_id": "m1", "memory_key": "k", "content_sha256": "h", "value": "v", "n": 0}
             ]
 
-    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return rows
+    async def served(rows: list[dict[str, Any]], *, head_ok: Any) -> list[dict[str, Any]]:
+        return [row for row in rows if head_ok(row)]
 
     async def left_out(ch: Any, sql: str, params: dict[str, Any]) -> int:
         return 0
