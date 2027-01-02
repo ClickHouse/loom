@@ -303,8 +303,9 @@ async def _activity(
     `actors` alone when given, from audit_log.actor (the JWT principal), not
     agent_events.user_id (the end user the agent acts for, not the subject). An event
     records the bare subject or, as a memory write does, its `human:` or `process:` actor.
-    Both statements read only the rows outside the `hidden` namespaces and the collections
-    the caller cannot read (`_activity_scope`).
+    Both statements read only the rows `_activity_scope` keeps: outside the `hidden`
+    namespaces and the collections the caller cannot read, without the erasure rows under
+    `-` that name them.
 
     The label lists the actors' rows carry (`audit_label.COUNTED_LABELS_SQL`) are read
     first, and each is judged once, as `audit.list` judges the rows that carry it
@@ -313,7 +314,8 @@ async def _activity(
     moves no actor's last event. The served lists travel as an external table. Raises
     `ActivityUnjudged` past `ACTIVITY_LABEL_LISTS_MAX` lists, served or not, where a last
     event taken over the lists a cut kept could be one the caller is not served or miss one
-    it is, and where the label state cannot be read. A failed statement raises as it is."""
+    it is, and where the label state, the collections' included, cannot be read. A failed
+    statement raises as it is."""
     scoped, bound = await _activity_scope(org, hidden)
     where = f"org = {{org:String}}{scoped}" + (
         "" if actors is None else " AND actor IN {actors:Array(String)}"
@@ -374,10 +376,12 @@ async def _last_active(
 async def last_active_by_subject(org: str) -> dict[str, datetime] | None:
     """Every subject's last audit event in `org`, the `last_active` `admin.users` lists for
     the subjects of a page (`_last_active`), read for every actor of the org at once,
-    whatever number of people a reader then looks up, outside the namespaces a listing of
-    the org leaves out for the caller (`listing_hidden_from`). A subject with none is left
-    out. None where the listing withholds it (`ActivityUnjudged`), and where the
-    namespaces it leaves out cannot be told: the restricted set or the label state unread."""
+    whatever number of people a reader then looks up, over the rows the listing reads
+    (`_activity_scope`): outside the namespaces a listing of the org leaves out for the
+    caller (`listing_hidden_from`) and the collections it cannot read, without the erasure
+    rows under `-` that name them. A subject with none is left out. None where the listing
+    withholds it (`ActivityUnjudged`), and where the namespaces it leaves out cannot be
+    told: the restricted set or the label state unread."""
     try:
         hidden = await listing_hidden_from(org)
     except LabelStateUnavailable:

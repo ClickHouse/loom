@@ -303,6 +303,9 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                     kwargs[pname] = c["operator"]
                 elif pname == "hidden":
                     kwargs[pname] = hidden
+                elif pname == "collections":
+                    # A signed-in summary always names the collections it reads.
+                    kwargs[pname] = [(ORG, "col-x")] if c["scoped"] else None
                 continue
             value: Any
             if pname == "group_by":
