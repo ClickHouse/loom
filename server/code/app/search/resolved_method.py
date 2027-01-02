@@ -60,12 +60,16 @@ def _requests(query: str) -> str:
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # The outline may be the only source of another member or its default.
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
-    members.update(
-        re.findall(
-            r"(?m)(?:^|[{,])[ \t]*(?:pub(?:\([^()\n]+\))?[ \t]+)?(\w+)[ \t]*(?::(?!:)|=(?!=|>))",
-            outline.body,
+    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
+    if len(targets) == 2 and outline.path.endswith(".rs"):
+        # Rust fields can start after a brace or a comma. In a Python
+        # signature the same punctuation introduces a parameter.
+        members.update(
+            re.findall(
+                r"(?m)(?:^|[{,])[ \t]*(?:pub(?:\([^()\n]+\))?[ \t]+)?(\w+)[ \t]*:(?!:)",
+                outline.body,
+            )
         )
-    )
     others = members - targets - {bare_name(outline.symbol)}
     return not others.isdisjoint(re.findall(r"\b\w+\b", subject))
 
@@ -248,6 +252,7 @@ async def fit_called_methods(
     page = st.result.units
     if (
         not 3 <= len(page) <= _FIRST_PAGE
+        or not page[0].path.endswith((".py", ".rs"))
         or page[0].kind != "function"
         or not page[0].body
         or not any(u.kind == "function" and u.elided for u in page)

@@ -475,6 +475,34 @@ async def test_a_pair_preserves_the_public_field_type(visibility: str) -> None:
     assert await _reply(st, page, cap, query) == before
 
 
+async def test_a_method_parameter_is_not_a_python_class_field() -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", "def take_one(self, limit: int = 5):", 1
+    )
+    page[1].body = page[1].body.replace("take_one(self)", "take_one(self, limit: int = 5)")
+    query = "I use Queue.take_one. What does it return when limit is 3?"
+    before, _ = budget_units(page, cap)
+    assert before[0].body and before[1].elided
+    after = await _reply(st, page, cap, query)
+    assert after[0].elided and after[1] == page[1]
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [("Queue.java", "public int capacity = 7;"), ("queue.ts", "public capacity = 7;")],
+)
+async def test_a_pair_keeps_other_languages_field_declarations(path: str, field: str) -> None:
+    st, page, cap = _siblings()
+    for u in page:
+        u.path = path
+    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", field, 1)
+    query = "I use q = new Queue(). What do q.get() and q.take_one() return? What is the default capacity?"
+    before, _ = budget_units(page, cap)
+    assert field in before[1].body and before[-1].elided
+    assert await _reply(st, page, cap, query) == before
+
+
 async def test_a_pair_keeps_both_named_owners() -> None:
     st, (first, outline, _, second), _ = _siblings()
     other = outline.model_copy(
