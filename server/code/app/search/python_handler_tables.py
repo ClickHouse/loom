@@ -720,13 +720,14 @@ def _namespace_write(call: ast.Call, target: str) -> bool:
     return not isinstance(key, ast.Constant) or key.value == target
 
 
-def _mutated(nodes: list[ast.AST], target: str) -> bool:
+def _mutated(nodes: list[ast.AST], target: str, *, field_only: bool = False) -> bool:
     """Only the verified factory handoff may pass a table to an unknown callable."""
     if writes_attribute(nodes, {target}):
         return True
     aliases = _table_aliases(nodes, target)
     alias_names = {alias.id for alias in aliases}
-    names = {target, *alias_names}
+    # A caller can pass an unrelated argument with the same name as a stored field.
+    names = alias_names if field_only else {target, *alias_names}
 
     def table(value: ast.expr) -> bool:
         obj = _copy_source(value)

@@ -2460,6 +2460,58 @@ async def test_the_loop_must_select_keys_from_the_supplied_mapping(
         assert not state.body_group
 
 
+@pytest.mark.parametrize("where", ["entry", "relay", "unrelated"])
+@pytest.mark.parametrize(
+    ("change", "safe"),
+    [
+        ("pass", True),
+        ("n = self.data.get('round')", True),
+        ("self.data = {'base': 3}", False),
+        ("self.data['base'] = self.data.pop('round')", False),
+        ("table = self.data; table.clear()", False),
+        ("setattr(self, 'data', {})", False),
+        ("del self.data['round']", False),
+    ],
+)
+async def test_a_caller_can_replace_the_input_before_a_delegated_loop(
+    where: str, change: str, safe: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0].body = (
+        "    def apply_rules(self, data):\n"
+        f"        {change if where == 'entry' else 'pass'}\n"
+        "        return list(self.prepare(data))\n"
+    )
+    rows[0].end_line = 12
+    rows.append(
+        _unit(
+            "api",
+            "Job::prepare",
+            "    def prepare(self, data):\n"
+            f"        {change if where == 'relay' else 'pass'}\n"
+            "        return self.run(data)",
+            14,
+        )
+    )
+    rows.append(_unit("api", "Job::unused", f"    def unused(self): {change}", 30))
+    rows.append(
+        _unit("api", "Job::run", _loop_entry().body.rstrip().replace("apply_rules", "run"), 19)
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if where == "unrelated" and change.startswith("setattr"):
+        # Dynamic setters prevent the separate callback check.
+        assert order[2].unit_id == "round_off"
+        assert "Meter::add_fee" not in state.body_group
+    elif safe or where == "unrelated":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize(
     "dispatch",
     [

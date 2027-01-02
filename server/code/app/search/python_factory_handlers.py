@@ -23,6 +23,7 @@ from server.code.app.search.python_bindings import (
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
 from server.code.app.search.python_handler_loops import (
     _alias_resolver,
+    _input_field,
     _iterates_handlers,
     _recursive_factory,
 )
@@ -421,6 +422,8 @@ class _DispatchSources:
     remaining: int
     initializers: list[ast.FunctionDef | ast.AsyncFunctionDef | None]
     overrides: set[ast.AST] = field(default_factory=set)
+    callers: list[list[ast.AST]] = field(default_factory=list)
+    delegated_input: str = ""
 
 
 def _neighbor_function(
@@ -741,6 +744,27 @@ def _helpers_replaced(
     return False
 
 
+def _receiver_changed(
+    units: list[CodeUnit],
+    sources: _DispatchSources,
+    factory: _Factory,
+    entry: CodeUnit,
+    methods: set[str],
+) -> bool:
+    # The caller can change the input before the delegated method collects the handlers.
+    if sources.delegated_input and any(
+        _mutated(nodes, sources.delegated_input, field_only=True) for nodes in sources.callers
+    ):
+        return True
+    # A class with no bases can implement the ranked protocol structurally.
+    if not factory.owner or factory.owner.bases:
+        owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
+        targets = methods | {"__init__"} if factory.uses_base_initializer else methods
+        if _receiver_replaced(units, owners, targets):
+            return True
+    return _method_writes(sources.nodes + factory.nodes, methods)
+
+
 def _callback_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -809,6 +833,8 @@ def _callback_sources(
                 multiple=len(keys.outer) > 1,
                 all_registered=keys.outer <= targets.keys(),
             ):
+                if current != root:
+                    sources.delegated_input = _input_field(factory, sources.initializers)
                 direct = [target for key, target in targets.items() if key in keys.outer]
                 if (
                     method in factory.nodes
@@ -829,26 +855,22 @@ def _callback_sources(
                     complete = complete and recursive
                 else:
                     pending.update(direct)
-            elif current.owns_job and _competing_exit(
-                method,
-                body,
-                root.name if current != root else "",
-                handler=current.scope == module and current.name in handlers,
-            ):
-                return None, False
+            elif current.owns_job:
+                if _competing_exit(
+                    method,
+                    body,
+                    root.name if current != root else "",
+                    handler=current.scope == module and current.name in handlers,
+                ):
+                    return None, False
+                sources.callers.append(body)
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
     # Initializers omit writes that store an unchanged argument. Even those can shadow a method.
     methods.update(call.name for call in seen if not call.scope)
-    # A class with no bases can implement the ranked protocol structurally.
-    if not factory.owner or factory.owner.bases:
-        owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
-        targets_on_owner = methods | {"__init__"} if factory.uses_base_initializer else methods
-        if _receiver_replaced(units, owners, targets_on_owner):
-            return None, False
-    if _helpers_replaced(sources, seen, imports) or _method_writes(
-        sources.nodes + factory.nodes, methods
+    if _helpers_replaced(sources, seen, imports) or _receiver_changed(
+        units, sources, factory, entry, methods
     ):
         return None, False
     return sources.nodes, complete
