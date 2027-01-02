@@ -700,13 +700,21 @@ async def test_a_validator_can_set_a_limit_read_only_by_the_wrapper(
     assert st.result.tokens_returned <= 765
 
 
-async def test_a_scalar_conversion_can_precede_recursive_descent() -> None:
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if (!isNaN(scalar)) return scalar * 2;",
+        "if (!mode.lower) return scalar;",
+        "if (!mode.lower) throw RangeError(scalar);",
+    ],
+)
+async def test_a_scalar_conversion_can_precede_recursive_descent(guard: str) -> None:
     rows = _rows(large=True)
     _replace(
         rows[9],
         "return value;",
-        """const scalar = Number(value);
-    if (!isNaN(scalar)) return scalar * 2;
+        f"""const scalar = Number(value);
+    {guard}
     const child = value.child;
     return menu(child, index, mode);""",
     )
@@ -716,7 +724,27 @@ async def test_a_scalar_conversion_can_precede_recursive_descent() -> None:
     assert page
     worker = page[0][1]
     assert "const scalar = Number(value);" in worker.body
-    assert worker.body.rstrip().endswith("if (!isNaN(scalar)) return scalar * 2;")
+    assert worker.body.rstrip().endswith(guard)
+
+
+async def test_a_result_buffer_for_recursion_leaves_the_scalar_answer_visible() -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[9],
+        "return value;",
+        """var children;
+    if (value.ready) {
+        children = value.children;
+    } else {
+        children = [];
+    }
+    return menu(children, index, mode);""",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 715)
+    assert page
+    assert page[0][1].body.rstrip().endswith("if (value === null) return -1;")
 
 
 async def test_a_check_after_a_call_still_precedes_the_recursive_step() -> None:

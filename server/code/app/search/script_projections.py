@@ -287,6 +287,24 @@ def _argument(
     return matches[0] if len(matches) == 1 else None
 
 
+def _uses_setup(fn: _Procedure, branch: Any, setup: set[Any]) -> bool:
+    """Distinguish a value tested or returned here from a write for a later loop."""
+    pending = [branch]
+    while pending:
+        part = pending.pop()
+        if part.type in _FUNCTIONS:
+            continue
+        if part.type in _EXITS or part == part.parent.child_by_field_name("condition"):
+            if any(
+                ref.type in _LOCAL_NAMES and fn.function.calls._binding(ref) in setup
+                for ref in named_descendants(part)
+            ):
+                return True
+        else:
+            pending.extend(_children(part))
+    return False
+
+
 def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -> Any:
     last = steps[0]
     setup = set()
@@ -303,12 +321,7 @@ def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -
             if stmt.type not in _EXITS:
                 if stmt.type != "if_statement":
                     break
-                # Include a conversion tested by the next branch. An accumulator
-                # for the recursive walk can occupy the rest of the worker.
-                if setup and not any(
-                    ref.type == "identifier" and fn.function.calls._binding(ref) in setup
-                    for ref in named_descendants(stmt.child_by_field_name("condition"))
-                ):
+                if setup and not _uses_setup(fn, stmt, setup):
                     break
                 setup.clear()
         last = stmt
