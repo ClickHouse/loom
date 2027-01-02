@@ -780,7 +780,7 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a read of memory at another time, whole-namespace and narrowed."""
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import past_time, refusals
+    from server.memory.store import past_time, pg_memory, refusals
 
     scope = (
         ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -792,6 +792,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
+    # under the Postgres authority, less the versions its journal lost of a row key
+    lost = {RowKey(NS, *ids[0]): pg_memory.Held(3, frozenset({5, 7}))}
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, held=lost, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
     # the versions held of the keys a run was served, the versions at or below each
     # one it names with the text of those alone, today's rows of those that changed,
@@ -862,6 +865,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await ch.query_all(
         *past_time._changes(changed, scope=scope, label=label_for([NS]), after=ids[0], up_to=ids[1])
+    )
+    # a page's keys read again under the Postgres authority, less the versions it lost
+    await past_time.changed_keys(
+        changed, scope=scope, kinds=[], after=None, limit=10, held=lost, through=ids[1], ch=ch
     )
     await past_time._change_details(ch, changed, label_for([NS]), [(ids[0], 3)])
     await past_time.change_counts(changed, scope=scope, ch=ch)

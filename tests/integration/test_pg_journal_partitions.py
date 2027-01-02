@@ -29,6 +29,7 @@ import pytest
 
 from server.core import hourly_partitions, pg, settings_overrides
 from server.erasure.store import org_scope
+from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
@@ -744,9 +745,9 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     conn: Any,
 ) -> None:
     """Of a key's versions ClickHouse holds, one the journal lacks is one a drop took when
-    it is at or below the key's head and below the memory's lowest revision under the key
-    above the namespace's floor: history lists it and a rollback serves ClickHouse's row.
-    One above either is a commit a failover lost: neither lists or serves it."""
+    it is at or below the key's head and below the key's lowest revision above the
+    namespace's floor (`Held.through`): history lists it and a rollback serves ClickHouse's
+    row. One above either is a commit a failover lost: neither lists or serves it."""
     from server.memory.store import pg_memory
 
     assert (await pg_journal_partitions.run_pass())["added"] == 49
@@ -789,9 +790,10 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    versions = [("n", str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
-    held = await pg_memory.held_revisions("o", "k", versions)
-    assert held == {(str(memory_id), 1), (str(memory_id), 3), (str(memory_id), 5)}
+    key = RowKey("n", "a", "u", "-", "k")
+    held = await pg_memory.held_revisions("o", [key])
+    assert held == {key: pg_memory.Held(3, frozenset({5}))}
+    assert [v for v in (1, 3, 4, 5, 6) if not held[key].lost(v)] == [1, 3, 5]
 
     read = [pg_memory._hydrate({**row, "version": v}) for v in (1, 3, 4)]
     served = await pg_memory.revisions_at("o", "n", read)
@@ -856,15 +858,14 @@ async def test_a_labelled_version_is_held_under_the_shadow_it_is_stored_in(conn:
         )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    page = [(shadow, str(labelled), "a", "u", "-", v) for v in (1, 3, 4, 5)]
-    page.append(("n", str(plain), "a", "u", "-", 2))
-    held = await pg_memory.held_revisions("o", "k", page)
+    target, in_shadow = RowKey("n", "a", "u", "-", "k"), RowKey(shadow, "a", "u", "-", "k")
+    held = await pg_memory.held_revisions("o", [in_shadow, target])
     assert held == {
-        (str(labelled), 1),
-        (str(labelled), 3),
-        (str(labelled), 5),
-        (str(plain), 2),
+        in_shadow: pg_memory.Held(3, frozenset({5})),
+        target: pg_memory.Held(2, frozenset()),
     }
+    assert [v for v in (1, 3, 4, 5) if not held[in_shadow].lost(v)] == [1, 3, 5]
+    assert not held[target].lost(2)
 
 
 async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_history(
@@ -872,10 +873,11 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
 ) -> None:
     """A key's versions rise across its memories: memory A's revisions above the floor prove
     that B's version 3, committed after them and missing from the journal, is a commit a
-    failover lost, though B has no revision in the journal, so the history page, which lists
-    A's versions too, leaves it out. A rollback reads one version a key, so each version it
-    reads is judged by its own memory's revisions alone, also beside one of A's: with none
-    of B's above the floor, it serves ClickHouse's row as one a drop took."""
+    failover lost, though B has no revision in the journal, so the history, which judges a
+    version by every revision of its row key, leaves it out. A rollback reads one version a
+    key, so each version it reads is judged by its own memory's revisions alone, also
+    beside one of A's: with none of B's above the floor, it serves ClickHouse's row as one
+    a drop took."""
     from server.memory.store import pg_memory
 
     assert (await pg_journal_partitions.run_pass())["added"] == 49
@@ -917,9 +919,10 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    page = [("n", str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
-    held = await pg_memory.held_revisions("o", "k", page)
-    assert held == {(str(a), 1), (str(a), 2), (str(c), 5)}
+    key = RowKey("n", "a", "u", "-", "k")
+    held = await pg_memory.held_revisions("o", [key])
+    assert held == {key: pg_memory.Held(1, frozenset({2, 5}))}
+    assert [v for v in (5, 3, 2, 1) if held[key].lost(v)] == [3]
 
     read = [
         pg_memory._hydrate({**row, "memory_id": str(m), "version": v}) for m, v in ((a, 1), (b, 3))

@@ -63,7 +63,13 @@ revisions the term keeps where it is newer, judged under the whole condition, so
 undelivered delete drops the key and an undelivered write answers that the history is
 behind. A last Postgres statement reads the shadow's head versions after the authority's
 heads (`_shadow_versions`), and a kept head it finds at another version, written over
-between the reads, gives its row key no head. The term is sent whenever the request reads
+between the reads, gives its row key no head. Under that authority a read of the asked
+keys first reads, in one Postgres statement, what its journal holds of their row keys under
+both names (`journal_held`), and the statements that read those keys' versions leave out,
+where they leave out such a kept version, each version the authority lost (`held_and`): a
+commit a failover lost decides no version, bound or head check there. The naming statement,
+the change counts and the heads the history lacks read the namespace before its keys are
+known, and judge no version lost. The term is sent whenever the request reads
 a set of the shadow, with an empty list when the shadow holds no kept set it does not
 read, so whether the shadow holds one changes no statement and no column it reads, only
 the values it binds and, past one form field of sets, how many parameters bind them. Every
@@ -103,7 +109,7 @@ from server.core.ch import (
     sequential_reads,
     uncounted_in_request,
 )
-from server.core.ch_params import bound_rows, chunks, chunks_multi, rendered_width
+from server.core.ch_params import bound_array, bound_rows, chunks, chunks_multi, rendered_width
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
@@ -122,6 +128,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_TH
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
@@ -766,6 +773,61 @@ def _base(org: str, ids: Sequence[KeyId]) -> dict[str, Any]:
     return {"org": org, "ids": [tuple(i) for i in ids]}
 
 
+# What the Postgres authority's journal holds of each row key a read names
+# (`pg_memory.held_revisions`); None under ClickHouse, whose history loses no version.
+type Holdings = Mapping[RowKey, pg_memory.Held]
+
+# The row key a version of the history lies under, as the journal names it.
+_ROW_KEY = f"namespace, {_KEY_COLS}"
+_ROW_KEY_TYPES = ("String", "String", "String", "String", "String")
+
+
+async def journal_held(org: str, namespace: str, ids: Iterable[KeyId]) -> Holdings | None:
+    """Under the Postgres authority, what its journal holds of each of `ids` under each name
+    of `namespace`, the target and its derived shadow (`pg_memory.held_revisions`): one
+    statement, which the statements that read those keys' versions are given
+    (`held_and`). None under ClickHouse."""
+    if not pg.enabled():
+        return None
+    keys = {RowKey(name, *key) for key in ids for name in naming.key_names(namespace)}
+    return await pg_memory.held_revisions(org, keys) if keys else {}
+
+
+def held_and(held: Holdings | None, params: dict[str, Any]) -> str:
+    """The `AND` term that leaves out each version of a row key of `held` that the Postgres
+    authority lost (`pg_memory.Held.lost`): one above the newest version its journal may
+    lack through a drop, and not among the versions it holds above that. Its parameters
+    are set in `params`: each row key with that version (`bound_array`, which a `transform`
+    looks a version's row key up in), and the versions held (`bound_rows`, one set). A
+    version of a row key `held` does not name is kept. '' for no row key, which binds
+    nothing: a read on ClickHouse sends the statement it always sent. Applied where the
+    statements leave out another person's kept version (`scope_filled`), before they
+    group a key's versions, so a lost version decides nothing, as where it was never
+    written: no version at a bound, newest, delete, next version, `high` label or turn."""
+    if not held:
+        return ""
+    keys = sorted(held)
+    through = bound_array(
+        params,
+        "held_through",
+        (*_ROW_KEY_TYPES, "UInt64"),
+        [(*key, held[key].through) for key in keys],
+    )
+    versions = bound_rows(
+        params,
+        "held_versions",
+        ("namespace", "agent", "user_id", "session_id", "memory_key", "version"),
+        (*_ROW_KEY_TYPES, "UInt64"),
+        [(*key, version) for key in keys for version in sorted(held[key].versions)],
+    )
+    return (
+        f" AND (version <= transform(({_ROW_KEY}),"
+        f" arrayMap(h -> (h.1, h.2, h.3, h.4, h.5), {through}),"
+        f" arrayMap(h -> h.6, {through}), toUInt64(18446744073709551615))"
+        f" OR ({_ROW_KEY}, version) IN ({versions}))"
+    )
+
+
 async def scope_filled(
     sql: str,
     scope: ReadFilters,
@@ -774,6 +836,7 @@ async def scope_filled(
     org: str,
     namespace: str,
     label: LabelScope | None = None,
+    held: Holdings | None = None,
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/` and the request's label condition
     of `namespace` at its places (`label_scope.fill`), for a read of the history: every
@@ -782,10 +845,12 @@ async def scope_filled(
     kept sets the request does not read are left out at `/*unkept*/`, or as a `WHERE` at
     `/*unkept_where*/` (`label_scope.unkept_and`), and each name's turns at `/*turns*/`, with
     the first places read from them at `/*next_found*/` and `/*next_served*/`, for a
-    request that reads a shadow of the namespace, else none (`_BOUNDS_SQL`). Its statements
-    read a key's versions by the names alone and judge them after, so the read holds the
-    request's store figures back by its scope (`request_work.withhold_store_parts_under`).
-    `label` is the request's label scope of `namespace`, where the caller has taken it."""
+    request that reads a shadow of the namespace, else none (`_BOUNDS_SQL`). With `held`, the
+    versions the Postgres authority lost are left out at the same places (`held_and`). Its
+    statements read a key's versions by the names alone and judge them after, so the read
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`). `label` is the request's label scope of
+    `namespace`, where the caller has taken it."""
     if label is None:
         label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
@@ -799,6 +864,7 @@ async def scope_filled(
         )
     if _UNKEPT in sql or _UNKEPT_WHERE in sql:
         unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
+        unkept += held_and(held, params)
         where = "\n        WHERE " + unkept.removeprefix(" AND ") if unkept else ""
         sql = sql.replace(_UNKEPT, unkept).replace(_UNKEPT_WHERE, where)
     return label_scope.fill(sql, label, params, table="loom.memory_versions")
@@ -825,15 +891,19 @@ async def _versions_filled(
     org: str,
     namespace: str,
     list_rows: int | None = None,
+    held: Holdings | None = None,
 ) -> str:
     """`plain` under a label scope of `namespace` with nothing to leave out, else
     `labelled` with the rows a list returns at most (`list_rows`, else `LIST_ROWS_MAX`),
-    filled as `scope_filled` fills a read of the history."""
+    filled as `scope_filled` fills a read of the history, less the versions `held` says
+    the Postgres authority lost."""
     label = await label_scope.scope(org, [namespace])
     if label.reads_labels:
         params["list_rows"] = LIST_ROWS_MAX if list_rows is None else list_rows
     sql = labelled if label.reads_labels else plain
-    return await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
+    return await scope_filled(
+        sql, scope, params, org=org, namespace=namespace, label=label, held=held
+    )
 
 
 async def versions_at(
@@ -844,13 +914,15 @@ async def versions_at(
     *,
     scope: ReadFilters,
     text: bool = True,
+    held: Holdings | None = None,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, list[MemoryRow]]:
     """Each key's versions at or below `record_ns`, newest first: under each name, until
     `VERSIONS_PER_KEY` the request may read or `LIST_ROWS_MAX` rows are taken, the hidden
     ones among them with their text and content columns empty (`_readable_per_key`); a
     key with none is absent. With `text` off every row has an empty value: the caller
-    reads the text of the versions it serves with `version_rows`."""
+    reads the text of the versions it serves with `version_rows`. A version `held` says
+    the Postgres authority lost is none of them (`held_and`)."""
     if not ids:
         return {}
     ch = ch or _default_client()
@@ -860,7 +932,7 @@ async def versions_at(
         if text
         else (_VERSIONS_NO_TEXT_SQL, _READABLE_VERSIONS_NO_TEXT_SQL)
     )
-    sql = await _versions_filled(*statements, scope, params, org, namespace)
+    sql = await _versions_filled(*statements, scope, params, org, namespace, held=held)
     out: dict[KeyId, list[MemoryRow]] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
         out.setdefault(_key_id(r), []).append(_hydrate(r))
@@ -927,6 +999,7 @@ async def versions_naming(
     *,
     whole: Collection[VersionId],
     scope: ReadFilters,
+    held: Holdings | None = None,
     ch: _CHClient | None = None,
 ) -> dict[VersionId, list[MemoryRow]]:
     """For each version asked, its key's versions at or below it, newest first, as
@@ -937,7 +1010,8 @@ async def versions_naming(
     version asked takes its page from them (`_pages`): it holds what a read at it alone
     holds, whatever else is asked, and no version is read or returned twice. A version of
     `whole` has its text in its own list, and every other row an empty value. A version
-    whose key holds none at or below it is absent."""
+    whose key holds none at or below it is absent, and one `held` says the Postgres
+    authority lost is in no list (`held_and`)."""
     of_key: dict[KeyId, set[int]] = {}
     for key, version in asked:
         of_key.setdefault(key, set()).add(int(version))
@@ -947,7 +1021,13 @@ async def versions_naming(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
     sql = await _versions_filled(
-        _VERSIONS_NAMED_TEXT_SQL, _READABLE_VERSIONS_NAMED_TEXT_SQL, scope, params, org, namespace
+        _VERSIONS_NAMED_TEXT_SQL,
+        _READABLE_VERSIONS_NAMED_TEXT_SQL,
+        scope,
+        params,
+        org,
+        namespace,
+        held=held,
     )
     out: dict[VersionId, list[MemoryRow]] = {}
     # A key travels with its versions asked and named, so no slice names a key twice.
@@ -1321,12 +1401,16 @@ async def _bounds(
     *,
     label: LabelScope,
     kept: Sequence[tuple[KeyId, int]] | None,
+    held: Holdings | None,
 ) -> tuple[dict[KeyId, ByName[KeyBounds]], dict[KeyId, _KeptLine]]:
     """`KeyBounds` of each key under each name, and with `kept` (`_authority_kept`) the
-    head the history gives each key of it in the shadow (`_authority_heads_taken`)."""
+    head the history gives each key of it in the shadow (`_authority_heads_taken`), each
+    less the versions `held` says the authority lost (`held_and`)."""
     params = {**_base(org, ids), "k": int(record_ns), "anonymized": ANONYMIZED_REASON}
     sql = _BOUNDS_SQL if kept is None else _BOUNDS_SQL + _authority_heads_taken(params, kept)
-    sql = await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
+    sql = await scope_filled(
+        sql, scope, params, org=org, namespace=namespace, label=label, held=held
+    )
     bounds: dict[KeyId, ByName[KeyBounds]] = {}
     taken: dict[KeyId, _KeptLine] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
@@ -1468,6 +1552,7 @@ async def _authority_bounds_and_heads(
     ids: Sequence[KeyId],
     record_ns: int,
     scope: ReadFilters,
+    held: Holdings | None,
 ) -> tuple[dict[KeyId, ByName[KeyBounds]], dict[KeyId, ByName[Head]]]:
     """`bounds_and_heads` under the Postgres authority: the shadow's kept heads
     (`_authority_kept`) and the bounds statement first, then the authority's heads, as the
@@ -1488,7 +1573,9 @@ async def _authority_bounds_and_heads(
     await request_work.withhold_store_parts_under(org, label)
     found = await _authority_kept(org, namespace, ids, scope, label)
     kept = None if found is None else found.heads
-    bounds, taken = await _bounds(ch, org, namespace, ids, record_ns, scope, label=label, kept=kept)
+    bounds, taken = await _bounds(
+        ch, org, namespace, ids, record_ns, scope, label=label, kept=kept, held=held
+    )
     heads = await _authority_heads(org, namespace, ids, scope)
     if found is None:
         return bounds, heads
@@ -1516,6 +1603,7 @@ async def bounds_and_heads(
     record_ns: int,
     *,
     scope: ReadFilters,
+    held: Holdings | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[dict[KeyId, ByName[KeyBounds]], dict[KeyId, ByName[Head]], Registration | None]:
     """`KeyBounds` of each key under each name the history holds a version of it under, the
@@ -1533,12 +1621,15 @@ async def bounds_and_heads(
     (`_authority_heads_taken`), which the newest revision of the row key the history lacks,
     owed or parked, replaces where it is newer. One more statement after the heads reads
     the shadow's head versions (`_shadow_versions`): a kept head found at another version
-    there was written over between the reads, and its row key takes no head."""
+    there was written over between the reads, and its row key takes no head. The bounds
+    leave out each version `held` says the authority lost (`held_and`, `journal_held`),
+    so such a version is none the head check or the rule judges a key by."""
     ch = ch or _default_client()
     if pg.enabled():
         if not ids:
             return {}, {}, None
-        return (*await _authority_bounds_and_heads(ch, org, namespace, ids, record_ns, scope), None)
+        read = await _authority_bounds_and_heads(ch, org, namespace, ids, record_ns, scope, held)
+        return (*read, None)
     if not ids:
         rows = await ch.query_all(_DIRECTORY_LEG_SQL, {"org": org, "ns": namespace})
     else:
@@ -1929,12 +2020,16 @@ def scope_reduction(
     and labels no key `high`, so where a version the reader may read decides below such
     a version, the key is named as in a namespace without it.
 
-    The statement leaves out one kind of key the read lists. The retention window drops
+    The statement leaves out two kinds of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
     and a restore writes a snapshot's older first write at a new version. Where such a
     restored version is hidden and is the head at the bound, and the window has passed
     its first write but not that of a readable version below it, the read serves the
     version below while the statement judges the restored head and leaves the key out.
+    Under the Postgres authority the statement reads the versions the authority lost
+    (`held_and`), since its journal is read for the keys the statement names: where such
+    a version is a key's head at the bound and is a delete or fails `query.head`, the
+    key is left out, though the read would list the version below it.
 
     The head under each name, its rows and `head_differs` are those of the versions
     `label` admits (`_reduced`), so a hidden row that shares the head's version changes
@@ -3061,6 +3156,7 @@ def _changes(
     label: LabelScope,
     after: KeyId | None,
     up_to: KeyId | None = None,
+    held: Holdings | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces the versions of the keys a window touches, after
     `after` and up to `up_to`, to one row a changed key, with its kind, and its
@@ -3113,7 +3209,9 @@ def _changes(
     kept version is not read at all (`label_scope.unkept_and`, added after
     `_change_range`'s predicates, and `_EACH` for the narrow pass): it is no bound's
     version, and no newest, delete, `high` version or head of the head check
-    below. The content hash
+    below. With `held`, the aggregate leaves out the versions of its row keys the Postgres
+    authority lost (`held_and`) as it leaves out such a kept version; the heads stay
+    ClickHouse's. The content hash
     and the writer the after version stores are read apart, for the keys of one page alone
     (`_change_details`). The aggregate's time is that of the keys in its range, so a
     page bounds the range (`changed_keys`) and only the counts read the whole window.
@@ -3156,6 +3254,7 @@ def _changes(
     7,754,362 rows in 236 ms."""
     where, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
+    lost = held_and(held, params)
     params |= {
         "live": list(CHANGE_LIVE_STATUSES),
         "served": list(SERVED_STATUSES),
@@ -3223,7 +3322,7 @@ def _changes(
                maxIf(version, tombstoned_at IS NOT NULL AND {_READ}) AS held_delete,
                max(sensitivity = 'high') AS held_high{born}{named_turns}
         FROM loom.memory_versions FINAL
-        WHERE {_NAMES}{where}{unkept}
+        WHERE {_NAMES}{where}{unkept}{lost}
           AND ({_KEY_COLS}) IN ({touched})
         GROUP BY namespace, {_KEY_COLS}
         ) AS named
@@ -3320,6 +3419,8 @@ async def changed_keys(
     kinds: Sequence[str],
     after: KeyId | None,
     limit: int,
+    held: Holdings | None = None,
+    through: KeyId | None = None,
     ch: _CHClient | None = None,
 ) -> ChangedPage | None:
     """The first `limit` keys that changed in the window of `query`, of `kinds` (every
@@ -3334,15 +3435,21 @@ async def changed_keys(
     window touches (`_span_end`), as many as the page asks, so a page's time follows
     the page and not the keys that follow it. Where those keys did not fill the page
     (some did not change, or are not of `kinds`), the next statement reads on from
-    there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
+    there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope. With
+    `through`, one statement reads the keys up to that one, less the versions `held` says
+    the Postgres authority lost (`held_and`): a page's keys read again (`app.changes`)."""
     ch = ch or _default_client()
     label = await _change_scope(query)
     reach = int(limit) + 1
     named: list[Any] = []
     span = max(reach, _SPAN_FLOOR)
     while len(named) < reach:
-        end = await _span_end(ch, query, scope=scope, label=label, after=after, span=span)
-        sql, params = _changes(query, scope=scope, label=label, after=after, up_to=end)
+        end = (
+            through
+            if through is not None
+            else await _span_end(ch, query, scope=scope, label=label, after=after, span=span)
+        )
+        sql, params = _changes(query, scope=scope, label=label, after=after, up_to=end, held=held)
         if kinds:
             # The statement ends at the subquery the outer select reads from: the
             # filter on the kind that select names is its only condition.
@@ -3351,7 +3458,7 @@ async def changed_keys(
         sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}{_KEYS_CAP}"
         params["page"] = reach - len(named)
         named += await ch.query_all(sql, params)
-        if end is None:
+        if end is None or through is not None:
             break
         after, span = end, span * _SPAN_GROWTH
     more, page = len(named) > limit, named[:limit]

@@ -48,7 +48,11 @@ Postgres statement for each 512 keys before the bounds, which reads the shadow's
 under a kept set it does not read with the revisions the history lacks, and one after
 the authority's heads, which reads the shadow's head versions: the bounds statement
 takes each such kept row key's head from the history, and a kept head the last read
-finds at another version gives none (`store.bounds_and_heads`).
+finds at another version gives none (`store.bounds_and_heads`). Under that authority a
+read by key, a list's page, a search's page and a read of named versions first read what
+its journal holds of their keys, one more Postgres statement (`store.journal_held`; a read
+by key that widens to other identities reads their keys in a second), and their versions
+and bounds leave out each version the authority lost, as `memory.history` does.
 
 `scope_coverage` states what such a read of a namespace would cover, at one instant or
 at the two ends of a period, from the same inputs and with no key, value or row read.
@@ -113,6 +117,7 @@ from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import (
     ByName,
     Head,
+    Holdings,
     KeyBounds,
     KeyId,
     Registration,
@@ -776,13 +781,20 @@ def key_wide(
 
 
 async def bounds_and_heads(
-    org: str, namespace: str, ids: Sequence[KeyId], record_ns: int, *, scope: ReadFilters
+    org: str,
+    namespace: str,
+    ids: Sequence[KeyId],
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    held: Holdings | None = None,
 ) -> tuple[dict[KeyId, ByName[KeyBounds]], dict[KeyId, ByName[Head]], Registration | None]:
     """`store.bounds_and_heads`, each key's bounds under each name carrying the facts of
     the key across its readable names (`key_wide`): what every guard of a read at another
-    time judges a key by."""
+    time judges a key by. `held` is what the Postgres authority's journal holds of the keys
+    (`store.journal_held`), so no version it lost is among the bounds."""
     bounds, heads, registration = await store.bounds_and_heads(
-        org, namespace, ids, record_ns, scope=scope
+        org, namespace, ids, record_ns, scope=scope, held=held
     )
     return key_wide(bounds, heads), heads, registration
 
@@ -1357,25 +1369,32 @@ async def _content(
     user whose version then a read serves, a live one before a retired one
     (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
     holder in the caller's scope at once, of a named user and session. The bounds and the
-    heads are read once, for the identities settled on. The statements run one after
-    another: a read holds one ClickHouse connection at a time, as a read with no time
-    field does."""
+    heads are read once, for the identities settled on. Under the Postgres authority, what
+    its journal holds of the identities is read before their versions
+    (`store.journal_held`), once for the identities asked and once for those a widening
+    adds, so no version the authority lost is among the versions or the bounds. The
+    statements run one after another: a read holds one ClickHouse connection at a time, as
+    a read with no time field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}
     record_ns = instants.record_ns
+    held: Holdings | None = None
 
-    async def versions_of(keys: Iterable[KeyId]) -> dict[KeyId, list[MemoryRow]]:
-        return await store.versions_at(org, namespace, list(keys), record_ns, scope=scope)
+    async def versions_of(keys: Sequence[KeyId]) -> dict[KeyId, list[MemoryRow]]:
+        nonlocal held
+        read = await store.journal_held(org, namespace, keys)
+        held = None if read is None else {**(held or {}), **read}
+        return await store.versions_at(org, namespace, keys, record_ns, scope=scope, held=read)
 
     if agent == "*":
         user, session = (named(v, wildcard=True) for v in (user_id, session_id))
         ids |= await store.holders_at(
             org, namespace, list(ids), record_ns, user_id=user, session_id=session, scope=scope
         )
-        versions = await versions_of(ids.values())
+        versions = await versions_of(list(ids.values()))
     else:
-        versions = await versions_of(ids.values())
+        versions = await versions_of(list(ids.values()))
         missing: list[str] = []
         if widen:
             label = await label_scope.scope(org, [namespace])
@@ -1389,9 +1408,9 @@ async def _content(
         )
         if wider:
             ids |= wider
-            versions |= await versions_of(wider.values())
+            versions |= await versions_of(list(wider.values()))
     bounds, heads, registration = await bounds_and_heads(
-        org, namespace, list(ids.values()), record_ns, scope=scope
+        org, namespace, list(ids.values()), record_ns, scope=scope, held=held
     )
     return _Content(ids, versions, bounds, heads, registration)
 
@@ -1757,6 +1776,8 @@ async def read_versions(
     heads and the directory row are read once, at the highest version asked
     (`bounds_and_heads`). So the statements that read the versions depend on the
     versions it asks alone; the refusal probe's follow the answers, as for a read by key.
+    Under the Postgres authority, what its journal holds of the keys asked is read first
+    (`store.journal_held`), so a version it lost is read as one the history never held.
     A version the history no longer holds, and a key those guards hide, answer as a
     version that never existed. A version of `guards` is read for the guards of its key
     alone: it is judged as the others are, over the key's versions at or below it, and
@@ -1771,14 +1792,17 @@ async def read_versions(
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
     highest = max((version for _, version in asked), default=0)
+    held = await store.journal_held(org, namespace, ids)
     with sequential_reads():
         asked_rows = (
-            await store.versions_naming(org, namespace, asked, whole=set(asked) - bare, scope=scope)
+            await store.versions_naming(
+                org, namespace, asked, whole=set(asked) - bare, scope=scope, held=held
+            )
             if asked
             else {}
         )
         bounds, heads, registration = await bounds_and_heads(
-            org, namespace, ids, highest, scope=scope
+            org, namespace, ids, highest, scope=scope, held=held
         )
     content = _Content(
         {target: target[0] for target in asked},
@@ -1933,7 +1957,9 @@ async def _judged(
     Of the other keys the first `walk` are walked, without their text, and the text is
     read only for the version each serves; the keys after the last one walked are left
     to a later call. With `history` the read also asks where the namespace's retained
-    history starts."""
+    history starts. Under the Postgres authority, what its journal holds of the keys is
+    read first (`store.journal_held`), so no version it lost is among their versions or
+    bounds."""
     from server.core.ch import caller_shaped
 
     scope = request_scope()
@@ -1946,9 +1972,10 @@ async def _judged(
             return await store.version_rows(org, namespace, served, scope=scope)
 
     ids = [r.key for r in named]
+    held = await store.journal_held(org, namespace, ids)
     with sequential_reads(), caller_shaped(narrow=_NARROW_LIST):
         bounds, heads, registration = await bounds_and_heads(
-            org, namespace, ids, record_ns, scope=scope
+            org, namespace, ids, record_ns, scope=scope, held=held
         )
         window = _window(registration, page.now)
         kept = [
@@ -1961,7 +1988,9 @@ async def _judged(
             ids = ids[: ids.index(kept[-1]) + 1]
         # The walk reads no text: a page of keys with long histories would hold every
         # version's whole value in this process.
-        versions = await store.versions_at(org, namespace, kept, record_ns, scope=scope, text=False)
+        versions = await store.versions_at(
+            org, namespace, kept, record_ns, scope=scope, text=False, held=held
+        )
         start = (
             await _history_start(org, namespace, record_ns, versions=versions.values())
             if history
@@ -2452,9 +2481,10 @@ async def read_ranked(
     search may miss that key's `retention_window` count, which depends on no version the
     caller may not read.
 
-    The caller has waited at the Postgres authority's barrier. The statements run under
-    the ceilings of a caller-shaped read. A store or a ledger that fails fails the
-    request."""
+    The caller has waited at the Postgres authority's barrier, and what the authority's
+    journal holds of the candidates is read first (`store.journal_held`), so no version it
+    lost is among their versions or bounds. The statements run under the ceilings of a
+    caller-shaped read. A store or a ledger that fails fails the request."""
     started_s, now = int(time.time()), utc_now()
     scope = request_scope()
     record_ns = instants.record_ns
@@ -2464,9 +2494,10 @@ async def read_ranked(
         with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
             return await store.version_rows(org, namespace, served, scope=scope)
 
+    held = await store.journal_held(org, namespace, list(matched))
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
         bounds, heads, registration = await bounds_and_heads(
-            org, namespace, list(matched), record_ns, scope=scope
+            org, namespace, list(matched), record_ns, scope=scope, held=held
         )
         window = _window(registration, now)
         if horizon_s is not None and window is not None and int(now.timestamp()) > horizon_s:
@@ -2483,7 +2514,7 @@ async def read_ranked(
             if held_by_name(heads.get(key, {}), bounds.get(key, {}), window, now)
         ]
         versions = await store.versions_at(
-            org, namespace, walked, record_ns, scope=scope, text=False
+            org, namespace, walked, record_ns, scope=scope, text=False, held=held
         )
         history = await _history_start(org, namespace, record_ns, versions=versions.values())
 

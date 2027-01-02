@@ -25,7 +25,7 @@ between its reads.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +38,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_temporal import MemoryChangesInput
 from server.memory.app import changes, past_time, upstream
 from server.memory.store import past_time as store
-from server.memory.store import upstream_reads
+from server.memory.store import pg_memory, upstream_reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH
 from tests.unit.test_past_time_kept_heads import (
     CHANGE_WINDOWS,
@@ -133,10 +133,11 @@ def _authority(
     written: Sequence[str] = (),
 ) -> list[str]:
     """Installs the authority's three head reads over `ch`'s `loom.memory`, the shadow's
-    row key of `KEY_ID` with the `undelivered` revisions, for the past-time store alone,
-    so the erasure fence and the other reads stay on clickhouse-local, and returns the list
-    each read names itself on when it runs. The heads `written` are stored once the kept
-    heads are read, as writes committed between that read and the others."""
+    row key of `KEY_ID` with the `undelivered` revisions, and its journal's read, which
+    lost no version (`held_everything`), for the past-time store alone, so the erasure
+    fence and the other reads stay on clickhouse-local, and returns the list each head read
+    names itself on when it runs. The heads `written` are stored once the kept heads are
+    read, as writes committed between that read and the others."""
     calls: list[str] = []
 
     async def key_heads_by_name(
@@ -189,7 +190,14 @@ def _authority(
     monkeypatch.setattr(
         "server.memory.store.pg_memory.head_versions_at_keys", head_versions_at_keys
     )
+    monkeypatch.setattr("server.memory.store.pg_memory.held_revisions", held_everything)
     return calls
+
+
+async def held_everything(org: str, keys: Iterable[Any]) -> dict[Any, pg_memory.Held]:
+    """The authority's journal read where it lost no version: each row key may lack any
+    version only through a drop (`test_past_time_lost_versions_pg` loses some)."""
+    return {key: pg_memory.Held(2**64 - 1, frozenset()) for key in keys}
 
 
 def _verdict(bounds: dict[Any, Any], heads: dict[Any, Any]) -> str:

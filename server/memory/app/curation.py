@@ -125,6 +125,7 @@ from server.memory.domain.redaction_lineage import (
     records_of_versions,
     same_text,
 )
+from server.memory.domain.search_types import RowKey
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
@@ -788,30 +789,21 @@ async def _lost_versions(
     input: MemoryHistoryInput, rows: Sequence[HistoryVersion]
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
-    the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
-    which the history lists no more than a read of the key serves it. Each version is
-    looked for under the namespace it is stored in, a labelled one's derived shadow. No
-    version is lost on the ClickHouse authority."""
+    the Postgres authority lost (`pg_memory.Held.lost`): a commit a failover lost, which
+    the history lists no more than a read of the key serves it. Each version is judged
+    under the namespace it is stored in, a labelled one's derived shadow, by what the
+    journal holds of its row key (`pg_memory.held_revisions`, one statement for the
+    page). No version is lost on the ClickHouse authority."""
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():
         return []
-    held = await pg_memory.held_revisions(
-        input.org,
-        input.memory_key,
-        [
-            (
-                r.namespace,
-                r.memory_id,
-                r.agent,
-                r.user_id,
-                r.session_id,
-                r.version,
-            )
-            for r in rows
-        ],
-    )
-    return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
+
+    def key(r: HistoryVersion) -> RowKey:
+        return RowKey(r.namespace, r.agent, r.user_id, r.session_id, input.memory_key)
+
+    held = await pg_memory.held_revisions(input.org, {key(r) for r in rows})
+    return [(r.memory_id, r.version) for r in rows if held[key(r)].lost(r.version)]
 
 
 async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutput:

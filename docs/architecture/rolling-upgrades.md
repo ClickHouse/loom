@@ -40763,6 +40763,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **Under the Postgres authority a read of memory at a past time leaves out a commit a
+      failover lost, as `memory.history` does, and both judge a version by every revision
+      of its row key** (no migration, no setting, no stored column, no wire field;
+      `pg_memory.held_revisions`, `pg_memory.Held`, `past_time.journal_held`,
+      `past_time.held_and`). After a failover that lost acknowledged commits, ClickHouse's
+      history holds versions the authority no longer has. N's `memory.get` and
+      `memory.list` with `as_of`, a search at a past time, the named versions
+      `run.reliance` reads and the entries of `memory.changes` read what the journal holds
+      of their keys in one Postgres statement and leave out each version above its row
+      key's `through` that the journal lacks; N-1 serves such a version at a bound,
+      compares it in a change entry and labels a key `high` by it. N's `memory.history`
+      judges a version by the head and every journal revision of its row key, N-1's by the
+      revisions of the memories its page lists, so a lost version of a key written over a
+      deleted memory, on a page that lists none of that memory's revisions, is left out by
+      N and listed by N-1. While both serve, the same read can answer the lost version or
+      the one below it, by the replica that serves it. On ClickHouse alone both builds
+      answer the same. A rollback needs no step, and no operator step is needed.
+      `tests/unit/test_past_time_lost_versions_pg.py` and
+      `tests/unit/test_history_authority_versions.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

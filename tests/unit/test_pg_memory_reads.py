@@ -2013,58 +2013,53 @@ async def test_heads_at_values_reads_the_named_values(fake: _PG) -> None:
     assert fake.calls == []
 
 
-async def test_held_revisions_names_the_versions_the_journal_holds_under_the_key(fake: _PG) -> None:
-    """A history page's versions in one statement, each matched by the namespace it is
-    stored in, id, version and the key's whole identity: a version ClickHouse alone holds
-    comes back in no row, and a labelled version is held under its target's derived
-    shadow, where its commit wrote it."""
-    held, lost, shadowed = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
-    fake.rows = [{"memory_id": held, "version": 7}]
-    found = await pg_memory.held_revisions(
-        "o",
-        "k",
-        [
-            ("n", held, "a", "u", "s", 7),
-            ("n", lost, "a", "u", "s", 9),
-            ("n~derived", shadowed, "a", "u", "s", 8),
-            ("n", "no-uuid", "a", "u", "s", 3),
-        ],
-    )
-    assert found == {(held, 7)}
+async def test_held_revisions_reads_each_row_key_once_by_its_head_and_journal(fake: _PG) -> None:
+    """What the journal holds of each row key asked, in one statement by the row keys, each
+    sent once: `through`, the lower of its head's version and its lowest journal revision
+    above its namespace's floor, over every memory id, and the versions it holds above
+    that. A version above `through` the journal lacks is lost; one at or below it may be
+    one a drop took. A row key the statement returns nothing for, one with no head and no
+    journal row, holds nothing."""
+    key = RowKey("n", "a", "u", "s", "k")
+    shadow = RowKey("n~derived", "a", "u", "s", "k")
+    none = RowKey("n", "b", "u", "s", "k")
+    fake.rows = [
+        {**key._asdict(), "through": 5, "versions": [3, 5, 7, 7, 9]},
+        {**shadow._asdict(), "through": 0, "versions": None},
+    ]
+    found = await pg_memory.held_revisions("o", [key, shadow, none, tuple(key)])
+    assert found == {
+        key: pg_memory.Held(5, frozenset({7, 9})),
+        shadow: pg_memory.Held(0, frozenset()),
+        none: pg_memory.Held(0, frozenset()),
+    }
+    held = found[key]
+    assert [v for v in range(1, 11) if held.lost(v)] == [6, 8, 10]
+    assert found[none].lost(1)
     sql, args = fake.only()
     assert args == (
         "o",
-        "k",
         ["n", "n", "n~derived"],
-        [uuid.UUID(held), uuid.UUID(lost), uuid.UUID(shadowed)],
-        ["a", "a", "a"],
+        ["a", "b", "a"],
         ["u", "u", "u"],
         ["s", "s", "s"],
-        [7, 9, 8],
+        ["k", "k", "k"],
     )
-    # Held when the journal holds it under the namespace it is stored in and the key's
-    # whole identity: the id may sit under another key, so the key, its agent and its
-    # session are tested. The memory's journal rows are read once for the page, not once
-    # for each version.
+    # The head by its primary key, and the journal by the index that leads with the row
+    # key, each row key once whatever its rows hold.
     assert (
-        "held AS MATERIALIZED (SELECT j.namespace, j.memory_id, j.version, j.agent, "
-        "j.user_id, j.session_id FROM loom.memory_journal j WHERE j.org = $1 "
-        "AND j.memory_id = ANY($4::uuid[]) AND j.namespace = ANY($3::text[]) "
-        "AND j.memory_key = $2)"
+        "LEFT JOIN loom.memory_current c ON c.org = $1 AND c.namespace = k.namespace "
+        "AND c.agent = k.agent AND c.user_id = k.user_id AND c.session_id = k.session_id "
+        "AND c.memory_key = k.memory_key"
     ) in sql
     assert (
-        "OR (w.namespace, w.memory_id, w.version, w.agent, w.user_id, w.session_id) "
-        "IN (SELECT * FROM held)"
+        "FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = k.namespace "
+        "AND j.memory_key = k.memory_key AND j.agent = k.agent AND j.user_id = k.user_id "
+        "AND j.session_id = k.session_id"
     ) in sql
-    # Lost only when newer than the key's head or than a revision above the journal's
-    # floor of the namespace it is stored in: an older one may be a version the journal
-    # dropped past its horizon. Read once for each identity of the page in each name, over
-    # every memory it lists.
-    assert "FROM (SELECT DISTINCT namespace, agent, user_id, session_id FROM w) k)" in sql
-    assert pg_memory._dropped_through("k", "$2", "$4::uuid[]", namespace="k.namespace") in sql
-    assert (
-        "JOIN keys USING (namespace, agent, user_id, session_id) WHERE w.version <= keys.dropped"
-    ) in sql
+    assert "least(coalesce(c.version, 0), j.lowest) AS through" in sql
+    assert "min(j.version) FILTER (WHERE j.seq > f.seq) AS lowest" in sql
+    assert f"SELECT {pg_memory._floor('$1', 'k.namespace')} AS seq" in sql
 
 
 def test_a_version_is_dropped_through_the_head_and_the_lowest_revision_above_the_floor() -> None:
@@ -2087,14 +2082,18 @@ def test_a_version_is_dropped_through_the_head_and_the_lowest_revision_above_the
 
 
 async def test_held_revisions_sends_nothing_it_cannot_store(fake: _PG) -> None:
-    mid = str(uuid.uuid4())
-    assert await pg_memory.held_revisions("o", "k", []) == set()
-    assert await pg_memory.held_revisions(NUL, "k", [("n", mid, "a", "u", "s", 1)]) == set()
-    assert await pg_memory.held_revisions("o", NUL, [("n", mid, "a", "u", "s", 1)]) == set()
-    assert await pg_memory.held_revisions("o", "k", [(NUL, mid, "a", "u", "s", 1)]) == set()
-    assert await pg_memory.held_revisions("o", "k", [("n", mid, NUL, "u", "s", 1)]) == set()
-    assert await pg_memory.held_revisions("o", "k", [("n", "no-uuid", "a", "u", "s", 1)]) == set()
+    """A row key Postgres cannot store holds nothing, as one no row holds, and is not
+    sent: nor is any under an org it cannot store."""
+    key = RowKey("n", "a", "u", "s", "k")
+    unheld = pg_memory.Held(0, frozenset())
+    assert await pg_memory.held_revisions("o", []) == {}
+    assert await pg_memory.held_revisions(NUL, [key]) == {key: unheld}
+    for bad in (key._replace(namespace=NUL), key._replace(agent=NUL), key._replace(memory_key=NUL)):
+        assert await pg_memory.held_revisions("o", [bad]) == {bad: unheld}
     assert fake.calls == []
+    await pg_memory.held_revisions("o", [key, key._replace(session_id=NUL)])
+    _, args = fake.only()
+    assert args == ("o", ["n"], ["a"], ["u"], ["s"], ["k"])
 
 
 async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(

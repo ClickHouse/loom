@@ -1383,8 +1383,9 @@ page lists; `namespace.history_coverage` leaves nothing.
 - **The Postgres memory authority.** A past-time read first waits at the delivery
   barrier until ClickHouse holds every revision the namespace committed that the
   caller's label scope admits, or answers 503 `PROJECTION_BEHIND`. Content then comes
-  from ClickHouse's version history, and the head check and the refusal check read the
-  authority's own heads ([storage authority](../../architecture/storage-authority.md)).
+  from ClickHouse's version history, less each commit a failover lost from the authority,
+  which `memory.history` leaves out too, and the head check and the refusal check read
+  the authority's own heads ([storage authority](../../architecture/storage-authority.md)).
   A past-time `memory.record.query` waits only for a caller whose label condition leaves
   out a removal, once, before its first statement: that statement and the one that reads
   where its record history starts judge each record by ClickHouse's copy of its writer's

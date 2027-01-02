@@ -514,10 +514,15 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
         # Every head at the keys, read last: none written since the kept heads were read.
         return [r for r in held if r["memory_key"] in keys]
 
+    async def held_everything(org: str, keys: Any) -> dict[Any, Any]:
+        # The journal lost no version: each row key lacks one only through a drop.
+        return {key: store.pg_memory.Held(2**64 - 1, frozenset()) for key in keys}
+
     monkeypatch.setattr(store, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(store.pg_memory, "key_heads_by_name", authority)
     monkeypatch.setattr(store.pg_memory, "heads_with_undelivered", kept_heads)
     monkeypatch.setattr(store.pg_memory, "head_versions_at_keys", versions)
+    monkeypatch.setattr(store.pg_memory, "held_revisions", held_everything)
     bounds, heads, _ = await store.bounds_and_heads(
         ORG, NS, ids, V4 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )

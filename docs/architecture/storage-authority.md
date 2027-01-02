@@ -457,16 +457,19 @@ backlog, which grows while ClickHouse refuses inserts. A read by range (an admis
 carry-forward copies a row under its seq into the current hour. The history reads
 (`history_target`, `status_before`, `status_at_version`, `revisions_at`, the moved-source
 refusal) read the journal, then ClickHouse's `memory_versions` for what the journal no
-longer holds, as do `memory.history`'s held versions (`pg_memory.held_revisions`). A version
-the journal lacks was taken by a drop only when it is at or below its key's head and below
-the lowest revision of the key that the journal holds above its namespace's floor
-(`pg_memory._dropped_through`): a key's versions rise one commit at a time, a write over a
-deleted memory included, which takes a new id. Any other is a commit a failover lost, which
-history leaves out and a rollback does not serve. The journal is read by memory id, so
-`memory.history` judges a page over every memory the page lists, and a rollback, which reads
-one version a key, over that version's memory alone: a lost version of a key written over a
-deleted memory, with no earlier revision of its own memory above the floor, is served as one
-a drop took. A rollback reads each version under the name that stores it, a namespace's
+longer holds, as do `memory.history`'s held versions and the reads of memory at a past time
+(`pg_memory.held_revisions`). A version the journal lacks was taken by a drop only when it is
+at or below its key's head and below the lowest revision of the key that the journal holds
+above its namespace's floor (`pg_memory._dropped_through`, `pg_memory.Held.through`): a key's
+versions rise one commit at a time, a write over a deleted memory included, which takes a
+new id. Any other is a commit a failover lost, which history leaves out, a read at a past
+time neither serves nor counts, and a rollback does not serve. `pg_memory.held_revisions`
+reads each row key's head and its journal rows by `memory_journal_by_key`, every memory id
+of the row key, in one statement for the row keys a request reads. A rollback reads the
+journal by memory id, one version a key, so it judges a version over that version's memory
+alone: a lost version of a key written over a deleted memory, with no earlier revision of
+its own memory above the floor, is served as one a drop took. A rollback reads each version
+under the name that stores it, a namespace's
 version under the namespace and a labelled one under its derived shadow, so the shadow's
 journal, floor, redactions and erasure evidence decide what a labelled version brings
 back. Migration 067 starts each namespace's floor at its generation, so every revision
@@ -3360,7 +3363,22 @@ page (`pg_memory.held_revisions`), each version under the namespace it is stored
 derived shadow for a labelled one: a version the journal lacks is lost when it is newer than
 its key's head or than a revision of the key above that namespace's floor. It reads
 ClickHouse again without a lost version, so the versions on either side of it are compared
-with each other and the newest one the authority holds has an open `held_for`.
+with each other and the newest one the authority holds has an open `held_for`. A read at a
+past time (`memory.get` and `memory.list` with `as_of`, a search at a past time, the named
+versions `run.reliance` reads and the entries of `memory.changes`) makes the same judgement
+in one Postgres statement over the row keys it reads, under both names, before its
+ClickHouse statements, and those statements leave each lost version out
+(`past_time.journal_held`, `past_time.held_and`): it is no version at a bound, no newest
+version the head check compares the authority head with, and no delete, `high` label or
+version a change compares or counts in its window. A commit made after that statement is
+above every version the history read holds, so the head check answers `pending`. What the
+journal holds is read for the keys a read names, so the statements that name keys across
+the namespace judge no version lost: a list leaves out a key whose head at the bound is a
+lost delete or a lost write its filter does not pass, a search ranks its candidates by the
+versions the history holds, and the counts of `memory.changes` and a change page's cursor
+may count a key for a lost version, which no entry lists. The change statement judges a key
+by ClickHouse's head, which is a lost version until the key's next write reaches ClickHouse,
+so such a key has no entry until then.
 `memory.search` drops a hit whose key has no live head, and, for a key the authority still
 holds, a hit whose document carries another content hash than the head: ClickHouse's
 document of a lost rewrite is not served, and the key is found again once it is written. The

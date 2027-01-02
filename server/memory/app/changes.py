@@ -102,7 +102,7 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
 from server.memory.domain.provenance import fenced_class
 from server.memory.store import past_time as store
-from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, KeyId
+from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Holdings, KeyId
 
 # How a read that passes a ceiling of one request asks for less.
 _NARROW = "an agent, a user, a session or a shorter window"
@@ -219,6 +219,7 @@ async def _served(
     query: ChangeQuery,
     window: Window | None,
     now: datetime,
+    held: Holdings | None = None,
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
@@ -229,9 +230,10 @@ async def _served(
     bounds, one statement for each 512 keys, whose row keys' heads the bounds statement
     takes from the history, and the shadow's head versions after the heads. Each key is
     judged by the head a read by key serves (`served_head`) and its own name's bounds,
-    which carry the key's facts across its readable names (`past_time.key_wide`). The
-    statement that named the page applied the same check to the same head of
-    ClickHouse's, so this one leaves a key out only when the two differ."""
+    which carry the key's facts across its readable names (`past_time.key_wide`), less the
+    versions `held` says the Postgres authority lost. The statement that named the page
+    applied the same check to the same head of ClickHouse's, so this one leaves a key out
+    only when the two differ."""
     if not page.keys:
         return []
     bounds, heads, _ = await bounds_and_heads(
@@ -240,6 +242,7 @@ async def _served(
         [k.key for k in page.keys],
         query.until_ns,
         scope=request_scope(),
+        held=held,
     )
 
     def serves(key: KeyId) -> bool:
@@ -250,6 +253,35 @@ async def _served(
         return head_verdict(head, bounds.get(key, {}).get(name), window, now) == "serve"
 
     return [k for k in page.keys if serves(k.key)]
+
+
+async def _entries(
+    input: MemoryChangesInput,
+    query: ChangeQuery,
+    page: ChangedPage | None,
+    position: _Position | None,
+) -> tuple[ChangedPage | None, Holdings | None]:
+    """The entries of `page`, and what the Postgres authority's journal holds of its keys
+    (`store.journal_held`): under the authority, the page's keys read again less the
+    versions it lost (`store.changed_keys` through the page's last key), so no entry
+    compares or counts a commit a failover lost, and a key whose change that version made
+    has no entry; `page` itself elsewhere. None when a version the statements named was
+    gone before its details were read."""
+    if page is None or not page.keys:
+        return page, None
+    held = await store.journal_held(input.org, input.namespace, [k.key for k in page.keys])
+    if held is None:
+        return page, None
+    again = await store.changed_keys(
+        query,
+        scope=request_scope(),
+        kinds=sorted(set(input.kinds)),
+        after=None if position is None else position.after,
+        limit=input.limit,
+        held=held,
+        through=page.keys[-1].key,
+    )
+    return again, held
 
 
 async def _read(
@@ -266,13 +298,15 @@ async def _read(
     out, they run again without those keys, so the coverage too is that of a namespace
     that never held a fenced user's. They also run again when a version the page named
     was gone before its details were read (`store.changed_keys`), so the page, its cut
-    and the counts are of one history. The counts are the first page's unless a fence
-    holds a user or the extractor, when they are counted again without those keys, or a
-    retention window is in force, when they are counted again at this page's now,
-    without the keys whose deadline has passed since the first page. With neither, a
-    `high` key whose own expiry passes after the first page stays in the counts, and in
-    the `cut` gap, though no later page lists it: each page's head check judges that
-    expiry at its own now."""
+    and the counts are of one history. Under the Postgres authority the page's entries are
+    its keys read again less the versions the authority lost (`_entries`), while its cut
+    and the counts are the statements' first reading. The counts are the first page's
+    unless a fence holds a user or the extractor, when they are counted again without
+    those keys, or a retention window is in force, when they are counted again at this
+    page's now, without the keys whose deadline has passed since the first page. With
+    neither, a `high` key whose own expiry passes after the first page stays in the
+    counts, and in the `cut` gap, though no later page lists it: each page's head check
+    judges that expiry at its own now."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
@@ -293,7 +327,12 @@ async def _read(
                 after=None if position is None else position.after,
                 limit=input.limit,
             )
-            served = [] if page is None else await _served(input, page, fenced, window, now)
+            entries, holdings = await _entries(input, fenced, page, position)
+            served = (
+                []
+                if entries is None
+                else await _served(input, entries, fenced, window, now, holdings)
+            )
             fenced_any = fence.users or fence.extractor
             if position is not None and not fenced_any and query.retention_days is None:
                 # A high key whose own expiry passed since the first page stays counted.
@@ -303,7 +342,7 @@ async def _read(
         held = await _fence(input.org, input.namespace, started_s)
         if held.whole:
             return _Read(ChangedPage([], False), [], {}, HistoryStart())
-        if page is not None and held == fence:
+        if page is not None and entries is not None and held == fence:
             return _Read(page, served, counts, history)
         fence = held
     raise BackendUnavailableError(

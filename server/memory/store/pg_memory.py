@@ -7478,55 +7478,65 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
     ]
 
 
-async def held_revisions(
-    org: str,
-    memory_key: str,
-    versions: Sequence[tuple[str, str, str, str, str, int]],
-) -> set[tuple[str, int]]:
-    """Of these (namespace, memory_id, agent, user_id, session_id, version) of
-    `memory_key`, read from ClickHouse's history, each under the namespace it is stored in
-    (a labelled version's is its target's derived shadow, whose journal holds its commit),
-    the (memory_id, version) the authority holds or may have dropped from its journal: a
-    commit a failover lost is a version ClickHouse alone holds. A version is lost when the
-    journal of its namespace lacks it and no drop can have taken it (`_dropped_through`,
-    over every memory of the page). An id that is no UUID and a name Postgres cannot store
-    name no revision."""
-    wanted: list[tuple[str, UUID, str, str, str, int]] = []
-    for namespace, memory_id, agent, user_id, session_id, version in versions:
-        try:
-            mid = UUID(memory_id)
-        except ValueError:
-            continue
-        if not pg.unstorable((namespace, agent, user_id, session_id)):
-            wanted.append((namespace, mid, agent, user_id, session_id, int(version)))
-    if not wanted or pg.unstorable((org, memory_key)):
-        return set()
-    # Whether the journal holds each version is one read of the memories' rows, and the
-    # version a drop may have taken one read for each identity in each name over every
-    # memory of the page, not one for each version. The id may sit under another key too
-    # (a namespace restored into itself).
-    dropped = _dropped_through("k", "$2", "$4::uuid[]", namespace="k.namespace")
-    rows = await pg.fetch(
-        "WITH w AS (SELECT * FROM unnest($3::text[], $4::uuid[], $5::text[], $6::text[], "
-        "$7::text[], $8::bigint[]) AS w(namespace, memory_id, agent, user_id, session_id, "
-        "version)), "
-        "held AS MATERIALIZED (SELECT j.namespace, j.memory_id, j.version, j.agent, "
-        "j.user_id, j.session_id FROM loom.memory_journal j WHERE j.org = $1 "
-        "AND j.memory_id = ANY($4::uuid[]) AND j.namespace = ANY($3::text[]) "
-        "AND j.memory_key = $2), "
-        "keys AS MATERIALIZED (SELECT k.namespace, k.agent, k.user_id, k.session_id, "
-        f"{dropped} AS dropped "
-        "FROM (SELECT DISTINCT namespace, agent, user_id, session_id FROM w) k) "
-        "SELECT w.memory_id::text AS memory_id, w.version FROM w "
-        "JOIN keys USING (namespace, agent, user_id, session_id) "
-        "WHERE w.version <= keys.dropped "
-        "OR (w.namespace, w.memory_id, w.version, w.agent, w.user_id, w.session_id) "
-        "IN (SELECT * FROM held)",
-        org,
-        memory_key,
-        *[[w[k] for w in wanted] for k in range(6)],
-    )
-    return {(str(r["memory_id"]), int(r["version"])) for r in rows}
+class Held(NamedTuple):
+    """What the journal holds of one row key (a name, the writer's identity and the memory
+    key): `through`, the newest version it may lack because a drop took it or it was
+    written before the namespace's authority migration (`_dropped_through`, over every
+    revision of the row key), and its versions above that. A key's versions rise one
+    commit at a time under its head's lock, so the journal holds every version of the row
+    key above `through`: a version ClickHouse's history holds above it that the journal
+    lacks is a commit a failover lost (`lost`)."""
+
+    through: int
+    versions: frozenset[int]
+
+    def lost(self, version: int) -> bool:
+        """Whether `version` of the row key, read from ClickHouse's history, is a commit a
+        failover lost."""
+        return version > self.through and version not in self.versions
+
+
+# A row key with no head and no journal row: every version the history holds is lost.
+_NONE_HELD = Held(0, frozenset())
+
+# For each row key ($2..$6): the version of its head, 0 for none, and of its journal rows,
+# read by the journal's row key index, the lowest version above its namespace's floor and
+# every version, each row key once whatever its rows hold.
+_HELD_REVISIONS = (
+    "SELECT k.namespace, k.agent, k.user_id, k.session_id, k.memory_key, "
+    "least(coalesce(c.version, 0), j.lowest) AS through, j.versions "
+    "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
+    "AS k(namespace, agent, user_id, session_id, memory_key) "
+    "LEFT JOIN loom.memory_current c ON c.org = $1 AND c.namespace = k.namespace "
+    "AND c.agent = k.agent AND c.user_id = k.user_id AND c.session_id = k.session_id "
+    "AND c.memory_key = k.memory_key "
+    f"CROSS JOIN LATERAL (SELECT {_floor('$1', 'k.namespace')} AS seq) f "
+    "CROSS JOIN LATERAL (SELECT min(j.version) FILTER (WHERE j.seq > f.seq) AS lowest, "
+    "array_agg(j.version) AS versions FROM loom.memory_journal j WHERE j.org = $1 "
+    "AND j.namespace = k.namespace AND j.memory_key = k.memory_key AND j.agent = k.agent "
+    "AND j.user_id = k.user_id AND j.session_id = k.session_id) j"
+)
+
+
+async def held_revisions(org: str, keys: Iterable[RowKey]) -> dict[RowKey, Held]:
+    """What the journal holds of each of `keys` (`Held`), in one statement: each row key's
+    head and its journal rows, so a version ClickHouse's history holds of it is judged by
+    every revision of the row key, of any memory id, under the name it is stored in (a
+    labelled version's is its target's derived shadow, whose journal holds its commit).
+    `memory.history` and every read of memory at a past time judge the versions they read
+    by it. A row key Postgres cannot store holds nothing, as one with no head and no
+    journal row."""
+    asked = {RowKey(*k) for k in keys}
+    out = dict.fromkeys(asked, _NONE_HELD)
+    wanted = sorted(k for k in asked if not pg.unstorable(k))
+    if not wanted or pg.unstorable(org):
+        return out
+    rows = await pg.fetch(_HELD_REVISIONS, org, *([k[n] for k in wanted] for n in range(5)))
+    for r in rows:
+        through = int(r["through"])
+        key = RowKey(r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+        out[key] = Held(through, frozenset(v for v in map(int, r["versions"] or ()) if v > through))
+    return out
 
 
 async def revisions_since(
