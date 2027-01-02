@@ -103,7 +103,6 @@ class SpendCap(TestCase):
             "max_spend_usd": "4",
             "containers": [{"id": "c" * 64}],
             "pilot_task": None,
-            "loom_schema_profile": "standard",
         }
         (self.output / "launch.json").write_text(json.dumps(launch))
         protocol = self.output / "protocol.json"

@@ -8,12 +8,12 @@ from typing import Any
 from server.code.app import history as code_history
 from server.code.app.search.continued_hit import fit_continuation
 from server.code.app.search.go_method_options import fit_method_options
-from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
+from server.code.app.search.result_windows import field_group, fit_result_windows
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
@@ -100,6 +100,8 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
         page = ranked[:top_k]
         positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
         if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            if field_group(page, st.result_windows):
+                return tuple(range(len(page)))
             return ()
         return positions
     return ()
@@ -204,8 +206,8 @@ async def _fit_group(
     """Try smaller source ranges when the complete bodies do not fit."""
     deadline = st.result.budget
     if deadline is None or deadline.left_ms():
-        if st.go_result_windows:
-            return fit_result_fields(page, st.go_result_windows, group, budget)
+        if st.result_windows:
+            return fit_result_windows(page, st.result_windows, group, budget)
         if st.group_question:
             if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
                 return fit_documentation(page, group, budget)
@@ -318,7 +320,7 @@ async def _serve_page(
             group
             and len(result.units) == min(len(ranked), top_k)
             and any(
-                unit.elided and (i in group or unit.unit_id in st.go_result_windows)
+                unit.elided and (i in group or unit.unit_id in st.result_windows)
                 for i, unit in enumerate(result.units)
             )
         ):

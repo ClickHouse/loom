@@ -129,6 +129,7 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
         ("knowledge/store/pg_documents.py", "drop_purged"),
         ("knowledge/store/pg_documents.py", "drop_unbacked"),
         ("knowledge/store/pg_documents.py", "drop_version"),
+        ("knowledge/store/pg_documents.py", "first_heads"),
         ("knowledge/store/pg_documents.py", "follow_clickhouse"),
         ("erasure/store/steps_pg.py", "_erase_page"),
         ("erasure/store/steps_pg.py", "_erase_knowledge_once"),

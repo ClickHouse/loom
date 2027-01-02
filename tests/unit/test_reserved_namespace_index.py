@@ -27,6 +27,7 @@ from server.insights.store import cost as cost_store
 from server.knowledge.store import speaker_matches, vector_index
 from server.memory.app import owner_report
 from server.memory.store import decision_owners, records
+from server.observability.store.event_reads import hold_serving_none
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, external_tables, rows_read
 
@@ -214,6 +215,7 @@ async def _admin_reads(ch: CountedCH) -> list[dict[str, int]]:
     where, params = cost_store.summary_where(
         ORG, *WINDOW, scope_where=scope.where, scope_params=dict(scope.params), filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
     answers = []
     for scan in (False, True):
         rows = await cost_store.summary_rows(

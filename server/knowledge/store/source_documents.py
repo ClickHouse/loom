@@ -11,7 +11,6 @@ from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
-from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import document_text
@@ -263,26 +262,16 @@ _LOW_CARDINALITY = frozenset({"blob_content_type", "source_class", "format"})  #
 _METADATA_KEYS = (DATE_KEY, "source_name", "repo_path", "ingested_format")
 
 
-async def list_chunk_count(
-    org: str, namespace: str, source_uri: str, revision: int, serving: Serving | None
-) -> int:
-    """Count logical chunks of one admitted copy, including embedding stubs."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri, "revision": revision}
-    version_filter = ""
-    if pg.enabled():
-        if serving is None or serving.deleted or serving.revision != revision:
-            raise ValueError("missing current chunk count proof")
-        if serving.chunks_revision != revision or serving.chunks_version is None:
-            return 0
-        params["version"] = serving.chunks_version
-        version_filter = " AND doc_version = {version:UInt64}"
+async def list_chunk_count(org: str, namespace: str, source_uri: str, revision: int) -> int:
+    """Count the logical chunks, embedding stubs included, of one admitted copy's revision
+    that ClickHouse reads as live (storage-authority.md, "Knowledge search")."""
     row = await get_client().query_one(
         "SELECT uniqExact(embedding_model, chunk_idx) AS chunk_count "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} "
         "AND JSONExtractUInt(chunk_metadata, 'revision') = {revision:UInt64} "
-        "AND " + live_chunk_sql(namespace="ns") + version_filter + " LIMIT 1",
-        params=params,
+        "AND " + live_chunk_sql(namespace="ns") + " LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": source_uri, "revision": revision},
     )
     if row is None:
         raise ValueError("missing chunk count result")

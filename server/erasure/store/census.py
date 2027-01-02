@@ -1703,7 +1703,19 @@ CONTENT_DAILY_MASKS: dict[str, tuple[str, ...]] = dict.fromkeys(
 #                                       rows, as it keeps the events. A row's
 #                                       `call_tag`, a random id the server
 #                                       mints for the call, names no one and
-#                                       stays, as the request id does.
+#                                       stays, as the request id does. A row's
+#                                       `row_labels`, the entry of the row its
+#                                       call was filed through (a per-item
+#                                       decision's key, a label entry that can
+#                                       name a person), is rewritten on the
+#                                       user's rows and where it names the
+#                                       user, to an entry no reader is served;
+#                                       so is that of a row an older build's
+#                                       erasure scrubbed and left labelled,
+#                                       one with `<erased>` in a column that
+#                                       names a caller, anywhere in the org
+#                                       (`steps_memory._LABELS_LEFT`), which
+#                                       the step's count takes too.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
@@ -2316,8 +2328,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.embedder_calibration": "similarity thresholds per embedder model; no content.",
     "loom.usage_acted_credits": "hashes of credited write/read pairs; no text; 3-day TTL.",
     "loom.policy_decisions": (
-        "request-level policy verdicts: rule ids, error codes, latency; no memory text; "
-        "90-day TTL ages the identity columns out."
+        "request-level policy verdicts: rule ids, error codes, latency, and the label entry "
+        "of the row a call was filed through, without its key; no memory text; a 90-day "
+        "TTL ages the rows out."
     ),
     # -- namespace registry and configuration ---------------------------------
     "loom.signing_keys": "sealed token signing keys; no subject data.",

@@ -35,7 +35,14 @@ from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
-from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    doc_address,
+    place,
+    seal,
+    unseal,
+)
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment, window_text
@@ -331,26 +338,50 @@ def seals(table: str, row: Mapping[str, Any]) -> bool:
     return table in PER_DOCUMENT and any(c.endswith(SEALED_SUFFIX) for c in row)
 
 
+def _places(table: str, row: Mapping[str, Any], org_id: int, ns_id: int) -> Callable[[str], bytes]:
+    """The place of each sealed column of `row` of `table`: the row's ids, document and
+    version and the rest of its sort key (`PER_DOCUMENT`), so a value opens in no other
+    row."""
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    return lambda column: place(table, column, org_id, ns_id, doc_key, version, *rest)
+
+
 def seal_carried(
     table: str, row: Mapping[str, Any], key: DocumentKey | None, org_id: int, ns_id: int
 ) -> dict[str, Any]:
     """`row` of `table`, its version's columns filled in, as its shard stores it: each
     sealed column of a per-document table, which an entry holds plain, sealed under its
-    version's document key `key` at its own place, the row's ids, document and version and
-    the rest of its sort key (`PER_DOCUMENT`), so it opens in no other row. ValueError for a
-    row with a sealed column and no key."""
+    version's document key `key` at its own place (`_places`). ValueError for a row with a
+    sealed column and no key."""
     if not seals(table, row):
         return dict(row)
     if key is None:
         raise ValueError(f"a {table} row seals its text under its version's document key")
-    rest = [
-        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
-    ]
-    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    at = _places(table, row, org_id, ns_id)
     out = dict(row)
     for c, value in row.items():
         if c.endswith(SEALED_SUFFIX):
-            out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+            out[c] = seal(value, key, at(c))
+    return out
+
+
+def open_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, with each sealed column opened under its
+    plain name, the inverse of `seal_carried`: `row` holds the rest of the table's sort key
+    (`PER_DOCUMENT`), its document key and its version. SealBroken for a value sealed under
+    another key or at another place."""
+    at = _places(table, row, org_id, ns_id)
+    out: dict[str, Any] = {}
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            out[c.removesuffix(SEALED_SUFFIX)] = unseal(str(value), key, at(c))
+        else:
+            out[c] = value
     return out
 
 

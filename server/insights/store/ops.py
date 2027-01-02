@@ -13,7 +13,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
 from server.core.vectors.index.classes import sized_tables
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # not a setting: the op whose own polls a request share must not count, since a client
 # polling it through an outage would dilute the failures it asks about
@@ -160,6 +160,16 @@ async def memory_op_counts(
     if namespace:
         ns_filter = "AND namespace = {ns:String}"
         params["ns"] = namespace
+    # A call filed through a row the caller may not read counts only for a caller that row
+    # is served to (`event_reads.served_labels`).
+    params.update(
+        await served_labels(
+            org,
+            f"org = {{org:String}} {ns_filter} AND ts > now() - INTERVAL {{days:UInt16}} DAY",
+            params,
+            ch=ch,
+        )
+    )
     return list(
         await ch.query_all(
             f"""

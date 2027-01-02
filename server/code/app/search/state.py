@@ -10,6 +10,7 @@ from typing import Any
 from server.code.api.models_search import CodeSearchInput
 from server.code.app import history as code_history
 from server.code.app.read import PreviewReader
+from server.code.app.search.result_windows import ResultWindow
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
@@ -245,8 +246,8 @@ class _SearchState:
     # Compare the direct results before and after placing supporting code.
     # These references live only through the first page.
     direct_sources: tuple[list[CodeUnit], frozenset[str]] | None = None
-    # Physical ranges for the two Go helpers that build a result.
-    go_result_windows: dict[str, tuple[int, int]] = dc_field(default_factory=dict)
+    # Physical ranges to use when the group would exceed the reply budget.
+    result_windows: dict[str, ResultWindow] = dc_field(default_factory=dict)
     # Only retained through first-page serving, to verify a split factory.
     script_parts: list[CodeUnit] | None = None
     # Only the subject check can ignore a verified example's input.
