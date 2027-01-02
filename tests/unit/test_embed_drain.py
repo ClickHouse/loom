@@ -18,7 +18,8 @@ a writer's batch still landing, an org whose model calls are held and an org pas
 budget or whose spend cannot be read hold no other chunk back; an org's spend is read again
 once `content_embed_budget_read_seconds` passed; an embedder that fails leaves every unsent
 row queued; a pass leaves out a shard a restore replaced and holds each other shard's lease
-with `content_embed_drain_lease_ttl_seconds` to live.
+with `content_embed_drain_lease_ttl_seconds` to live; a batch's vectors are cut and coded
+off the event loop, each as `project` cuts it.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import itertools
+import math
+import re
+import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
@@ -37,8 +42,9 @@ import pytest
 from server.core import content_directory, embed_controls, leases, org_registry, pg, ttl_cache
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
-from server.core.vectors.prefix import CONTENT_DIMS
+from server.core.vectors.prefix import CONTENT_DIMS, project
 from server.embedding import EmbedderInputTooLarge
+from server.embedding import prefix as prefix_embedder
 from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer, embed_drain
 from server.knowledge.domain import content_seal as cs
@@ -54,6 +60,7 @@ from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clock_fake import ManualClock
+from tests.unit.loop_lag import worst_lag
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
@@ -1490,3 +1497,100 @@ async def test_a_route_part_past_the_turns_end_lands_what_its_call_brought_back(
     assert (result.embedded, result.landed) == (1, 1) and world.queue == {}
     tokens = [r for r in world.metering if r["metric"] == store.tokens_metric("m")]
     assert len(tokens) == 1
+
+
+# -- a batch's vectors, off the event loop -------------------------------------------------
+
+
+class _Answers:
+    """The served embedder, answering a batch at once with `vectors` in turn."""
+
+    model_name = "m"
+    max_input_tokens = None
+
+    def __init__(self, vectors: list[list[float]], dim: int) -> None:
+        self.vectors = vectors
+        self.dim = dim
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [self.vectors[i % len(self.vectors)] for i in range(len(texts))]
+
+    def count_tokens(self, text: str) -> int:
+        return 1
+
+
+def _picked(world: _World, count: int, models: list[str]) -> list[embed_drain._Chunk]:
+    """`count` chunks of one version, queued under `models`, as a batch picks them."""
+    world.place(ACME, "team", 11, *models)
+    entry = world.entries["acme", "team"]
+    document, doc_key = cs.new_document_key(), cs.doc_address("doc://a")
+    out = []
+    for chunk in range(count):
+        text = f"chunk {chunk}"
+        queued = store.Queued(
+            (entry.org_id, entry.ns_id, doc_key, 1, chunk),
+            "acme",
+            "team",
+            tuple((1, m) for m in models),
+        )
+        window = [sg.Segment(chunk, count, 0, len(text), text)]
+        out.append(embed_drain._Chunk(queued, entry, window, document, models, text))
+    return out
+
+
+async def test_a_batchs_vectors_are_cut_and_coded_without_holding_the_event_loop(
+    world: _World,
+) -> None:
+    """A full batch under both models of a switch: two thousand 3,072-dimension vectors
+    cut to their prefixes and coded as int8."""
+    served = [math.sin(i) for i in range(3072)]
+    models = [f"prefix:{CONTENT_DIMS}:m", "prefix:512:m"]
+    embedders = {m: PrefixEmbedder(base=_Answers([served], 3072), spec=m) for m in models}
+    work = _picked(world, 1000, models)
+    batch = embed_drain._Batch(_Client(world), Counter())
+    start = time.perf_counter()
+    (vectors, down), lag = await worst_lag(
+        embed_drain._send(batch, work, embedders, embed_drain.Result())
+    )
+    took = time.perf_counter() - start
+    assert down is None and [len(v) for v in vectors.values()] == [2000]
+    # Built on the loop, the batch's vectors would stall it for as long as they took.
+    assert lag < max(0.1, took / 2), f"the loop stalled {lag * 1000:.0f} ms"
+
+
+async def test_a_batchs_vectors_are_projects_cuts_and_a_bad_one_is_refused_as_before(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = [
+        [0.6, 0.8, 0.0, 0.0],
+        [3.0, -4.0, 12.0, 1.5],
+        [0.0, -0.0, 0.0, 0.0],
+    ]
+    threads: list[threading.Thread] = []
+
+    def cut(vec: list[float], dim: int) -> list[float]:
+        threads.append(threading.current_thread())
+        return project(vec, dim)
+
+    monkeypatch.setattr(prefix_embedder, "project", cut)
+    model = "prefix:3:m"
+    work = _picked(world, 3, [model])
+    embedders = {model: PrefixEmbedder(base=_Answers(served, 4), spec=model)}
+    batch = embed_drain._Batch(_Client(world), Counter())
+    vectors, down = await embed_drain._send(batch, work, embedders, embed_drain.Result())
+    assert down is None
+    assert vectors == {
+        work[0].entry: [
+            (c.queued, embed_drain._embedded(c, model, project(v, 3)))
+            for c, v in zip(work, served, strict=True)
+        ]
+    }
+    assert len(threads) == 3 and threading.current_thread() not in threads
+    # A vector shorter than the prefix, and a placeholder, which no vector of record holds.
+    for vector, error in (
+        ([1.0, 2.0], "vector of 2 dims cannot be cut to a 3-prefix"),
+        ([], "0 values are not a vector of 'prefix:3:m'"),
+    ):
+        embedders = {model: PrefixEmbedder(base=_Answers([vector], 4), spec=model)}
+        with pytest.raises(ValueError, match=re.escape(error)):
+            await embed_drain._send(batch, work[:1], embedders, embed_drain.Result())
