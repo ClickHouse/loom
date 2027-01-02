@@ -602,7 +602,7 @@ def test_a_payloads_heads_are_read_alone_a_row_a_call(monkeypatch: pytest.Monkey
     nested = {"document_parses": [{"counts": {"heads": [1]}}], "segments": [{"chunk": 0}]}
     parsed.clear()
     assert cb.heads_of(cb.payload(nested)) == []
-    assert {"chunk": 0} not in parsed
+    assert parsed == ["document_parses", {"counts": {"d": {"heads": [1]}}}, "segments"]
     assert cb.heads_of("{}") == []
 
 
