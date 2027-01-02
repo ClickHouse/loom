@@ -988,6 +988,15 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     served = await past_time.served_answers(input.org, input.namespace, read.answers, instants)
     answer = served[input.memory_key]
     row = answer.row
+    if row is not None and _row_unreadable(row, input.user_id):
+        # The same answer as a key with no version then: the value and the verdict
+        # would say a row the caller cannot read is there.
+        from server.memory.app.memory_readers import note_withheld
+
+        note_withheld(1)
+        blank = past_time.unresolved(instants)
+        verdict: Verdict = "no_recorded_assertion" if instants.settled else "pending"
+        return MemoryGetOutput(found=False, verdict=verdict, coverage=blank.coverage)
     if answer.serves_value and row is not None:
         from server.memory.app.query import _record_read_exposure
         from server.memory.app.read_receipts import note_row
@@ -3616,6 +3625,8 @@ async def _memory_get_by_id_at(
     )
     answer = read.answers[key[3]]
     row = answer.row
+    if row is not None and _row_unreadable(row, getattr(input, "user_id", None)):
+        return missing()
     if answer.dropped:
         return missing()
     await gate_row("memory.get_by_id")

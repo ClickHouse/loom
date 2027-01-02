@@ -96,15 +96,17 @@ async def _change(input: Any, *, grant: bool) -> Any:
     principal = _principal(input.principal)
     principals = caller_principals(input.user_id)
     rows = await _rows(input, principals, get_by_key_for_write, get_shared_by_key)
-    if input.memory_key and not rows:
+    if input.memory_key and (
+        not rows or not can_change(readers_of(rows[0]), principals, rows[0].user_id)
+    ):
         raise NotFoundError("memory not found")
     changed: list[tuple[Any, list[str]]] = []
     for row in rows:
-        if not can_change(readers_of(row), principals, row.user_id, input.user_id):
+        if not can_change(readers_of(row), principals, row.user_id):
             continue
         current = readers_of(row)
         nxt = (
-            grant_list(current, principal, row.user_id)
+            grant_list(current, principal, row.user_id, principals)
             if grant
             else revoke_list(current, principal)
         )
@@ -204,7 +206,7 @@ async def _tagged(input: Any, principals: frozenset[str]) -> list[Any]:
     admitted = []
     for raw in rows:
         row = _hydrate(raw)
-        if can_change(readers_of(row), principals, row.user_id, input.user_id):
+        if can_change(readers_of(row), principals, row.user_id):
             admitted.append(row)
     return admitted
 

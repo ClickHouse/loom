@@ -105,27 +105,38 @@ def can_change(
     readers: Iterable[str] | None,
     principals: Collection[str],
     row_user: str,
-    asked_user: str,
 ) -> bool:
     """Whether the caller may change this row's readers.
 
     A non-empty list admits only a principal it names. An empty list admits the
-    call that names the row's user, which is who can read the row today.
+    row's user, and any caller when that user is the shared one, which is who
+    can read the row today.
     """
     held = [r for r in (readers or ()) if r]
     if held:
         return bool(set(held) & set(principals))
-    if asked_user not in _OPEN:
-        return row_user == asked_user
-    return row_user in principals or row_user in _OPEN
+    if row_user in _OPEN:
+        return True
+    return row_user in principals
 
 
-def grant_list(readers: Sequence[str], principal: str, row_user: str) -> list[str]:
+def grant_list(
+    readers: Sequence[str],
+    principal: str,
+    row_user: str,
+    keep: Collection[str] = (),
+) -> list[str]:
     """The list after adding `principal`. The first grant on an open row keeps
-    the row's user on the list, so that user can still read it."""
+    the row's user, or the caller when that user is the shared one, so they can
+    still read it and revoke."""
     base = list(readers)
-    if not base and row_user not in _OPEN:
-        base.append(row_user)
+    if not base:
+        if row_user not in _OPEN:
+            base.append(row_user)
+        else:
+            for ident in sorted(ident for ident in keep if ident and ident not in _OPEN):
+                if ident not in base:
+                    base.append(ident)
     if principal not in base:
         base.append(principal)
     return base

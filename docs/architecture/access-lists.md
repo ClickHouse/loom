@@ -1164,9 +1164,9 @@ not require a token, uses the `user_id` the call declares.
 `memory.grant` adds a principal and `memory.revoke` removes one, by `memory_key` or by
 `tag`. Each call writes an audit row that names the key or the tag and the principal.
 The memory's value does not change. A revoke is visible on the next read. The first
-grant on a row that names no readers keeps that row's user on the list. Revoking the
+grant on a row that names no readers keeps that row's user on the list, or the caller when that user is the shared one. Revoking the
 last reader stores an empty list, which restores today's reach. A caller who cannot
-read the row cannot change its list.
+read the row cannot change its list, and the answer is the one for a missing key.
 
 `memory.set` and `memory.bulk_set` answer 422 `UNKNOWN_ARGUMENT` for an unknown field,
 including an unknown key on a bulk entry, and store nothing. The retired field

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -118,6 +119,35 @@ async def test_readers_admit_alice_and_dr_rao_and_not_bob(
         assert await _visible(client, identity, "alice") is True
         assert await _visible(client, identity, "dr_rao") is True
         assert await _visible(client, identity, "bob") is False
+
+        memory_id = shared.json()["memory_id"]
+        known_as_of = datetime.now(UTC).isoformat()
+        timed = await client.post(
+            "/v1/memory.get_by_id",
+            json={"org": org, "memory_id": memory_id, "known_as_of": known_as_of},
+        )
+        assert timed.status_code == 200, timed.text
+        assert timed.json()["found"] is False
+        assert _SECRET not in timed.text
+        timed_get = await client.post(
+            "/v1/memory.get",
+            json={
+                **identity,
+                "user_id": "bob",
+                "memory_key": _KEY,
+                "known_as_of": known_as_of,
+            },
+        )
+        assert timed_get.status_code == 200, timed_get.text
+        assert timed_get.json()["found"] is False
+        assert _SECRET not in timed_get.text
+
+        outsider = await client.post(
+            "/v1/memory.grant",
+            json={**identity, "user_id": "bob", "memory_key": _KEY, "principal": "bob"},
+        )
+        assert outsider.status_code == 404, outsider.text
+        assert "dr_rao" not in outsider.text
 
         # A later set that omits readers keeps the list.
         restated = await client.post(

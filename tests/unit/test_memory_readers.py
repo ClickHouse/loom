@@ -54,11 +54,16 @@ def test_grant_seeds_the_row_user_and_revoke_clears() -> None:
     assert revoke_list(["alice"], "alice") == []
 
 
+def test_grant_on_a_shared_row_keeps_the_caller() -> None:
+    assert grant_list([], "dr_rao", "-", keep=["alice"]) == ["alice", "dr_rao"]
+
+
 def test_can_change_an_open_row_only_as_its_user() -> None:
-    assert can_change([], frozenset(), "alice", "alice") is True
-    assert can_change([], frozenset(), "alice", "bob") is False
-    assert can_change(["alice", "dr_rao"], frozenset({"dr_rao"}), "alice", "bob") is True
-    assert can_change(["alice"], frozenset({"bob"}), "alice", "bob") is False
+    assert can_change([], frozenset({"alice"}), "alice") is True
+    assert can_change([], frozenset({"bob"}), "alice") is False
+    assert can_change([], frozenset({"alice"}), "-") is True
+    assert can_change(["alice", "dr_rao"], frozenset({"dr_rao"}), "alice") is True
+    assert can_change(["alice"], frozenset({"bob"}), "alice") is False
 
 
 def test_reach_sql_keeps_an_open_row_and_a_shared_one() -> None:
