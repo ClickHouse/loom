@@ -300,6 +300,17 @@ def _entry_calls(pool: list[CodeUnit], package: str, entries: set[str]) -> set[s
     }
 
 
+def _requested_names(query: str, name: str) -> set[str]:
+    # A competing name may only modify an input noun. In a call on
+    # "rows", "for the top row" describes the data. A quoted name or a
+    # separate reference still needs its original source budget.
+    arg = re.search(rf"\b{re.escape(name)}\((\w+)\)", query)
+    if arg and arg[1].endswith("s") and len(arg[1]) > 2:
+        noun = re.escape(arg[1][:-1])
+        query = re.sub(rf"\bfor the \w+ (?={noun}s?\b)", "for the ", query)
+    return set(re.findall(r"\b\w+\b", query))
+
+
 def place_python_registry(
     st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
 ) -> list[CodeUnit]:
@@ -341,8 +352,13 @@ def place_python_registry(
         and other.startswith(prefix)
         and other.removeprefix(prefix) in mentioned
     )
-    if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
-        return ranked
+    if competing:
+        requested = _requested_names(query, name)
+        if competing[0] < max(_FIRST_PAGE, selected[0]) or any(
+            bare_name(unnumbered(pool[i].symbol)).removeprefix(prefix) in requested
+            for i in competing
+        ):
+            return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
     if len(entries) != 1:
         return ranked

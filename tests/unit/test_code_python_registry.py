@@ -353,7 +353,18 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
 
 
 @pytest.mark.parametrize("name", ["run", "top"])
-async def test_the_setup_cannot_take_the_budget_of_a_later_operation(name: str) -> None:
+@pytest.mark.parametrize(
+    "template",
+    [
+        "I use {call}. What does {name} return?",
+        "Given {call}, what does {name} return?",
+        "What does {name} return after {call}?",
+        "What does {call} return compared with {name}?",
+    ],
+)
+async def test_the_setup_cannot_take_the_budget_of_a_later_operation(
+    name: str, template: str
+) -> None:
     rows = _rows()
     rows[1], rows[7] = rows[7], rows[1]
     rows.insert(
@@ -380,7 +391,7 @@ async def test_the_setup_cannot_take_the_budget_of_a_later_operation(name: str) 
         u.score = 1 / rank
         u.vector_rank = rank
     state = _state()
-    query = f"I use filters.apply('bottom(rows)', data). What does {name} return?"
+    query = template.format(call="filters.apply('bottom(rows)', data)", name=name)
     repo = cast(Any, Mock(spec_set=[]))
     ranked = await _order_window(
         repo,
