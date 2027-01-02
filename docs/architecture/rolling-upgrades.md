@@ -41359,7 +41359,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1508. **An add refuses a branch already indexed naming no namespace, and a namespace taken
+1510. **An add refuses a branch already indexed naming no namespace, and a namespace taken
       naming it alone, offering no join** (no migration, no setting, no stored form, no
       wire field; `repo_admin._indexed_refusal`, `repo_admin._taken_refusal`). N's
       `code.repo.add` and `code.repo.add_branch` refuse a branch the org indexes with
