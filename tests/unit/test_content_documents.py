@@ -832,6 +832,8 @@ async def test_a_moved_head_refuses_the_call_before_the_batch(shard: Shard) -> N
 # The passage a stored version hides, in a row's `hidden_json`.
 PASSAGE = HiddenSpan(passage_sha256("plan"), min(REASONS), "", 4, 8)
 HIDDEN = json.dumps([PASSAGE.to_dict()])
+# The document key `versions_at` reads beside a stored version's segments.
+VERSION_KEY = content_seal.DocumentKey(bytes(32))
 
 
 def _stored_segments() -> list[Segment]:
@@ -864,7 +866,7 @@ def _source(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
         read.append((org, namespace, at))
         if namespace == "gone":
             return {}
-        return {uri: shard_segments.Version(_stored_segments()) for uri in at}
+        return {uri: shard_segments.Version(_stored_segments(), VERSION_KEY) for uri in at}
 
     monkeypatch.setattr(shard_segments, "versions_at", versions_at)
     return read
@@ -976,7 +978,7 @@ def _versions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def versions_at(
         org: str, namespace: str, at: dict[str, tuple[int, bool]]
     ) -> dict[str, shard_segments.Version]:
-        return {uri: shard_segments.Version(_stored_segments()) for uri in at}
+        return {uri: shard_segments.Version(_stored_segments(), VERSION_KEY) for uri in at}
 
     async def client(_shard: int) -> object:
         return object()
