@@ -127,6 +127,7 @@ _BULK_ENTRY_KEYS = frozenset(
         "valid_to",
         "char_limit",
         "source_class",
+        "seq",
     }
 )
 _IDENTITY_KEYS = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
@@ -864,6 +865,11 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
         "user_id",
         "session_id",
         "run_id",
+        "seq",
+        "seq_from",
+        "seq_to",
+        "near_seq",
+        "window",
         "hyde",
         "retrieval_budget",
         "confidence_weight",
@@ -1161,12 +1167,14 @@ class MemoryClient:
         confidence: float,
         source_trace: str,
         labels: list[str] | None = None,
+        readers: list[str] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The `memory.set` / `memory.pin` body. An option rides only when set:
         None, False and an empty string or list are unset; 0 is a value.
         `labels` rides whenever it is not None: `[]` declares content from
-        outside Loom."""
+        outside Loom. `readers` does the same: left out keeps the stored list,
+        `[]` keeps today's reach, and any other list replaces that reach."""
         payload = self._identity(user_id, session_id, run_id=run_id, agent_id=agent_id)
         payload.update(
             {
@@ -1187,6 +1195,8 @@ class MemoryClient:
             payload[name] = v
         if labels is not None:
             payload["labels"] = list(labels)
+        if readers is not None:
+            payload["readers"] = list(readers)
         return payload
 
     async def get(
@@ -1269,6 +1279,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
         agent_id: str | None = None,
         confidence: float = 1.0,
         ttl_seconds: int | None = None,
@@ -1292,6 +1303,7 @@ class MemoryClient:
         derived_from_run: str = "",
         stage: str | None = None,
         only_for: str | None = None,
+        readers: list[str] | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1309,7 +1321,6 @@ class MemoryClient:
         A code namespace or explicit `repo:<id>` tag selects the repository.
         None detects from the value and retains prior references on an empty
         detection; [] clears them. Linking runs asynchronously after the write.
-
         `valid_at`: real-world time when this fact became true. Distinct
         from `created_at` (when Loom records the row). `list` and `search`
         accept an `as_of` kwarg that filters today's rows by
@@ -1410,8 +1421,8 @@ class MemoryClient:
         memory said again keeps its scope (`memory.apply_everywhere` lifts it).
         It never limits who can read the memory. A call that names no branch and
         repository keeps it for the session, and one that names no session either
-        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
-        sent and checked as one with `labels` is.
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage`, `only_for` or
+        `readers` is sent alone and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1445,15 +1456,15 @@ class MemoryClient:
             derived_from_run=derived_from_run,
             stage=stage,
             only_for=only_for,
+            seq=seq,
+            readers=readers,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
         if coalescer is not None and set(payload) - set(_IDENTITY_KEYS) <= _BULK_ENTRY_KEYS:
             # From the third set inside one 200 ms window this identity's sets travel as one
-            # memory.bulk_set (the same four verdicts). The result then carries the bulk row's
-            # `memory_key` / `version` plus `coalesced`, `conflict_verdict` and `noop`;
-            # `memory_id` / `content_sha256` are point-path fields a coalesced write omits.
+            # memory.bulk_set. A coalesced result omits memory_id and content_sha256.
             return cast("MemorySetResult", await coalescer.submit(payload))
         return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
 
@@ -1482,6 +1493,7 @@ class MemoryClient:
         tags_soft: bool = False,
         tag_boost: float | None = None,
         include_superseded: bool = False,
+        citations: str | None = None,
         timeout_s: float | None = None,
     ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
@@ -1510,6 +1522,10 @@ class MemoryClient:
         `stated_dates_only=True` leaves out a memory whose writer stated no date.
         The answer then carries `coverage`, each hit the version it served, and
         nothing is credited to a run; `namespace_scope="all_mine"` is refused.
+
+        `citations` is `inline` (the default: each cited key is written `[key]`
+        in the answer) or `none` (the answer has no citation markers, and the
+        keys are only in `memory_keys`).
 
         Returns the server response: `answer`, `source` (synthesized /
         retrieval_only / abstained / record / precedent), `abstain` and
@@ -1549,6 +1565,8 @@ class MemoryClient:
                 payload["tag_boost"] = float(tag_boost)
         if include_superseded:
             payload["include_superseded"] = True
+        if citations:
+            payload["citations"] = citations
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
@@ -1565,6 +1583,7 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
         agent_id: str | None = None,
         confidence: float = 1.0,
         ttl_seconds: int | None = None,
@@ -1587,6 +1606,7 @@ class MemoryClient:
         derived_from_run: str = "",
         stage: str | None = None,
         only_for: str | None = None,
+        readers: list[str] | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A later write
         close to a pinned row is refused (409 PINNED_CONFLICT) instead of conflicting, or,
@@ -1629,6 +1649,8 @@ class MemoryClient:
             derived_from_run=derived_from_run,
             stage=stage,
             only_for=only_for,
+            seq=seq,
+            readers=readers,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -2939,7 +2961,7 @@ class MemoryClient:
         Each entry is a dict with at least `memory_key`, `value`, `memory_type`.
         Optional per-entry: `confidence`, `source_trace`, `ttl_seconds`,
         `tags`, `entities`, `relations`, `entity_types` (as `set()` takes it),
-        `valid_at`, `char_limit`, `pinned`.
+        `valid_at`, `char_limit`, `pinned`, `seq` (its position in the run; 0 is a position).
 
         Returns the server response: `written` in input order (each row's
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
@@ -3456,6 +3478,11 @@ class MemoryClient:
         scope: Scope = "private",
         user_id: str | None = None,
         run_id: str | None = None,
+        seq: int | None = None,
+        seq_from: int | None = None,
+        seq_to: int | None = None,
+        near_seq: int | None = None,
+        window: int | None = None,
         agent_id: str | None = None,
         entity_filter: builtins.list[str] | None = None,
         top_k: int = 5,
@@ -3482,6 +3509,15 @@ class MemoryClient:
             payload["run_id"] = run_id if run_id is not None else current_run_id()
         if entity_filter:
             payload["entity_filter"] = entity_filter
+        for name, value in (
+            ("seq", seq),
+            ("seq_from", seq_from),
+            ("seq_to", seq_to),
+            ("near_seq", near_seq),
+            ("window", window),
+        ):
+            if value is not None:
+                payload[name] = value
         return cast(
             "MemorySearchTraceOutput",
             await self._agent.transport.post("/v1/memory.search_trace", payload),

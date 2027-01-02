@@ -167,7 +167,9 @@ import posixpath
 import re
 import secrets
 import sys
+import threading
 import time
+import traceback
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -182,6 +184,7 @@ from collections.abc import (
 )
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
+from multiprocessing.process import BaseProcess
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import Any, Protocol
@@ -191,6 +194,7 @@ import httpx
 import numpy as np
 
 from bench import beir_knowledge as beir
+from bench import content_scale_cloud as cloud
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
@@ -316,7 +320,8 @@ def refusal(args: argparse.Namespace) -> str | None:
     cost leg the model's rates, for the exhaustive leg a threshold to sweep around, and for
     the lexical leg a labelled set. A resumed run continues on the services, deal and corpus
     of the run it resumes, and a fresh one deals into a folder no earlier run left
-    (`content_scale_loaders`)."""
+    (`content_scale_loaders`). An input file it cannot use, such as a `--rig` that names no
+    spec, raises OSError or ValueError naming it, which `content_scale.py run` refuses on."""
     from bench import content_scale_loaders as loaders  # it reads this module's helpers
 
     other = [leg for leg in legs(args) if leg not in gates.LEGS[args.rung]]
@@ -355,10 +360,7 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.corpus == "generator":
         if not args.rig:
             return "the generator runs at the spec the rig calibrated: --rig"
-        try:
-            rig_generator(args.rig)
-        except ValueError as e:
-            return str(e)
+        rig_generator(args.rig)  # raises, naming the file, on one that names no spec
         # No gate reads which corpus a section came from: a generator's filtered or
         # latency cells would be merged with the real corpus's.
         if set(legs(args)) != {"growth"}:
@@ -807,12 +809,16 @@ async def rung(
     measured. A resumed run starts from the results and points of the run it resumes
     (`earlier`, `points`), with the hours its services ran that no spend entry counts added
     to its spend: those that run kept them, at their prices, or, when it was killed before
-    it logged its spend, those since it started (`started_at`, saved with its results until
-    its spend replaces it). Its spend, the earlier entries and its hours at `--hourly-usd`,
-    is read against `--spend-cap-usd` every minute (`capped`). On the way out, whether it
-    ended or failed, its spend is logged, the results are saved, and its services are
-    dropped, or kept for the rung's suites; a run stopped at its cap drops them even with
-    `--keep-services`, and raises CapReached."""
+    it logged its spend, those since it started (`started_at`), at the `--hourly-usd` it
+    recorded, or at this run's when it recorded none. Before it spends, the results are
+    saved with its start and what it runs on (`running`: the organization, the services at
+    their prices and `--hourly-usd`). If it is killed before its spend replaces them, `drop`
+    and `guard` take its services (`adopt`). Its spend, the earlier entries and its hours at
+    `--hourly-usd`, is read against `--spend-cap-usd` every minute (`capped`). On the way
+    out, whether it ended or failed, its spend is logged, the results are saved, and its
+    services are dropped or kept for the rung's suites. They are recorded as kept before the
+    drop, which removes them once it took them. A run stopped at its cap drops them even
+    with `--keep-services`, and raises CapReached."""
     started, now = time.monotonic(), time.time()
     results: dict[str, Any] = {**(earlier or {}), "rung": args.rung}
     unlogged = []
@@ -821,15 +827,24 @@ async def rung(
         what = "services kept until the run resumed"
         unlogged.append(_spend(what, hours, sum(kept["services"].values())))
     if (since := results.pop("started_at", None)) is not None:
+        # At the rate the killed run recorded, as `drop` and `guard` price its hours, or at
+        # this run's when it recorded none.
+        running = results.pop("running", None)
+        hourly = running["hourly_usd"] if running else args.hourly_usd
         hours = (now - since) / 3600
         what = "services of a run killed before its spend, until the run resumed"
-        unlogged.append(_spend(what, hours, args.hourly_usd))
+        unlogged.append(_spend(what, hours, hourly))
     if unlogged:
         results["spend"] = [*results.get("spend", []), *unlogged]
-    results["started_at"] = now
-    results["spend_cap"] = {"usd": args.spend_cap_usd}
     prices: dict[str, float] = args.service
     hourly_usd: float = args.hourly_usd
+    results["started_at"] = now
+    results["running"] = {
+        "cloud_org": args.cloud_org,
+        "services": dict(prices),
+        "hourly_usd": hourly_usd,
+    }
+    results["spend_cap"] = {"usd": args.spend_cap_usd}
 
     def meter() -> float:
         hours = (time.monotonic() - started) / 3600
@@ -837,6 +852,7 @@ async def rung(
 
     stopped = False
     try:
+        save(results)
         await capped(
             lambda: _connected(args, results, save, keep, list(points)), meter, args.spend_cap_usd
         )
@@ -845,7 +861,7 @@ async def rung(
         results["spend_cap"]["reached"] = e.dollars
         raise
     finally:
-        del results["started_at"]
+        del results["started_at"], results["running"]
         hours = (time.monotonic() - started) / 3600
         spent = _spend(
             f"rung {args.rung}, {args.corpus} corpus, {', '.join(legs(args))}", hours, hourly_usd
@@ -854,36 +870,31 @@ async def rung(
         results["spend"] = [*results.get("spend", []), spent]
         print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h", file=sys.stderr)
         kept_now = args.keep_services and not stopped
+        # Recorded as kept before the drop too, so a run killed during the drop's waits
+        # leaves them to `drop` and `guard`.
+        results["kept"] = {"cloud_org": args.cloud_org, "services": dict(prices), "at": ended}
         if kept_now:
             # The suites on the kept services (`content_scale_suites`) reach the shard at its
             # endpoints and database; each service's price meters the hours it is kept.
-            results["kept"] = {
-                "cloud_org": args.cloud_org,
-                "services": prices,
-                "at": ended,
-                "writer": args.writer,
-                "search": args.search,
-                "database": args.database,
-            }
+            results["kept"].update(writer=args.writer, search=args.search, database=args.database)
             print(
                 "services kept: run `content_scale.py guard` while they are, and drop them "
                 "with `content_scale.py drop`",
                 file=sys.stderr,
             )
-        save(results)  # before the drop, so a drop that raises leaves them saved
+        save(results)
         if not kept_now:
             left = await drop_services(args.cloud_org, list(prices))
             if left:
-                # Kept from the run's end with no endpoints, as no suite runs on part of
-                # them: `drop` takes them by their ids and `guard` meters them.
-                standing = {s: usd for s, usd in prices.items() if s in left}
-                results["kept"] = {"cloud_org": args.cloud_org, "services": standing, "at": ended}
-                save(results)
+                results["kept"]["services"] = {s: usd for s, usd in prices.items() if s in left}
                 print(
                     f"services NOT dropped, kept for `content_scale.py drop` and `guard`: "
                     f"{', '.join(left)}",
                     file=sys.stderr,
                 )
+            else:
+                del results["kept"]
+            save(results)
     return results
 
 
@@ -2145,10 +2156,27 @@ def share(queries: Sequence[corpus.Query], i: int) -> list[corpus.Query]:
     return list(queries[i - 1 :: max(gates.NEIGHBOUR_COUNTS)])
 
 
-def apply_settings(values: Mapping[str, Any]) -> None:
-    """A child process's settings set to `values`, those of the process that started it."""
-    for name, value in values.items():
+def follow_parent(configured: Mapping[str, Any]) -> None:
+    """A child process tied to the process that started it: it exits once that process is
+    gone (`exit_with_parent`), as a parent killed with SIGKILL stops none of its children,
+    and takes that process's settings (`configured`)."""
+    exit_with_parent()
+    for name, value in configured.items():
         setattr(settings, name, value)
+
+
+def exit_with_parent() -> None:
+    """Exit this process at once when the process that started it is gone: one killed runs
+    no exit handler that would stop its children, and a child left running would go on
+    loading the services, a loader holding its buckets, with no one to read its figures."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=_exit_after, args=(parent,), daemon=True).start()
+
+
+def _exit_after(parent: BaseProcess) -> None:
+    parent.join()
+    os._exit(1)
 
 
 def neighbour_process(
@@ -2167,7 +2195,7 @@ def neighbour_process(
     process that started it (`configured`): `concurrency` searches at once, each query
     drawn at random from `queries` by a generator seeded from `seed`, until `stop` is set,
     `ready` set once it searches; the searches that failed left in `failed`."""
-    apply_settings(configured)
+    follow_parent(configured)
     failed.value = asyncio.run(_neighbour(org, queries, caller, concurrency, seed, stop, ready))
 
 
@@ -2213,12 +2241,17 @@ async def neighbour_load(
     return failed
 
 
+def _ensure_running(process: Any, what: str) -> None:
+    """RuntimeError, naming `process` as `what`, if it exited."""
+    if not process.is_alive():
+        raise RuntimeError(f"{what}'s process exited with {process.exitcode}")
+
+
 async def _started(process: Any, ready: Flag, what: str) -> None:
     """Back once `process` set `ready`; RuntimeError, naming it as `what`, if it exited
     first."""
     while not ready.is_set():
-        if not process.is_alive():
-            raise RuntimeError(f"{what}'s process exited with {process.exitcode}")
+        _ensure_running(process, what)
         await asyncio.sleep(NEIGHBOUR_POLL_S)
 
 
@@ -2700,16 +2733,20 @@ async def vector_times(
     found: Visible,
     writes: asyncio.Task[None],
     seen: Callable[[Sequence[bytes]], Awaitable[Mapping[bytes, int]]],
+    drain: Drain,
 ) -> tuple[list[float], int]:
     """Each written document's time from its write's answer to a read of every chunk's code
     row (`seen`), read every `VISIBLE_POLL_S` while `writes` runs and after it, until each
     was read or `gates.VECTOR_VISIBLE_S` passed since the last answer. A document never
-    read counts the time it was waited for, and how many were not is given beside."""
+    read counts the time it was waited for, and how many were not is given beside.
+    RuntimeError once `drain`'s process is gone: what it left unembedded is the harness's
+    failure, not the time a document takes to be seen."""
     times: list[float] = []
     done: set[bytes] = set()
     while True:
         finished = writes.done()
         await asyncio.sleep(VISIBLE_POLL_S)
+        _ensure_running(drain.process, "the drain")
         pending = [k for k in found.acked if k not in done]
         for part in itertools.batched(pending, POLL_KEYS):
             got = await seen(part)
@@ -2728,22 +2765,38 @@ async def vector_times(
                 return [*times, *(now - at for at in left)], len(left)
 
 
-def drain_process(*, configured: Mapping[str, Any], stop: Flag, ready: Flag) -> None:
+@dataclass(frozen=True)
+class Drain:
+    """The embedding drain `draining` runs: its process, and how many of its passes
+    failed."""
+
+    process: Any
+    failed: Synchronized[int]
+
+
+def drain_process(
+    *, configured: Mapping[str, Any], stop: Flag, ready: Flag, failed: Synchronized[int]
+) -> None:
     """The embedding drain in a process of its own, under the settings of the process that
     started it (`configured`), a pass every `content_embed_drain_interval_seconds` as its
-    worker runs, until `stop` is set; `ready` set once it drains."""
-    apply_settings(configured)
-    asyncio.run(_drain(stop, ready))
+    worker runs, until `stop` is set; `ready` set once it drains, and the passes that
+    failed counted in `failed`."""
+    follow_parent(configured)
+    asyncio.run(_drain(stop, ready, failed))
 
 
-async def _drain(stop: Flag, ready: Flag) -> None:
+async def _drain(stop: Flag, ready: Flag, failed: Synchronized[int]) -> None:
     await pg.open_pool()
     cell = ch.get_client()
     try:
         await cell.connect()
         ready.set()
         while not stop.is_set():
-            await embed_drain.drain()
+            try:
+                await embed_drain.drain()
+            except Exception:  # noqa: BLE001 — a failed pass must not end the drain
+                traceback.print_exc()
+                failed.value += 1
             await asyncio.sleep(settings.content_embed_drain_interval_seconds)
     finally:
         await ch.disconnect_content_shard_clients()
@@ -2752,17 +2805,18 @@ async def _drain(stop: Flag, ready: Flag) -> None:
 
 
 @contextlib.asynccontextmanager
-async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator[None]:
+async def draining(target: Callable[..., None] = drain_process) -> AsyncIterator[Drain]:
     """The embedding drain running in a process of its own (`target`) under this
-    process's settings while the block runs, the block started once it drains."""
+    process's settings while the block runs, the block started once it drains and given
+    the drain."""
     ctx = multiprocessing.get_context("spawn")
-    stop, ready = ctx.Event(), ctx.Event()
-    kwargs = {"configured": dict(settings), "stop": stop, "ready": ready}
+    stop, ready, failed = ctx.Event(), ctx.Event(), ctx.Value(ctypes.c_longlong, 0)
+    kwargs = {"configured": dict(settings), "stop": stop, "ready": ready, "failed": failed}
     process = ctx.Process(target=target, kwargs=kwargs, daemon=True)
     process.start()
     try:
         await _started(process, ready, "the drain")
-        yield
+        yield Drain(process, failed)
     finally:
         stop.set()
         await asyncio.to_thread(process.join, DRAIN_STOP_S)
@@ -2805,7 +2859,7 @@ def holder_process(
     `namespace`, which takes the lease of the document's bucket under
     `load.LOADER_ADDRESS`, where no listener answers; then sets `ready` and waits to be
     killed."""
-    apply_settings(configured)
+    follow_parent(configured)
     asyncio.run(_holder(org, namespace, spec, index, group, ready))
 
 
@@ -2896,11 +2950,11 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
     search, _ = await _clients(run)
     found = Visible()
     async with listening():
-        async with draining():
+        async with draining() as drain:
             writes = asyncio.create_task(visible_writes(entry, docs, group, found))
             try:
                 times, unseen = await vector_times(
-                    found, writes, functools.partial(coded, search, entry)
+                    found, writes, functools.partial(coded, search, entry), drain
                 )
             finally:
                 writes.cancel()
@@ -2908,12 +2962,18 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
     write_ms = [t.ms for t in found.timed]
     if not write_ms or not times:
         raise RuntimeError(f"the visibility leg timed no write: {found.refused} refused")
-    print(f"visibility: {len(times)} documents, {unseen} not seen, holder {held}", flush=True)
+    failed = drain.failed.value
+    print(
+        f"visibility: {len(times)} documents, {unseen} not seen, {failed} drain passes "
+        f"failed, holder {held}",
+        flush=True,
+    )
     return {
         "vector_p50_s": load.quantile(times, 0.5),
         "vector_p99_s": load.quantile(times, 0.99),
         "documents": len(times),
         "unseen": unseen,
+        "drain_failed_passes": failed,
         "refused": found.refused,
         "write_p50_ms": load.quantile(write_ms, 0.5),
         "write_p99_ms": load.quantile(write_ms, 0.99),
@@ -3243,13 +3303,15 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     """The erasure_passes section. The shard's masking watermarks are moved to the leg's
     start (`masking_from_now`), then one document in `ENDED_EVERY` of the directory
     namespace the load wrote has its live version ended, half deleted and half superseded by
-    a new version; once they are past the recount's settle time, up to which the pass stages
-    heads, the masking pass runs on the shard, then the compaction pass. Its figures come
-    from the passes' statements and the parts the tables gained (`mask_figures`); the
-    superseded versions' rows in the patched tables read before the masking pass, after it
-    and after the compaction with no patch part applied; whether a patch part still masks a
-    part; once `old_parts_lifetime` and `CACHE_MARGIN_S` passed, the cached keys of parts
-    gone and a cache-key drop (`cache_keys`); and the merge rates (`merge_rates`).
+    a new version, a supersede counted once a new version is live and `refused` otherwise
+    (RuntimeError when none is); once they are past the recount's settle time, up to which
+    the pass stages heads, the masking pass runs on the shard, then the compaction pass. Its
+    figures come from the passes' statements and the parts the tables gained
+    (`mask_figures`); the superseded versions' rows in the patched tables read before the
+    masking pass, after it and after the compaction with no patch part applied; whether a
+    patch part still masks a part; once `old_parts_lifetime` and `CACHE_MARGIN_S` passed,
+    the cached keys of parts gone and a cache-key drop (`cache_keys`); and the merge rates
+    (`merge_rates`).
 
     The versions it ends are saved before it ends them (`ERASURE_ENDS`): a resumed run whose
     killed run saved them ends those still live alone, and counts them all. Once the masking
@@ -3289,9 +3351,16 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
         raise RuntimeError("the erasure leg deleted no version")
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
+    # The versions a new one replaced, a killed run's writes among them: a refused write
+    # leaves its version live, with its rows, which no pass should take. A document with no
+    # live version has none that replaced its own, so it counts as refused.
+    live_now = await load.live_versions(entry, old)
+    superseded = {d: v for d, v in old.items() if d in live_now and live_now[d] != v}
+    if not superseded:
+        raise RuntimeError("the erasure leg superseded no version")
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
-    versions = list(old.values())
+    versions = list(superseded.values())
     before = await version_rows(search, entry, versions)
     since = await load.server_now_us(writer)
     ends["masked"] = True
@@ -3312,7 +3381,11 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     section = mask_figures(statements, parts, masking_s)
     section["patch_parts"] |= {"applied": before > 0 and after == 0, "folded": folded}
     section |= {
-        "ended": {"deleted": ended, "superseded": len(old)},
+        "ended": {
+            "deleted": ended,
+            "superseded": len(superseded),
+            "refused": len(old) - len(superseded),
+        },
         "compacted_left": left,
         "merge_rates": await merge_rates(clients, database),
     }
@@ -3326,9 +3399,8 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
 def _cloud_api(org: str, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
     """The ClickHouse Cloud API of organization `org`, with the key `CLOUD_KEY` names."""
     auth = (os.environ.get(CLOUD_KEY[0], ""), os.environ.get(CLOUD_KEY[1], ""))
-    return httpx.AsyncClient(
-        base_url=f"{CLOUD_API}/organizations/{org}", auth=auth, timeout=60, transport=transport
-    )
+    base_url = f"{CLOUD_API}/organizations/{cloud.segment(org)}"
+    return httpx.AsyncClient(base_url=base_url, auth=auth, timeout=60, transport=transport)
 
 
 async def service_refusal(
@@ -3344,7 +3416,7 @@ async def service_refusal(
     drop deletes exactly these ids, the insert service last, so a wrong id would delete
     another service and leave the run's own running."""
     used = [("--writer", writer)]
-    if _label(search) != _label(writer):
+    if cloud.label(search) != cloud.label(writer):
         used.append(("--search", search))
     if len(used) == 1:
         named = "the one service --writer and --search share"
@@ -3355,23 +3427,16 @@ async def service_refusal(
     async with _cloud_api(org, transport) as http:
         for service, (flag, endpoint) in zip(services, used, strict=True):
             try:
-                r = await http.get(f"/services/{service}")
+                r = await http.get(f"/services/{cloud.segment(service)}")
                 if r.status_code == httpx.codes.NOT_FOUND:
                     return f"the Cloud API finds no service {service} in {org}: --service"
                 r.raise_for_status()
-                endpoints = r.json()["result"].get("endpoints") or []
-                hosts = {_label(point["host"]) for point in endpoints}
+                served = cloud.serves(r.json()["result"].get("endpoints") or [], endpoint)
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 return f"the Cloud API did not read service {service}: {type(e).__name__}: {e}"
-            if _label(endpoint) not in hosts:
+            if not served:
                 return f"service {service} is not {flag} {endpoint}'s: --service names {named}"
     return None
-
-
-def _label(endpoint: str) -> str:
-    """The first DNS label of `endpoint`'s host (`host:port` or a host), a Cloud service's
-    own, which its public and private link hostnames share."""
-    return endpoint.partition(":")[0].partition(".")[0].lower()
 
 
 async def drop_services(
@@ -3416,7 +3481,7 @@ async def drop_services(
 
 async def _stop(http: httpx.AsyncClient, service: str) -> bool:
     """`service` stopped; False, with nothing to stop, when the API no longer finds it."""
-    r = await http.patch(f"/services/{service}/state", json={"command": "stop"})
+    r = await http.patch(f"/services/{cloud.segment(service)}/state", json={"command": "stop"})
     if r.status_code == httpx.codes.NOT_FOUND:
         return False
     r.raise_for_status()
@@ -3426,7 +3491,7 @@ async def _stop(http: httpx.AsyncClient, service: str) -> bool:
 
 async def _delete(http: httpx.AsyncClient, service: str) -> None:
     """`service` deleted and gone: Cloud terminates it after the call answers."""
-    (await http.delete(f"/services/{service}")).raise_for_status()
+    (await http.delete(f"/services/{cloud.segment(service)}")).raise_for_status()
     await _until(http, service, "terminated", DELETE_WAIT_S)
 
 
@@ -3435,7 +3500,7 @@ async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: floa
     longer finds being `terminated`; TimeoutError past `wait_s`."""
     deadline = time.monotonic() + wait_s
     while True:
-        r = await http.get(f"/services/{service}")
+        r = await http.get(f"/services/{cloud.segment(service)}")
         if r.status_code == httpx.codes.NOT_FOUND and state == "terminated":
             return
         r.raise_for_status()
@@ -3444,6 +3509,26 @@ async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: floa
         if time.monotonic() > deadline:
             raise TimeoutError(f"service {service} was not {state} in {wait_s:.0f} s")
         await asyncio.sleep(STATE_POLL_S)
+
+
+def adopt(results: dict[str, Any]) -> None:
+    """Turns a killed run's `running` record into kept services. The hours since
+    `started_at` join the spend at the recorded `--hourly-usd`, the embedder's and those
+    past the kill included, as a resumed run counts them, and the services are kept from
+    now."""
+    running = results.pop("running")
+    now = time.time()
+    hours = (now - results.pop("started_at")) / 3600
+    what = "services of a run killed before its spend, until dropped"
+    results["spend"] = [
+        *(results.get("spend") or []),
+        _spend(what, hours, running["hourly_usd"]),
+    ]
+    results["kept"] = {
+        "cloud_org": running["cloud_org"],
+        "services": running["services"],
+        "at": now,
+    }
 
 
 def drop_refusal(results: Mapping[str, Any], services: Sequence[str] = ()) -> str | None:

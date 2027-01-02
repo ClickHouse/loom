@@ -62,12 +62,14 @@ def live_delta(stored: Iterable[StoredHead], written: Iterable[Mapping[str, Any]
 
 def entry_documents(e: Entry, own: Sequence[StoredHead]) -> int:
     """What `e` adds to its namespace's live documents (`live_delta`), from its document's
-    heads `own` as step 1 read them: what the documents quota checks before the batch builds
-    its rows. A metadata change and a scrub keep their version's state."""
+    heads `own` as step 1 read them, less those its op deletes after it (`retiring`): what
+    the documents quota checks before the batch builds its rows. A metadata change and a
+    scrub keep their version's state."""
     if not STATE_OF[e.op]:
         return 0
     if STATE_OF[e.op] == "live":
-        return 0 if any(h.state == "live" for h in own) else 1
+        added = 0 if any(h.state == "live" for h in own) else 1
+        return max(added - e.retiring, 0)
     return -int(any(h.state == "live" and h.content_version == e.content_version for h in own))
 
 
@@ -121,13 +123,16 @@ def past_quota(
 ) -> dict[int, Refusal]:
     """The entries of a batch to refuse QUOTA_EXCEEDED, each by the unit it would pass, from
     what each adds (`adds`: its live documents and its bytes, None for an entry already
-    refused). Taken in order, each against `usage` plus what the entries before it admitted:
-    one that adds documents past the documents limit, or bytes past the stored or written
-    bytes limit, is refused, and one that adds neither is admitted whatever the org
-    holds."""
+    refused). The entries that give documents back come first, then the rest in order, each
+    against `usage` plus what the entries before it admitted: one that adds documents past
+    the documents limit, or bytes past the stored or written bytes limit, is refused, and
+    one that adds neither is admitted whatever the org holds. So a batch that deletes one
+    document and adds another at the limit fits in whichever order it names them."""
     documents, stored, written = usage.documents, usage.stored_bytes, usage.written_bytes
     refused: dict[int, Refusal] = {}
-    for i, added in enumerate(adds):
+    order = sorted(range(len(adds)), key=lambda i: (adds[i] or (0, 0))[0] >= 0)
+    for i in order:
+        added = adds[i]
         if added is None:
             continue
         docs, size = added

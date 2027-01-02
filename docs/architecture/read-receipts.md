@@ -1752,12 +1752,12 @@ The handler is `server/insights/app/session_receipt.py`.
   label scope may hide a row, the statement keeps a receipt only where the scope admits
   every row of its key under the namespace's own name and its derived shadow, before the
   cut; a key no row holds now is left out there too. Under the Postgres authority that
-  statement waits for ClickHouse to hold what Postgres committed there, and a wait that
-  fails leaves out every receipt of those namespaces and notes `servings_unpublished`;
-  when nothing else shows, the receipt answers that wait's error. Elsewhere every receipt
-  is kept. A namespace the caller administers shows the session
-  only where the session's calls, turns or runs lie in it or a serving there is kept
-  ([labels](labels.md#what-a-coding-session-was-served)).
+  statement waits for ClickHouse to hold every memory row Postgres committed there, a row
+  the caller does not read too, and a wait that fails leaves out every receipt of those
+  namespaces and notes `servings_unpublished`; when nothing else shows, the receipt
+  answers that wait's error. Elsewhere every receipt is kept. A namespace the caller
+  administers shows the session only where the session's calls, turns or runs lie in it
+  or a serving there is kept ([labels](labels.md#what-a-coding-session-was-served)).
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1787,11 +1787,21 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. The count of the cut past 512
-  namespaces served (`session_memory.served_past_cap`) is read beside them too, under the same
-  statement timeout; when it fails, it marks no cut and `degraded` notes `session: cut_unread`. The
-  whole receipt is cached for 30 seconds per caller, reach, label scope, session and window; a later
-  page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. Before them, the namespaces the
+  session's runs lie in, those its calls were made in and those it was served from are each
+  walked in name order (`session_pages`), past those the caller does not read, keeping at
+  most 512 of each kind that it reads, and the runs are read among the namespaces kept, at
+  most 256; the halves read what the walks kept. Past a bound, a further namespace with
+  runs the caller administers or where it holds a request of its own, or a namespace it
+  reads where it is shown a call (any call of a namespace it administers, a request of
+  its own elsewhere, `holds_own_call`) or served a receipt (`serves_any`), marks the
+  receipt `truncated`; one it does not read, or where it is shown nothing, marks no cut
+  however many there are. A page past the first runs as private work within the op's
+  budget; when one fails or runs out of time, the walk marks no cut and `degraded` notes
+  `session: cut_unread` ([labels](labels.md#what-a-coding-session-was-served)). The whole
+  receipt is cached for 30 seconds per caller, the namespaces the walks kept and their
+  reach, label scope, session, window and cut; a later page walks and checks the reach
+  again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone, and
 counts again, as private work, each namespace where the caller's labels may hide a row, a
@@ -2739,9 +2749,10 @@ removed answer answers as missing.
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
   the runs of two revisions and what they cost, for `run.compare_revisions`;
-  `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
-  served; `broad_readers`: the readers of every memory key of a namespace, past its limit
-  counting a key only where the request is served a live row at it, and `row_readers`:
+  `receipt_namespaces`, `session_servings`, `serves_any` and `served_counts`: what a
+  coding session was served; `broad_readers`: the readers of every memory key of a
+  namespace, past its limit counting a key only where the request is served a live row at
+  it, and `row_readers`:
   the readers of each row the request is served under some of those keys, by the receipts
   of its own versions, search documents and texts, for the `pin` section of
   `curator.status`) and

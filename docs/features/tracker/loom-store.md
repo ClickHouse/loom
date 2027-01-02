@@ -92,26 +92,43 @@ namespace the caller cannot read.
   namespace that declares no audience serves nothing, and the answer is
   `tracker_unavailable: true`. The record's `fixes` numbers come from the subject's own
   `fixes` links, read in the binding's read namespaces.
-- **`tracker.similar`.** One `search.query` of the knowledge section alone over the read
-  namespaces the caller reads, at most 100 of them, the search's own limit; past it,
-  `query.namespaces_unsearched` counts the ones left out. The query is the item's title
-  and body, the caller's text and frames, at most 4,000 characters. The search keeps to
-  the families' source kinds and, with an item, to documents created no later than it. It
-  sends no literal pass, no query rewrite, no reranker, no preference and no similarity
+- **`tracker.similar`.** A `search.query` of the knowledge section alone over the read
+  namespaces the caller reads whose items the binding can serve, at most 100 of them, the
+  search's own limit; past it, `query.namespaces_unsearched` counts the ones left out. A
+  binding with no container searches nothing and answers `empty`. A restricted read
+  namespace is searched only when the tracker namespace is restricted with an audience
+  that holds one of its containers, since the binding serves none of its items otherwise.
+  The query is the item's title and body, the caller's text and frames, at most 4,000
+  characters. The search keeps to the families' source kinds, to the item addresses of the
+  requested families in the binding's containers (in only the audience's containers when
+  every namespace searched is restricted) where those prefixes number 8 or fewer (the
+  search's `uri_prefix` limit), and, with an item, to documents created no later than it.
+  It sends no literal pass, no query rewrite, no reranker, no preference and no similarity
   floor, folds copies, keeps one hit per document and asks for twice the items requested
-  and one, at most `search_top_k_max`. The hits stay in their order when they are items
-  of a requested family in the binding's containers, other than the query item. Each
-  item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
-  rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
-  repository that links this binding and another tracker, it compares with the other
-  tracker's candidates that one leg found, and a candidate several legs found can
-  outscore it. `search_score` is the hit's own score. The one leg is `search`, which runs
-  whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's search
-  too), and `query.store` is `loom`. With an issue number, the record is read beside the
-  search as on any binding: each item's `relation` is what the tracker graph records
-  between the query item and it, and `query.record` is that read's status. A search that
-  fails, that its deadline cuts or that skips the knowledge section, or whose items
-  cannot then be read, answers `legs.search: tracker_unavailable` with
+  and one, at most `search_top_k_max`. The hits stay in their order when they are items of
+  a requested family that the binding serves the caller, other than the query item: in the
+  binding's containers, and a private item only in an audience container. When hits that
+  add no such item (another document, an item the binding does not serve, a repeat) take
+  places and fewer items than requested are kept, the search is sent again once, asking
+  for as many more hits as those places, so at most twice the first page. When the first
+  page was no wider than the widest page whose legs each ask a vector index for at most
+  `vector_index_candidate_ceiling` candidates, the second is no wider than that either, so
+  a namespace read through its graph is not scanned for it; neither is ever wider than
+  `search_top_k_max`, and a first page already at either cap is not sent again. With the
+  default settings the widest such page is 13 hits, or 6 under an item's creation-date
+  filter. The items of that reply the first did not hold follow the first reply's, which
+  keep their order and scores. A reply the deadline cuts answers `tracker_unavailable`, as
+  the first does. Each item's `why` is `["search"]` and its `distance` null; its `score`
+  is 1 / (60 + its rank), the score of the candidate at that rank of one tracker leg. In
+  the fan-out of a repository that links this binding and another tracker, it compares
+  with the other tracker's candidates that one leg found, and a candidate several legs
+  found can outscore it. `search_score` is the hit's own score. The one leg is `search`,
+  which runs whatever `legs` names (a request with `legs: ["vector"]` is answered from
+  Loom's search too), and `query.store` is `loom`. With an issue number, the record is
+  read beside the search as on any binding: each item's `relation` is what the tracker
+  graph records between the query item and it, and `query.record` is that read's status. A
+  search that fails, that its deadline cuts or that skips the knowledge section, or whose
+  items cannot then be read, answers `legs.search: tracker_unavailable` with
   `tracker_unavailable: true`, never an empty result.
   `incident` is in no family: a request that names it is answered over the others, and
   `query.not_served` lists `incident`.

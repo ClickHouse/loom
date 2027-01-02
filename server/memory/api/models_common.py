@@ -21,6 +21,7 @@ from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.fact_scope import private_to
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
+from server.memory.domain.memory_readers import normalize_readers
 from server.memory.domain.past_time import StartBasis, Verdict
 from server.memory.domain.sensitivity import holds_high_text
 from server.operations.base import LedgerWithheld
@@ -76,6 +77,17 @@ def _fits_the_record_columns(value: datetime) -> datetime:
     if not fits_datetime_column(value):
         raise ValueError("must fall between 1970 and 2106")
     return value
+
+
+def _stored_readers(value: Any) -> list[str] | None:
+    """None leaves the stored list as it is. A list replaces it."""
+    if value is None:
+        return None
+    return normalize_readers(value)
+
+
+# Principal ids who may read the memory. None on a write keeps the stored list.
+ReadersField = Annotated[list[str] | None, BeforeValidator(_stored_readers)]
 
 
 # A time a record stores. Its DateTime columns hold 1970 to 2106 in both modes, so a time
@@ -245,6 +257,11 @@ def set_next_hint(
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
+    if verdict == "reverts":
+        return (
+            "verdict=reverts: the previous value of this subject is active again. "
+            "Nothing was stored for this write."
+        )
     if verdict in ("refines", "conflict") and undo:
         return f"verdict={verdict}: {undo}"
     if verdict != "merge":

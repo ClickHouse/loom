@@ -47,6 +47,7 @@ from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app.vector_index_build import MEMORY
 from server.observability.cost_accumulator import _Accumulator
+from server.observability.store.event_reads import hold_serving_none
 from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
@@ -447,6 +448,7 @@ def _compute(
     where, params = cost_store.summary_where(
         "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
     client = _compute_client(path)
     if keys is None:
         held = asyncio.run(
@@ -586,6 +588,7 @@ def _withheld_compute(
     where, params = cost_store.summary_where(
         "acme", *window, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -715,6 +718,7 @@ def test_a_held_call_whose_row_retention_dropped_counts_for_no_call_sent_under_i
     where, params = cost_store.summary_where(
         "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -786,6 +790,7 @@ def test_compute_from_is_the_query_logs_first_day_whatever_a_namespaces_retentio
     where, params = cost_store.summary_where(
         "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     async def on_every_replica(
         ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
@@ -893,7 +898,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
     asyncio.run(
         usage_measures.compute_rows(
             "",
-            {"org": "acme", "from_d": TODAY, "to_d": TODAY},
+            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **hold_serving_none()},
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             org_admin=False,
@@ -1029,7 +1034,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
     rows, total = asyncio.run(
         usage_measures.compute_rows(
             "",
-            {"org": "acme", "from_d": TODAY, "to_d": TODAY},
+            {"org": "acme", "from_d": TODAY, "to_d": TODAY, **hold_serving_none()},
             dims=[],
             of_rows=[],
             org_admin=False,
@@ -1056,6 +1061,11 @@ UPLOADS_A = mining.uploads_source_id("acme", "team-a")
 PLANES = (DOCUMENTS, MEMORY)
 # What a statement sent: its `log_comment`, and the request id its `query_id` carries.
 Sent = tuple[str, str | None]
+
+
+async def _no_labels(*_: Any, **__: Any) -> dict[str, list[str]]:
+    """The summary's label read where no ledger row of the window carries labels."""
+    return hold_serving_none()
 
 
 def _noted(rows: int, sent: list[Sent]) -> None:
@@ -1212,6 +1222,7 @@ async def _viewer_summary(
     monkeypatch.setattr(ch_module, "get_client", lambda: NamesCH())
     monkeypatch.setattr(auth_context, "resolve_org_scope", scope)
     monkeypatch.setattr(cost_app, "get_client", lambda: object())
+    monkeypatch.setattr(cost_store, "served_labels", _no_labels)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
     monkeypatch.setattr(mining_store, "namespaces_of", mining_homes)
     monkeypatch.setattr(cost_store, "summary_rows", summary_rows)
@@ -1247,20 +1258,15 @@ def _same_whatever_team_b_holds(
     """The answer, `Server-Timing` and what each statement sent, after checking that they
     and the counted work are the same with and without team-b's data, and that the work
     is the ledger's read alone; the private statements name the op alone in
-    `log_comment` and send no request id in a `query_id`, the ledger's both. A summary
-    that reads compute holds its store parts back as well, and so does one that may leave
-    a per-item source's mining rows out (by source or group, which totals by namespace
-    and day do not), whatever it leaves out (`cost._mining_cut`): its `Server-Timing` has
-    no `ch` part."""
+    `log_comment` and send no request id in a `query_id`, the ledger's both. Every summary
+    holds its store parts back as well (each read tests every row of its window for
+    labels), so its `Server-Timing` has no `ch` part."""
     quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
     busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
     assert busy == quiet
     answer, work, timing, sent = busy
     assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
-    if case in ("compute", "source", "idp_group"):
-        assert "ch;" not in timing, timing
-    else:
-        assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    assert "ch;" not in timing, timing
     assert set(sent) == {("cost.summary req-1", "req-1"), ("cost.summary", None)}
     assert sent.count(("cost.summary req-1", "req-1")) == 1
     return answer, timing, sent
@@ -1273,10 +1279,9 @@ def test_a_measure_or_a_source_name_counts_no_work_on_the_request(
     """A measure and the source names read past the viewer's scope (other namespaces'
     build units and registrations, the uploads' mining rows, each table's parts, every
     org's statements in the query log), so they are the request's private work: the
-    request's counted work, the viewer's `ch` part of `Server-Timing` (none for compute
-    and by source, whose summaries hold their store parts back) and the ledger figures
-    count the ledger's read alone, which its `(org, namespace, ...)` key bounds, the same
-    whether team-b holds anything or not. A private statement carries the op alone in `log_comment`, with
+    request's counted work and the ledger figures count the ledger's read alone, which its
+    `(org, namespace, ...)` key bounds, the same whether team-b holds anything or not (the
+    summary answers no `ch` part of `Server-Timing`: it holds its store parts back). A private statement carries the op alone in `log_comment`, with
     no call tag, and no request id in a `query_id`, so no later summary's compute counts
     it. The answer holds team-a's figures alone."""
     answer, _timing, _sent = _same_whatever_team_b_holds(monkeypatch, case)

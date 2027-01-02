@@ -2102,5 +2102,6 @@ async def test_the_ledger_row_of_a_high_memory_write_reads_back_whole(
         # No token, no `consumer` argument: the class of no subject, and no traffic class.
         "consumer": "anonymous",
         "traffic_class": "",
+        "row_labels": "",
     }
     assert "4471" not in json.dumps(row, default=str) and full not in json.dumps(row, default=str)

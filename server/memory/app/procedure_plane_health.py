@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from server.core import label_scope, naming
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -182,6 +182,17 @@ async def procedure_plane(
         "ns": namespace or "*",
         "statuses": list(SERVED_STATUSES),
     }
+    # A pack filed through a row the caller may not read counts only for a caller that row
+    # is served to (`event_reads.served_labels`).
+    params.update(
+        await served_labels(
+            org,
+            "org = {org:String} AND ({ns:String} = '*' OR namespace = {ns:String})"
+            " AND ts > now() - INTERVAL {days:UInt16} DAY AND operation = 'context.pack'",
+            params,
+            ch=ch,
+        )
+    )
     sql = _PLANE.replace("{masked_events}", MASKED_EVENTS).replace(
         "/*procedures*/", _served_procedures(scope, params)
     )

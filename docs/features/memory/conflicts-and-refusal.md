@@ -207,6 +207,23 @@ the resolver discards that verdict. A later comparison can review the key again.
 duplicate threshold follows the same order without the type step, ending at
 `LOOM_DUPLICATE_THRESHOLD` (0.97).
 
+A write also meets an active memory of the same subject when their cosine is below that
+threshold and at least `LOOM_CONFLICT_SUBJECT_FLOOR` (0.45). The subject is the text
+before the copula or the value: `the cache region` in `the cache region is osaka`.
+An explicit correction (`correction:`, `update:`, `no longer`, `changed to`, `actually`)
+supersedes that older memory anywhere below the conflict threshold. `is now` supersedes
+it only when the peer is also below the conflict resolver's floor (0.60): a pair between
+that floor and the conflict threshold keeps the verdict the cosine check already reaches.
+The older row becomes `superseded`, its history keeps it, and the write stays active.
+Wording that undoes the change (`undo`, `revert`, `go back to`, or `it is ... again`)
+restores the superseded row and retires the live one. So does a write that starts with
+`restore`, `roll back`, or `put ... back`, and a write that ends with `the way it was`.
+A fact that only mentions those words later is not an undo. The undo and the stored
+subject both leave out a leading `that`, `the`, `last`, `previous` or `latest`, and a
+trailing `change`, `correction`, `update` or `edit`. The undo text is not stored.
+A pair already at the conflict threshold keeps the namespace policy's verdict.
+`LOOM_CONFLICT_SUBJECT_FLOOR=0` leaves this reach off.
+
 ### Members of a set under `newest_wins`
 
 "Alice is allergic to peanuts" and "Alice is allergic to shellfish" have the words of an
@@ -252,15 +269,16 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 The memories a `clear` answer may list as `older` are not peers: no verdict was reached against
 them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new-one)).
 
-| Verdict     | Meaning                                                                                                                                                                                                                                                        | Row written                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `clear`     | Nothing close.                                                                                                                                                                                                                                                 | Yes, `active`.                                                     |
-| `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                                        | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
-| `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                                            | Yes, `status='duplicate'` with `duplicate_of`.                     |
-| `conflict`  | Close to a peer but different.                                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                                           | Yes; the replaced peer is superseded.                              |
-| `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis`, `experiment` or `proven_query`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
-| `pending`   | A write judged after the answer, a new key or under ClickHouse alone a key's next value ([below](#a-verdict-reached-after-the-answer)).                                                                                                                        | Yes, `active`; the verdict lands on the row after.                 |
+| Verdict     | Meaning                                                                                                                                                                                                                                                                                                                   | Row written                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `clear`     | Nothing close.                                                                                                                                                                                                                                                                                                            | Yes, `active`.                                                     |
+| `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                                                                                                   | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
+| `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                                                                                                       | Yes, `status='duplicate'` with `duplicate_of`.                     |
+| `conflict`  | Close to a peer but different.                                                                                                                                                                                                                                                                                            | Yes; both rows `conflicted` and cross-linked.                      |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins). A correction of the same subject below the conflict threshold supersedes the older row the same way. | Yes; the replaced peer is superseded.                              |
+| `reverts`   | An undo of a subject that already has a superseded value.                                                                                                                                                                                                                                                                 | No. The superseded row is restored and the live one is superseded. |
+| `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis`, `experiment` or `proven_query`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key.                                                            | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
+| `pending`   | A write judged after the answer, a new key or under ClickHouse alone a key's next value ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                                                   | Yes, `active`; the verdict lands on the row after.                 |
 
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
@@ -1315,6 +1333,9 @@ When Loom retires memories on its own, each path that retired rows records them 
 - `newest_wins` on a key written again (`same_key_newest_wins`), only behind a row of the
   key with the same scope;
 - a templated substitution under `newest_wins` (`newest_wins_contradiction`);
+- a correction of the same subject below the conflict threshold (`subject_correction`);
+- an undo of that subject, which retires the live row behind the restored one
+  (`subject_revert`);
 - `newest_wins` inside one bulk batch, or behind a repaired single-valued triple
   (`newest_wins_contradiction`);
 - a value update (`value_update`);

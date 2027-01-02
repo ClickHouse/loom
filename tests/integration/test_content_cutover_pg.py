@@ -21,13 +21,18 @@ the holds and a user erasure's wait of a populated cell, and drops and truncates
 every shard's backup verified: a killed run resumes, copies started together copy once and
 wait for the end, step 9 refuses before the copy ended for every org or with a shard with no
 verified backup and is not held by a namespace made since, the namespaces owed a copy are
-those main holds heads or sync members of, a run after the copy ended copies nothing and its
-step 9 refuses them while the served writes and a namespace made on its shard since keep
-their rows, a namespace erasure's wait refuses its namespace before it is placed, a
-ClickHouse-only cell keeps its rows, and a shard lost before its backup verified, found by a
-connected process or one that connects first, is rebuilt from main's tables with what was
-written since replayed, while a restore from its backup taken before the copy ended is
-refused."""
+those main holds heads or sync members of, an org's namespaces are found by one primary key
+probe a namespace, a run after the copy ended copies nothing and its step 9 refuses them
+while the served writes and a namespace made on its shard since keep their rows, a user's, a
+namespace's and a label reach's erasure waiting on a hold are carried with their scopes and
+the versions they end, and finished by the shard's release leg once the hold is released,
+which leaves a version written on the shard since, a speaker erasure's wait, or one that
+names no hold, refuses its namespace before it is placed, a ClickHouse-only cell keeps its
+rows, and a shard lost before its backup verified, found by a connected process or one that
+connects first, is rebuilt from main's tables with what was written since replayed, while a
+restore from its backup taken before the copy ended is refused. A hold that names a source
+has the key sealing its copied document wrapped under the hold's key, and the key reads
+through that wrap once the source's keys are deleted."""
 
 from __future__ import annotations
 
@@ -36,9 +41,11 @@ import contextlib
 import hashlib
 import itertools
 import json
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -70,6 +77,8 @@ from server.knowledge.app import (
     content_backups,
     content_cutover,
     content_cutover_run,
+    content_erasure,
+    content_holds,
     content_restore,
     content_search,
     document_reads,
@@ -125,6 +134,8 @@ from server.memory.store import learnings
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._pg_database import own_connection
+from tests.integration._pg_plans import plan_nodes, record_statements
 from tests.integration._resources import unique_org
 from tests.unit.embedder_tokens import window_spec
 
@@ -225,7 +236,9 @@ async def _main_chunks(
     `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
-    lines = [(line, {"char_start": start}) for start, line in _chunks(text)]
+    lines: list[tuple[str, dict[str, object]]] = [
+        (line, {"char_start": start}) for start, line in _chunks(text)
+    ]
     rows = []
     for i, (chunk, meta) in enumerate([(c.text, c.meta) for c in cut] or lines):
         marked = hidden and hidden in chunk
@@ -1859,6 +1872,40 @@ async def test_unverified_names_the_namespaces_main_holds_rows_of_with_no_mark(
     assert {org, other} <= set(await store.orgs())
 
 
+async def test_an_orgs_namespaces_are_found_one_probe_a_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org's namespaces, the registered ones and those its heads name, are found by one
+    primary key probe a namespace under the custom and the generic plan: the statement
+    reads a few buffers, not the org's heads."""
+    heads = (
+        "INSERT INTO loom.knowledge_heads "
+        "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+        "SELECT $1, $2 || (i % 4), 'doc://' || i, 1, 1, false, 'ana', '{}' "
+        "FROM generate_series(1, $3) AS i"
+    )
+    async with own_connection() as conn:
+        await conn.execute(heads, "acme", "ns", 50_000)
+        await conn.execute(heads, "other", "only", 1)
+        await conn.execute(
+            "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'registered')"
+        )
+        await conn.execute("ANALYZE loom.knowledge_heads")
+        sent = record_statements(conn, monkeypatch)
+        assert await store.namespaces("acme") == ["ns0", "ns1", "ns2", "ns3", "registered"]
+        assert await store.namespaces("other") == ["only1"]
+        assert await store.namespaces("none") == []
+        for plan in ("force_custom_plan", "force_generic_plan"):
+            nodes = await plan_nodes(conn, sent[0], plan)
+            scans = [n for n in nodes if n.get("Relation Name") == "knowledge_heads"]
+            assert scans and all(n["Node Type"] != "Seq Scan" for n in scans), (plan, scans)
+            # Bound the pages read, not the rows returned: a probe that walks the org's
+            # range and filters on the namespace still returns one row.
+            root = nodes[0]
+            buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
+            assert buffers <= 40, (plan, buffers)
+
+
 def _shard_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Content writers in this process that hand a lease over at once and batch quickly."""
 
@@ -1929,9 +1976,10 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     with pytest.raises(content_cutover_run.CutoverRefused) as refused:
         await content_cutover_run.run()
     named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
-    assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
-    assert "main's tables stay, since main may hold documents of them" in str(refused.value)
-    assert "report it to Loom's maintainers on the bug form" in str(refused.value)
+    said = str(refused.value)
+    assert f"after the copy ended, 2 in all: {named};" in said
+    assert "main's tables stay, since main may hold documents or sync state of them" in said
+    assert "report it to Loom's maintainers on the bug form" in said
     assert copies == [] and await store.verified(org) == set()
     assert await store.record(store.COPIED) == copied
     assert "later" not in (await content_directory.resolve(org, ["later"])).placed
@@ -1941,13 +1989,11 @@ async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_n
     assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
 
 
-async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Shards) -> None:
-    """A namespace erasure's wait on a held document, whose step is no user erasure and
-    which no shard's release leg runs: the namespace is neither placed nor copied, no wait
-    is carried, and main's row stays waiting."""
-    org = unique_org("cutover-scoped-wait")
-    await _one_document(org)
-    await _hold(org, 1, Target("document", "doc://only"))
+async def _main_wait(
+    org: str, uri: str, scope_type: str, hold_ids: Sequence[int], **row: Any
+) -> uuid.UUID:
+    """A waiting row of an erasure of `scope_type` on `uri` in main's
+    `loom.erasure_hold_waits`, kept by the holds `hold_ids`: the erasure's id."""
     erasure = uuid.uuid4()
     await ch.get_client().insert(
         "erasure_hold_waits",
@@ -1956,21 +2002,198 @@ async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Sh
                 "org": org,
                 "namespace": NS,
                 "erasure_id": erasure,
-                "source_uri": "doc://only",
-                "scope_type": "namespace",
-                "reference": "erase docs",
-                "hold_ids": [1],
+                "source_uri": uri,
+                "scope_type": scope_type,
+                "reference": f"erase {scope_type}",
+                "hold_ids": list(hold_ids),
                 "state": "waiting",
                 "version": time.time_ns(),
+                **row,
             }
         ],
     )
-    with pytest.raises(content_cutover.CutoverMismatch, match=r"by scope: \{'namespace': 1\}"):
+    return erasure
+
+
+async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_release(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main holds a user's, a namespace's and a label reach's erasure waiting on a held
+    document each: the copy carries each per hold naming its scope, the namespace's with the
+    versions it copied of the document and the label reach's with the version its row names,
+    and verifies them by scope. While the hold is active the shard's release leg ends
+    nothing and every document reads, and the namespace's document takes a new version on
+    the shard. Once the hold is released, the leg ends the user's version, the namespace's
+    copied versions, whose new version still reads, and the label reach's named version
+    alone, whose newer version still reads, and writes every wait done with its scope; then
+    step 9's settle writes each of main's rows done."""
+    _shard_writes(monkeypatch)
+    org = unique_org("cutover-scoped-waits")
+    v = time.time_ns()
+    await _main_version(org, "doc://users", v, "bo's notes\n", revision=1, user_id="bo")
+    await _main_head(org, "doc://users", v, "bo's notes\n", revision=1, chunks=v, user_id="bo")
+    await _main_version(org, "doc://whole", v + 1, "first plan\n", revision=1)
+    await _main_version(org, "doc://whole", v + 11, "second plan\n", revision=2)
+    await _main_head(org, "doc://whole", v + 11, "second plan\n", revision=2, chunks=v + 11)
+    await _main_version(org, "doc://reached", v + 2, "labelled text\n", revision=1)
+    await _main_version(org, "doc://reached", v + 12, "later text\n", revision=2)
+    await _main_head(org, "doc://reached", v + 12, "later text\n", revision=2, chunks=v + 12)
+    uris = ("doc://users", "doc://whole", "doc://reached")
+    await _hold(org, 1, *(Target("document", uri) for uri in uris))
+    erasures = {
+        "user_id": await _main_wait(org, "doc://users", "user_id", [1], user_id="bo"),
+        "namespace": await _main_wait(
+            org, "doc://whole", "namespace", [1], decision_keys=["decision:d1"]
+        ),
+        "label_reached": await _main_wait(
+            org, "doc://reached", "label_reached", [1], decision_keys=[f"version:{v + 2}"]
+        ),
+    }
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    waits = "FROM hold_waits FINAL WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    carried = await _shard_rows(
+        entry, f"SELECT hold, toString(erasure) AS erasure, scope_type, versions, done {waits}"
+    )
+    assert sorted(
+        (str(r["scope_type"]), r["erasure"], int(r["hold"]), list(r["versions"]), int(r["done"]))
+        for r in carried
+    ) == [
+        ("label_reached", str(erasures["label_reached"]), 1, [v + 2], 0),
+        ("namespace", str(erasures["namespace"]), 1, [v + 1, v + 11], 0),
+        ("user_id", str(erasures["user_id"]), 1, [], 0),
+    ]
+    caller = principals()
+
+    async def text(uri: str, **read: Any) -> str | None:
+        got = await shard_reads.get(org, NS, uri, caller, **read)
+        return None if got.document is None else got.document.text
+
+    async def states(uri: str) -> dict[int, str]:
+        c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
+        found = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, [doc_address(uri)])
+        return {h.content_version: h.state for h in found}
+
+    async def finish() -> content_holds.Released:
+        result = content_holds.Released()
+        await content_erasure.finish_waits(result, math.inf)
+        assert (result.failed, result.unreadable) == ([], 0)
+        return result
+
+    # While the hold is active the leg ends nothing.
+    assert (await finish()).waits == 0
+    assert await text("doc://whole") == "second plan\n"
+    assert await text("doc://reached", revision=1) == "labelled text\n"
+    # A version written on the shard after the copy, which no erasure asked to end.
+    copied = await _current(entry, "doc://whole")
+    over = Read(copied.content_version, copied.head_version)
+    write = replace(_write(entry, "doc://whole", "third plan\n"), over=over, revision=3)
+    assert await cw.submit(entry, [write]) == [None]
+    later = (await _current(entry, "doc://whole")).content_version
+    assert later > v + 11
+
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND namespace = $2 "
+        "AND hold_no = 1",
+        org,
+        NS,
+    )
+    assert (await finish()).waits == 3
+    assert await states("doc://users") == {v: "erased"}
+    assert await states("doc://whole") == {v + 1: "erased", v + 11: "erased", later: "live"}
+    assert await states("doc://reached") == {v + 2: "erased", v + 12: "live"}
+    assert await text("doc://users") is None
+    assert await text("doc://whole") == "third plan\n"
+    assert await text("doc://reached") == "later text\n"
+    assert await text("doc://reached", revision=1) is None
+    done = await _shard_rows(entry, f"SELECT scope_type, done {waits}")
+    assert sorted((str(r["scope_type"]), int(r["done"])) for r in done) == [
+        ("label_reached", 1),
+        ("namespace", 1),
+        ("user_id", 1),
+    ]
+    assert (await finish()).waits == 0
+
+    await content_cutover_run._settle_waits(entry)
+    rows = await ch.get_client().query_all(
+        "SELECT scope_type, state FROM loom.erasure_hold_waits FINAL WHERE org = {org:String}",
+        {"org": org},
+    )
+    assert sorted((str(r["scope_type"]), str(r["state"])) for r in rows) == [
+        ("label_reached", "done"),
+        ("namespace", "done"),
+        ("user_id", "done"),
+    ]
+
+
+@pytest.mark.parametrize("scope_type", ["speaker", "label_reached_drafts"])
+async def test_a_wait_no_shard_step_runs_refuses_the_copy(shards: Shards, scope_type: str) -> None:
+    """A speaker erasure's wait, or the drafts of a label reach's, on a held document: no
+    shard step runs what it keeps for the release, so the namespace is neither placed nor
+    copied, no wait is carried, and main's row stays waiting."""
+    org = unique_org("cutover-unrun-wait")
+    await _one_document(org)
+    await _hold(org, 1, Target("document", "doc://only"))
+    erasure = await _main_wait(org, "doc://only", scope_type, [1])
+    refusal = rf"by scope: \{{'{scope_type}': 1\}}"
+    with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)
     assert NS not in (await content_directory.resolve(org, [NS])).placed
     assert not await store.done(org, NS)
     [wait] = await store.waiting(org, NS)
     assert str(wait["erasure_id"]) == str(erasure)
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
+async def test_a_wait_that_names_no_hold_refuses_the_copy(shards: Shards, scope_type: str) -> None:
+    """A waiting row with no hold, as a restore's record writes for a document no active
+    hold covers: no shard row would carry it, and step 9 would write it done with the
+    document left on the shard. The namespace is neither placed nor copied, no wait is
+    carried, and main's row stays waiting for the cell's release."""
+    org = unique_org("cutover-unheld-wait")
+    await _one_document(org)
+    erasure = await _main_wait(org, "doc://only", scope_type, [])
+    refusal = rf"waiting on no legal hold, .* by scope: \{{'{scope_type}': 1\}}"
+    with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
+        await content_cutover.cutover_namespace(org, NS)
+    assert NS not in (await content_directory.resolve(org, [NS])).placed
+    assert not await store.done(org, NS)
+    [wait] = await store.waiting(org, NS)
+    assert str(wait["erasure_id"]) == str(erasure)
+
+
+async def test_a_source_hold_wraps_the_key_sealing_its_copied_document(
+    shards: Shards,
+) -> None:
+    """Hold 1 names the wiki source and hold 2 a direct document: the copy makes both holds'
+    keys and wraps the wiki key that seals the held document's copied version under hold 1's
+    key, and no other key. Once the wiki source's keys are deleted, that key reads through
+    hold 1's wrap and the copied head opens under it."""
+    org = unique_org("cutover-source-hold")
+    await _source(org, NS, "wiki", WIKI)
+    v = time.time_ns()
+    text = "wiki page\n"
+    await _main_version(org, "doc://wiki", v, text, revision=1)
+    await _main_head(org, "doc://wiki", v, text, revision=1, chunks=v, tags=[source_tag("wiki")])
+    await _one_document(org, "doc://direct")
+    await _hold(org, 1, Target("source", "wiki", str(WIKI)))
+    await _hold(org, 2, Target("document", "doc://direct"))
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    [head] = [h for h in await _heads(entry) if h["source_id"] == WIKI]
+    ref = (NS, WIKI, int(head["key_no"]))
+    async with pg.connection() as conn:
+        wrapped = await hold_keys.kept_keys(conn, org, NS, NS, [1, 2])
+        stored = await source_keys.read_keys(conn, org, [ref])
+    assert wrapped == [(1, WIKI, ref[2])]
+    opened = await _sealed(entry, head)
+    async with pg.transaction() as conn:
+        assert await source_keys.delete_source_keys(conn, org, [WIKI]) == 1
+    async with pg.connection() as conn:
+        assert await source_keys.read_keys(conn, org, [ref]) == stored
+    assert await _sealed(entry, head) == opened
 
 
 async def test_a_clickhouse_only_cell_keeps_its_rows(

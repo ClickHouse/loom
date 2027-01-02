@@ -92,6 +92,47 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     return out
 
 
+def _prepare_reader(
+    input: CodeSearchInput, bodies: str, offset: int, org: str, ns: str, *, restricted: bool
+) -> bool:
+    if bodies == "preview":
+        return True
+    # Only plain questions reach receiver selection in the hybrid ranking pass.
+    if (
+        bodies != "auto"
+        or offset
+        or restricted
+        or "=" not in input.query
+        or input.path_prefix
+        or input.exclude_unit_ids
+        or input.sort_by != "score"
+        or input.min_fan_in
+        or input.report
+        or input.focus_paths
+        or (input.delivered_ranges and not input.fresh)
+        or input.kind_prior
+        or input.track_path
+        or input.connectivity != "off"
+        or input.pr_leg_before
+        or input.allow_source_pick
+        or input.vector_model
+        or input.vector_shortlist
+        or input.legs not in (None, "hybrid")
+    ):
+        return False
+    from server.code.app.search.priors import query_names_file
+    from server.code.app.search.public_import import module_repository
+    from server.code.app.search.python_bound_operations import may_read_receiver
+    from server.code.app.search_fanout import FANOUT_MEMBER
+
+    return (
+        not FANOUT_MEMBER.get()
+        and may_read_receiver(input.query)
+        and not query_names_file(input.query)
+        and module_repository(org, ns) is not None
+    )
+
+
 async def _single_search(
     input: CodeSearchInput, org: str, ns: str, started: float
 ) -> CodeSearchOutput:
@@ -189,7 +230,19 @@ async def _single_search(
         return hit
 
     async with read.prepare_preview(
-        org, ns, enabled=bodies == "preview" and budget is None
+        org,
+        ns,
+        enabled=budget is None
+        and _prepare_reader(
+            input,
+            bodies,
+            offset,
+            org,
+            ns,
+            restricted=bool(
+                scope.constrained or recent_dirs or extra_terms or rerank not in ("", "none")
+            ),
+        ),
     ) as reader:
         res = await run_search(
             repo,
@@ -533,21 +586,41 @@ def _charge_annotations(
     res.tokens_returned += spent
     room = token_budget - res.tokens_returned
     if (
-        0 < spent < reserve
-        and (pending := res.deferred_source)
-        and not res.partial
-        and pending.extra_tokens <= room < _WHOLE_FILE_MIN_TOKENS
-        and (units := pending.apply(res.units))
+        not 0 < spent < reserve
+        or not (pending := res.deferred_source)
+        or res.partial
+        or room >= _WHOLE_FILE_MIN_TOKENS
+        or (pending.extra_tokens > room and not pending.prefer_source)
+        or not (units := pending.apply(res.units))
     ):
-        # Risk counts values. Include field names and JSON punctuation before
-        # spending the difference, with the original charge as a floor.
-        total = max(
-            res.tokens_returned + pending.extra_tokens,
-            sum(map(estimate_unit_tokens, units)),
-        )
-        if total <= token_budget:
-            res.units = units
-            res.tokens_returned = total
+        return
+    # Risk counts values. Charge field names and JSON punctuation as well.
+    source_cost = res.tokens_returned - spent + pending.extra_tokens
+    measured = sum(map(estimate_unit_tokens, units))
+    total = max(source_cost + spent, measured)
+    if total > token_budget and pending.prefer_source:
+        from server.code.app.risk import annotation_tokens, reserve_for
+
+        # As in risk.apply_staged, drop optional hints from the tail first.
+        # Keep the original page intact if the complete decision cannot fit.
+        if token_budget - source_cost < reserve_for(1):
+            return
+        for i in range(len(units) - 1, -1, -1):
+            unit = units[i]
+            if not unit.callees:
+                continue
+            charge = annotation_tokens(unit.callees)
+            if charge >= spent:
+                return
+            spent -= charge
+            units[i] = unit.model_copy(update={"callees": []})
+            measured += estimate_unit_tokens(units[i]) - estimate_unit_tokens(unit)
+            total = max(source_cost + spent, measured)
+            if total <= token_budget:
+                break
+    if total <= token_budget:
+        res.units = units
+        res.tokens_returned = total
 
 
 async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:

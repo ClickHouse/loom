@@ -381,10 +381,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:experiment_keys_of_user",
             "server.memory.store.reads:fact_ids_by_keys",
             "server.memory.store.reads:key_heads_across_sessions",
-            "server.memory.store.reads:pending_heads_by_keys",
             "server.memory.store.reads:served_key_rows",
             "server.memory.store.reads:versions_above",
-            "server.memory.store.reads:whole_rows",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
             "server.memory.store.record_rewrites:stored",
@@ -756,9 +754,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
-            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
+            "server.memory.store.sensitivity_sweep_sql:under_high_keys_sql",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
@@ -956,6 +954,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
+            "server.memory.store.integrity:high_with_chunk_sql",
             "server.memory.store.integrity:integrity_counts_sql",
             "server.memory.store.key_slices:agent_key_at",
             "server.memory.store.key_slices:agent_keys_through_sql",
@@ -968,10 +967,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _SCHEMA,
     ),
     **dict.fromkeys(
-        ("server.core.schema.mode_views:redefined", "server.core.schema.mode_views:stale"),
+        (
+            "server.core.schema.mode_views:_state",
+            "server.core.schema.mode_views:defined_by",
+            "server.core.schema.mode_views:stale",
+        ),
         f"{_SCHEMA}: credited with `loom.conversations` through `MODE_VIEWS`, whose view "
-        "text reads it, and running no statement on it: `redefined` matches a migration's "
-        "text, `stale` compares the stored view's text in `system.tables`",
+        "text reads it, and running no statement on it: `defined_by` matches a migration "
+        "statement's text, `_state` compares the stored view's text in `system.tables`, "
+        "and `stale` lists the views by that comparison",
     ),
     **dict.fromkeys(
         (
@@ -1184,6 +1188,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "and the whole namespace, of every row, for the private notes' cache key, which no "
         "reply serves"
     ),
+    "server.memory.store.reads:whole_rows": (
+        "reads whole, by (memory_id, version) and the names alone, the heads "
+        "`pending_heads_by_keys` located under the same request's label scope (every row "
+        "for server passes and the team publication); the Postgres authority's heads are "
+        "whole already and are returned as located"
+    ),
     "server.memory.store.reads:shadow_set_rows": (
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
@@ -1323,6 +1333,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_drafts:_served",
             "server.memory.store.graph_support:_marked_sql",
             "server.memory.store.graph_support:_redacted_sql",
+            "server.memory.store.lookups:_high_writers",
+            "server.memory.store.pg_memory:high_writers",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.reads:evidence_marks",
@@ -1584,6 +1596,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _CUTOVER,
     ),
+    "server.knowledge.store.content_cutover:headless_page": (
+        "the content tier's cutover copy, which serves no caller: it reads the addresses of "
+        "the live documents main keeps of a namespace in ClickHouse, whatever label they "
+        "carry, to find those with no Postgres head"
+    ),
+    "server.knowledge.store.content_cutover:headless_rows": (
+        "the content tier's cutover copy, which serves no caller: it reads the rows of the "
+        "live documents with no Postgres head, whatever label they carry, to give each a head "
+        "before the copy takes them"
+    ),
     "server.knowledge.store.content_cutover:named_originals": (
         "the content tier's cutover copy, which serves no caller: it reads the originals "
         "main's versions of a namespace name, whatever label they carry, to copy each onto "
@@ -1658,12 +1680,25 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.lookups:holds_high_head": (
+        "a chunk writer's check, after its insert, that its writer holds no live 'high' head "
+        "of the key under any session: the write may have gone above a head its caller cannot "
+        "read, and a chunk kept beside a 'high' head holds its key's text; it answers yes or "
+        "no and serves no row"
+    ),
     "server.memory.store.reads:settling_heads_by_ids": (
         "a change request is settled by its memory's one shared head under the names of the "
         "namespace's key, whoever may read it, so a change is closed for every caller at "
         "once, and stays open while both names hold one; the list, the filing and the "
         "decision each take the newest shared head their caller reads (`readable`) and note "
         "it, and no kept version is returned"
+    ),
+    "server.memory.store.reads:pending_heads_by_keys": (
+        "with `every_row` alone: server passes (an internal `Decider`: the owner's proposal "
+        "rules, the team maintenance rule and the expiry of captures) and the team "
+        "publication decide for the namespace whatever the request's caller reads, and "
+        "`run.grade` names only the decisions whose row its grader reads; a person's "
+        "decision reads the pending rows its label scope admits"
     ),
     "server.memory.store.reads:kind_heads_for_write": (
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "

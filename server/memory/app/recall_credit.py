@@ -63,7 +63,7 @@ from server.observability.consumer import (
     current_consumer,
     current_consumer_source,
 )
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +286,9 @@ async def _read_closer(key: tuple[str, str], ch: Any | None) -> bool:
                 "consumer": consumer,
                 "ops": list(CLOSER_OPERATIONS),
                 "days": int(settings.memory_reinforcement_closer_window_days),
+                # The answer is kept for every caller of the org and consumer: it takes no
+                # row filed through a row some caller may not read.
+                **hold_serving_none(),
             },
         )
     except (RateLimitedError, PostgresUnavailableError):

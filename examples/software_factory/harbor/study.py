@@ -27,7 +27,7 @@ from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.index import MUTABLE_STATE_KEYS, select_snapshot, snapshot
 from examples.software_factory.harbor.paired import ARMS, analyze, analyze_cohorts
 from examples.software_factory.harbor.reporting import generate_reports
-from examples.software_factory.harbor.runtime import read, task_inputs, verify, write
+from examples.software_factory.harbor.runtime import read, task_inputs, tree_sha256, verify, write
 
 from .billing import FIELDS as BILLING_FIELDS
 from .billing import audit_provider_costs
@@ -43,13 +43,15 @@ from .launch import native_model
 from .mcp_qualification import STARTUP_COUNTS, verify_catalog
 from .metrics import known_total, paid_token_totals
 from .native_environment import (
+    FACTORY_AGENT,
     PROXY_ENV,
     agent_settings,
     claude_code_options,
+    env_settings,
     load_credentials,
-    mcp_settings,
 )
 from .native_metrics import measurements
+from .plugin_agent import PLUGIN_DIR
 from .profiles import load_profile
 from .project_guidance import SUBMISSION_NOTE, agent_image, guidance, task_instruction
 from .project_guidance import stage as stage_guidance
@@ -61,6 +63,41 @@ from .workspace import API_KEY, CUSTOM_HEADERS, solver_environment
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 PACKAGE_ROOT = HERE.parent
+PLUGIN_SOURCE = Path("integrations/claude-code-plugin")
+NODE_MAJOR_MIN = 18  # the plugin's hooks run under Node 18 or later
+
+
+def stage_plugin(target: Path, source_root: Path = ROOT) -> None:
+    """Copy the Loom plugin, less its tests, evals and node modules, into a build
+    context, readable by every user."""
+    shutil.copytree(
+        source_root / PLUGIN_SOURCE,
+        target,
+        ignore=shutil.ignore_patterns("tests", "evals", "node_modules"),
+    )
+    for path in (target, *target.rglob("*")):
+        path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+
+
+def plugin_identity(builds: Path) -> dict:
+    """The plugin every task's agent build staged: its version and its one tree digest."""
+    trees = {tree_sha256(p) for p in builds.glob("*/agent/loom-plugin")}
+    if len(trees) != 1:
+        raise PermissionError("Every agent image must carry the same Loom plugin tree")
+    return {
+        "version": read(ROOT / PLUGIN_SOURCE / ".claude-plugin/plugin.json")["version"],
+        "tree_sha256": trees.pop(),
+    }
+
+
+def node_version(image: str) -> str:
+    """`node --version` in the built image, run without a network."""
+    return subprocess.run(
+        ["docker", "run", "--rm", "--network=none", "--entrypoint", "node", image, "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
 
 
 def file_hash(path):
@@ -171,10 +208,14 @@ def build_image(
     native = (folder / "workspace").is_dir()
     if native:
         stage_guidance(folder / "workspace", folder / "loom-guidance", project_instructions)
+        stage_plugin(folder / "loom-plugin")
         version = read(HERE / "agent.json")["version"]
         recipe = (
             "FROM " + reference + " AS baseline\nUSER root\n"
             "RUN git --version && curl --version && bash --version && ps --version\n"
+            # The plugin's hooks run under node; every arm's image carries the same one.
+            "RUN apt-get update && apt-get install -y --no-install-recommends nodejs "
+            "&& rm -rf /var/lib/apt/lists/* && node --version\n"
             "RUN useradd --create-home --uid 1000 agent "
             "&& mkdir -p /workspace && chown 1000:1000 /workspace\nUSER agent\n"
             "RUN curl -fsSL https://downloads.claude.ai/claude-code-releases/bootstrap.sh "
@@ -183,7 +224,10 @@ def build_image(
             "COPY --chown=1000:1000 workspace /workspace\n"
             "ENV PYTHONDONTWRITEBYTECODE=1\nENV PYTHONPATH=/workspace/src\n"
             "WORKDIR /workspace\nRUN test -w /workspace\n"
+            # Two layers: one COPY of a staged root would rewrite the owner and mode of
+            # /opt and /workspace, which the baseline image does not have.
             "FROM baseline AS loom\n"
+            "COPY loom-plugin " + PLUGIN_DIR + "\n"
             "COPY --chown=1000:1000 loom-guidance/CLAUDE.md /workspace/CLAUDE.md\n"
         )
     else:
@@ -203,10 +247,17 @@ def build_image(
         }
         baseline, loom = (_inspect_image(image[target]) for target in ("baseline", "loom"))
         if (
-            loom["RootFS"]["Layers"][:-1] != baseline["RootFS"]["Layers"]
+            loom["RootFS"]["Layers"][:-2] != baseline["RootFS"]["Layers"]
             or loom["Config"] != baseline["Config"]
         ):
-            raise PermissionError("Loom agent image must add only the project instructions layer")
+            raise PermissionError(
+                "Loom agent image must add only the plugin and project instructions layers"
+            )
+        node = node_version(image["baseline"])
+        if int(node.lstrip("v").split(".")[0]) < NODE_MAJOR_MIN:
+            raise PermissionError(
+                f"The agent image has node {node}; the Loom plugin needs Node {NODE_MAJOR_MIN}+"
+            )
     else:
         image = _build_runtime(folder, build_owned_image, network="none")
     if _inspect_image(reference)["Id"] != dependency:
@@ -215,11 +266,11 @@ def build_image(
 
 
 def solver_agent(plan, *, disable_prompt_caching, workspace_ids):
-    """Harbor's native Claude Code agent with the plan's frozen options, the same for
-    every live attempt."""
+    """The factory's Claude Code solver (plugin_agent) with the plan's frozen options,
+    the same for every live attempt."""
     solver = plan["solver"]
     return {
-        "name": solver["name"],
+        "import_path": FACTORY_AGENT,
         "model_name": plan["model_id"],
         "kwargs": claude_code_options(solver, plan["attempt_budget_usd"]),
         "override_setup_timeout_sec": float("inf"),
@@ -286,7 +337,8 @@ def prepare(
         "input_protocol_sha256": digest(original),
         "execution": (
             "Harbor native Docker agent environments and separate Docker verifiers; "
-            "unmodified built-in Claude Code agent."
+            "the factory's subclass of Harbor's Claude Code agent, loading the Loom plugin "
+            "in Loom arms."
         ),
         "unchanged": [
             "model_id",
@@ -329,6 +381,7 @@ def prepare(
         )
     plan["harbor_images"] = images
     write(output / "images.json", images)
+    plan["loom_plugin"] = plugin_identity(output / "builds")
     tasks = []
     for slot in plan["schedule"]:
         task_dir = output / "tasks" / f"slot-{slot['order']:02d}"
@@ -346,7 +399,7 @@ def prepare(
             + "[environment]\ndocker_image = "
             + json.dumps(agent_image(images, slot))
             + '\ncpus = 1\nmemory_mb = 2048\nnetwork_mode = "public"\nbuild_timeout_sec = inf\n'
-            + mcp_settings(plan, slot)
+            + env_settings(plan, slot)
             + '[verifier]\ntimeout_sec = inf\nenvironment_mode = "separate"\n'
             "[verifier.environment]\ndocker_image = "
             + json.dumps(image["verifier"])
@@ -427,6 +480,7 @@ def prepare(
     paths += [output / "index-content.json", output / "images.json"]
     paths += list((output / "builds").rglob("Dockerfile"))
     paths += list((output / "builds").glob("*/agent/loom-guidance/CLAUDE.md"))
+    paths += [p for p in (output / "builds").glob("*/agent/loom-plugin/**/*") if p.is_file()]
     plan["files"] = {str(p): file_hash(p) for p in sorted(set(paths))}
     plan.pop("source_archive", None)
     write(protocol_path, plan)

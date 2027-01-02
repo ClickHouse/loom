@@ -364,7 +364,9 @@ def _consistent(owners: dict[str, _Owner], units: list[CodeUnit], names: set[str
     return True
 
 
-def _dependencies(fn: _Function, owners: set[str]) -> set[str] | None:
+def _dependencies(
+    fn: _Function, owners: set[str], *, builtin_uses: frozenset[ast.Name] | None = None
+) -> set[str] | None:
     """An indirect operation can call another method and change the receiver."""
     receiver = (fn.args.posonlyargs or fn.args.args)[0].arg
     reads = set()
@@ -380,6 +382,11 @@ def _dependencies(fn: _Function, owners: set[str]) -> set[str] | None:
             case ast.Attribute(value=value, attr=name) if value is node:
                 # A store or deletion can invoke a descriptor on the class.
                 reads.add(name)
+            case _ if builtin_uses is not None:
+                # A constructor helper can return the receiver to an unknown call or shadow
+                # a built-in. Accept only the exact uses its caller verified.
+                if node not in builtin_uses:
+                    return None
             case ast.Return():
                 pass
             case ast.Call(

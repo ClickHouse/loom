@@ -894,6 +894,30 @@ async def test_namespace_concurrency_one_is_fully_serial(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_a_pass_replays_no_row_of_an_org_refused_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The claim answers a row of org `p`, which `work_refused` lists: the pass takes each
+    row by its own org, so `o`'s row in the same namespace replays and `p`'s does not."""
+    ch = StubCH()
+    ch.query_all_returns = [[_stored_row(queue_id="q-o"), _stored_row(queue_id="q-p", org="p")]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def refused() -> list[str]:
+        return ["p"]
+
+    async def _fake_handler(inp: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(written=[])
+
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    monkeypatch.setattr(worker.org_registry, "work_refused", refused)
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _fake_handler)
+    res = await worker.run_pass(worker.ExtractionQueueConfig())
+    assert [(d["org"], d["queue_id"]) for d in res.done] == [("o", "q-o")]
+
+
+@pytest.mark.asyncio
 async def test_one_group_raising_still_waits_for_every_other_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1499,7 +1523,10 @@ async def test_an_org_with_no_room_makes_no_extraction_call(
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
     assert (res.skipped, res.failures) == (1, [])
-    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
+    assert written["last_error"].startswith(
+        "held: QUOTA_EXCEEDED: adding 1 more to the 1 this org holds would pass its limit of 1 "
+        "memories"
+    )
 
 
 class _Queue:

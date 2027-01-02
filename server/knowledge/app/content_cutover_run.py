@@ -181,19 +181,21 @@ async def _copy_all(report: Report) -> datetime:
 
 def _owed_text(owed: Sequence[tuple[str, str]]) -> str:
     """Why the namespaces `owed` names hold step 9 once the copy ended, and what the
-    operator does: main holds documents of them with no verified copy, which only a broken
-    rule leaves; no run copies them, since a copy would delete what the shard served since,
-    and main's tables stay, since main may hold documents of them that no shard holds. No
-    step clears such a namespace, so the operator reports it to Loom's maintainers on the
-    bug form, and erasure still reaches main's tables."""
+    operator does: a document head or a sync member of main names them with no verified
+    copy, which only a broken rule leaves; no run copies them, since a copy would delete
+    what the shard served since, and main's tables stay, since main may hold documents or
+    sync state of them that no shard holds. No step clears such a namespace, so the operator
+    reports it to Loom's maintainers on the bug form, and erasure still reaches main's
+    tables."""
     listed, unlisted = leading_names(quoted_scope(org, ns) for org, ns in owed)
     return (
-        f"namespaces with documents on main and no verified copy after the copy ended, "
-        f"{len(owed)} in all: {listed}{', ...' if unlisted else ''}; no run copies them, and "
-        "main's tables stay, since main may hold documents of them that no shard holds. Only "
-        "a bug leaves one and no step clears it: report it to Loom's maintainers on the bug "
-        "form (`loom report --open` opens it), the names redacted if they are private. The "
-        "deployment serves meanwhile, and erasure still reaches main's tables"
+        "namespaces that a document head or a sync member of main names with no verified "
+        f"copy after the copy ended, {len(owed)} in all: {listed}{', ...' if unlisted else ''}; "
+        "no run copies them, and main's tables stay, since main may hold documents or sync "
+        "state of them that no shard holds. Only a bug leaves one and no step clears it: "
+        "report it to Loom's maintainers on the bug form (`loom report --open` opens it), the "
+        "names redacted if they are private. The deployment serves meanwhile, and erasure "
+        "still reaches main's tables"
     )
 
 
@@ -385,7 +387,7 @@ async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
         for entry in entries:
             if len(entry.shards) != 1:
                 raise CutoverRefused(f"{entry.quoted()} spans shards since its copy")
-            waiting = await content_cutover.user_waits(entry.org, entry.namespace)
+            waiting = await content_cutover.carried_waits(entry.org, entry.namespace)
             onto = replace(entry, shards=tuple(replace(r, shard=target) for r in entry.shards))
             await content_cutover.copy_namespace(c, onto, target, waiting)
 

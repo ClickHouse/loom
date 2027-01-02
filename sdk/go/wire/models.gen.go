@@ -1376,6 +1376,7 @@ type BulkSetEntry struct {
 	Labels              Optional[[]string]            `json:"labels,omitempty"`
 	DerivedFromComplete *bool                         `json:"derived_from_complete,omitempty"`
 	MemoryKey           string                        `json:"memory_key"`
+	Seq                 Optional[int64]               `json:"seq,omitempty"`
 	MemoryType          *string                       `json:"memory_type,omitempty"`
 	Value               json.RawMessage               `json:"value"`
 	Confidence          *float64                      `json:"confidence,omitempty"`
@@ -1384,6 +1385,7 @@ type BulkSetEntry struct {
 	EvidenceClass       *string                       `json:"evidence_class,omitempty"`
 	TTLSeconds          Optional[int64]               `json:"ttl_seconds,omitempty"`
 	Tags                *[]string                     `json:"tags,omitempty"`
+	Readers             Optional[[]string]            `json:"readers,omitempty"`
 	Stage               *string                       `json:"stage,omitempty"`
 	OnlyFor             *string                       `json:"only_for,omitempty"`
 	Entities            *[]string                     `json:"entities,omitempty"`
@@ -19062,6 +19064,7 @@ type MemoryAskInput struct {
 	RecentMessages      *[]RecentMessage  `json:"recent_messages,omitempty"`
 	ObservationDate     *string           `json:"observation_date,omitempty"`
 	GhItemsFallback     Optional[bool]    `json:"gh_items_fallback,omitempty"`
+	Citations           *string           `json:"citations,omitempty"`
 	IncludePerItem      json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
@@ -20463,6 +20466,7 @@ type MemoryGetOutput struct {
 	RedactedAt              Optional[string]              `json:"redacted_at,omitempty"`
 	RedactionReason         Optional[string]              `json:"redaction_reason,omitempty"`
 	Withheld                Optional[string]              `json:"withheld,omitempty"`
+	Seq                     Optional[int64]               `json:"seq,omitempty"`
 	Found                   *bool                         `json:"found,omitempty"`
 	Next                    *string                       `json:"next,omitempty"`
 	Searched                *string                       `json:"searched,omitempty"`
@@ -20551,6 +20555,12 @@ type MemoryGetOutput struct {
 	EmbeddingModels         Optional[[]string]            `json:"embedding_models,omitempty"`
 	EntityTypes             Optional[map[string]string]   `json:"entity_types,omitempty"`
 }
+
+// MemoryGrantInput is the request to memory.grant.
+type MemoryGrantInput = MemoryReadersInput
+
+// MemoryGrantOutput is the response from memory.grant.
+type MemoryGrantOutput = MemoryReadersOutput
 
 // MemoryHealthFootprint is a model used by Loom operations.
 type MemoryHealthFootprint struct {
@@ -21636,6 +21646,30 @@ type MemoryRead struct {
 	Items     []ServedMemory `json:"items"`
 }
 
+// MemoryReadersInput is a model used by Loom operations.
+type MemoryReadersInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Agent     string           `json:"agent"`
+	UserID    *string          `json:"user_id,omitempty"`
+	SessionID *string          `json:"session_id,omitempty"`
+	RunID     *string          `json:"run_id,omitempty"`
+	MemoryKey Optional[string] `json:"memory_key,omitempty"`
+	Tag       Optional[string] `json:"tag,omitempty"`
+	Principal string           `json:"principal"`
+}
+
+// MemoryReadersOutput is a model used by Loom operations.
+type MemoryReadersOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Updated     *int64             `json:"updated,omitempty"`
+	Readers     *[]string          `json:"readers,omitempty"`
+	MemoryKeys  *[]string          `json:"memory_keys,omitempty"`
+}
+
 // MemoryRecallInput is the request to memory.recall.
 type MemoryRecallInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -22009,6 +22043,12 @@ type MemoryRestoreOutput struct {
 	FromStatus  *string            `json:"from_status,omitempty"`
 }
 
+// MemoryRevokeInput is the request to memory.revoke.
+type MemoryRevokeInput = MemoryReadersInput
+
+// MemoryRevokeOutput is the response from memory.revoke.
+type MemoryRevokeOutput = MemoryReadersOutput
+
 // MemorySchemaApproveInput is the request to memory_schema.approve.
 type MemorySchemaApproveInput = MemorySchemaDecisionInput
 
@@ -22220,6 +22260,11 @@ type MemorySearchInput struct {
 	AutoTouch                     *bool              `json:"auto_touch,omitempty"`
 	UserID                        Optional[string]   `json:"user_id,omitempty"`
 	RunID                         Optional[string]   `json:"run_id,omitempty"`
+	Seq                           Optional[int64]    `json:"seq,omitempty"`
+	SeqFrom                       Optional[int64]    `json:"seq_from,omitempty"`
+	SeqTo                         Optional[int64]    `json:"seq_to,omitempty"`
+	NearSeq                       Optional[int64]    `json:"near_seq,omitempty"`
+	Window                        Optional[int64]    `json:"window,omitempty"`
 	SessionID                     Optional[string]   `json:"session_id,omitempty"`
 	SessionIds                    *[]string          `json:"session_ids,omitempty"`
 	ExcludeKeys                   *[]string          `json:"exclude_keys,omitempty"`
@@ -22376,6 +22421,11 @@ type MemorySearchTraceInput struct {
 	AutoTouch                     *bool              `json:"auto_touch,omitempty"`
 	UserID                        Optional[string]   `json:"user_id,omitempty"`
 	RunID                         Optional[string]   `json:"run_id,omitempty"`
+	Seq                           Optional[int64]    `json:"seq,omitempty"`
+	SeqFrom                       Optional[int64]    `json:"seq_from,omitempty"`
+	SeqTo                         Optional[int64]    `json:"seq_to,omitempty"`
+	NearSeq                       Optional[int64]    `json:"near_seq,omitempty"`
+	Window                        Optional[int64]    `json:"window,omitempty"`
 	SessionID                     Optional[string]   `json:"session_id,omitempty"`
 	SessionIds                    *[]string          `json:"session_ids,omitempty"`
 	ExcludeKeys                   *[]string          `json:"exclude_keys,omitempty"`
@@ -22587,9 +22637,11 @@ type MemorySetInput struct {
 	Labels              Optional[[]string]          `json:"labels,omitempty"`
 	DerivedFromComplete *bool                       `json:"derived_from_complete,omitempty"`
 	MemoryKey           string                      `json:"memory_key"`
+	Seq                 Optional[int64]             `json:"seq,omitempty"`
 	MemoryType          *string                     `json:"memory_type,omitempty"`
 	Value               json.RawMessage             `json:"value"`
 	Tags                *[]string                   `json:"tags,omitempty"`
+	Readers             Optional[[]string]          `json:"readers,omitempty"`
 	Stage               *string                     `json:"stage,omitempty"`
 	OnlyFor             *string                     `json:"only_for,omitempty"`
 	Private             *bool                       `json:"private,omitempty"`
@@ -23313,6 +23365,7 @@ type ModelMemoryGetOutput struct {
 	RedactedAt              Optional[string]              `json:"redacted_at,omitempty"`
 	RedactionReason         Optional[string]              `json:"redaction_reason,omitempty"`
 	Withheld                Optional[string]              `json:"withheld,omitempty"`
+	Seq                     Optional[int64]               `json:"seq,omitempty"`
 	Found                   *bool                         `json:"found,omitempty"`
 	Next                    *string                       `json:"next,omitempty"`
 	Searched                *string                       `json:"searched,omitempty"`
@@ -31521,6 +31574,7 @@ type SnapshotLabelledRow struct {
 	SourceClass                *string          `json:"source_class,omitempty"`
 	EvidenceClass              *string          `json:"evidence_class,omitempty"`
 	SourceResourceID           *string          `json:"source_resource_id,omitempty"`
+	Seq                        Optional[int64]  `json:"seq,omitempty"`
 	VerifiedBy                 *string          `json:"verified_by,omitempty"`
 	VerifiedAt                 Optional[string] `json:"verified_at,omitempty"`
 	VerifiedSHA256             *string          `json:"verified_sha256,omitempty"`
@@ -31593,6 +31647,7 @@ type SnapshotMemoryRow struct {
 	SourceClass                *string          `json:"source_class,omitempty"`
 	EvidenceClass              *string          `json:"evidence_class,omitempty"`
 	SourceResourceID           *string          `json:"source_resource_id,omitempty"`
+	Seq                        Optional[int64]  `json:"seq,omitempty"`
 	VerifiedBy                 *string          `json:"verified_by,omitempty"`
 	VerifiedAt                 Optional[string] `json:"verified_at,omitempty"`
 	VerifiedSHA256             *string          `json:"verified_sha256,omitempty"`

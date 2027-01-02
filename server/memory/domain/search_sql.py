@@ -16,6 +16,7 @@ from server.memory.domain.decision_filters import DecisionFilter, people_origin_
 from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery, TypeNames
+from server.memory.domain.seq_ref import position_asked, window_bounds
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A row whose excerpt holds one of the query's words of scripts written without spaces,
@@ -297,6 +298,62 @@ def hard_category_where(q: Any, params: dict[str, Any], alias: str = "e") -> lis
     ]
 
 
+def _window_of(q: Any) -> int:
+    raw = getattr(q, "seq_window", None)
+    if raw is None:
+        raw = getattr(q, "window", None)
+    return 1 if raw is None else int(raw)
+
+
+def seq_predicates(q: Any, params: dict[str, Any]) -> list[str]:
+    """Position predicates on a memory row, empty when the search names none.
+
+    `near_seq` also keeps the row in the user, session, run and source of a
+    live row stored at that position, so two runs that both number from 1
+    do not share a neighbourhood.
+    """
+    if not position_asked(q):
+        return []
+    terms = ["seq IS NOT NULL"]
+    if getattr(q, "seq", None) is not None:
+        params["seq"] = int(q.seq)
+        terms.append("seq = {seq:Int64}")
+    if getattr(q, "seq_from", None) is not None:
+        params["seq_from"] = int(q.seq_from)
+        terms.append("seq >= {seq_from:Int64}")
+    if getattr(q, "seq_to", None) is not None:
+        params["seq_to"] = int(q.seq_to)
+        terms.append("seq <= {seq_to:Int64}")
+    if getattr(q, "near_seq", None) is not None:
+        window = _window_of(q)
+        params["near_seq"] = int(q.near_seq)
+        params["near_lo"], params["near_hi"] = window_bounds(int(q.near_seq), window)
+        terms.append("seq BETWEEN {near_lo:Int64} AND {near_hi:Int64}")
+        terms.append(
+            "(user_id, session_id, run_id, source_resource_id) IN ("
+            "SELECT user_id, session_id, run_id, source_resource_id "
+            "FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND tombstoned_at IS NULL AND seq = {near_seq:Int64})"
+        )
+    return terms
+
+
+def seq_filter_sql(q: SearchQuery, params: dict[str, Any]) -> str | None:
+    """A semi-join that keeps embedding rows whose head is at the asked position."""
+    terms = seq_predicates(q, params)
+    if not terms:
+        return None
+    where = " AND ".join(
+        ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL", *terms]
+    )
+    return (
+        "(e.agent, e.user_id, e.session_id, e.memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key "
+        f"FROM loom.memory FINAL WHERE {where})"
+    )
+
+
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
     """The fact leg's WHERE over `loom.memory_embeddings AS e` and its params. `ranked`
     False leaves out what only ranking a vector needs (its model and dimension, the query
@@ -365,6 +422,25 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     where += hard_tag_where(q, params)
     where += decision_filter_where(q.decision_filter, label_of(q), params)
     where += read_bounds(q, params)
+    if (held := seq_filter_sql(q, params)) is not None:
+        where.append(held)
     where += entity_type_where(q.entity_names, params)
     where += hard_category_where(q, params)
-    return where, params
+    # An open row keeps the user bound, and a named user also reads open rows
+    # filed under the shared identity. A row that names readers is served to
+    # those principals, including one stored under another user. A read with no
+    # user bound still leaves a restricted row out.
+    from server.memory.domain.memory_readers import (
+        caller_principals,
+        shared_open_user,
+        widen_user_term,
+    )
+
+    where, user_term = shared_open_user(where, q.user_id)
+    return widen_user_term(
+        where,
+        params,
+        caller_principals(q.user_id),
+        user_term=user_term,
+        column="e.readers",
+    ), params

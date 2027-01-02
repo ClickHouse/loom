@@ -95,11 +95,10 @@ A linked lesson counts when the recorded reply contains a
 nonempty lesson with an explicit code-link state. Incomplete Loom replies leave
 content totals and first-lesson timing unknown.
 
-Use `--loom-schema-profile compact` on `plan` and `run` to measure the compact
-MCP catalog against the default `standard` catalog. All Loom arms use the same
-profile. Setup verifies the catalog fingerprints and checks that the compact
-catalog preserves tool names and loading hints. The public export records the
-profile and both catalog fingerprints. No Loom has no MCP connection.
+Loom arms reach Loom through the plugin's MCP endpoint (`schema_profile=plugin`):
+code-only arms on its code plane, memory arms on both planes. Setup verifies one
+catalog fingerprint per plane, and the public export records them. No Loom has no
+Loom connection.
 
 Native Harbor duration is the recorded trial finish minus its start. Full study
 end-to-end duration also includes the post-trial index audit. Reports retain both.

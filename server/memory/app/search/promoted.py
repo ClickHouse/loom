@@ -48,6 +48,7 @@ from server.memory.domain.search_types import (
     names_row,
     record_row_key,
 )
+from server.memory.domain.seq_ref import position_asked
 from server.memory.domain.temporal_sql import past_end
 from server.memory.store.dedup import CanonicalRow
 from server.memory.store.names_replaced import naming_sql
@@ -141,6 +142,9 @@ async def _admitted(ctx: SearchContext, matches: list[_Match]) -> list[_Match]:
     narrows by the search copy, a superset of those rows; these checks decide by the heads,
     as they do for the pool. What they drop is no hit, so the counts leave it out."""
     input, hits = ctx.input, [m.hit for m in matches]
+    if position_asked(input):
+        # A promoted successor is not filtered by position: it would take a numbered row's place.
+        return []
     if hits and date_window.asked(input):
         hits = await date_window.enforce_date_window(hits, input, {})
     if hits and type_check.asked(input):
