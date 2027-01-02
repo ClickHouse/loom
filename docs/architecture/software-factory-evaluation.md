@@ -99,13 +99,14 @@ session's first main request and never answers it, so the session stops before i
 hook. The container holds a placeholder provider key: the measurement refuses an env
 that holds the provider key, the gateway token or another provider credential Harbor
 reads, and refuses unless it saved exactly one main request, from a session that for a
-Loom arm passes the audit's plugin and MCP rows, as its attempts must. A Loom session
-there uses a token of its own with the grants of the arm's attempts; a memory arm's env
-names a memory namespace of its own, which setup seeds and certifies like an attempt's,
-so no attempt's namespace changes. The index audit runs again after the measurement, and
-the measurement namespace goes with the run's ClickHouse volume. A model request the
-Loom server makes meanwhile, for that seeding or its own background work, is metered
-with the rest of setup's spend.
+Loom arm shows what the audit requires of its attempts: the plugin loaded with both Loom
+skills, a memory arm's primer delivered and the Loom server connected with its tools. A
+Loom session there uses a token of its own with the grants of the arm's attempts; a
+memory arm's env names a memory namespace of its own, which setup seeds and certifies
+like an attempt's, so no attempt's namespace changes. The index audit runs again after
+the measurement, and the measurement namespace goes with the run's ClickHouse volume. A
+model request the Loom server makes meanwhile, for that seeding or its own background
+work, is metered with the rest of setup's spend.
 
 The size is in characters of the request's system prompt and messages, tools excluded.
 The neutral text ends at the sentence nearest to the Loom arms' mean less the common

@@ -32,19 +32,25 @@ from examples.software_factory.harbor.public_export import public_metadata
 
 INSTRUCTION = task_instruction("Fix the bug.")
 MODEL = "claude-opus-5-5"
-LOOM_TOOLS = ({"name": "Bash"}, {"name": "mcp__plugin_loom_loom__loom_code_search"})
+LOOM_TOOLS = ({"name": "Bash"}, {"name": "mcp__plugin_clickhouse-loom_loom__loom_code_search"})
 
 
-def loom_log(*, plugins=("clickhouse-loom",), server="connected", primer=True):
+def loom_log(
+    *,
+    plugins=("clickhouse-loom",),
+    skills=("loom-code", "loom-memory"),
+    server="connected",
+    primer=True,
+):
     """The start of a Loom session's stream-json output: its SessionStart hook's output,
     then the init row with the plugin's skills, the Loom server and its tools."""
     init = {
         "type": "system",
         "subtype": "init",
         "plugins": [{"name": name} for name in plugins],
-        "skills": ["clickhouse-loom:loom-code", "clickhouse-loom:loom-memory"],
+        "skills": ["clickhouse-loom:" + name for name in skills],
         "mcp_servers": [{"name": "plugin:clickhouse-loom:loom", "status": server}],
-        "tools": ["Bash", "mcp__plugin_clickhouse-loom_loom__loom_code_search"],
+        "tools": [tool["name"] for tool in LOOM_TOOLS],
     }
     start = {"type": "system", "subtype": "hook_response", "hook_event": "SessionStart"}
     start.update(exit_code=0, stdout="Loom primer\n")
@@ -218,29 +224,36 @@ class RequestSize(TestCase):
             transcript.write_text(json.dumps(row) + "\n")
             context = first_request(folder, INSTRUCTION, MODEL)["hook_context"]
             self.assertEqual(context[0]["code_paths"], ["src/flask/app.py"])
-            # A Loom arm's session must pass the audit's plugin and MCP rows.
-            code, memory = {"memory_enabled": False}, {"memory_enabled": True}
-            for log, slot in (
-                ("session output\n", code),
-                (loom_log(plugins=()), code),
-                (loom_log(server="failed"), code),
-                (loom_log(primer=False), memory),
-            ):
-                (folder / "agent/claude-code.txt").write_text(log)
-                with (
-                    self.subTest(log=log, slot=slot),
-                    self.assertRaisesRegex(PermissionError, "audit's plugin or MCP rows"),
-                ):
-                    first_request(folder, INSTRUCTION, MODEL, slot=slot)
-            # A code-only arm's primer is not required, as the audit does not require it.
-            for log, slot in ((loom_log(primer=False), code), (loom_log(), memory)):
-                (folder / "agent/claude-code.txt").write_text(log)
-                with self.subTest(log=log, slot=slot):
-                    loom = first_request(folder, INSTRUCTION, MODEL, slot=slot)
-                    self.assertEqual(loom["request_chars"], 5 + len(INSTRUCTION))
             (folder / "main-1.json").write_text(json.dumps(main_request(5)))
             with self.assertRaisesRegex(PermissionError, "2 main requests"):
                 first_request(folder, INSTRUCTION, MODEL)
+
+
+class LoomSession(TestCase):
+    def test_a_loom_session_shows_the_plugin_skills_primer_and_server_the_audit_needs(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "agent").mkdir()
+        (folder / "main-0.json").write_text(json.dumps(main_request(5, tools=LOOM_TOOLS)))
+        code, memory = {"memory_enabled": False}, {"memory_enabled": True}
+        for log, slot in (
+            ("session output\n", code),
+            (loom_log(plugins=()), code),
+            (loom_log(skills=("loom-code",)), code),
+            (loom_log(server="failed"), code),
+            (loom_log(primer=False), memory),
+        ):
+            (folder / "agent/claude-code.txt").write_text(log)
+            with (
+                self.subTest(log=log, slot=slot),
+                self.assertRaisesRegex(PermissionError, "lacks the plugin, a skill"),
+            ):
+                first_request(folder, INSTRUCTION, MODEL, slot=slot)
+        # A code-only arm's primer is not required, as the audit does not require it.
+        for log, slot in ((loom_log(primer=False), code), (loom_log(), memory)):
+            (folder / "agent/claude-code.txt").write_text(log)
+            with self.subTest(log=log, slot=slot):
+                loom = first_request(folder, INSTRUCTION, MODEL, slot=slot)
+                self.assertEqual(loom["request_chars"], 5 + len(INSTRUCTION))
 
 
 class Runner:
@@ -367,7 +380,7 @@ class Measurement(TestCase):
             runner.memory_log = log
             with (
                 self.subTest(log=log),
-                self.assertRaisesRegex(PermissionError, "audit's plugin or MCP rows"),
+                self.assertRaisesRegex(PermissionError, "lacks the plugin, a skill"),
             ):
                 self.match(measured, runner)
 

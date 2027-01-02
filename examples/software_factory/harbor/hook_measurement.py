@@ -89,7 +89,8 @@ def first_request(folder: Path, instruction: str, model: str, *, slot=None) -> d
     """The size of the one main request the fake API saved in `folder`, with the hook
     context the session transcript shows. Refuses anything but exactly one request for
     `model` that carries the instruction and the solver's tools and, for a Loom arm's
-    `slot`, a session that passes the audit's plugin and MCP rows."""
+    `slot`, a session that shows the plugin loaded with both Loom skills, a memory arm's
+    primer delivered and the Loom server connected with its tools."""
     found = sorted(folder.glob("main-*.json"))
     if len(found) != 1:
         log = folder / "agent/claude-code.txt"
@@ -110,7 +111,9 @@ def first_request(folder: Path, instruction: str, model: str, *, slot=None) -> d
             treatment_shown(shown, loaded=True, memory=slot["memory_enabled"])
             and native_mcp_available(shown, configured=True)
         ):
-            raise PermissionError("The measured Loom session fails the audit's plugin or MCP rows")
+            raise PermissionError(
+                "The measured Loom session lacks the plugin, a skill, the primer or the server"
+            )
     side = folder / "side-requests"
     return {
         "request_chars": request_chars(body),

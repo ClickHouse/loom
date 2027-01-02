@@ -180,6 +180,60 @@ class SpendCap(TestCase):
         self.assertEqual(stat.S_IMODE(summary.stat().st_mode), 0o644)
         self.assertEqual(json.loads(summary.read_text())["native_solver"]["observed_attempts"], 0)
 
+    def test_only_the_primary_study_measures_its_baseline_when_it_prepares(self):
+        class Prepared(Exception):
+            pass
+
+        environment = {"ANTHROPIC_API_KEY": "sk-test", "FACTORY_LOOM_PYTHON": "python3"}
+        for study_name, measured in (("primary", True), ("corrections", False)):
+            output = self.output / study_name
+            output.mkdir()
+            launch = {
+                "owner": OWNER,
+                "source_root": str(ROOT),
+                "evaluation": "flask",
+                "budget_usd": None,
+                "attempt_budget_usd": None,
+                "containers": [{"id": "c" * 64}],
+                "pilot_task": None,
+                "study": study_name,
+            }
+            (output / "launch.json").write_text(json.dumps(launch))
+            protocol = output / "protocol.json"
+            protocol.write_text("{}")
+            phases = one_shot.Phases(output, OWNER)
+            with redirect_stdout(io.StringIO()):
+                for phase in DONE:
+                    phases.run(phase, dict)
+                phases.run("plan", lambda protocol=protocol: one_shot.protocol_receipt(protocol))
+            args = SimpleNamespace(
+                command="run",
+                output=output,
+                source_root=ROOT,
+                owner=OWNER,
+                eval="flask",
+                budget_usd=None,
+            )
+            prepare = mock.Mock(side_effect=Prepared)
+            with (
+                self.subTest(study_name),
+                mock.patch.dict(os.environ, environment),
+                mock.patch.object(one_shot, "Gateway"),
+                mock.patch.object(one_shot, "Spending", return_value=meter()),
+                mock.patch.object(one_shot, "Provisioner") as provisioner,
+                mock.patch.object(one_shot, "profile_for"),
+                mock.patch.object(one_shot, "preserve_ledger"),
+                mock.patch("examples.software_factory.harbor.corrections.require_conventions"),
+                mock.patch.object(study, "prepare", prepare),
+                redirect_stdout(io.StringIO()),
+                self.assertRaises(Prepared),
+            ):
+                os.environ.pop("HTTPS_PROXY", None)
+                provisioner.return_value.cleanup.return_value = {}
+                one_shot.execute(args)
+            runner = prepare.call_args.kwargs["measurement_runner"]
+            self.assertIs(runner, provisioner.return_value if measured else None)
+
     def test_main_reports_a_cap_stop_inside_harbor_groups_as_a_stop(self):
         argv = ["one_shot", "run", "--output", "o", "--source-root", "s", "--owner", OWNER]
         argv += ["--eval", "flask"]

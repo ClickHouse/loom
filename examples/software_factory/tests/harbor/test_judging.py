@@ -294,6 +294,8 @@ class NativeJudgeImage(unittest.TestCase):
                     "task": {"agent": {"common": "sha256:common", "baseline": "sha256:neutral"}}
                 },
             }
+            # `judge` is a context manager: entering it runs its checks, and the stubbed
+            # ownership check stops it before any container starts.
             with (
                 patch.dict(os.environ, {"ANTHROPIC_API_KEY": "key"}),
                 patch.object(native_judge, "Provisioner", return_value=resources),
