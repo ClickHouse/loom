@@ -2225,6 +2225,10 @@ def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_
     assert daily["daily posting step CPU"].detail == "the model gives no line"
 
 
+REFUSED = "find why the writer refused the leg's supersedes and run the leg again"
+COMPACTION = "derive the compaction bound's cost again and revisit its approval"
+
+
 def test_erasure_passes_record_refused_supersedes_and_name_them_for_a_low_cpu() -> None:
     results = passing_results()
     # Most supersedes refused: the passes masked too few versions for the CPU's line.
@@ -2241,14 +2245,10 @@ def test_erasure_passes_record_refused_supersedes_and_name_them_for_a_low_cpu() 
         "40 of 50",
     )
     assert by["masking CPU"].verdict == "fail"
-    assert found.then == "find why the writer refused the leg's supersedes and run the leg again"
+    assert found.then == f"{REFUSED}; {COMPACTION}"
     landed = passing_results()
     landed["erasure_passes"]["ended"] = {"deleted": 50, "superseded": 50, "refused": 0}
     assert "supersedes refused" not in {c.name for c in _line("erasure_passes", landed).checks}
-
-
-REFUSED = "find why the writer refused the leg's supersedes and run the leg again"
-COMPACTION = "derive the compaction bound's cost again and revisit its approval"
 
 
 @pytest.mark.parametrize(
@@ -2258,14 +2258,14 @@ COMPACTION = "derive the compaction bound's cost again and revisit its approval"
         ({"compacted_left": 3}, [COMPACTION]),
         ({"hours": [{"table": "vectors", "part_versions": 9}]}, [COMPACTION]),
         ({"masking_cpu_s": 30.0}, [COMPACTION]),
-        ({"daily_mask_cpu_s": 10.0}, [REFUSED]),
+        ({"daily_mask_cpu_s": 10.0}, [REFUSED, COMPACTION]),
         ({"masking_cpu_s": 2.0, "compacted_left": 3}, [REFUSED, COMPACTION]),
     ],
     ids=["patch-parts", "compacted-row", "part-versions", "cpu-over", "daily-under", "both"],
 )
 def test_erasure_passes_name_refused_supersedes_only_for_a_cpu_under_its_line(change, then) -> None:
-    # A refused supersede masks fewer versions: it explains a CPU under its line, and no
-    # other fail, whose remedy stays.
+    # A refused supersede masks fewer versions: it can pull a CPU under its line and explains
+    # no other fail. The bound's own remedy stays in every case.
     results = passing_results()
     results["erasure_passes"] |= {
         "ended": {"deleted": 1000, "superseded": 999, "refused": 1},
@@ -2276,6 +2276,15 @@ def test_erasure_passes_name_refused_supersedes_only_for_a_cpu_under_its_line(ch
 
     assert found.verdict == "fail"
     assert found.then == "; ".join(then)
+
+
+def test_erasure_passes_keep_the_bound_remedy_alone_for_a_low_cpu_with_no_refusals() -> None:
+    results = passing_results()
+    results["erasure_passes"]["masking_cpu_s"] = 2.0
+
+    found = _line("erasure_passes", results)
+
+    assert found.then == COMPACTION
 
 
 @pytest.mark.parametrize(

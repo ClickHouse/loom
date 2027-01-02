@@ -54,6 +54,10 @@ import contextlib
 import functools
 import json
 import math
+import multiprocessing
+import os
+import signal
+import sys
 import threading
 import time
 import uuid
@@ -61,6 +65,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Collection, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -3917,6 +3922,46 @@ def test_a_runs_child_process_exits_once_the_process_that_started_it_is_gone(
         target(*args, configured=Configured(), **kwargs)
 
     assert calls == ["exit_with_parent", "settings"]
+
+
+def _child_of_a_killed_coordinator(pids: Any) -> None:
+    hosted.exit_with_parent()
+    pids.put(os.getpid())
+    time.sleep(60)
+
+
+def _coordinator(pids: Any) -> None:
+    child = multiprocessing.get_context("spawn").Process(
+        target=_child_of_a_killed_coordinator, args=(pids,)
+    )
+    child.start()
+    child.join()
+
+
+def _running(pid: int) -> bool:
+    """Whether `pid` runs: a zombie waiting for its reaper does not."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the process table under /proc")
+def test_exit_with_parent_exits_once_the_process_that_started_it_is_killed() -> None:
+    ctx = multiprocessing.get_context("spawn")
+    pids = ctx.Queue()
+    coordinator = ctx.Process(target=_coordinator, args=(pids,))
+    coordinator.start()
+    child = pids.get(timeout=60)
+
+    os.kill(coordinator.pid, signal.SIGKILL)
+    coordinator.join()
+
+    deadline = time.monotonic() + 30
+    while _running(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _running(child)
 
 
 def _starting() -> writer_client.WriterStarting:

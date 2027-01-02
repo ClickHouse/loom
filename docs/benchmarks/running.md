@@ -3009,12 +3009,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   read of the search service finds a code row for each of its chunks (`vector_p99_s`); a
   document still unread 10 minutes after the last answer counts the time waited, and their
   count is recorded (`unseen`). With documents unseen and a drain pass failed, the gate
-  names the drain as the cause, not the embedder's share. The writes' batches are timed as
-  rung `L`'s write chain times one (`write_p99_ms`). Then a process of its own takes the
-  lease of a directory namespace bucket by writing to it, and is killed with SIGKILL: a
-  write to that bucket is timed to its first answer, `writer_starting` when the lease still
-  names the dead holder, and sent again until taken (`holder_killed`), for as long as a take
-  of a dead holder's lease runs and a minute more.
+  names the drain as the cause of a vector p99 over its line, not the embedder's share; a
+  slow write or a failed holder check still names the embedder's share and the writer's
+  batch. The writes' batches are timed as rung `L`'s write chain times one (`write_p99_ms`).
+  Then a process of its own takes the lease of a directory namespace bucket by writing to
+  it, and is killed with SIGKILL: a write to that bucket is timed to its first answer,
+  `writer_starting` when the lease still names the dead holder, and sent again until taken
+  (`holder_killed`), for as long as a take of a dead holder's lease runs and a minute more.
 - `statements`: rung `L`'s counter on the rung's shard. It runs complete searches of each
   class, gets of documents the load landed in the first namespace and writes to the `ingest`
   namespace, each call under a tag of its own. A call's statements are counted from the
@@ -3028,8 +3029,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   version of its document is live (`superseded`), and only those versions' rows are read for
   the patch parts; one whose write was refused leaves its old version live and is counted
   apart (`refused`), and the leg fails when no supersede landed. The gate records a refused
-  count above 0 and, on a fail, names the refusals to fix first: the passes masked fewer
-  versions than the model's lines price. Once the ended versions are past the recount's
+  count above 0. For a masking or daily posting step CPU under its line it names the
+  refusals first and the compaction bound's cost after them: the passes masked fewer
+  versions than the model's lines price, though a few refusals move the CPU little. Any
+  other fail names the bound's cost alone. Once the ended versions are past the recount's
   settle time, the masking pass runs on the shard, then the compaction pass, and the leg
   reads every replica's query and part logs. The hourly masking run and the daily posting
   step are timed apart. A lightweight delete on `postings` or `pair_postings`, under either
