@@ -1,7 +1,8 @@
 """The hosted embedders' token count: cl100k exactly, from the file in TIKTOKEN_CACHE_DIR,
 with no other count standing in. Where the encoding cannot load, a process serving one of
 them refuses to start, `loom doctor` fails, naming the variable, `loom code backfill --embed`
-refuses before it indexes, and a unit session stops at its start, naming the fetch."""
+refuses before it indexes, a unit session stops at its start, naming the fetch, and
+`make cl100k` fails after its fetch, naming a writable directory."""
 
 from __future__ import annotations
 
@@ -55,6 +56,10 @@ TEXTS = {
 # Where tiktoken keeps the pinned file, read before a test points TIKTOKEN_CACHE_DIR
 # elsewhere. A unit session does not start without it there (conftest).
 CACHED = _provider.cl100k_path()
+# The reasons `cl100k_missing` gives: an empty cache variable's carries its own fix, a
+# missing file's the caller's.
+EMPTY = "{} is set empty, so tiktoken keeps no cl100k file: unset it or name a directory"
+NO_FILE = "no file matching the cl100k pin at {}: {}"
 
 
 @pytest.mark.parametrize(("text", "tokens"), TEXTS.values(), ids=TEXTS.keys())
@@ -182,8 +187,72 @@ def test_a_cache_directory_set_empty_stops_the_session_naming_the_variable(
     monkeypatch.setenv(variable, "")
     with pytest.raises(pytest.UsageError) as stopped:
         unit_conftest.pytest_sessionstart(request.session)
-    assert str(stopped.value).startswith(f"{variable} is set empty")
-    assert "make cl100k" not in str(stopped.value)
+    assert str(stopped.value) == EMPTY.format(variable)
+
+
+@pytest.mark.parametrize(
+    ("environment", "reason"),
+    [
+        ({"TIKTOKEN_CACHE_DIR": ""}, EMPTY.format("TIKTOKEN_CACHE_DIR")),
+        ({"DATA_GYM_CACHE_DIR": ""}, EMPTY.format("DATA_GYM_CACHE_DIR")),
+        ({"TIKTOKEN_CACHE_DIR": "{tmp}"}, NO_FILE.format("{tmp}/{file}", "the caller's fix")),
+    ],
+    ids=["tiktoken-empty", "data-gym-empty", "no-file"],
+)
+def test_a_missing_file_names_the_callers_fix_and_an_empty_variable_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, environment: dict[str, str], reason: str
+) -> None:
+    """A fetch helps only where tiktoken keeps the file, which it does not where a cache
+    variable it reads is set empty."""
+    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+    monkeypatch.delenv("DATA_GYM_CACHE_DIR", raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value.format(tmp=tmp_path))
+    want = reason.format(tmp=tmp_path, file=_provider.CL100K_FILE)
+    assert _provider.cl100k_missing("the caller's fix") == want
+
+
+@pytest.mark.parametrize(
+    ("cache", "reason"),
+    [
+        ("present", None),
+        (
+            "missing",
+            NO_FILE.format("{cache}/{file}", "name a writable directory in TIKTOKEN_CACHE_DIR"),
+        ),
+        ("empty", EMPTY.format("TIKTOKEN_CACHE_DIR")),
+    ],
+    ids=["present", "missing", "empty"],
+)
+def test_make_cl100k_exits_0_with_the_file_and_names_the_fix_without_it(
+    tmp_path: Path, cache: str, reason: str | None
+) -> None:
+    """The target with a stand-in interpreter that runs this one for the check and exits 0
+    for the fetch, as unit tests reach no network, and as tiktoken's fetch does where it
+    cannot write the file. Each parameter is a make run of its own: the target is what is
+    checked."""
+    make = shutil.which("make") or pytest.skip("needs make")
+    python = tmp_path / "python"
+    python.write_text(
+        f'#!/bin/sh\ncase "$2" in *get_encoding*) exit 0 ;; esac\nexec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o755)
+    where = tmp_path / "cache"
+    where.mkdir()
+    if cache == "present":
+        assert CACHED is not None
+        shutil.copyfile(CACHED, where / _provider.CL100K_FILE)
+    env = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}}
+    env["TIKTOKEN_CACHE_DIR"] = "" if cache == "empty" else str(where)
+    result = run_inner([make, "cl100k", f"PYTHON={python}"], cwd=ROOT, env=env)
+    output = result.stdout + result.stderr
+    if reason is None:
+        assert (result.returncode, result.stderr) == (0, ""), output
+        return
+    # Make exits 2 when a recipe line fails, naming the line's own code.
+    assert result.returncode == 2 and "Error 1" in result.stderr, output
+    want = reason.format(cache=where, file=_provider.CL100K_FILE)
+    assert result.stderr.splitlines()[0] == want, output
 
 
 @pytest.fixture
