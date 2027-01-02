@@ -28,6 +28,10 @@ from tests.integration._redact import redact
 from tests.integration._resources import ch_target
 
 ROOT = Path(__file__).resolve().parents[2]
+# A server beside the content warehouses registered in the cell's Postgres refuses to start
+# with no backup destination (`content_backups.check_at_boot`); its workers alone write
+# there. Nothing listens at this one.
+BACKUP_DESTINATION = "http://127.0.0.1:9/backups/it"
 _STOP_GRACE_S = 10.0
 _LOG_TAIL = 4000
 
@@ -72,9 +76,7 @@ def loom_server(
     full_env = {
         **os.environ,
         "LOOM_SHUTDOWN_READY_DELAY_S": "0",
-        # A server beside the content warehouses another test registered in the cell's
-        # Postgres refuses to start with no destination. Its workers alone write there.
-        "LOOM_CONTENT_BACKUP_DESTINATION": "http://127.0.0.1:9/backups/it",
+        "LOOM_CONTENT_BACKUP_DESTINATION": BACKUP_DESTINATION,
         **env,
     }
     full_env["PYTHONPATH"] = os.pathsep.join(

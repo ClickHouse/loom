@@ -2211,7 +2211,7 @@ jobs:
       # The content tier (docs/development/testing.md#the-content-tier): a writer listener
       # starts only on a replicated batch log, so the log moves before any server starts.
       - name: Replicate the content batch log
-        run: python dev/ci_content_tier.py replicas
+        run: python dev/ci_content_tier.py
       # The service in front of Loom that signs a token per end user, so the isolation
       # gates' end-user cases run against the Postgres read paths too.
       - name: Test end-user issuer
@@ -2244,7 +2244,9 @@ jobs:
       # `loom content shard add` runs once a boot recorded the Postgres authority, which
       # every `loom` command checks.
       - name: Register a pooled content shard
-        run: python dev/ci_content_tier.py shard
+        run: >-
+          python -m server.cli content shard add --warehouse ci-pooled
+          --database loom_content_1 --writer localhost:8123 --apply
       - name: pytest the content tier
         env:
           LOOM_CONTENT_WRITER_PORT: "7800"

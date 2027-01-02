@@ -1,8 +1,6 @@
-"""The content tier of CI's integration-postgres job (`dev/ci_content_tier.py`,
-docs/development/testing.md#the-content-tier): the steps that start it run in the order
-its stores need, every server of the job takes the same listener settings, and the
-smoke test's steps take the settings and listener count of the servers booted before
-them."""
+"""The content tier of CI's integration-postgres job
+(docs/development/testing.md#the-content-tier): its steps, its servers' settings and
+`dev/ci_content_tier.py`'s move of the batch log."""
 
 from __future__ import annotations
 
@@ -14,6 +12,7 @@ import pytest
 import yaml
 
 from dev import ci_content_tier
+from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
 JOB = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][
@@ -42,19 +41,19 @@ def _processes(step: dict[str, Any]) -> int:
 
 def test_the_batch_log_replicates_after_the_migrations_and_the_shard_after_the_first_boot() -> None:
     [migrate] = _index("python -m server.cli migrate")
-    [replicas] = _index("python dev/ci_content_tier.py replicas")
-    [shard] = _index("python dev/ci_content_tier.py shard")
+    [replicas] = _index("python dev/ci_content_tier.py")
+    [shard] = _index("python -m server.cli content shard add")
     boots = _index("scripts/serve.sh")
     smoke = _index(SMOKE)
     assert migrate < replicas < boots[0] < shard < smoke[0]
 
 
-def test_every_server_takes_the_same_listener_settings_and_the_pytest_processes_none() -> None:
+def test_each_server_step_takes_the_same_tier_settings_and_the_job_env_takes_none() -> None:
     boots = [STEPS[i] for i in _index("scripts/serve.sh")]
     assert len(boots) == 2
-    settings = [_env(step, SERVER) for step in boots]
-    assert None not in settings[0].values()
-    assert settings[1] == settings[0]
+    tier = [_env(step, SERVER) for step in boots]
+    assert None not in tier[0].values()
+    assert tier[1] == tier[0]
     # A writer port lengthens the wait an org deletion states, which test cases check.
     assert not [name for name in JOB["env"] if name.startswith("LOOM_CONTENT_")]
 
@@ -70,14 +69,64 @@ def test_each_smoke_step_counts_the_listeners_of_the_servers_booted_before_it() 
         assert listeners == processes <= int(server["LOOM_CONTENT_WRITER_PORTS"])
 
 
-def test_the_clickhouse_of_ci_and_of_the_dev_stack_runs_the_keeper_the_replicas_need() -> None:
-    keeper = "deploy/clickhouse-config/keeper.xml"
-    config = (ROOT / keeper).read_text(encoding="utf-8")
+def test_the_clickhouse_of_ci_runs_the_keeper_the_replicas_need() -> None:
+    # compose.yaml mounts the same files (test_ci_clickhouse_matches_dev_compose.py).
+    config = (ROOT / "deploy/clickhouse-config/keeper.xml").read_text(encoding="utf-8")
     assert "<keeper_server>" in config and "<zookeeper>" in config
-    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    assert f"./{keeper}:/etc/clickhouse-server/config.d/keeper.xml:ro" in compose
     script = (ROOT / "dev/ci_start_clickhouse.sh").read_text(encoding="utf-8")
     assert '-v "$CFG/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro"' in script
+
+
+class _Client:
+    """A ClickHouse client whose batch log has engine `engine_full`; records commands."""
+
+    def __init__(self, engine_full: str) -> None:
+        self.engine_full = engine_full
+        self.commands: list[str] = []
+
+    def query(self, sql: str, parameters: dict[str, str]) -> Any:
+        assert parameters == {"db": "loom", "name": "content_batch_logs"}
+        engine = self.engine_full.split(" ", 1)[0].split("(", 1)[0]
+        return type("Result", (), {"result_rows": [(engine, self.engine_full)]})
+
+    def command(self, sql: str) -> None:
+        self.commands.append(sql)
+
+
+@pytest.fixture
+def schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "ch_database", "loom")
+
+
+def _verbs(commands: list[str]) -> list[str]:
+    return [" ".join(c.split()[:2]) for c in commands]
+
+
+@pytest.mark.usefixtures("schema")
+def test_the_batch_log_is_swapped_only_once_its_second_replica_is_in_sync() -> None:
+    client: Any = _Client("MergeTree ORDER BY (org_id, ns_id)")
+    assert ci_content_tier.replicate_batch_log(client) is True
+    assert _verbs(client.commands) == [
+        "DROP DATABASE",
+        "DROP TABLE",
+        "CREATE TABLE",
+        "INSERT INTO",
+        "CREATE DATABASE",
+        "CREATE TABLE",
+        "SYSTEM SYNC",
+        "EXCHANGE TABLES",
+        "DROP TABLE",
+    ]
+    r1, r2 = (c for c in client.commands if c.startswith("CREATE TABLE"))
+    assert "'r1')" in r1 and "'r2')" in r2
+    assert r2.split(" AS ")[1].startswith("loom.content_batch_logs_replicated ")
+
+
+@pytest.mark.usefixtures("schema")
+def test_a_replicated_batch_log_is_left_as_it_is_but_for_the_table_a_stopped_swap_left() -> None:
+    client: Any = _Client("ReplicatedMergeTree('/p', 'r1') ORDER BY (org_id, ns_id)")
+    assert ci_content_tier.replicate_batch_log(client) is False
+    assert client.commands == ["DROP TABLE IF EXISTS loom.content_batch_logs_replicated SYNC"]
 
 
 BATCH_LOG = (

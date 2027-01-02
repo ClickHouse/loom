@@ -276,11 +276,11 @@ async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards
             yield found
         finally:
             await cw.shut_down()
-            await _end_org_checks()
+            await end_org_checks()
             await cell.disconnect()
 
 
-async def _end_org_checks() -> None:
+async def end_org_checks() -> None:
     """End the org list checks the test's batches started (`org_lists.start_check`): one left
     running opens this process's Postgres pool again, on the shared database, while the next
     test makes its own."""

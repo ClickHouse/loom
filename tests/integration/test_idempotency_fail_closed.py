@@ -62,9 +62,11 @@ async def _app(
     from server.core.ch import set_query_tag
     from server.main import app
     from server.settings import settings
+    from tests.integration._spawn import BACKUP_DESTINATION
 
     set_query_tag("test.idempotency_fail_closed")
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "content_backup_destination", BACKUP_DESTINATION)
     token = mint_test_token(org=org, namespaces=[ns])
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
