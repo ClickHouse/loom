@@ -3028,11 +3028,11 @@ class BackendUnavailableError(LoomServerError):
     answers it so too where the request's check of the item sets could not be verified and
     neither read nor refused that row's set. A `knowledge.source.consolidate` confirm
     answers it so, before any count is read, when the caller's removal entries of a
-    namespace it counts cannot be judged: they could not be read, the gate check of a
-    lapsed one could not verify, or the org holds more of them than `label_removals_max`,
-    which hide copies from every caller. Nothing was changed, so it is `retryable`, but
-    past `label_removals_max` the same confirm is refused again until the org holds fewer
-    entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
+    namespace it counts cannot be judged: they or the caller's label scope could not be
+    read, the gate check of a lapsed one could not verify, or the org holds more of them
+    than `label_removals_max`, which hide copies from every caller. Nothing was changed,
+    so it is `retryable`, but past `label_removals_max` the same confirm is refused again
+    until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
@@ -3093,6 +3093,17 @@ class BackendUnavailableError(LoomServerError):
     (`section` names it), the export lease could not be read, or, on the route, the
     export's audit row could not be written, the lease was lost or the steps before the
     stream ran out of time: no pack was written; resend the call.
+
+    Under the Postgres authority, in an org that may hold labelled rows, `knowledge.list`
+    with `include_superseded` or `deleted_only` or in the `stale_since` order, and
+    `knowledge.legal_hold.get` with `documents`, `waiting_only` or `if_removed` for a
+    caller who may not read every row of the namespace, answer it with `reason:
+    "shadow_owed_too_many"` and a 5 s wait when more than 1,000 heads of the listed
+    namespaces' derived shadows, together, wait on their publication to ClickHouse: which
+    tombstones of moved documents to leave out could not be told, so nothing was listed.
+    Parked deliveries count and wait for an operator, who retries or removes them, as the
+    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
+    counts them; docs/operations/postgres.md); resend once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be

@@ -828,9 +828,7 @@ async def _opened(
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    kept = await served_counts.copies_served_apart(
-        org, (s.namespace for s in shown), op=OP, unread="opens_label_scope_unread"
-    )
+    kept = await served_counts.copies_served_apart(org, (s.namespace for s in shown), op=OP)
     counts = await bounded_gather(_AT_ONCE, [_held_if(org, s, s.namespace in kept) for s in shown])
     out = [
         ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)

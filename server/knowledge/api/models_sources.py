@@ -6733,9 +6733,9 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     the duplicate's items to the survivor with knowledge.source.update, then remove it with
     knowledge.source.remove, or record its duplicate_reason. A caller whose labels may hide
     a copy in a namespace it counts is answered no count, and its confirm is refused 422
-    labels_leave_rows_out.
-    While the org's removal entries cannot be read, or number more than
-    label_removals_max, every caller is answered no count and a confirm is refused 503
+    labels_leave_rows_out. While its removal entries cannot be judged (they or its label
+    scope cannot be read, the gate check of a lapsed one cannot verify, or the org holds
+    more than label_removals_max), it is answered no count and its confirm is refused 503
     label_state_unavailable: past the bound, again until the org holds fewer entries or an
     operator raises LOOM_LABEL_REMOVALS_MAX."""
 

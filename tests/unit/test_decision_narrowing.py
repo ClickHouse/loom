@@ -4885,7 +4885,7 @@ async def test_a_move_left_where_the_authority_alone_holds_its_head_is_removed(
 
     async def identities_at_keys(_org: str, namespace: str, keys: list[str]) -> list[Any]:
         assert namespace == MIRROR
-        return [(*dn.purge_store.EXTRACTOR, k, None, "m-1") for k in keys if k == _UNDER]
+        return [(*dn.purge_store.EXTRACTOR, k, None, "m-1", False) for k in keys if k == _UNDER]
 
     async def remove_moved(_org: str, _key: str, **kw: Any) -> str:
         removed.append(kw["to_key"])

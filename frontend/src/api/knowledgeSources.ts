@@ -529,7 +529,8 @@ export interface ConsolidateAnswer {
   preview_sha256: string;
   /** A registration the consolidation counts is read per item (`read_per_item`), your
    *  labels may hide a copy in a namespace it counts, or Loom could not judge them: no
-   *  count is answered, and only an admin whose labels hide no copy there confirms it. */
+   *  count is answered, no admin confirms one read per item or while Loom cannot judge
+   *  the labels, and otherwise only an admin whose labels hide no copy there confirms it. */
   counts_withheld: boolean;
   /** The counts are withheld because a registration is read per item: no signed-in admin
    *  confirms it, and it is finished by hand. Absent from an older server. */

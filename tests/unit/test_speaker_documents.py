@@ -37,12 +37,13 @@ S7 = "argMax(speaker_keys, version)"
 
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The Postgres memory authority, whose owed-heads statement answers these rows."""
+    """The Postgres memory authority, whose owed-heads statement answers these rows under
+    the one namespace it is asked about."""
     rows: list[dict[str, Any]] = []
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.knowledge_deliveries" in sql
-        return rows[: args[2]]
+    async def fetch(sql: str, org: str, namespaces: list[str], limit: int) -> list[dict[str, Any]]:
+        assert "loom.knowledge_deliveries" in sql and len(namespaces) == 1
+        return [{"namespace": namespaces[0], **row} for row in rows[:limit]]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)

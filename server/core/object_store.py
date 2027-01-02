@@ -421,6 +421,15 @@ def _store_errors() -> tuple[type[Exception], ...]:
     return (BotoCoreError, ClientError)
 
 
+def is_bucket_error(e: BaseException) -> bool:
+    """Whether `e` is what a boto3 call raises for a refused or failed request. Without
+    boto3 no call raised one."""
+    try:
+        return isinstance(e, _store_errors())
+    except ImportError:
+        return False
+
+
 def error_code(e: Exception) -> str:
     response = getattr(e, "response", None) or {}
     return str(response.get("Error", {}).get("Code", ""))

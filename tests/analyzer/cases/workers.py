@@ -921,8 +921,10 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
     )
     for identity in (_PERSON, D.SHARED):
-        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
-    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, kept=(), side_kept=(), ch=ch)
+    await D.delete_key_derived(
+        ORG, NS, ["note:c"], [(*_PERSON, "note:b")], cited=["note:b", "note:c"], ch=ch
+    )
     await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 
