@@ -96,9 +96,7 @@ def test_by_operation_a_viewer_s_summary_leaves_the_rows_out_of_rows_and_totals(
 ) -> None:
     """The roll-up's summary reads the operations from the events beside it, filtered or
     not: the same rows are left out."""
-    out, held = _summary(
-        monkeypatch, ["operation"], operation=operation, ch=_Recording(LEDGER)
-    )
+    out, held = _summary(monkeypatch, ["operation"], operation=operation, ch=_Recording(LEDGER))
     shown = {"memory.search": (1, 1.0), REDERIVE: (1, 0.25), STORED: (1, 0.0)}
     assert _rows(out, "operation") == (
         shown if operation is None else {operation: shown[operation]}
@@ -132,6 +130,8 @@ def test_the_cut_covers_every_source_worker_call_that_proves_a_turn() -> None:
     operations a viewer's summary judges by source."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    worker_calls = {name for name in OPERATIONS_BY_NAME if name.startswith("knowledge.source.worker.")}
+    worker_calls = {
+        name for name in OPERATIONS_BY_NAME if name.startswith("knowledge.source.worker.")
+    }
     assert worker_calls
     assert worker_calls <= set(source_names.ITEM_WORK_OPERATIONS)

@@ -728,9 +728,9 @@ async def _call(
     reply), `support` (no scenario or outcome, or none of its quotes found), `cap` (an org
     hold, a wait) or `wait` (too little of the pass left to start it, which says nothing
     of the provider)."""
+    from server.knowledge.app.source_names import spend_marked
     from server.llm.client import get_llm_client
     from server.llm.json_text import strip_code_fence
-    from server.knowledge.app.source_names import spend_marked
     from server.memory.app.decision_extract import no_model_error
     from server.workers.cost_event import emit_worker_cost_event_for, write_marked_cost_event_for
     from server.workers.status import set_worker_identity

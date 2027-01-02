@@ -18,9 +18,9 @@ from server.knowledge.api.models_catalog import CostView
 from server.knowledge.app import catalog_costs
 from server.knowledge.domain.catalog_card import COST_WINDOW_DAYS, Viewer
 from server.knowledge.domain.mining import LEDGER_OPERATION as MINING
-from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -100,9 +100,14 @@ def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
     assert home_params["ids"] == ["s-chat", "s-dm"]
     # A per-item source's rows are not read; with none other, nothing is.
-    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=recorder))  # type: ignore[arg-type]
+    asyncio.run(
+        catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=recorder)
+    )  # type: ignore[arg-type]
     assert recorder.sent[1][1]["ids"] == ["s-chat"]
-    assert asyncio.run(catalog_store.source_costs(ORG, NS, ["s-dm"], per_item=["s-dm"], ch=recorder)) == {}  # type: ignore[arg-type]
+    assert (
+        asyncio.run(catalog_store.source_costs(ORG, NS, ["s-dm"], per_item=["s-dm"], ch=recorder))
+        == {}
+    )  # type: ignore[arg-type]
     assert len(recorder.sent) == 2
     for sql, params in recorder.sent:
         assert params["days"] == COST_WINDOW_DAYS and params["n"] == len(params["ids"])

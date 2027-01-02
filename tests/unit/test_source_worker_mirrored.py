@@ -719,7 +719,7 @@ def test_each_call_of_a_mirrored_source_s_turn_is_marked(
             KnowledgeSourceWorkerPutInput(**turn, claim=claimed.claim, **ops._upload())
         ),
         "renew": lambda: turns.handle_knowledge_source_worker_renew(
-            KnowledgeSourceWorkerRenewInput(**turn, claim=claimed.claim)
+            KnowledgeSourceWorkerRenewInput(**turn, claim=claimed.claim, budget_want_rps=1.0)
         ),
         "commit": lambda: turns.handle_knowledge_source_worker_commit(
             KnowledgeSourceWorkerCommitInput(**turn, claim=claimed.claim, seq=1)

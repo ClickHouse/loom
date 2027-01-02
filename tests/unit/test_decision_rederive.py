@@ -851,7 +851,7 @@ async def test_a_call_booked_to_a_per_item_source_writes_a_marked_row(
 
     async def complete(*_a: Any, **_k: Any) -> Any:
         cost_accumulator.report_llm("gpt-4.1-mini", 2000, 300)
-        return SimpleNamespace(text="{}")  # unreadable: the try fails as the provider's
+        return SimpleNamespace(text="not JSON")  # unreadable: the try fails as the provider's
 
     def ordinary(**kw: Any) -> None:
         booked.append((False, kw, source_context.ledger_args()))
@@ -880,7 +880,9 @@ async def test_a_call_booked_to_a_per_item_source_writes_a_marked_row(
         "namespace": "team",
         "operation": rd.OPERATION,
     }
-    assert args == ({"removal_id": "rm-1"} if source is None else {"source_id": source_id, "removal_id": "rm-1"})
+    assert args == (
+        {"removal_id": "rm-1"} if source is None else {"source_id": source_id, "removal_id": "rm-1"}
+    )
     assert spend.calls == 1
 
 
