@@ -8,8 +8,11 @@ erasures that source worker setup writes (an approval, an account enrollment) ar
 by; the session sagas that will still run, which a session delete reuses and caps by;
 the erasures not completed, which the boot copy of the conversation messages' saved
 state leaves out; the namespaces an org holds rows in, as an org deletion finds them,
-which the evidence pack narrows to the caller's org-wide scope; and whether the user
-erasures a fence read name one of a set of people (`names_a_person`).
+which the evidence pack narrows to the caller's org-wide scope; whether the user
+erasures a fence read name one of a set of people (`names_a_person`); and the decisions a
+completed speaker erasure recorded for its purge, or a speaker erasure's wait rows name,
+whose rows in a namespace's derived shadow the lineage worker's residue pass takes
+(`decisions_erased`, `decisions_released`).
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -19,12 +22,21 @@ first step and its end after the last; under the ClickHouse authority they read
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import aliases
 from server.core import pg
 from server.erasure.domain.scopes import Unfinished, may_cover, unfinished
-from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps_pg
+from server.erasure.store import (
+    census,
+    hold_waits,
+    ledger,
+    org_deletions,
+    pg_ledger,
+    speaker_items,
+    steps_pg,
+)
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
@@ -125,6 +137,96 @@ async def names_a_person(
         if any(s.lower() in erased for s in found):
             return True
     return False
+
+
+async def _completed_speaker_erasures(org: str) -> dict[str, int]:
+    """erasure id -> when it was requested (Unix nanoseconds, the earlier of the ledgers'),
+    for each of the org's speaker erasures that completed in every ledger that holds it.
+    An erasure either ledger holds unfinished, running again or abandoned, is none."""
+    rows = list(await ledger.speaker_erasures(org))
+    if pg.enabled():
+        rows += await pg_ledger.speaker_erasures(org)
+    unfinished: set[str] = set()
+    requested: dict[str, int] = {}
+    for r in rows:
+        eid = str(r["eid"])
+        if not r["done"]:
+            unfinished.add(eid)
+        at = int(r["requested_s"]) * 10**9
+        requested[eid] = min(requested.get(eid, at), at)
+    return {eid: at for eid, at in requested.items() if eid not in unfinished}
+
+
+class Erased(NamedTuple):
+    """The bounds of the versions of a decision a completed speaker erasure's purge saw
+    (Unix nanoseconds). `whole`: up to it the purge took every version and copy, frozen
+    ones included. `judged`: up to it, past `whole`, a version is judged as a privacy
+    cause's: the item's record in ClickHouse under the Postgres authority, where a build
+    before this one stamped a copy written back from Postgres at the read that wrote it,
+    which may follow the purge."""
+
+    whole: int
+    judged: int
+
+
+async def decisions_erased(
+    org: str, namespace: str, memory_keys: Collection[str]
+) -> dict[str, Erased]:
+    """Each of `memory_keys`, the extractor's decisions under `namespace`, that a completed
+    speaker erasure recorded for its decision purge (`speaker_items.decision_item`), with
+    the bounds of the versions that purge saw (`Erased`; of several erasures, the latest):
+    the record of a saga that purged every version and copy of the decision, frozen ones
+    included, which an earlier build ran under the namespace's name alone. The saga
+    purges a key after it records it, a late extraction it finds after its decisions step
+    started too, so a key's bound is the later of the step's start and the item's record
+    in ClickHouse (`speaker_items.recorded_decisions`). Under the Postgres authority a read
+    of the items writes back to ClickHouse those it lacks, which a build before this one
+    stamped at the read, so there the item's record bounds only the versions judged as a
+    privacy cause's, and the step's start those taken whole. ClickHouse's ledger row
+    records the step's start in its `detail` (`ledger.decisions_started`), which Postgres's
+    ledger does not keep; an erasure whose row records none (a build before the step
+    recorded it, or a ClickHouse row gone) answers its request's time. An erasure still
+    running and one either ledger holds unfinished record nothing here
+    (`_completed_speaker_erasures`). Under the Postgres authority both ledgers and both
+    copies of the items are read. A record lives as long as its ledger row: about 90 days
+    after the request."""
+    if not memory_keys:
+        return {}
+    completed = await _completed_speaker_erasures(org)
+    if not completed:
+        return {}
+    texts = {speaker_items.key_text((namespace, *EXTRACTOR_WRITER, k)): k for k in memory_keys}
+    recorded = await speaker_items.recorded_decisions(org, list(completed), namespace, list(texts))
+    if not recorded:
+        return {}
+    started = await ledger.decisions_started(org, sorted({eid for eid, _text in recorded}))
+    items_bound = not pg.enabled()
+    found: dict[str, Erased] = {}
+    for (eid, text), item_at in recorded.items():
+        step_at = started[eid] * 10**6 if eid in started else completed[eid]
+        judged = max(step_at, item_at)
+        old = found.get(texts[text], Erased(0, 0))
+        whole = judged if items_bound else step_at
+        found[texts[text]] = Erased(max(old.whole, whole), max(old.judged, judged))
+    return found
+
+
+async def decisions_released(
+    org: str, namespace: str, memory_keys: Collection[str]
+) -> dict[str, int]:
+    """Each of `memory_keys`, the extractor's decisions under `namespace`, that a speaker
+    erasure's wait row for a held document names (`hold_waits.speaker_decision_keys`):
+    a decision the release of the document, or a mining of it while held, purged for the
+    erasure, which an earlier build ran under the namespace's name alone, with the
+    newest write of such a row (Unix nanoseconds). Each write that adds a key is followed
+    by a purge of every key the row names, but a write that adds none (a hold's change,
+    the release's end) is not, so the bound may pass the last purge. A row stays 90 days
+    after its release."""
+    if not memory_keys:
+        return {}
+    texts = {speaker_items.key_text((namespace, *EXTRACTOR_WRITER, k)): k for k in memory_keys}
+    named = await hold_waits.speaker_decision_keys(org, list(texts))
+    return {texts[text]: at for text, at in named.items() if text in texts}
 
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:

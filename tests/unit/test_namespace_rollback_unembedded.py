@@ -338,6 +338,7 @@ async def test_a_reinstated_stub_mirrors_its_version(
         content_sha256=sha256_value("a value"),
         verified_by="human:u-7",
         verified_sha256=sha256_value(attested),
+        readers=["u-9"],
     )
     calls["historical"][0] = version
     action = dataclasses.replace(_action("plain", "reinstate", 10), user_id="u-7", session_id="s-7")

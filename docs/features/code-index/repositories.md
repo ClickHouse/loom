@@ -148,8 +148,12 @@ Rules:
   `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
-  with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
-  the repository with a `name`. An entry
+  with `REPO_EXISTS`. A branch already indexed is refused naming no namespace and
+  offering no join, since the index may be a closed one you do not read, and a taken
+  namespace is refused naming the namespace the add would get
+  ([what an add tells](../../architecture/security.md#what-an-add-tells-of-a-closed-repository)):
+  read or join an index `code.repos` lists instead, or, where only the namespace is
+  taken, add the repository with a `name`. An entry
   [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
   namespace of the indexer's own entry, so both get the other name. A branch of an
   operator-configured entry

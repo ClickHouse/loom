@@ -1081,6 +1081,15 @@ async def _stored_answer_admitted(
     return held
 
 
+def _replay_marked(hit: CacheHit) -> None:
+    """Mark the replay of a marked call's stored answer (`request_work.mark_mirrored`),
+    which carries the flag the first call was answered with (`request_work.flag_response`):
+    no handler runs to mark the resend, and its ledger row, log lines and spans go where the
+    first call's went. An answer of an op whose own field `mirrored` is true is marked too."""
+    if isinstance(hit.body, dict) and hit.body.get("mirrored") is True:
+        request_work.mark_mirrored()
+
+
 async def _handler_checks_held(target: Target, hit: CacheHit) -> bool:
     """Whether the caller holds each role the stored answer `hit` records on its
     namespace (`CacheHit.handler_checks`), in the org the call is admitted in: the checks
@@ -1704,6 +1713,7 @@ async def idempotency_check(
         # leaves their rows, as the first call's handler did.
         await _platform_admitted(op, auth, transport=transport)
         await _replay_recorded(op, auth, target, input_obj, cached.hit)
+        _replay_marked(cached.hit)
         idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
         reach.note_served()  # the stored answer is the call's reply
     elif cached.conflict:

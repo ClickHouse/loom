@@ -174,6 +174,23 @@ async def _candidates(
     return "readable", cfgs, []
 
 
+async def _activity(
+    org: str, window: report.Window, clients: tuple[str, ...], namespaces: list[str]
+) -> dict[str, tuple[int, int]]:
+    """The window's activity of `namespaces`, a statement per MAX_SCOPE_NAMESPACES of them
+    (the most a parameter holds), run at once: a namespace outside the scope is in no
+    statement, so it neither takes the read past the budget nor fills a LIMIT."""
+    step = report.MAX_SCOPE_NAMESPACES
+    repo = CodeRepo()
+    parts = await gather_or_cancel(
+        *(
+            repo.scope_activity(org, window, clients, namespaces=namespaces[i : i + step])
+            for i in range(0, len(namespaces), step)
+        )
+    )
+    return {ns: n for part in parts for ns, n in part.items()}
+
+
 async def resolve_scope(
     inp: ScopeInput,
     *,
@@ -194,11 +211,7 @@ async def resolve_scope(
     repos = report.repository_labels(entries.values())
     activity: dict[str, tuple[int, int]] = {}
     if cands:
-        # Org-wide when the list would not fit a parameter; the ranking reads the scope's.
-        named = None if kind == "readable" or len(cands) > report.MAX_SCOPE_NAMESPACES else cands
-        activity = await report_reads(
-            op, lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named)
-        )
+        activity = await report_reads(op, lambda: _activity(org, window, clients, cands))
     kept, left_out, capped = report.keep_active(repos, activity, max_repositories=max_repositories)
     listed = (
         kept

@@ -53,8 +53,8 @@ from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+# The summary's cut keeps every row of the nine operations of work on a source's items.
+pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 
 NOW = datetime.now(UTC)

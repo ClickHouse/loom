@@ -6,7 +6,8 @@ materialized view.
     python scripts/codegen/content_schema.py --check  # exit 1 when it is stale
 
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
-`ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
+`ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column, an
+`ALTER TABLE … ADD INDEX IF NOT EXISTS` of one index or an `ALTER TABLE … MODIFY SETTING`
 folded into it, an `ALTER TABLE … MODIFY TTL` of one line replacing its TTL (a trailing
 `SETTINGS materialize_ttl_after_modify = 0` changes no definition), and a
 `DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO` as written; a
@@ -41,6 +42,7 @@ TARGET = GeneratedFile(ROOT / "schemas" / "content_schema.sql", COMMAND)
 
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", re.DOTALL)
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
+_ADD_INDEX = re.compile(r"ALTER TABLE (\w+) ADD INDEX IF NOT EXISTS (\w+) (.+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
 _MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
 # The TTL stops before any `SETTINGS`, so only the one setting that changes no definition
@@ -164,6 +166,8 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                 column = _COLUMN.fullmatch(found[2].strip())
                 assert column is not None
                 out[found[1]].columns.setdefault(column[1], column[2])
+            elif found := _ADD_INDEX.fullmatch(statement):
+                out[found[1]].indexes.setdefault(found[2], found[3].strip())
             elif found := _MODIFY.fullmatch(statement):
                 out[found[1]].settings.update(_settings(found[2]))
             elif found := _MODIFY_COLUMN.fullmatch(statement):

@@ -135,8 +135,9 @@ class CodeBranchDiffOutput(AudienceEcho):
     # With `overlaps`: the other readable namespaces of the repository that change a
     # definition `namespace` changes, against the same `against`.
     overlaps: list[BranchDiffOverlap] = Field(default_factory=list)
-    # Namespaces the overlap read left out, each {namespace, reason}: `not_readable`,
-    # `not_indexed` or `over_cap`.
+    # Namespaces the overlap read left out, each {namespace, reason}: `not_readable` (only
+    # one `code.repos` lists to the caller and any `audience` reads), `not_indexed` or
+    # `over_cap`.
     overlaps_skipped: list[dict[str, str]] = Field(default_factory=list)
     # Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale).
     as_of: dict[str, Any] = Field(default_factory=dict)

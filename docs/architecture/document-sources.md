@@ -3922,10 +3922,19 @@ same code for any cause. The exceptions are these:
      grant to marked work, models or outcome fields.
    - Its work figures (statements, rows and bytes read, chunks injected, `llm_calls`,
      `response_tokens`, the stored duration) and the outcome fields a model call can
-     change (`success`, `error_code`, `status_class`) go to a platform admin only, in the
-     deployment's event views. Its `model`, and the unpriced count that tells of it, go
-     only to an org admin of the org on a token it uses itself, in `cost.summary` and
-     `cost.budget_status`. The error-rate and model metrics leave marked requests out.
+     change (`success`, `error_code`, `status_class`) go to a platform admin only, in
+     the deployment's event views. Who called, which operation and when (`subject`,
+     `operation`, `ts`, `request_id`) show in the event reads and the SQL surface's
+     events view (`sql_v1_agent_events`), which list each marked call of a source
+     worker. Where a worker subject serves a single per-item source, a viewer can
+     therefore count that subject's calls per turn, such as its `put` calls between a
+     claim and its commit: a per-turn count of the items it wrote or listed, which
+     `counts_shown` withholds from every caller elsewhere. That residual is accepted:
+     with the operation and the agent masked the rows would stay countable by subject
+     and time, and leaving them out would remove the audit trail. Its `model`, and the
+     unpriced count that tells of it, go only to an org admin of the org on a token it
+     uses itself, in `cost.summary` and `cost.budget_status`. The error-rate and model
+     metrics leave marked requests out.
      The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
      neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
@@ -4470,12 +4479,13 @@ the public fallback. No reranking provider receives the provisional pools.
   ledger rows out whole: until the fold below carries a marked request's spend, a
   mirror's spend is in no fleet or consumer total.
 - **Private events have separate physical storage.** Ordinary events stay in
-  `agent_events`; marked requests, mirror workers and the decision mining worker's
-  runs of a per-item source, a marked row in the source's namespace, write
-  `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
-  namespaces. Analysts read ordinary events through a signed, namespace-scoped view.
-  Their grants cover neither physical event table, so its storage metadata is also
-  private.
+  `agent_events`; marked requests (a source worker's calls of a per-item source's turn
+  among them), mirror workers, and the decision mining worker's runs and the
+  re-derivation worker's calls booked to a per-item source, each a marked row in the
+  namespace it books to, write `agent_events_private`. The ordinary table's CHECK
+  excludes marked rows and mirror namespaces. Analysts read ordinary events through a
+  signed, namespace-scoped view. Their grants cover neither physical event table, so its
+  storage metadata is also private.
   `loom ch-setup --apply-analyst-sql` verifies the native policy definitions in
   Loom's database before granting access to the views.
 - **Private event reads are folded and masked.** The analytics export and
@@ -4538,10 +4548,13 @@ false; ordinary delegation drops it. See the
 A multi-entry MCP batch refuses every response-bearing marked entry with the same
 instruction to send it individually, including denied and empty entries. Notifications
 remain silent. It discards each marked entry's complete frame before buffering it or
-awaiting another entry. Single calls and one-entry arrays
-retain checked reads. Each entry gets fresh local state before routing or screening;
-the enclosing HTTP request keeps a monotonic mark through later ordinary entries,
-streaming and cleanup. Middleware task boundaries do not clear that owner.
+awaiting another entry. A source worker's calls of a turn are refused there before they
+run, with the same instruction (`Operation.retains_no_payload`, `Operation.sent_alone`):
+any of them may be marked once it proves a per-item source's turn, and a write that had
+landed would be written again by the call sent alone. Single calls and one-entry arrays
+retain checked reads. Each entry gets fresh local state before routing or screening; the
+enclosing HTTP request keeps a monotonic mark through later ordinary entries, streaming
+and cleanup. Middleware task boundaries do not clear that owner.
 
 A mirrored source's documents are never kept past it: `remove` retires every one it owns,
 or removes them for good with `delete_documents`, and so do a disconnect, a SCIM deactivation, the owner

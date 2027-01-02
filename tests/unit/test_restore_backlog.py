@@ -28,6 +28,11 @@ def test_a_stub_sets_every_column_a_search_document_persists() -> None:
     assert set(restore_backlog.STUB_COLUMNS) == set(EMBEDDING_PERSISTED_COLS)
 
 
+def test_a_stub_and_a_copy_take_the_reader_list_of_their_head() -> None:
+    assert "m.readers AS readers" in restore_backlog._STUBS
+    assert "h.readers AS readers" in restore_backlog._RECOPY
+
+
 def test_the_window_starts_late_delivery_s_before_the_point_less_the_margin() -> None:
     assert restore_backlog.window_start(AFTER) == START
 

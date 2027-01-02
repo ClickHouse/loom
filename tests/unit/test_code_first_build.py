@@ -897,6 +897,36 @@ async def test_a_commit_of_another_branch_is_known_through_a_namespace_the_calle
     assert (out.verdict, out.causes) == ("unknown", ["sha_unknown"])
 
 
+@pytest.mark.asyncio
+async def test_a_branch_the_caller_cannot_read_is_never_a_containing_one(
+    wired, monkeypatch
+) -> None:
+    """The mirror's 26.2 branch, which a namespace hidden from the caller indexes, contains
+    the commit. It is not listed among the containing namespaces or branches, it is not
+    the nearest one, and with nothing indexed it does not make the commit merged."""
+    import server.code.domain.index.repos as repos
+
+    _, git, src, _ = wired
+    cfgs = [_Cfg(NS, "master"), _Cfg("code-clickhouse-26-3", "26.3")]
+    cfgs.append(_Cfg("code-clickhouse-26-2", "26.2"))
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    _readable(monkeypatch, "code-clickhouse-26-3")
+    git.commits[MERGE] = (1789470419, ["master", "26.3", "26.2"])
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert out.containing_namespaces == [NS, "code-clickhouse-26-3"]
+    assert out.nearest_namespace == "code-clickhouse-26-3"
+    assert out.containing_branches == ["master", "26.3"]
+
+    git.commits[HEAD] = (1789470419, ["26.2"])
+    src.naming = [_row("e" * 40, STALE, 119986, -60)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=HEAD, pr_number=119986)
+    )
+    assert (out.verdict, out.causes) == ("built", ["pr_not_merged"])
+    assert (out.containing_namespaces, out.nearest_namespace) == ([], "")
+    assert out.containing_branches == []
+
+
 def test_sdk_and_mcp_surfaces_name_the_op() -> None:
     import inspect
 

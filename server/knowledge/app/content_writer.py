@@ -1407,11 +1407,12 @@ async def _keys(
 ) -> tuple[source_keys.BatchKeys, HeldSet | None]:
     """Step 2: the key that seals each write's new version, the keys of the stored versions
     the batch opens (the live version a write reuses vectors from, the version a sealed
-    metadata change or a carry of per-document rows seals under) and the namespace's active
-    holds, in one statement; a new address's key, made by Postgres, in one more. A stored
-    version whose source key is gone opens through a legal hold's `held_keys` row on the
-    shard, read only when there is one. Holds None: more were active than a build takes, or
-    one did not parse, so every document is held."""
+    metadata change or a carry of per-document rows seals under), the namespace's active
+    holds and, for a batch whose chunks hold keys, the org's speaker key, in one statement;
+    a new address's key, made by Postgres, in one more. A stored version whose source key is
+    gone opens through a legal hold's `held_keys` row on the shard, read only when there is
+    one. Holds None: more were active than a build takes, or one did not parse, so every
+    document is held."""
     addresses = {_address(b, e) for e in entries if e.op is Op.WRITE}
     opened: list[StoredHead] = []
     for e in entries:
@@ -1429,6 +1430,7 @@ async def _keys(
             addresses,
             {_key_ref(b, h) for h in opened},
             b.holds_of or b.entry.namespace,
+            speaker=any(s.keys for e in entries for s in e.segments),
         )
     missing = addresses - found.sealing.keys()
     if missing:
@@ -1686,10 +1688,13 @@ def _index(
     group: Group,
     index: int,
     operation: str,
+    speaker: content_seal.SpeakerKey | None,
 ) -> None:
     """The postings, pairs, `chunk_terms` rows and `term_df` deltas of version
     `content_version` of `e`'s document, from `e`'s segments and contexts, under its group's
-    `index`. `chunk_terms` and `term_df` count words alone."""
+    `index`, each chunk's keys hashed under a subkey of the org's `speaker` key
+    (`content_seal.lookup_key_hmacs`), which a batch whose chunks hold keys reads (`_keys`).
+    `chunk_terms` and `term_df` count words alone."""
     postings, pairs = cb.postings_and_pairs(
         org_id=b.entry.org_id,
         ns_id=b.entry.ns_id,
@@ -1701,7 +1706,8 @@ def _index(
     )
     built.rows["postings"] += [p._asdict() for p in postings]
     built.rows["pair_postings"] += [p._asdict() for p in pairs]
-    built.rows["chunk_terms"] += cb.chunk_terms(e.doc_key, postings)
+    ident = {**b.ids(), "doc_key": e.doc_key, "content_version": content_version}
+    built.rows["chunk_terms"] += cb.chunk_terms(ident, postings, e.segments, speaker)
     counted = group.namespace_wide and not e.head.get("label_set_id")
     token = content_postings.dedup_token(
         b.entry.org_id, b.entry.ns_id, e.doc_key, content_version, operation
@@ -1747,7 +1753,7 @@ async def _new_version(
         doc = content_seal.new_document_key()
         sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
         built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
-        _index(b, built, e, cv, group, index, f"write:{version}")
+        _index(b, built, e, cv, group, index, f"write:{version}", keys.speaker)
         chunks = [
             content_vectors.NewChunk(
                 s.chunk,
@@ -1896,7 +1902,9 @@ async def _head_change(
     if reindexes and e.group is not None:
         index = indexes[e.group.id]
         restored = f"restore:{version}"
-        await _off_loop(_index, b, built, e, e.content_version, e.group, index, restored)
+        await _off_loop(
+            _index, b, built, e, e.content_version, e.group, index, restored, keys.speaker
+        )
 
 
 async def _commit(

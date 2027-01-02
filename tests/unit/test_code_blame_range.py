@@ -757,6 +757,36 @@ async def test_lines_only_reads_no_tracker_facts_and_no_release_points(wired, mo
 
 
 @pytest.mark.asyncio
+async def test_a_trunk_hidden_from_the_caller_is_not_named(wired, monkeypatch) -> None:
+    """The caller reads the release branch only. A trunk `code.repos` does not list to it
+    is left out of the ledger leg unnamed; one it lists is named as not readable."""
+    import server.auth.authz as authz
+    import server.code.app.repos as code_repos
+
+    shown: set[str] = set()
+
+    async def _only(org: str, ns: str, role: Any) -> bool:
+        return ns == "code-clickhouse-26-3"
+
+    async def _listed(auth: Any, org: str, namespaces: Any) -> frozenset[str]:
+        return frozenset(n for n in namespaces if n in shown)
+
+    monkeypatch.setattr(authz, "row_reach", _only)
+    monkeypatch.setattr(code_repos, "listed", _listed)
+    base = {"stage": "last_touched", "org": ORG, "path": PATH, "start_line": 10, "end_line": 12}
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(namespace="code-clickhouse-26-3", from_sha=BASE, **base)
+    )
+    assert "skipped" not in out.legs["ledger"]
+    assert f'"{NS}"' not in out.model_dump_json()
+    shown.add(NS)
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(namespace="code-clickhouse-26-3", from_sha=BASE, **base)
+    )
+    assert out.legs["ledger"]["skipped"] == [{"namespace": NS, "reason": "not_readable"}]
+
+
+@pytest.mark.asyncio
 async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_read_them(
     wired, monkeypatch
 ) -> None:

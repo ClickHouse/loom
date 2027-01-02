@@ -308,8 +308,9 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInp
     """Which release branches still carry the bug this fix removed, and the exact PR to
     cherry-pick there? Name the merged fix (`pr_number`) or the issue it closes
     (`issue_number`: the tracker graph's `fixes` edges name the PR). Per release-branch
-    namespace of the same repository (every one configured, newest first, or `branches`
-    — namespaces or versions such as `26.4`), three legs meet: the tracker's
+    namespace of the same repository (the eight newest the caller reads among the 64
+    newest configured, or `branches` — namespaces or versions such as `26.4`, authorized
+    first, fail closed), three legs meet: the tracker's
     backport record (`is_backport_pr`, `upstream_pr_number` / "Backport #N to X:",
     `base_branch`, merged or open) beside the branch ledger's merged backports; the
     fix's first release (`minor_version`: a branch cut at or after it carries the fix);
@@ -330,7 +331,7 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInp
     # An issue the fix closes: the tracker graph's `fixes` edges name the PR.
     issue_number: int = Field(default=0, ge=0)
     # Release branches to check, as namespaces or versions (`26.4`), at most 8; empty =
-    # every configured release branch of the repository the caller can read.
+    # the eight newest release branches of the repository the caller reads.
     branches: list[str] = Field(default_factory=list, max_length=8)
     # At most this many touched functions (1–8) are looked up on each branch.
     max_symbols: int = Field(default=8, ge=1, le=8)
@@ -355,8 +356,9 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInp
 
 
 class CodeBackportGapOutput(AudienceEcho):
-    # Configured release branches this caller cannot read,
-    # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
+    # Configured release branches this caller cannot read, skipped, that `code.repos` lists
+    # to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named.
+    # Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
@@ -419,16 +421,16 @@ class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceIn
     loom.code_backport_gaps, written nightly by the `code_backport_gaps`
     worker — one `code.backport_gap(exact, history)` per labelled fix of the
     last 90 days — gaps first, newest fix first, with counts per verdict.
-    `branch` names one release-branch namespace or version (`26.6`); unset
-    reads every configured release branch of the repository. `wanted_only`
+    `branch` names one release-branch namespace or version (`26.6`), authorized
+    first, fail closed; unset reads the eight newest release branches of the
+    repository the caller reads among the 64 newest configured. `wanted_only`
     (default) keeps the fixes the maintainers labelled (`pr-must-backport*`
     on the ledger, QA's `backport_required`); every row carries whether a
     `v<branch>-must-backport` label names that branch (`wanted_branch`).
-    Addressed at the trunk's CODE namespace; every branch namespace is
-    authorized first, fail closed."""
+    Addressed at the trunk's CODE namespace."""
 
-    # One release branch, as a namespace or a version (`26.6`); "" = every configured
-    # release branch the caller can read.
+    # One release branch, as a namespace or a version (`26.6`); "" = the eight newest
+    # release branches the caller reads.
     branch: str = Field(default="", max_length=128)
     # Keep only the fixes labelled for backport; false also returns unlabelled fixes.
     wanted_only: bool = True
@@ -439,12 +441,13 @@ class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceIn
 
 
 class CodeBackportGapsOutput(AudienceEcho):
-    # Configured release branches this caller cannot read,
-    # skipped (never silently): [{namespace, reason}]. Empty when branches were named.
+    # Configured release branches this caller cannot read, skipped, that `code.repos` lists
+    # to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named.
+    # Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
-    # the branch asked for ('' = every configured release branch)
+    # the branch asked for ('' = none named)
     branch: str = ""
-    # The namespace of the branch asked for; "" when every branch was read.
+    # The namespace of the branch asked for; "" when none was named.
     branch_namespace: str = ""
     # the release-branch namespaces the rows cover, newest first
     branches: list[str] = Field(default_factory=list)
@@ -464,9 +467,10 @@ class CodeBackportGapsOutput(AudienceEcho):
     wanted_only: bool = True
     # The merge-time lower bound applied (ISO-8601 UTC): now minus `days`.
     since: str = ""
-    # the table's state for this trunk: {fixes, rows, first_computed, last_computed}
+    # the table's state for this trunk on `branches`: {fixes, rows, first_computed,
+    # last_computed}
     computed: dict[str, Any] = Field(default_factory=dict)
-    # no pass has written this trunk yet, or the last pass is older than two intervals
+    # a branch of `branches` has no row yet, or its newest row is older than two intervals
     stale: bool = False
     # Wall time of the read, in milliseconds.
     ms: int = 0
@@ -599,7 +603,8 @@ class CodeBlameRangeOutput(AudienceEcho):
     # most 20.
     unmapped_commits: list[str] = Field(default_factory=list)
     # {blame{status, warm, ms, window_commits, graph_truncated},
-    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable},
+    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable,
+    #  `code.repos` lists it to the caller and any `audience` reads it},
     #  introduced{status ok|skipped, ms, git_calls, demoted, promoted, blameless}}
     legs: dict[str, Any] = Field(default_factory=dict)
     # How `first_release` was derived; "" when the mirror has no branch-cut tags.
@@ -1008,11 +1013,12 @@ class CodeFirstBuildOutput(AudienceEcho):
     candidates_total: int = 0
     # the PR's own head builds, oldest first (≤ 8)
     own_builds: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
-    # mirror branches whose head contains the sha, and the namespaces on them
+    # mirror branches whose head contains the sha; a branch that only namespaces you
+    # cannot read index is left out
     containing_branches: Annotated[list[str], CONTENT] = Field(default_factory=list)
-    # The repository's namespaces whose branch contains the commit.
+    # The repository's namespaces the caller reads whose branch contains the commit.
     containing_namespaces: list[str] = Field(default_factory=list)
-    # the lowest release-branch namespace containing it, else the own branch's
+    # the lowest release-branch namespace among them, else the own branch's
     nearest_namespace: str = ""
     # What the tracker's build view can show; "" when the tracker was not read.
     note: str = ""
