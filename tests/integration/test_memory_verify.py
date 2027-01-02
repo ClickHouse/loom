@@ -12,9 +12,7 @@ one namespace attests there, and a row past its expiry takes no attestation.
 
 from __future__ import annotations
 
-import asyncio
 import sys
-import time
 import uuid
 from pathlib import Path
 
@@ -300,9 +298,12 @@ async def test_a_token_scoped_to_one_namespace_attests_by_key_and_by_id(
 @pytest.mark.asyncio
 async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> None:
     """Once `memory.get` no longer finds a row whose expiry passed, `memory.verify`
-    answers `found=false` by key and by id, for an attestation and a revoke, and the row
-    keeps the version the set wrote."""
+    answers `found=false` by key and by id, for an attestation and a revoke, each changing
+    nothing: the stored row is the version the set wrote, with no attestation. A read by
+    id answers the row as missing too."""
     from loom import Agent
+
+    from tests.integration._eventually import eventually
 
     ns = f"vf-{uuid.uuid4().hex[:6]}"
     tok = _human_token(org=ORG, namespaces=[ns], subject="alice")
@@ -312,10 +313,13 @@ async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> 
         w = await a.memory.set(
             "standup_room", "Room 4 this week.", memory_type="semantic", ttl_seconds=1
         )
-        deadline = time.monotonic() + 30
-        while await a.memory.get("standup_room"):
-            assert time.monotonic() < deadline, "the row was still served 30 s after its expiry"
-            await asyncio.sleep(0.5)
+
+        async def hidden() -> bool:
+            return not await a.memory.get("standup_room")
+
+        await eventually(
+            hidden, max_wait=30.0, interval=0.5, description="the row past its expiry is hidden"
+        )
 
         for revoke in (False, True):
             by_key = await a.memory.verify("standup_room", revoke=revoke)
@@ -324,7 +328,8 @@ async def test_a_row_past_its_expiry_takes_no_attestation(control_plane_url) -> 
                 assert answer["found"] is False and answer["changed"] is False
                 assert answer["verified_by"] == "" and answer["memory_id"] == ""
 
-        served = await a.memory.get_by_id(w["memory_id"])
-        if served is not None:  # a read by id may still serve the row
-            assert served["verified_by"] == "" and served["verification"] == "none"
-            assert served["version"] == w["version"]
+        assert await a.memory.get_by_id(w["memory_id"]) is None
+        # The key's history still lists the set's version. The expiry sweep may have added
+        # its delete above the set's version; no call above wrote one.
+        stored = [r for r in await a.memory.history("standup_room") if r["tombstoned_at"] is None]
+        assert [(r["version"], r["verified_by"]) for r in stored] == [(w["version"], "")]

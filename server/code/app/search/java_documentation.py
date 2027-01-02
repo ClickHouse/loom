@@ -16,6 +16,7 @@ from server.code.app.search.java_context import (
     _method,
     _production,
     _receiver,
+    matches_receiver,
 )
 from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
 from server.code.app.search.java_wrapper import _ACTION, _assignment_types, _complete_outline
@@ -31,6 +32,8 @@ from server.code.domain.units import CodeUnit, budget_units
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
+OBJECT_CALLS = re.compile(r"(?<![\w$.])([a-z]\w*)(?: *\. *[a-z]\w* *\([^()]*\))+")
+FURTHER_ACCESS = re.compile(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
 _Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
@@ -323,16 +326,29 @@ def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
     matches = {t for t in _TYPE.findall(text) if _receiver(variable, t)}
     if implied:
         matches.add(implied)
+    # Strip one nesting level at a time so that two generic declarations
+    # cannot become one type followed by the second variable's name.
+    generic = r"\b([A-Z]\w*) *< *(?=[A-Za-z_$?@>])[^;=()<>]*>"
+    for _ in range(8):
+        # Type arguments distinguish a declaration like MAP<?> from prose.
+        matches.update(re.findall(rf"{generic}`? +`?{variable}\b", text))
+        text, count = re.subn(generic, r"\1", text)
+        if not count:
+            break
+    # Only a remaining pair signals deeper nesting. A bound like LIMIT < 5
+    # says nothing about the receiver's type.
+    if re.search(generic, text):
+        return ""
     matches.update(_assignment_types(text, "", variable, variable) or ())
     text = text.replace("`", "")
     if re.search(rf"\bvar +{variable} *=(?! *new )", text):
         return ""
-    matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {variable}\b", text))
-    # A declaration before an initializer can contradict a suffix match.
-    matches.update(t for t in re.findall(rf"\b([A-Z]\w*) +{variable}\b", text) if not t.isupper())
+    # A phrase like "XML tree" may describe a format rather than a type.
+    descriptions = re.findall(rf"\b([A-Z]\w*) +(?:(named|called) +)?{variable}\b", text)
+    matches.update(kind for kind, named in descriptions if named or not kind.isupper())
     declared = re.findall(
         rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
-        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
+        rf"((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
         text,
     )
     matches.update(kind + dimensions for kind, dimensions in declared)
@@ -548,7 +564,7 @@ def complete_chains(text: str) -> list[tuple[str, str]]:
     for match in _CHAIN.finditer(text):
         # A nested argument, type argument or line break can stop the simple
         # matcher before the actual last call. A sentence may follow a period.
-        if re.match(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))", text[match.end() :]):
+        if FURTHER_ACCESS.match(text, match.end()):
             return []
         calls.append((match[1], "".join(match[2].split())))
     return calls
@@ -560,6 +576,18 @@ def plain_receiver(text: str, receiver: str) -> bool:
     return not (
         any(token in text for token in ("//", "/*", "*/", "->", "::", "\\u"))
         or re.search(rf"\.\s*{receiver}\s*\.|\b{receiver}\s*=(?!=)", text)
+    )
+
+
+def same_object(text: str, receiver: str, owner: str) -> bool:
+    # A bare invocation can be the real question. A receiver mentioned
+    # outside a call can have a different type in a longer declaration.
+    rest = OBJECT_CALLS.sub(" ", text).replace("`", "")
+    rest = re.sub(rf"\b{re.escape(owner)} +(?:(?:named|called) +)?{receiver}\b", "", rest)
+    return (
+        not re.search(rf"[()]|\. *<|\b{receiver}\b", rest)
+        and plain_receiver(text, receiver)
+        and matches_receiver(text, receiver, owner)
     )
 
 

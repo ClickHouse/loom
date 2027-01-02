@@ -114,6 +114,9 @@ jobs:
           wheels=(dify-sdk-wheel/clickhouse_loom-*.whl)
           test "${#wheels[@]}" -eq 1
           uv pip install --python "$PWD/.venv/bin/python" "${wheels[0]}"
+      # The cl100k file into tiktoken's cache: a unit session does not start without it.
+      - name: Fetch the cl100k encoding
+        run: make cl100k
       - name: Pure mocked ownership and failure guards
         run: .venv/bin/python -m pytest -q tests/unit/test_dify_application_guards.py
       - name: Package the candidate plugin with the checked official CLI
