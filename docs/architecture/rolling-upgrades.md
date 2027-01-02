@@ -41064,7 +41064,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
-||||||| c81f02318a0
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
