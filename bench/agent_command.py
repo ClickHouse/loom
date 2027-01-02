@@ -8,9 +8,9 @@ standard input and writes one JSON document, the reply, on standard output:
     reply    {"contract": 1, "answer": {...}, "relied_on": [...], "models": [...],
               "configuration": {...}, "usage": {...}}
 
-A request that names a `usage_file` asks the command to keep its usage there as it spends,
-`{"models": [...], "usage": {...}}` in the reply's shape, so a run that ends with no reply
-can still be priced.
+A request that names a `usage_file` asks the command to write its usage there first, before
+anything else, and again after each model call, `{"models": [...], "usage": {...}}` in the
+reply's shape, so a run that ends with no reply can still be priced.
 
 `task` and `answer` belong to the caller: the contract passes them through and
 names no agent product and no provider. `docs/benchmarks/running.md` ("Run an
@@ -44,7 +44,6 @@ import signal
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 CONTRACT = 1
@@ -203,23 +202,30 @@ def parse_reply(text: str) -> dict[str, Any]:
 
 def read_usage(path: str) -> dict[str, Any] | None:
     """The usage a command kept in the usage file its request named, `{"models", "usage"}`
-    read as a reply's are; None when the command wrote none. Raises `ReplyError` naming
-    the file for one that holds anything else."""
+    read as a reply's are, and no more of it than of standard output; None when the command
+    wrote none. Raises `ReplyError` naming the file for one that holds anything else."""
+    where = f"usage file {path}"
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        with open(path, "rb") as f:
+            data = f.read(MAX_OUTPUT_BYTES + 1)
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as e:
-        raise ReplyError(f"usage file {path}: {type(e).__name__}") from None
+    except OSError as e:
+        raise ReplyError(f"{where}: {type(e).__name__}") from None
+    if len(data) > MAX_OUTPUT_BYTES:
+        raise ReplyError(f"{where}: more than {MAX_OUTPUT_BYTES} bytes")
     try:
-        document = json.loads(text)
-        if not isinstance(document, dict):
-            raise ReplyError("not a JSON object")
+        # A UnicodeDecodeError is a ValueError, and a document nested too deep raises
+        # RecursionError.
+        document = json.loads(data.decode())
+    except (ValueError, RecursionError):
+        raise ReplyError(f"{where}: not one JSON document") from None
+    if not isinstance(document, dict):
+        raise ReplyError(f"{where}: not a JSON object")
+    try:
         return {"models": _models(document.get("models")), "usage": _usage(document.get("usage"))}
     except ReplyError as e:
-        raise ReplyError(f"usage file {path}: {e}") from None
-    except (ValueError, RecursionError):  # RecursionError: a document nested too deep
-        raise ReplyError(f"usage file {path}: not one JSON document") from None
+        raise ReplyError(f"{where}: {e}") from None
 
 
 def child_environment(

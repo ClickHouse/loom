@@ -100,14 +100,16 @@ def _kill(pids: list[int]) -> None:
 
 def test_the_sample_request_and_reply_are_what_the_module_builds_and_parses() -> None:
     request = json.loads((SAMPLES / "request.json").read_text())
-    assert build_request(request["task"], request["endpoint"], request["budget"]) == request
+    built = build_request(
+        request["task"], request["endpoint"], request["budget"], request["usage_file"]
+    )
+    assert built == request
     reply_text = (SAMPLES / "reply.json").read_text()
     reply = json.loads(reply_text)
     assert parse_reply(reply_text) == reply
 
-    # The samples show every field of the contract but the request's `usage_file`, a path
-    # on the harness's host, and the reply answers the request.
-    assert set(request) == {"contract", "task", "endpoint", "budget"}
+    # The samples show every field of the contract, and the reply answers the request.
+    assert set(request) == {"contract", "task", "endpoint", "budget", "usage_file"}
     assert set(request["endpoint"]) == {
         "base_url",
         "org",
@@ -178,6 +180,8 @@ NOT_A_USAGE_FILE = {
         {"models": ["m"], "usage": {**USAGE, "by_model": {"m": {"input_tokens": 1}}}}
     ),
     "a by_model list": json.dumps({"models": ["m"], "usage": {**USAGE, "by_model": ["m"]}}),
+    # Read no further than a command's standard output.
+    "past the output cap": json.dumps({"models": ["m"], "usage": USAGE}) + " " * MAX_OUTPUT_BYTES,
 }
 
 
@@ -602,6 +606,28 @@ async def test_the_shipped_agent_gives_the_same_answer_in_process_and_as_a_comma
     }
     assert scripted_server.calls == served.calls
     assert len(served.calls) == 2 and {call["token"] for call in served.calls} == {AGENT}
+
+
+async def test_the_shipped_agent_writes_its_usage_file_before_anything_else(
+    tmp_path: Path,
+) -> None:
+    usage_file = tmp_path / "usage.json"
+    unreachable = _endpoint(base_url=UNREACHABLE_BASE_URL)
+    request = build_request(_task("norvale window"), unreachable, BUDGET, str(usage_file))
+    env = child_environment(os.environ, [], AGENT, UNREACHABLE_BASE_URL, ORG)
+    env["PYTHONPATH"] = str(ROOT)
+    command = shlex.join([sys.executable, "-m", "bench.knowledge_outcomes_agent"])
+    result = await run_command(command, request, env, 60, secrets=[AGENT])
+
+    # Its first search is refused, so it ends with no reply, and its file says it spent
+    # nothing.
+    assert result.outcome == "agent_error" and "ConnectError" in result.detail
+    assert read_usage(str(usage_file)) == {"models": [], "usage": USAGE}
+
+    # In process too.
+    usage_file.unlink()
+    await run_agent(request, Served().post, AGENT)
+    assert read_usage(str(usage_file)) == {"models": [], "usage": USAGE}
 
 
 async def test_the_shipped_agent_takes_the_first_served_value_and_abstains_without_one() -> None:

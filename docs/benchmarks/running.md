@@ -2814,7 +2814,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     its reply's usage or, for a run that ended with no reply, from the usage file its
     request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
     no reply and no usage file, usage with no price, or usage by model that holds fewer
-    tokens than its totals stops the run.
+    tokens than its totals stops the run. The usage files are in a temporary directory,
+    removed once the tasks end and left in place when they stop on an error, so a file the
+    message names can still be read.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -3070,10 +3072,16 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   results (`--results`) with their own spend, before their tasks start, as each run ends and
   once they end. They stop without writing their row at the cap, as soon as the guard has
   saved `reached` (whatever spend files either meter reads), or once a drop took a service
-  they run on. The runs in flight when they stop are killed and priced from their usage
-  files, which miss the model call each was in: up to `--agent-concurrency` calls past the
-  cap, so set `--spend-cap-usd` below the hard limit by at least that many calls' dollars. A
-  run killed at `--agent-seconds` misses its call in flight the same way.
+  they run on. The meter reads a run's model dollars only once the run ends, so the agents'
+  spend can pass the cap by up to `--agent-concurrency` whole runs' model dollars, each up
+  to `--agent-seconds` of calls: the run whose dollars reached it and the runs in flight
+  beside it, whose completed calls are added after the stop. When the guard reads other
+  spend files, the answers also run on until its next reading saves `reached`, up to a
+  minute of the agents' spend. Set `--spend-cap-usd` below the hard limit by at least that
+  much. Apart from that, a run killed in flight, at the stop or at `--agent-seconds`, is
+  priced from its usage file, which misses the model call it was in: the results' spend
+  misses one call for each such run, and those killed at `--agent-seconds` before the stop
+  widen the margin by that call.
 
 #### Rung H2
 
@@ -5213,7 +5221,7 @@ for a missing required key or a budget out of range.
 | `task`       | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
 | `endpoint`   | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
 | `budget`     | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
-| `usage_file` | Optional: a path on the harness's host. A command that calls a model keeps its usage there as it spends: it rewrites the file whole (a sibling file, then a rename) before its first model call and after each one, holding `{"models", "usage"}` as the reply's fields.                                                                                                                                                       |
+| `usage_file` | Optional: a path on the harness's host. Every command given one writes its usage there first, before anything else, with no call yet, and a command that calls a model writes it again after each call; each write replaces the file whole (a sibling file, then a rename) with `{"models", "usage"}` as the reply's fields. A run that ends with no reply and no file leaves a spend the harness cannot count.                |
 
 ### The reply
 
@@ -5230,8 +5238,9 @@ output is this one document, surrounding whitespace aside.
 | `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
 
 A reply's `usage` is its run's usage of record, and a usage file prices a run that ended
-without a reply. `read_usage(path)` reads the file as the reply's fields are read: `None`
-when the command wrote none, and `ReplyError` naming the file for anything else.
+without a reply. `read_usage(path)` reads the file as the reply's fields are read, and reads
+no more of it than of standard output: `None` when the command wrote none, and `ReplyError`
+naming the file for anything else.
 
 `bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
 document, with made-up names. An implementation of the contract tests against these two
@@ -5298,6 +5307,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
 As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
 `run_agent(request, post, token)` is the same agent in process.
 
+- When the request names a `usage_file`, it writes its usage there first, with no call yet,
+  as the contract asks of every command. It calls no model, so it never writes it again.
 - It makes one call of each operation in `endpoint.ops`, in order, with the task's
   `request` as `query`: `memory.search` on `endpoint.namespace` for `endpoint.agent` (else
   every agent), and `knowledge.search` on the first of `endpoint.namespaces` (else

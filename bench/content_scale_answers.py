@@ -21,10 +21,11 @@ written into it in an access group of its own (`SET_GROUP`).
 - agents: tasks from the sets' test queries, each run by `--agent-command` under the agent
   command contract once with a search tool over the distractor namespace that this process
   serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, which
-  this process relays, paired by task (`bench/content_scale_agents.py`). Each reply's model
-  dollars join the results' spend as they arrive, and the tasks stop with no row once the
-  run's spend with them reaches the cap it recorded, or a drop took a service they run on
-  (`held`).
+  this process relays, paired by task (`bench/content_scale_agents.py`). Each run's model
+  dollars join the results' spend as it ends, from its reply or its usage file, and so do
+  those of a run the tasks' stop cancels. The tasks stop with no row once the guard recorded
+  that the run reached its cap, once the run's spend with theirs reaches it, or once a drop
+  took a service they run on (`held`).
 """
 
 from __future__ import annotations

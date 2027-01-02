@@ -11,6 +11,7 @@ import math
 import shlex
 import socket
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -1184,6 +1185,8 @@ async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_sav
 
     monkeypatch.setattr(agents, "agent_run", agent_run)
     monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 0.0))
+    # The usage files the stop leaves stay in the test's directory.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     # The run's $80 and no hour kept: the first reply's dollars reach the cap.
     args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=80.0 + one / 2))
     results: dict[str, Any] = {"answers": {}, "spend": []}
@@ -1221,6 +1224,8 @@ async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_o
         return []
 
     monkeypatch.setattr(content_search, "search", search)
+    # The usage files the stop leaves stay in the test's directory.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     s = dataclasses.replace(
         _set(),
         name="arguana",
