@@ -422,6 +422,10 @@ retention's cut-off when that is later. `knowledge.source.list` and
 | `channels[].oldest_seen`       | The oldest UTC day Slack returned for the channel in its last completed daily read; `""` before one. |
 | `channels[].beyond_api_window` | Copies older than what Slack still returns that Loom keeps, as that read counted them.               |
 
+A read counts every message, so a source with a shared connection answers `oldest_seen`
+`""` and `beyond_api_window` 0 to a caller whose labels may hide a document of the
+namespace, in list, inspect and an update's answer.
+
 The dashboard's source details show the same per channel: "Reading back to", "Oldest
 seen", and "N copies kept that Slack no longer returns". The server CLI's
 `loom knowledge source inspect` prints `read_floor_days` with the source's settings, and
@@ -542,7 +546,8 @@ is checked once the thread is read, before it is stored.
 
 - **Threads no person wrote in**: a namespace admin can have the source leave out each
   thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
-  channels and authors, and copy it once a person replies
+  channels and authors and of channels whose names start with a kept prefix, and copy it
+  once a person replies
   ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack

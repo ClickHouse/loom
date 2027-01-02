@@ -345,6 +345,33 @@ def test_a_source_s_decision_mining_prints_the_card_s_lines(
     assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
 
 
+def test_a_source_whose_counts_were_withheld_prints_no_mining_count_or_spend(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A caller whose labels may hide a document of the namespace is answered the mining
+    view's counts, spend and backfill as 0 and false (`counts_withheld`). Fails when they
+    print as a real spend of $0 or a queue, or the line that says they are not shown is
+    missing; or a source whose counts were answered prints that line."""
+    view = KnowledgeSourceMiningView(
+        mine_decisions=True,
+        origin="document",
+        default_reason="set_by_admin",
+        daily_budget_usd=10.0,
+        daily_budget_default=False,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(mining=view, counts_withheld=True))
+    assert lines[-5:] == [
+        "Decision mining: on. Set by an admin.",
+        inspect_cli.MINING_WITHHELD,
+        "Mines everything",
+        "Daily budget: $10",
+        "Quiet period: none (deployment default)",
+    ]
+    assert not any(line.startswith("Spent today") for line in lines)
+    answered = _shown(monkeypatch, capsys, _plain(mining=view))
+    assert "Spent today (UTC): $0" in answered and inspect_cli.MINING_WITHHELD not in answered
+
+
 def test_an_admin_s_unread_record_prints_under_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

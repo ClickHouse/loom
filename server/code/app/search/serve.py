@@ -6,16 +6,22 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_result import fit_private
+from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_assignments import fit_assignments
+from server.code.app.search.script_declarations import fit_declaration
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -96,6 +102,66 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
     return ()
 
 
+def _deferred_body(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    question: str,
+    preferred: int | None,
+    group: tuple[int, ...],
+    top_k: int,
+) -> DeferredBody | None:
+    """Complete the named call or its group before considering a supporting function."""
+    from server.code.app.search.function_question import asks_for_behavior_source
+
+    page = st.result.units
+    if len(page) != min(len(ranked), top_k):
+        return None
+    if preferred is not None and page[preferred].elided:
+        index = preferred
+    elif group:
+        missing = [i for i in group if not page[i].body]
+        if not missing:
+            missing = [i for i, u in enumerate(page) if u.elided and u.unit_id in st.supporting_ids]
+        if len(missing) != 1:
+            return None
+        index = missing[0]
+    else:
+        return None
+    # Check the exact card and price the change before annotations alter its metadata.
+    card = page[index]
+    source = whole_for_card(card, ranked[index])
+    if (
+        source is None
+        or source.body.startswith(continuation_prefixes())
+        or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
+        or retained_source_lines(
+            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        )
+        is None
+        or not asks_for_behavior_source(" ".join(question.split()))
+    ):
+        return None
+    return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
+
+
+async def _fit_group(
+    st: _SearchState, page: list[CodeUnit], group: tuple[int, ...], budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """Try smaller source ranges when the complete bodies do not fit."""
+    deadline = st.result.budget
+    if deadline is None or deadline.left_ms():
+        if st.go_result_windows:
+            return fit_result_fields(page, st.go_result_windows, group, budget)
+        if st.group_question:
+            if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
+                return fit_documentation(page, group, budget)
+            if len(group) == 2:
+                return fit_private(page, group, budget)
+    if len(group) == 3:
+        return await factory_page(page, group, budget, deadline)
+    return None
+
+
 async def _serve_page(
     repo: CodeRepo,
     org: str,
@@ -109,6 +175,7 @@ async def _serve_page(
     track_path: str,
     embedder: Any,
     question: str = "",
+    defer_body: bool = False,
 ) -> int:
     """Settle the route, pay for the history section, fill the page's
     bodies within the budget and track the named path; returns the
@@ -196,26 +263,25 @@ async def _serve_page(
         if (
             group
             and len(result.units) == min(len(ranked), top_k)
-            and any(result.units[i].elided for i in group)
+            and any(
+                unit.elided and (i in group or unit.unit_id in st.go_result_windows)
+                for i, unit in enumerate(result.units)
+            )
         ):
-            alternative = None
-            if (
-                st.group_question
-                and ranked[0].path.endswith(".java")
-                and len(group) in (2, 3)
-                and (result.budget is None or result.budget.left_ms())
-            ):
-                alternative = fit_documentation(ranked[:top_k], group, token_budget)
-            elif (
-                st.group_question
-                and len(group) == 2
-                and (result.budget is None or result.budget.left_ms())
-            ):
-                alternative = fit_private(ranked[:top_k], group, token_budget)
-            elif len(group) == 3:
-                alternative = await factory_page(ranked[:top_k], group, token_budget, result.budget)
-            if alternative:
+            if alternative := await _fit_group(st, ranked[:top_k], group, token_budget):
                 result.units, result.tokens_returned = alternative
+        elif prefer and preferred is None and not group:
+            if (
+                alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_assignments(st, ranked, question, token_budget)
+                or await fit_declaration(st, ranked, question, token_budget)
+            ):
+                result.units, result.tokens_returned = alternative
+        result.deferred_body = (
+            _deferred_body(st, ranked, question, preferred, group, top_k)
+            if defer_body and (group or preferred is not None)
+            else None
+        )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

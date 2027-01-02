@@ -252,7 +252,9 @@ def as_of_set(
     )
     where += unkept + _UNFENCED
     heads_of = _HeadsOf(keys, unkept)
-    head, lowest, passes = _head_test(search, params)
+    tested, passes = _head_test(search, params)
+    state = _state(tested)
+    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
     if label_scope.reads_shadows(label, [search.query.namespace], table="loom.memory_versions"):
         return _by_name(
             where,
@@ -349,11 +351,12 @@ def as_of_set(
     )
 
 
-def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[str, str, list[str]]:
-    """The head test of `as_of_set` and the orders that find a key's head version and tell
-    whether its rows differ: the head order, the same order over the opposite state of the
-    columns the test reads, and the test's conditions, which bind their parameters in
-    `params`."""
+def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The head test of `as_of_set` for `search`: the columns a row's state covers beside
+    its status, delete stamp and content hash (`store.past_time._state`), and the tests a
+    head passes (`head_passes`), with their parameters set in `params`. About a world time
+    (`search.served` is None) the status, the expiry and the validity end are left to the
+    rule."""
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
@@ -380,9 +383,7 @@ def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[str, str, lis
         tested.append("run_id")
         passes.append("run_id = {run:String}")
         params["run"] = search.run_id
-    state = _state(tested)
-    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
-    return head, lowest, passes
+    return tested, passes
 
 
 def _due_by_s(today: HeadsToday) -> int | None:

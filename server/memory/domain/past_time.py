@@ -265,7 +265,8 @@ def decide[R: HeldVersion](
     dated by the version below among those alone (`_status_dated`), and the start of a
     version is lifted to the end of a bounded correction's span only when the version
     below it among those is the correction, so one the caller may not read changes
-    neither."""
+    neither. When no version the caller may read counts at K and the walk passes over
+    every hidden one, the key answers as one with no version counted at K."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
     dated_by = newest_first if readable is None else [r for r in newest_first if readable(r)]
 
@@ -297,8 +298,8 @@ def decide[R: HeldVersion](
             return Decision("no_recorded_assertion")
         return answer("redacted" if _removed(exact, anonymized_through) else "value", exact)
 
-    counted = [r for r in newest_first if _counts(r, record_ns)]
-    if not counted:
+    def unheld() -> Decision[R]:
+        """What a key with no version the caller may read at K answers."""
         if not settled:
             return Decision("pending")
         if truncated:
@@ -306,6 +307,10 @@ def decide[R: HeldVersion](
         if first_write is not None and _second_ns(first_write) + _SECOND_NS <= record_ns:
             return Decision("not_retained")
         return Decision("no_recorded_assertion")
+
+    counted = [r for r in newest_first if _counts(r, record_ns)]
+    if not counted:
+        return unheld()
 
     deleted_at = next((i for i, r in enumerate(counted) if r.tombstoned_at is not None), None)
     last_delete = None if deleted_at is None else counted[deleted_at]
@@ -350,6 +355,10 @@ def decide[R: HeldVersion](
         if end is not None and asked >= end:
             return answer("ended", row, last_delete)
         return state(row, last_delete)
+    if readable is not None and last_delete is None and not any(readable(r) for r in live):
+        # Every version counted at K is hidden and decided nothing: the key answers as
+        # one the caller holds no version of at K, as it would were they never written.
+        return unheld()
     # An unread version below the caller's bound may decide; below a delete none can.
     cut = truncated and last_delete is None
     return Decision("no_recorded_assertion", cut=cut, last_delete=last_delete)

@@ -79,11 +79,17 @@ class _Function(NamedTuple):
         return name if receiver in objects else ""
 
 
-def _parse(unit: CodeUnit, index: int, deadline: Budget | None) -> _Function | None:
+def _parse(
+    unit: CodeUnit, index: int, deadline: Budget | None, *, previous_chunk: CodeUnit | None = None
+) -> _Function | None:
     if deadline is not None and not deadline.left_ms():
         return None
     if unit.kind != "function" or not (lines := _lines(unit)):
         return None
+    if previous_chunk is not None:
+        if not (prefix := _lines(previous_chunk)):
+            return None
+        lines = prefix + lines
     # Allow the first grammar import before limiting time waiting for a busy indexer.
     try:
         source = "".join(lines).encode()
@@ -418,26 +424,34 @@ async def extend_callback(
     """Keep the direct call when optional callback parsing runs out of time."""
     if len(direct) != 2 or ")(" not in ranked[direct[0]].body:
         return direct
+    extra = await callback_lookup(
+        lambda: select_callback(ranked, direct[0], direct[1], hidden, deadline), deadline
+    )
+    return direct + extra
+
+
+async def callback_lookup(
+    check: Callable[[], tuple[int, ...]], deadline: Budget | None
+) -> tuple[int, ...]:
+    """Parse optional callback evidence off the request thread within its budget."""
     if deadline and not deadline.left_ms():
         deadline.drop(CALLBACK_STAGE)
-        return direct
+        return ()
     timer = asyncio.timeout(deadline.left_ms() / 1000 if deadline else None)
     try:
         # A worker can finish after its caller stops waiting. Only take notes
         # from a lookup that finishes within the request budget.
         with degradations.scoped() as notes:
             async with timer:
-                extra = await asyncio.to_thread(
-                    select_callback, ranked, direct[0], direct[1], hidden, deadline
-                )
+                extra = await asyncio.to_thread(check)
     except TimeoutError:
         if deadline and (timer.expired() or not deadline.left_ms()):
             deadline.drop(CALLBACK_STAGE)
         else:
             degradations.partial("code_index", "go_callback_unread")
-        return direct
+        return ()
     if deadline and not deadline.left_ms():
         deadline.drop(CALLBACK_STAGE)
-        return direct
+        return ()
     degradations.restore(notes)
-    return direct + extra
+    return extra

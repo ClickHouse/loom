@@ -273,6 +273,30 @@ async def test_schema_status_reads_the_ledger_once_per_ttl(monkeypatch: pytest.M
     ss.reset_cache()
 
 
+async def test_schema_status_reads_the_builds_files_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a refresh reads the migration files again: the schema guard refreshes on
+    the event loop, where reading some 500 files once a minute held it for seconds while a
+    content writer's build thread took the GIL between the reads."""
+    reads = {"n": 0}
+    real = ss.baseline_map
+
+    def counted(files: Any) -> dict[str, int]:
+        reads["n"] += 1
+        return real(files)
+
+    class _C:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [{"filename": "000_migrations.sql"}]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _C())
+    monkeypatch.setattr(ss, "baseline_map", counted)
+    ss.reset_cache()
+    first = await ss.schema_status(now=100.0)
+    again = await ss.schema_status(now=200.0)
+    assert reads["n"] == 1 and first == again and first["applied"] == 1
+    ss.reset_cache()
+
+
 async def test_schema_status_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Down:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:

@@ -157,7 +157,7 @@ async def test_a_list_lists_the_key_from_the_history_head(bound: int, served_by:
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            served=SERVED,
             lists=lambda answer: answer.found,
         )
         return read, ch.sent

@@ -254,7 +254,6 @@ async def test_a_list_beside_a_hidden_older_version_answers_as_without_it(
     statements do not depend on. Fails when the hidden version, walked at the bound,
     counts as a version found: the page skips asking where the history starts and its
     history start is empty."""
-    rule = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
     answers = []
     for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
         ch = world(setup)
@@ -265,7 +264,7 @@ async def test_a_list_beside_a_hidden_older_version_answers_as_without_it(
                 after=None,
                 limit=10,
                 stated_dates_only=False,
-                rule=rule,
+                served=("active",),
                 lists=lambda answer: answer.found,
             )
         answers.append(

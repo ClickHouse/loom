@@ -2558,6 +2558,10 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     assert await code_link_reads.stale_links("o", "ns", ["k"], limit=3) == [{"memory_key": "k"}]
     assert asked["states"] == ["changed", "unresolved", "missing"] and asked["keys"] == ["k"]
     assert asked["trunk"] == "" and asked["readable"] == ["code-a"] and asked["limit"] == 3
+    assert asked["counted"] is False
+    # a caller that reports the count asks the store to refuse a count it cannot carry
+    await code_link_reads.stale_links("o", "ns", ["k"], limit=3, counted=True)
+    assert asked["counted"] is True
     assert asked["tag_namespaces"] == [("repo:acme/a", "code-a"), ("repo:acme/s", "code-secret")]
     # the states asked for, under the same scope
     await code_link_reads.stale_links("o", "ns", limit=3, states=("moved",))
