@@ -10,8 +10,13 @@ from typing import Any, NamedTuple
 from server.code.app.search import called_helpers, script_bindings
 from server.code.app.search import connectivity as graph
 from server.code.app.search.definitions import _MAX_NAMES
-from server.code.app.search.java_context import _method, matches_receiver
-from server.code.app.search.java_documentation import _javadoc, complete_chains, plain_receiver
+from server.code.app.search.java_context import _method
+from server.code.app.search.java_documentation import (
+    OBJECT_CALLS,
+    _javadoc,
+    complete_chains,
+    same_object,
+)
 from server.code.app.search.java_members import _LITERAL, _request
 from server.code.app.search.java_overloads import _literal, _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -26,7 +31,6 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 
 _BRANCHES = {"if_statement", "switch_expression", "ternary_expression", "while_statement"}
-_CALLS = re.compile(r"(?<![\w$.])([a-z]\w*)(?: *\. *[a-z]\w* *\([^()]*\))+")
 
 
 class _Setting(NamedTuple):
@@ -54,18 +58,6 @@ def _documents(doc: CodeUnit, chain: str) -> bool:
     return False
 
 
-def _same_object(text: str, receiver: str, owner: str) -> bool:
-    # A bare invocation can be the real question. A receiver mentioned
-    # outside a call can have a different type in a longer declaration.
-    rest = _CALLS.sub(" ", text).replace("`", "")
-    rest = re.sub(rf"\b{re.escape(owner)} +(?:(?:named|called) +)?{receiver}\b", "", rest)
-    return (
-        not re.search(rf"[()]|\. *<|\b{receiver}\b", rest)
-        and plain_receiver(text, receiver)
-        and matches_receiver(text, receiver, owner)
-    )
-
-
 def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> _Setting | None:
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -73,19 +65,19 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
     # Contractions on either side of a declaration must not turn it into a literal.
     query = re.sub(r"(?<=\w)'(?=\w)", "’", query)
     text = _LITERAL.sub(_quote, query)
-    objects = _CALLS.findall(text)
+    objects = OBJECT_CALLS.findall(text)
     owner = page[0].path.rsplit("/", 1)[-1].removesuffix(".java")
     if (
         not 2 <= len(objects) <= _MAX_NAMES
         or len(set(objects)) != 1
-        or not _same_object(text, objects[0], owner)
+        or not same_object(text, objects[0], owner)
         or not asks_for_behavior_source(query)
         or not group_subject(query, page, ())
         or any(u.kind == "function" and u.path.endswith(".java") for u in page)
     ):
         return None
     paths = {u.path for u in page if u.kind == "other" and u.via == "both"}
-    requests = {"".join(m[0].split()) for m in _CALLS.finditer(_request(text))}
+    requests = {"".join(m[0].split()) for m in OBJECT_CALLS.finditer(_request(text))}
     found = []
     for chain in _examples(query):
         # Another call in the same question can be setup for the setter.

@@ -10,9 +10,8 @@ from server.code.app.search.java_context import (
     _Method,
     _method,
     _production,
-    matches_receiver,
 )
-from server.code.app.search.java_documentation import complete_chains, plain_receiver
+from server.code.app.search.java_documentation import OBJECT_CALLS, complete_chains, same_object
 from server.code.app.search.java_members import _LITERAL
 from server.code.app.search.java_overloads import _quote
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -248,11 +247,10 @@ def select_java_validation(
     if (
         not target
         or target[0] != root.path
-        or not matches_receiver(text, receiver, owner)
-        or not plain_receiver(text, receiver)
+        or not same_object(text, receiver, owner)
         or "=" in text
         or len(re.findall(rf"\b{name} *\(", text)) != len(asked)
-        or any(a[0] != receiver for a in _CALL.findall(text))
+        or any(obj != receiver for obj in OBJECT_CALLS.findall(text))
         or any(not re.fullmatch(r' *""(?: *, *"")* *', args) for _, _, args in asked)
     ):
         return ()
