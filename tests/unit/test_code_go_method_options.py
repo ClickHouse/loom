@@ -446,6 +446,7 @@ async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) ->
         "if err := r.row.UnmarshalJSON(nextRaw()); err != nil { return }",
         "if err := r.rows[0].read(); err != nil { return }",
         "item := r.row.load()",
+        "convert := r.row.converter(); item := convert(raw)",
     ],
 )
 async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
@@ -463,10 +464,39 @@ async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
     budget = _budget(page)
     got = await _reply(page, budget)
     assert call in got[0].body
-    if call.startswith("if"):
-        assert got == budget_units(page, budget)[0]
-    else:
+    if call.startswith("convert"):
         assert got[0].granularity == "preview"
+    else:
+        # A load can itself return a reference to the record.
+        assert got == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "for _, row := range rows {",
+        "for _, row := range r.records() {",
+        "if row := r.current(); row != nil {",
+        "row := r.current(); if row != nil {",
+    ],
+)
+async def test_a_record_from_a_collection_or_method_can_be_the_destination(loop: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, rows []*Record) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        f"        {loop}\n"
+        "            if err := json.Unmarshal(nextRaw(), row); err != nil { return }\n"
+        + "            items = reflect.Append(items, reflect.ValueOf(row.Name))\n" * 50
+        + "        }\n        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "json.Unmarshal" in got[0].body
 
 
 @pytest.mark.parametrize("local", [True, False])

@@ -203,6 +203,8 @@ def _base_name(expr: Any) -> str:
     while expr:
         if expr.type == "parenthesized_expression":
             expr = _one(expr)
+        elif expr.type == "call_expression":
+            expr = _field(_field(expr, "function"), "operand")
         elif operand := _field(expr, "operand"):
             expr = operand
         else:
@@ -238,9 +240,24 @@ def _passes_outer_value(
     names.difference_update((destination, field.partition(".")[0]))
     if method.receiver:
         names.add(method.receiver)
-    # A pointer can pass through one or more aliases local to the loop.
+    # Ranging over strings supplies values. Elements of another collection
+    # can alias the record even when the collection itself is local.
+    strings = {
+        _text(n)
+        for param in _parts(method.node, "parameters")
+        if _text(param, "type") == "[]string"
+        for n in param.children_by_field_name("name")
+    }
     for step, left in _writes(block):
+        if step.type == "range_clause":
+            if _text(step, "right") not in strings:
+                names.add(_text(left))
+            continue
         right = _parts(step, "value" if step.type == "var_spec" else "right")
+        if len(right) == 1 and _text(right[0], "function") == "strings.Split":
+            strings.add(_text(left))
+        else:
+            strings.discard(_text(left))
         if any(_base_name(value) in names for value in right):
             names.add(_text(left))
     for node in named_descendants(block):
