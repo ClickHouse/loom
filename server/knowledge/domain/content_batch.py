@@ -199,6 +199,7 @@ HEAD_COLUMNS: Final = frozenset(
         "reach_removed",
         "derived_from_run",
         "access_checked_at",
+        "originals",
     }
 )
 
@@ -240,6 +241,7 @@ HEAD_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "reach_removed": [],
         "derived_from_run": "",
         "access_checked_at": "",
+        "originals": [],
     }
 )
 HEAD_KEYS: Final = (

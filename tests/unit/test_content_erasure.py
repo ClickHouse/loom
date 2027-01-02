@@ -35,6 +35,8 @@ from server.knowledge.domain.content_holds import ShardHolds
 from server.knowledge.store import (
     content_moves,
     permission_feeds,
+    pg_uploads,
+    shard_blobs,
     shard_erasure,
     shard_holds,
     shard_writes,
@@ -82,6 +84,12 @@ class _Fakes:
         # target shard.
         self.sending: list[datetime | None] = []
         self.target_state = "active"
+        # The upload originals the erased user stored on a shard, (ns_id, sha256); the
+        # documents with a version naming one, (doc_key, sha256); and the originals other
+        # users' open jobs and unexpired uploads need, (namespace, sha256).
+        self.originals: list[tuple[int, str]] = []
+        self.naming: list[tuple[bytes, str]] = []
+        self.keeps: set[tuple[str, str]] = set()
         # The row the key step finds under its lock, when not the one the step read.
         self.locked: Directory | None = None
         # Whether each lease take was told its caller waited out the writers, in turn.
@@ -257,6 +265,25 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(content_moves, "sending_until", sending_until)
     monkeypatch.setattr(content_moves, "end_aborted", end_aborted)
     monkeypatch.setattr(content_moves, "end_renumbered", end_renumbered)
+
+    async def users_originals(_c: Any, org_id: int, ns_ids: Any, user_id: str) -> Any:
+        f.calls.append(f"originals:{user_id}")
+        return [o for o in f.originals if o[0] in ns_ids]
+
+    async def naming(_c: Any, org_id: int, ns_id: int, shas: Any) -> Any:
+        return [(k, sha) for k, sha in f.naming if sha in shas]
+
+    async def delete_users(_c: Any, org_id: int, ns_ids: Any, user_id: str, kept: Any) -> None:
+        f.calls.append(f"delete_originals:{list(ns_ids)}:{user_id}:{list(kept)}")
+
+    async def shard_keeps(_org: str, names: Any, *, other_than: str = "") -> Any:
+        assert other_than
+        return {k for k in f.keeps if k[0] in names}
+
+    monkeypatch.setattr(shard_blobs, "users_originals", users_originals)
+    monkeypatch.setattr(shard_blobs, "naming", naming)
+    monkeypatch.setattr(shard_blobs, "delete_users", delete_users)
+    monkeypatch.setattr(pg_uploads, "shard_keeps", shard_keeps)
     return f
 
 
@@ -736,7 +763,81 @@ async def test_a_user_step_ends_the_users_versions_and_scrubs_the_others_page_by
     ]
     assert first[1].head == {"published_by": ERASED, "protected_by": ERASED}
     assert [(e.op, e.source_uri) for e in second] == [(cb.Op.ERASE, "doc://3")]
-    assert fakes.calls == ["holds:team"]
+    # Once the pages are done, the user's originals on the shard: none here.
+    assert fakes.calls == ["holds:team", "originals:ann"]
+
+
+_SHA_A, _SHA_B, _SHA_C = ("a" * 64, "b" * 64, "c" * 64)
+
+
+async def test_a_user_step_deletes_the_users_originals_once_its_versions_are_erased(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the step's erased heads, one delete of the user's originals on the shard, which
+    keeps those another user's open job or unexpired upload needs (and, in the statement,
+    those a live version names); the acknowledgement waits on it."""
+
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        return [_naming(1)]
+
+    async def submit(entry: Directory, entries: Any) -> list[None]:
+        fakes.calls.append("submit")
+        return [None] * len(entries)
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    fakes.holds = [0]
+    fakes.originals = [(11, _SHA_A), (11, _SHA_B)]
+    fakes.keeps = {("team", _SHA_B), ("other", _SHA_C)}
+    assert await ce.erase_user("acme", "ann", ["ann"]) == 1
+    assert fakes.calls == [
+        "holds:team",
+        "submit",
+        "originals:ann",
+        f"delete_originals:[11]:ann:{[(11, _SHA_B)]}",
+    ]
+
+
+async def test_a_user_step_keeps_the_originals_a_held_documents_versions_name(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a namespace with an active hold, an original of the user's that a version of a
+    document the hold names names stays, whatever that version's state, until the release
+    leg runs the step on the document; the user's others go. A namespace no page read has
+    its holds read for the originals."""
+
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        return []
+
+    async def named(c: Any, org_id: int, ns_id: int, holds: Any, doc_keys: Any) -> dict[bytes, Any]:
+        assert (org_id, ns_id, set(doc_keys)) == (7, 11, {b"k1", b"k2"})
+        return {b"k1": (1,)}
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    monkeypatch.setattr(shard_holds, "named", named)
+    fakes.holds = [1]
+    fakes.originals = [(11, _SHA_A), (11, _SHA_B)]
+    fakes.naming = [(b"k1", _SHA_A), (b"k2", _SHA_B)]
+    assert await ce.erase_user("acme", "ann", ["ann"]) == 0
+    assert fakes.calls == [
+        "originals:ann",
+        "holds:team",
+        f"delete_originals:[11]:ann:{[(11, _SHA_A)]}",
+    ]
+
+
+async def test_a_user_step_deletes_no_original_while_its_holds_cannot_be_read(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def naming(*_a: Any, **_kw: Any) -> list[shard_erasure.Naming]:
+        return []
+
+    monkeypatch.setattr(shard_erasure, "naming", naming)
+    fakes.holds = [-1]
+    fakes.originals = [(11, _SHA_A)]
+    with pytest.raises(HoldsUnreadableError):
+        await ce.erase_user("acme", "ann", ["ann"])
+    assert not [c for c in fakes.calls if c.startswith("delete_originals")]
 
 
 async def test_a_user_step_fails_on_unreadable_holds_or_a_refused_entry(

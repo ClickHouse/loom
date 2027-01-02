@@ -54,6 +54,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import content_compaction as compaction_worker
 from server.knowledge.app import (
     content_holds,
+    content_originals,
     content_writer,
     org_lists,
     vector_codes_merge,
@@ -119,11 +120,14 @@ def test_every_masked_table_is_a_content_table_keyed_by_version() -> None:
     assert store.DAILY_MASKED == dict.fromkeys(POSTING_TABLES, ended)
     assert store.DAILY_STATES == set(ended)
     # The census rows' user step: the daily step for both tables and for the finished hold
-    # waits, which go as often whether or not reclaim is on, the hourly run for the others.
+    # waits, which go as often whether or not reclaim is on, the user step for the user's
+    # upload originals, which it deletes itself, the hourly run for the others.
     rows = {s.table: s for s in census.CONTENT_SHARD_SUBSTRATES}
     daily = {f"content.{t}" for t in POSTING_TABLES} | {"content.hold_waits"}
     for table, row in rows.items():
-        if row.user_pred is not None:
+        if table == "content.document_blobs":
+            assert row.user_step == census.CONTENT_USER == "content_shards.erase_by_user"
+        elif row.user_pred is not None:
             step = census.CONTENT_DAILY_MASK if table in daily else census.CONTENT_MASK
             assert row.user_step == step, table
     assert census.CONTENT_DAILY_MASK == "content.daily_mask"
@@ -621,6 +625,8 @@ class _Shard:
         # The shard's hold waits, each with when its done row was written, None while it
         # waits.
         self.waits: dict[str, datetime | None] = {}
+        # The originals step 6's deletes name.
+        self.originals = 0
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -743,6 +749,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: dict(s.kinds)))
     monkeypatch.setattr(store, "new_run", lambda: 42)
     monkeypatch.setattr(content_writer, "take_for_operation", take)
+    monkeypatch.setattr(content_originals, "sweep", recorder("originals", lambda: s.originals))
     return s
 
 
@@ -824,6 +831,7 @@ async def test_a_run_stages_once_deletes_per_table_then_hands_its_keys_over_and_
         "forget_placements",
         "hand_over",
         "write_marks",
+        "originals",
     ]
     assert _named(shard.calls, "hand_over") == [("hand_over", (42,), {})]
     [forgotten] = _named(shard.calls, "forget_restores")
@@ -849,6 +857,7 @@ async def test_a_run_stages_once_deletes_per_table_then_hands_its_keys_over_and_
         "summed": 0,
         "daily_runs": 0,
         "waits": 0,
+        "originals": 0,
         "late": [],
     }
 
@@ -987,7 +996,22 @@ async def test_a_run_with_no_ended_version_sends_no_delete(shard: _Shard) -> Non
     shard.kinds = {}
     await cm.mask_shard(5, cm.Result())
     names = [c[0] for c in shard.calls]
-    assert names == ["stage", "staged", "drop_run", "write_marks"]
+    assert names == ["stage", "staged", "drop_run", "write_marks", "originals"]
+
+
+async def test_a_run_ends_with_the_originals_of_its_namespaces_past_the_sweep_grace(
+    shard: _Shard,
+) -> None:
+    # Once the marks are written, on every namespace the run masked, with main's sweep's
+    # grace by the shard's clock; the dropped namespace's originals go with its drop.
+    shard.originals = 3
+    result = cm.Result()
+    await cm.mask_shard(5, result)
+    assert [c[0] for c in shard.calls][-2:] == ["write_marks", "originals"]
+    [(_, (entries, before), _)] = _named(shard.calls, "originals")
+    assert [e.ns_id for e in entries] == [11, 12]
+    assert before == NOW - timedelta(seconds=settings.document_blob_min_age_seconds)
+    assert result.originals == 3
 
 
 async def test_a_live_training_holds_the_watermark_and_the_run_after_starts_where_it_began(

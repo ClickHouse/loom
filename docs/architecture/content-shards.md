@@ -1824,6 +1824,48 @@ finds in `loom.documents` (`pg_learnings.rule_promoted`), gets a head before its
 is copied ([the cutover copy](#the-cutover-copy), step 0), so
 `assistant_learnings.shard_rule_promoted` finds its head as any other rule's.
 
+## Originals
+
+A version names the originals it serves in its heads' `originals`, plain beside its sealed
+metadata, by the hex SHA-256 its `document_blobs` rows key each by: its upload or
+transcript, unless an erasure took it, and its extraction artifact. The cutover copy fills
+it for each head from main's row, an earlier version naming none. An original is needed
+while the newest head row of a version that names it is `live`; a version's rows are on the
+shard that holds its bucket, so each shard decides by its own heads. Three paths delete the
+others, each in one delete that reads the heads again while it applies, so a version whose
+head landed since the read keeps what it names (`server/knowledge/store/shard_blobs.py`):
+
+- The masking pass's last step (`server/knowledge/app/content_originals.py`), under main's
+  sweep's guards ([where originals are
+  stored](../features/knowledge.md#where-originals-are-stored)): an upload's original once
+  no live version names it, no active legal hold of its namespace keeps it, no open
+  ingestion job of the namespace names it and no unexpired upload of it holds it
+  (`pg_uploads.shard_keeps`), and `document_blob_min_age_seconds` passed since its last
+  write by the shard's clock; and a copy a hold kept under its own key once that hold is not
+  active. A namespace with an active hold keeps all its uploads, as main's sweep skips it
+  whole, since a held document's older and deleted versions keep their originals, and one
+  whose holds cannot be read keeps everything. The step reads up to 25 pages of 800
+  originals a namespace a pass, the namespaces in an order it draws each pass, and the holds
+  and Postgres next to each page's delete, which repeats the grace, so an original stored
+  again since the read keeps its new rows.
+- A user erasure's step, once the user's versions on a shard are erased and before it
+  returns, so its acknowledgement waits on it: the upload originals the user stored there
+  (`user_id`, `hold_no` 0) that no live version names, but those a version of a document an
+  active hold names names, in any state but erased or withdrawn, which no hold keeps, and
+  those another user's open job or unexpired upload needs ([erasure](#erasure)). The release
+  leg deletes them with the user step on a document no hold names any more.
+- A move's take-back on an erased source (`content_documents.take_back`): the originals the
+  move's copy stored in the target namespace, but while a live version or, as for the user
+  step, a held document's version names one, an open job or unexpired upload of the
+  namespace needs it, or the namespace's holds cannot be read; the masking pass deletes them
+  once nothing keeps them ([shard writes](content-writers.md#shard-writes)). It deletes
+  under the housekeeping path `content.take_back`.
+
+A split copies the originals its buckets' heads name, and its drop deletes those only the
+moved documents name ([a namespace larger than a shard](#a-namespace-larger-than-a-shard)).
+ClickHouse-only and Loom Lite have no content shards: their originals, and those of
+`loom.document_blobs` under the Postgres authority, are main's sweep's (`document_blob_gc`).
+
 ## The cutover copy
 
 `server/knowledge/app/content_cutover.py` copies a Postgres-mode org's documents from main's
@@ -2317,7 +2359,9 @@ counting its attempt (`move_holds_writers`): a split holds them for its range's 
 recount, up to an hour. The earlier head rows that still name the user, among them the
 batch's row below a user's `withdrawn` version that the erasure stripped, and an erased
 version's segments, vectors and code rows, stay on the shard, refused by the head check,
-until the masking pass deletes them ([the masking pass](#the-masking-pass)).
+until the masking pass deletes them ([the masking pass](#the-masking-pass)). The step's last
+statement on each shard, before it returns, deletes the upload originals the user stored
+there that no live version names ([originals](#originals)).
 
 `label_reached.erase`, the step that erases what an erasure of a label namespace reaches
 ([labels](labels.md#erasure)), runs on each reached namespace that has a directory row,
@@ -2399,9 +2443,10 @@ by default) and at start, on each shard's writer service, within
 `active` namespace whose directory row names it is masked from its `masking` watermark in
 `pass_marks`; a `dropping` one that no directory row names any more, the old id a namespace
 erasure renumbered, is dropped whole, and so, on a pooled shard, is a `dropping` one of an
-org being deleted ([deleting an org](#deleting-an-org)). The pass reads no legal holds: a
-hold never keeps an erased or withdrawn version, and a superseded or deleted version keeps
-its segments ([holds on content shards](legal-holds.md#holds-on-content-shards)).
+org being deleted ([deleting an org](#deleting-an-org)). The pass reads no legal holds but
+for its originals: a hold never keeps an erased or withdrawn version, and a superseded or
+deleted version keeps its segments ([holds on content
+shards](legal-holds.md#holds-on-content-shards)).
 
 A run stages its keys in one `INSERT … SELECT` into `pass_sets` under a run number drawn at
 random, then reads them back by kind under sequential consistency:
@@ -2451,11 +2496,12 @@ version that has one; the run whose window less the orphan lag holds the marker 
 version, and its deletes take the restore's rows and the version's own rows that an earlier
 run left for the marker. A marker stays until its namespace's drop, so that run finds it
 after a legal hold of any length, and a delete reads only its run's namespaces' markers.
-Every other table loses rows only with a dropped namespace: term counts, centres, access
-groups and bitmaps hold no document, an original's rows are shared by every upload of its
-bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
-`chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
-patch part ([partitions and parts](#partitions-and-parts)).
+Every other table but `document_blobs` loses rows only with a dropped namespace: term
+counts, centres, access groups and bitmaps hold no document, and a head row names no sync
+entry. An original's rows are keyed by its digest and shared by every version that names its
+bytes: the run's last step deletes them ([originals](#originals)). The deletes on `heads`,
+`vectors` and `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'`
+and write a patch part ([partitions and parts](#partitions-and-parts)).
 
 Before the deletes, the members they name are taken out of the org lists' sums, while their
 vectors can still be read ([org lists](#org-lists)). Once every delete has returned, each
@@ -2470,7 +2516,8 @@ superseded, deleted, erased or withdrawn version hands its keys to the daily ste
 other run's partition is dropped (`DROP PARTITION`, not a mutation); only then do the
 watermarks advance, to the window's end. A run cut short advances nothing: the next one
 stages the same versions again, and an abandoned run's rows leave with the table's 30-day
-TTL. A `dropped` row whose older rows a cut run left is found at the next run's start.
+TTL. A `dropped` row whose older rows a cut run left is found at the next run's start. Last,
+the run deletes the originals no namespace of it needs any more ([originals](#originals)).
 
 The window ends the settle time before the shard's clock, and the daily step deletes only
 postings a run staged, so an ended version's postings stay at least that long, which the
@@ -2484,7 +2531,7 @@ re-list wrote for it.
 The deletes run under the housekeeping paths `content.masking` and, for the batch logs, term
 statistics and org lists' records, `content.namespace_drop` of the governance journal: the
 head check already refuses every row they remove, and the erasure, head or drop that ended
-them was recorded.
+them was recorded; no reader is served an original no live version names.
 
 ### The daily step
 
@@ -3937,13 +3984,13 @@ differ in these ways:
   (`content_directory.bucket_keys`), by `doc_key`, `postings` and `pair_postings` by
   `doc_key8`, and the rows of both replayed from the batch logs are kept to those keys too.
   Of `document_blobs` each copy and check reads the originals of its insert-time range that
-  the range's heads name (`content_sha256`), and of the heads only those that name one of
-  them. The tables no document key places are copied whole, and the source keeps them:
-  `access_members`, `sync_entries`, and `access_groups` and `writer_epochs`, whose bucket
-  numbers name other documents after a change of bucket count. The kept buckets' writers go
-  on inserting into those and into `document_blobs`, so step 5 reads them up to the source's
-  clock as it starts, past every row the moved buckets' stopped writers wrote, and not to
-  their last row.
+  the range's heads name ([`originals`](#originals)), and of the heads only those that name
+  one of them. The tables no document key places are copied whole, and the source keeps
+  them: `access_members`, `sync_entries`, and `access_groups` and `writer_epochs`, whose
+  bucket numbers name other documents after a change of bucket count. The kept buckets'
+  writers go on inserting into those and into `document_blobs`, so step 5 reads them up to
+  the source's clock as it starts, past every row the moved buckets' stopped writers wrote,
+  and not to their last row.
 - No code row or centre is copied. The target trains its slice's centres from the vectors
   copied once they pass `content_exhaustive_rows` (`vector_training.train_uncoded`), and
   codes each vector (`vector_training.cover`); steps 3 and 5 code again each version whose
@@ -4050,10 +4097,10 @@ The shard tables are named `content.<table>` in the registries:
   not residue: it keeps the namespace's ids from being issued again ([content
   directory](content-directory.md#ids)). `CONTENT_NO_MEMORY_CONTENT` names the tables that
   hold ids, marks and counts only, `hold_waits` and `pass_sets` among them.
-  `content_tables()` takes the rest. `document_blobs` takes the predicates of the cell's
-  `loom.document_blobs`: an original's sealed rows are shared by every upload of the same
-  bytes, so they have no user predicate, and the uploader is in the cell's upload records
-  (`loom.blob_uploads`, or Postgres `document_uploaders`).
+  `content_tables()` takes the rest. `document_blobs` counts a user's upload originals
+  (`user_id`, `hold_no` 0) under the user step, which deletes them itself
+  (`census.CONTENT_USER`), and no original a live version names as residue, whoever stored
+  it ([originals](#originals)).
 - `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
   access tables with the reason a person erasure removes words, not access.
 - `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns;

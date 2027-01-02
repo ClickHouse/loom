@@ -770,15 +770,20 @@ def test_every_table_is_in_the_erasure_census() -> None:
         f"{postings_store.DOC_KEY8.format('doc_key')},",
     )
     # Every table's rows go with a namespace's drop, but the `dropped` placement row, which
-    # keeps the ids from being issued again: no residue.
+    # keeps the ids from being issued again: no residue; and an original a live version
+    # names, whoever stored it.
     assert {row.ns_step for row in rows.values()} == {census.CONTENT_DROP}
-    assert [t for t, row in rows.items() if row.not_residue] == ["content.placement"]
+    kept = ["content.document_blobs", "content.placement"]
+    assert sorted(t for t, row in rows.items() if row.not_residue) == kept
     assert rows["content.placement"].not_residue == "state = 'dropped'"
-    # Sealed originals, classified as the cell's.
-    [cell_blobs] = [s for s in census._CENSUS if s.table == "loom.document_blobs"]
-    assert rows["content.document_blobs"].user_pred == cell_blobs.user_pred
-    assert rows["content.document_blobs"].speaker_step == cell_blobs.speaker_step
+    # Sealed originals: a user's uploads are the user step's, which deletes them itself
+    # once no live version names them; a hold's copies hold no upload of a user.
+    blobs = rows["content.document_blobs"]
+    assert blobs.user_pred == f"{census.UID} AND hold_no = 0"
+    assert blobs.user_step == census.CONTENT_USER
+    assert "argMax(state, head_version) = 'live'" in str(blobs.not_residue)
     assert "content.document_blobs" in census.content_tables()
+    assert not blobs.speaker_step
     # A content table is a census row, and the cell's residue census never reads one.
     assert not {s.table for s in census._CENSUS} & set(rows)
 

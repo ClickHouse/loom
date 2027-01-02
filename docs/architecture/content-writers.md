@@ -320,7 +320,8 @@ content shards routes each knowledge write here. Each row is one entry:
   (`content_cutover.document_group`), the head's plain columns and sealed metadata as the
   [cutover copy](content-shards.md#the-cutover-copy) builds them, the per-document rows it
   carries and an upload's original, `document_blobs` rows of at most 64 MiB sealed under the
-  namespace's source-0 sealing subkey (`content_seal.seal_original`);
+  namespace's source-0 sealing subkey (`content_seal.seal_original`), which the head names
+  in its `originals` ([originals](content-shards.md#originals));
 - a row that keeps its text changes the head (`Op.METADATA`);
 - a tombstone deletes the version its writer read (`Op.DELETE`).
 
@@ -409,9 +410,10 @@ of it sent (`HeadMoved`, `DocumentErased`, `ErasureUnfinished`, `LEGAL_HOLD`,
 back. One that says an erasure reached the source or may reach it (`MOVE_ERASED`:
 `DocumentErased`, `ErasureUnfinished`, `ERASURE_RUNNING`) gets each version the copy wrote
 erased, so the [masking pass](content-shards.md#the-masking-pass) deletes its rows, which
-hold the erased text. Any other takes the copy back while it is still the document's head,
-its rows left on the shard unserved, and the address then has no head, as on main, whose
-take-back deletes the Postgres head.
+hold the erased text, and the originals the copy stored go at once unless something keeps
+them ([originals](content-shards.md#originals)). Any other takes the copy back while it is
+still the document's head, its rows left on the shard unserved, and the address then has no
+head, as on main, whose take-back deletes the Postgres head.
 
 The copy is a new version in its namespace, and its writer reuses vectors only from that
 document's live version there, so the [embedding

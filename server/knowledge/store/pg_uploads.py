@@ -19,7 +19,7 @@ from uuid import UUID
 
 from server.core import election_fence, org_registry, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
-from server.knowledge.domain.owed_originals import ENDED_JOB
+from server.knowledge.domain.owed_originals import ENDED_JOB, JOB_SHAS, OPEN_JOB
 
 # A row is deleted this long after it expires, as loom.knowledge_uploads' TTL drops it.
 KEPT_AFTER_EXPIRY = timedelta(days=7)  # not a setting: the ClickHouse table's TTL
@@ -146,6 +146,35 @@ async def get_many(
         }
         for r in rows
     }
+
+
+async def shard_keeps(
+    org: str, namespaces: Sequence[str], *, other_than: str = ""
+) -> set[tuple[str, str]]:
+    """The (namespace, sha256) of each original an open ingestion job of `namespaces` names
+    (the file it was uploaded with, the transcript it reads and the artifact it stored) or
+    an unexpired upload of them holds (`held_among`'s rule), but the jobs and uploads of the
+    user `other_than`: what a content shard keeps of its originals besides what a live
+    version names (docs/architecture/content-shards.md#originals)."""
+    names = [n for n in dict.fromkeys(namespaces) if not pg.unstorable(n)]
+    if not names or pg.unstorable(org):
+        return set()
+    args: list[Any] = [org, names]
+    jobs = uploads = ""
+    if other_than and not pg.unstorable(other_than):  # else no row is theirs
+        jobs, uploads = " AND user_id <> $3", " AND u.user_id <> $3"
+        args.append(other_than)
+    rows = await pg.fetch(
+        f"SELECT namespace, sha FROM loom.knowledge_jobs, {JOB_SHAS} AS sha"
+        f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {OPEN_JOB}{jobs}"
+        " UNION SELECT u.namespace, u.sha256 FROM loom.knowledge_uploads u"
+        f" WHERE u.org = $1 AND u.namespace = ANY($2::text[]) AND u.expires_at > now(){uploads}"
+        " AND NOT (u.format IN ('audio', 'video') AND u.upload_id::text IN ("
+        "SELECT coalesce(row->>'upload_id', '') FROM loom.knowledge_jobs"
+        f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {ENDED_JOB}))",
+        *args,
+    )
+    return {(str(r["namespace"]), str(r["sha"])) for r in rows}
 
 
 async def held_among(org: str, namespace: str, shas: Sequence[str]) -> set[str]:

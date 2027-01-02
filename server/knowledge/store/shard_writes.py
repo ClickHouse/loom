@@ -68,6 +68,7 @@ _PLAIN: Final = (
     "reach_removed",
     "derived_from_run",
     "access_checked_at",
+    "originals",
     # The base64 text `content_seal.seal` gives, inserted again as text: an insert whose
     # rows mix text and bytes in one column fails.
     "enc",

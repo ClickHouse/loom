@@ -137,6 +137,8 @@ def backed_up(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _write(entry: content_directory.Entry, uri: str, text: str, user: str = "ann") -> Entry:
+    """A write of `text` at `uri`, whose head names the original a test stores as the
+    text's digest (`_sha`)."""
     segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
     return Entry(
         source_uri=uri,
@@ -145,8 +147,8 @@ def _write(entry: content_directory.Entry, uri: str, text: str, user: str = "ann
         contexts=("",),
         group=namespace_group(entry.ns_id, DIRECT),
         revision=1,
-        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
-        head={"user_id": user},
+        content_sha256=_sha(text),
+        head={"user_id": user, "originals": [_sha(text)]},
     )
 
 

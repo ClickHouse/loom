@@ -658,11 +658,11 @@ _BLOBS: Final = "document_blobs"
 
 def _named(heads: str, blobs: str, op: str = "IN") -> str:
     """The originals of `blobs`, a select of their `sha256`, that the heads in `heads` of
-    the namespace's documents in a split's buckets name (`content_sha256`). The heads read
-    are those that name one of `blobs`."""
+    the namespace's documents in a split's buckets name (`originals`). The heads read are
+    those that name one of `blobs`."""
     return (
-        f"SELECT toFixedString(content_sha256, 64) FROM {heads} "
-        f"WHERE {_NS} AND {_IN_RANGE.format(key8=_KEY8)} AND content_sha256 {op} ({blobs})"
+        f"SELECT toFixedString(sha, 64) FROM {heads} ARRAY JOIN originals AS sha "
+        f"WHERE {_NS} AND {_IN_RANGE.format(key8=_KEY8)} AND sha {op} ({blobs})"
     )
 
 
@@ -998,8 +998,8 @@ def drop_blobs_sql() -> str:
     blobs = f"SELECT toString(sha256) FROM {_BLOBS} WHERE {_NS}"
     moved = _named("heads", blobs)
     rest = (
-        f"SELECT toFixedString(content_sha256, 64) FROM heads WHERE {_NS} "
-        f"AND NOT ({_IN_RANGE.format(key8=_KEY8)}) AND content_sha256 IN ({moved})"
+        f"SELECT toFixedString(sha, 64) FROM heads ARRAY JOIN originals AS sha WHERE {_NS} "
+        f"AND NOT ({_IN_RANGE.format(key8=_KEY8)}) AND sha IN ({moved})"
     )
     return (
         f"/* content:move_drop */ DELETE FROM {_BLOBS} WHERE {_NS} "

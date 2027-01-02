@@ -18,7 +18,13 @@ carry's read back at their version, sealed columns opened under its document key
 carry onto an erased version is refused. A held tombstone and a dropped held source tag
 answer 423 by row beside the rows written, and unreadable holds 503. A shared copy's list
 and parts metadata read back as its row stored them. A turn's sync entries land with its
-batch, a refused row's too, or alone, read through its head."""
+batch, a refused row's too, or alone, read through its head.
+
+The masking pass deletes an original no live version names once main's sweep's grace passed,
+and a copy of a hold no longer active, while one another live document names, one an
+unexpired upload holds and a held namespace's uploads stay. A user erasure deletes the
+user's originals before it answers, and an erased copy's take-back the originals it stored,
+but one a held document names."""
 
 from __future__ import annotations
 
@@ -197,11 +203,11 @@ async def _document_key(
     return content_seal.unwrap(wrap, bytes(head.row["wrapped_key"]))
 
 
-async def _place_hold(org: str, hold_no: int, *targets: Target) -> None:
+async def _place_hold(org: str, hold_no: int, *targets: Target, namespace: str = "docs") -> None:
     now = datetime.now(UTC).replace(tzinfo=None)
     hold = Hold(
         org=org,
-        namespace="docs",
+        namespace=namespace,
         hold_no=hold_no,
         state="active",
         reason="matter",
@@ -442,13 +448,14 @@ async def test_a_copy_of_an_erased_source_is_refused_with_nothing_written(
 
 
 async def _delete_source(
-    source: content_directory.Entry, copy: dict[str, Any], version: int
+    source: content_directory.Entry, copy: dict[str, Any], version: int, uri: str = URI
 ) -> None:
-    """A move's tombstone of URI in `source` as its call site sends it once switched
+    """A move's tombstone of `uri` in `source` as its call site sends it once switched
     (`move._delete_and_record`): a refusal takes the copy back, erasing it on an erasure's,
     and is raised."""
     try:
-        await content_documents.insert_one(_tombstone(source), admission=NO_NEW_TEXT, over=version)
+        tombstone = _tombstone(source, uri)
+        await content_documents.insert_one(tombstone, admission=NO_NEW_TEXT, over=version)
     except content_documents.MOVE_REFUSALS as e:
         erased = isinstance(e, content_documents.MOVE_ERASED)
         await content_documents.take_back(copy, 0, erased=erased)
@@ -543,6 +550,195 @@ async def test_an_uploads_original_opens_to_bytes_of_its_sha256(shards: Shards) 
     at = content_seal.original_place(entry.org_id, entry.ns_id, row["sha256"], 0, 0)
     opened = content_seal.open_original(bytes.fromhex(row["data"]), sealing, at)
     assert opened == data and hashlib.sha256(opened).hexdigest() == row["sha256"]
+
+
+# -- originals no live version needs (docs/architecture/content-shards.md#originals) -------
+
+PLAN, NOTES = b"%PDF-1.7 the plan\n" * 10, b"%PDF-1.7 the notes\n" * 10
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def _upload(
+    entry: content_directory.Entry, data: bytes, *, uri: str = URI, **fields: Any
+) -> int:
+    """Write an upload at `uri` whose original is `data`, which its head names: the version
+    it wrote."""
+    row = _row(entry, TEXT, uri=uri, blob_path=_sha(data), **fields)
+    refused = await content_documents.commit(
+        [row], over={uri: 0}, texts={uri: _cut(TEXT)}, originals={uri: [data]}
+    )
+    assert refused == {}
+    head = await _head(entry, uri)
+    assert head is not None and head.row["originals"] == [_sha(data)]
+    return head.content_version
+
+
+async def _delete(entry: content_directory.Entry, version: int, uri: str = URI) -> None:
+    refused = await content_documents.commit([_tombstone(entry, uri)], over={uri: version})
+    assert refused == {}
+
+
+async def _pending_upload(entry: content_directory.Entry, data: bytes, user_id: str) -> None:
+    """An unexpired upload of `data` in `entry`'s namespace, not ingested yet."""
+    await pg.execute(
+        "INSERT INTO loom.knowledge_uploads (org, namespace, upload_id, sha256, size, user_id, "
+        "expires_at) VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 hour')",
+        entry.org,
+        entry.namespace,
+        uuid.uuid4(),
+        _sha(data),
+        len(data),
+        user_id,
+    )
+
+
+async def _originals(entry: content_directory.Entry) -> set[tuple[str, int]]:
+    """(sha256, hold_no) of each original of `entry`'s namespace on its shard."""
+    rows = await _shard_rows(
+        entry,
+        "SELECT DISTINCT toString(sha256) AS sha, hold_no FROM document_blobs "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    return {(str(r["sha"]), int(r["hold_no"])) for r in rows}
+
+
+async def _mask(
+    entry: content_directory.Entry, monkeypatch: pytest.MonkeyPatch, *, grace_s: int
+) -> content_masking.Result:
+    """One masking run of `entry`'s shard, with main's sweep's grace `grace_s`."""
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    monkeypatch.setattr(settings, "document_blob_min_age_seconds", grace_s)
+    result = content_masking.Result()
+    await content_masking.mask_shard(entry.shard_of(doc_address(URI)), result)
+    return result
+
+
+async def test_a_deleted_documents_original_leaves_its_shard_once_the_grace_passed(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The masking pass deletes an original no live version names once nothing wrote it for
+    main's sweep's grace, and keeps it before; a live document's stays, and so does one an
+    unexpired upload holds."""
+    entry = await _namespace(shards, "kd-orig-deleted")
+    version = await _upload(entry, PLAN)
+    await _upload(entry, NOTES, uri="doc://kb/notes")
+    uploaded = b"%PDF-1.7 uploaded again\n" * 10
+    again = await _upload(entry, uploaded, uri="doc://kb/again")
+    await _delete(entry, version)
+    await _delete(entry, again, "doc://kb/again")
+    await _pending_upload(entry, uploaded, "bob")
+    assert (await _mask(entry, monkeypatch, grace_s=3600)).originals == 0
+    everything = {(_sha(PLAN), 0), (_sha(NOTES), 0), (_sha(uploaded), 0)}
+    assert await _originals(entry) == everything
+    assert (await _mask(entry, monkeypatch, grace_s=0)).originals == 1
+    assert await _originals(entry) == {(_sha(NOTES), 0), (_sha(uploaded), 0)}
+
+
+async def test_an_original_another_live_document_names_stays_until_it_ends_too(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "kd-orig-shared")
+    first = await _upload(entry, PLAN)
+    second = await _upload(entry, PLAN, uri="doc://kb/copy")
+    await _delete(entry, first)
+    await _mask(entry, monkeypatch, grace_s=0)
+    assert await _originals(entry) == {(_sha(PLAN), 0)}
+    await _delete(entry, second, "doc://kb/copy")
+    await _mask(entry, monkeypatch, grace_s=0)
+    assert await _originals(entry) == set()
+
+
+async def test_a_held_namespaces_originals_stay_until_the_hold_is_released_then_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a hold of the namespace is active its uploads' originals stay, as main's sweep
+    skips a held namespace, and so does the copy the hold keeps under its own key; once it
+    is released, both go. A released hold's copy goes while another hold is active."""
+    entry = await _namespace(shards, "kd-orig-held")
+    version = await _upload(entry, PLAN)
+    await _place_hold(entry.org, 1, Target("source", "crm"))
+    await _delete(entry, version)
+    shard = await content_directory.writer_client(entry.shard_of(doc_address(URI)))
+    names = {"org": entry.org, "namespace": entry.namespace, "part": 0, "data": "x", "size": 1}
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    copies = [{**ids, **names, "sha256": _sha(NOTES), "hold_no": n} for n in (1, 2)]
+    await shard.insert("document_blobs", copies)
+    # A copy of hold 2, which is not active, goes; hold 1's stays.
+    await _mask(entry, monkeypatch, grace_s=0)
+    assert await _originals(entry) == {(_sha(PLAN), 0), (_sha(NOTES), 1)}
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND hold_no = 1",
+        entry.org,
+    )
+    await _mask(entry, monkeypatch, grace_s=0)
+    assert await _originals(entry) == set()
+
+
+async def test_a_user_erasure_deletes_the_users_originals_before_it_answers(
+    shards: Shards,
+) -> None:
+    """Once the user step returns, the originals of the user's uploads are gone from the
+    shard, with no masking pass, but one another user's live document names and one
+    another user's unexpired upload holds; another user's stay."""
+    entry = await _namespace(shards, "kd-orig-user")
+    await _upload(entry, PLAN, user_id="ann")
+    shared = b"%PDF-1.7 shared\n" * 10
+    await _upload(entry, shared, uri="doc://kb/ann-shared", user_id="ann")
+    await _upload(entry, shared, uri="doc://kb/bob-shared", user_id="bob")
+    await _upload(entry, NOTES, uri="doc://kb/bob", user_id="bob")
+    pending = b"%PDF-1.7 pending\n" * 10
+    await _upload(entry, pending, uri="doc://kb/ann-pending", user_id="ann")
+    await _pending_upload(entry, pending, "bob")
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 3
+    assert await _originals(entry) == {(_sha(shared), 0), (_sha(NOTES), 0), (_sha(pending), 0)}
+    rows = await _shard_rows(
+        entry,
+        "SELECT count() AS n FROM document_blobs WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64} AND user_id = 'ann' AND sha256 NOT IN {kept:Array(String)}",
+        {"kept": [_sha(shared), _sha(pending)]},
+    )
+    assert rows == [{"n": 0}]
+
+
+async def test_an_erased_copys_take_back_deletes_the_originals_it_stored(
+    shards: Shards,
+) -> None:
+    """An erasure reaches the source between a move's copy and its tombstone: the take-back
+    erases the copy's versions and deletes the originals the copy stored in the target,
+    while one another live document of the target names stays, and so does one that a
+    deleted document an active hold names names, though the copy's erased versions name it
+    too."""
+    source = await _namespace(shards, "kd-orig-move")
+    target = await directory_cases.place(source.org, "archive", shards.pooled[0])
+    await _upload(target, NOTES, uri="doc://kb/kept")
+    held, held_uri = b"%PDF-1.7 held\n" * 10, "doc://kb/held"
+    await _delete(target, await _upload(target, held, uri=held_uri), held_uri)
+    await _place_hold(target.org, 1, Target("document", held_uri), namespace=target.namespace)
+    moved = {f"doc://kb/moved-{n}": data for n, data in enumerate((PLAN, NOTES, held))}
+    copies: dict[str, tuple[dict[str, Any], int]] = {}
+    for uri, data in moved.items():
+        version = await _upload(source, data, uri=uri)
+        row = _row(target, TEXT, uri=uri, blob_path=_sha(data))
+        await content_documents.copy(
+            row,
+            admission=_admitted(row),
+            over=0,
+            source=source.namespace,
+            source_over=version,
+            originals=[data],
+        )
+        copies[uri] = (row, version)
+    async with content_directory.writing() as w:
+        await content_directory.set_state(w, source.org, source.namespace, "dropping")
+    content_directory.forget(source.org)  # as the state's notice makes a process do
+    for uri, (row, version) in copies.items():
+        with pytest.raises(ErasureRunningError):
+            await _delete_source(source, row, version, uri)
+        assert await _head(target, uri) is None
+    assert await _originals(target) == {(_sha(NOTES), 0), (_sha(held), 0)}
 
 
 async def test_per_document_rows_read_back_at_their_version_opened_under_its_key(
