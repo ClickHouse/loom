@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import hashlib
 import json
 import time
 from collections.abc import AsyncIterator
@@ -32,6 +33,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision, decision_lineage, decision_moves, decision_purge, records
 from server.memory.domain.change_requests import AskLabel
 from server.memory.domain.decision_lineage_links import ScopeLink, merged
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_VALUE
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
@@ -43,12 +45,12 @@ from server.memory.domain.lineage import (
     SUPPORTING_STATES,
     LineageEdge,
 )
-from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.redaction_lineage import REDACTED_VALUE, RecordStamp, statement_hashes
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
 from server.observability import audit
 from tests.unit._audit_served import served_with_and_without
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -64,6 +66,9 @@ OTHER_ID = "44444444-4444-4444-8444-444444444444"
 # The decision's key held another memory id before: its versions copy with the decision's.
 EARLIER_INCARNATION = "66666666-6666-4666-8666-666666666666"
 KEY = "decision:0123456789abcdef~0123456789abcdef"
+# The decision's records: the head's and a superseded one.
+_RID = "22222222-2222-4222-8222-222222222222"
+_OLD = "33333333-3333-4333-8333-333333333333"
 OTHER_KEY = "decision:fedcba9876543210~0123456789abcdef"
 LINK = ScopeLink("restates", "decision:docs/decision:fedcba9876543210")
 FOREVER = float("inf")
@@ -75,6 +80,11 @@ RAISED = 300
 # The versions of a request filed between the move's stamp and its copy of the change
 # requests, and of one filed between a carry's stamp and its copy.
 BETWEEN, DURING = 120, 350
+# The copies the world fixture stands in for, for a test that runs one of them.
+_COPY_RECORDS = records.copy_records
+_RECORDS_HELD = records.records_held
+_COPY_ROWS = move_store.copy_rows
+_SUGGESTED_INPUTS = move_store.suggested_inputs
 
 
 def _row(key: str = KEY, **over: Any) -> SimpleNamespace:
@@ -99,6 +109,65 @@ def _row(key: str = KEY, **over: Any) -> SimpleNamespace:
         expire_reason="",
     )
     return SimpleNamespace(**(base | over))
+
+
+# The record JSON of the decision's head and of an earlier version, and the content hash of
+# the memory row written from each (`redaction_lineage.statement_hashes`), by which a
+# redaction pairs a record with its version; the content hash of the key's first version.
+_NOW_JSON = '{"outcome": "x", "scope": "ch-1", "origin_item": "page-1"}'
+_EARLIER_JSON = '{"outcome": "w", "scope": "ch-1", "origin_item": "page-1"}'
+NOW = min(statement_hashes(_NOW_JSON, SCHEMA_NAME))
+EARLIER = min(statement_hashes(_EARLIER_JSON, SCHEMA_NAME))
+FIRST = "f" * 64
+
+
+def _document(model: str, version: int, sha: str = NOW, excerpt: str = "x") -> dict[str, Any]:
+    """A search document of the key, under `model`, at `version` (that of the memory version
+    it was embedded from, or one above it for a re-embedding), holding the text of content
+    hash `sha`, its excerpt `excerpt`."""
+    return {
+        "scope": "private",
+        "embedding_model": model,
+        "version": version,
+        "content_sha256": sha,
+        "content_excerpt": excerpt,
+    }
+
+
+def _chunk(index: int, text: str, created: datetime, *, tombstoned: datetime | None = None) -> dict:
+    """A chunk of the key's long value at `index` holding `text`, created at `created` and
+    tombstoned at `tombstoned`, which keeps its creation time (`set_chunks`)."""
+    return {
+        "chunk_index": index,
+        "content_sha256": text,
+        "created_at": created,
+        "tombstoned_at": tombstoned,
+    }
+
+
+def _proposal(
+    proposal_id: str, version: int, state: str = "pending", base: str = ""
+) -> dict[str, Any]:
+    """A proposal of the key at `version`, built on the record `base`, whose record JSON
+    names a list origin."""
+    record = '{"scope": "ch-1", "outcome": "x"}'
+    return {
+        "proposal_id": proposal_id,
+        "version": version,
+        "state": state,
+        "record_json": record,
+        "base_record_id": base,
+    }
+
+
+def _landed(held: list[dict[str, Any]], rows: list[dict[str, Any]], *cols: str) -> list[dict]:
+    """What a store holds once `rows` land over `held`: one row a key (`cols`), the newest."""
+    out = {tuple(r[c] for c in cols): r for r in held}
+    for r in rows:
+        k = tuple(r[c] for c in cols)
+        if k not in out or out[k].get("version", 0) <= r.get("version", 0):
+            out[k] = r
+    return list(out.values())
 
 
 def _edge(row: Any, uri: str = f"page-1#{SOURCE_ID}", **over: Any) -> LineageEdge:
@@ -145,6 +214,8 @@ class _World:
     # The memory id the target's live or kept edges of the key carry, the source's.
     edge_id: str = ID
     target_versions: list[int] = field(default_factory=list)
+    # The versions ClickHouse holds of the source's key.
+    source_versions: list[int] = field(default_factory=lambda: [40, 41, 42])
     head: Any = field(default_factory=_row)
     head_later: Any = None
     there: Any = None
@@ -219,6 +290,34 @@ class _World:
     last_drawn: int = 0
     # The control state, which holds each move's stamp (`_keep_stamps`).
     control: _Control = field(default_factory=lambda: _Control())
+    # The search documents, chunks and proposals each store holds of the key, as their
+    # copies read them and write them.
+    documents: dict[str, list[dict[str, Any]]] = field(
+        default_factory=lambda: {MIRROR: [_document("m", 42)], COLLECTION: []}
+    )
+    chunks: dict[str, list[dict[str, Any]]] = field(
+        default_factory=lambda: {MIRROR: [], COLLECTION: []}
+    )
+    proposals: dict[str, list[dict[str, Any]]] = field(
+        default_factory=lambda: {MIRROR: [_proposal("p-1", 42)], COLLECTION: []}
+    )
+    # The versions of the key the collection holds, each with its content hash and whether
+    # it deletes the key or a redaction scrubbed it; the source's records, as a redaction
+    # pairs them with their versions, and the collection's, as a read of both its record
+    # tables finds them, the version mirror's included; the values the collection's code
+    # links hold a suggestion from; and the chunks of the source head's value. No move reads
+    # the collection's records that way (`records.records_held` reads the stores a purge
+    # deletes first): they are there so a move that went back to reading them, the version
+    # mirror with them, fails the tests of a purge stopped partway.
+    target_history: list[Version] = field(default_factory=list)
+    source_stamps: list[RecordStamp] = field(default_factory=list)
+    target_stamps: list[RecordStamp] = field(default_factory=list)
+    suggested: set[str] = field(default_factory=set)
+    value_chunks: frozenset[tuple[int, str]] = frozenset()
+    # What each copy of the records was told to leave out, and each copy of the keyed rows
+    # which values a copied code link keeps its suggestion from (None for every one).
+    dropped: list[set[str]] = field(default_factory=list)
+    links_kept_from: list[set[str] | None] = field(default_factory=list)
     # The newest row of the key under the mirror's derived shadow (None for none), and the
     # author of its content (None: not read).
     apart: Any = None
@@ -343,11 +442,12 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
         w.log.append(("records", memory_key, kw["from_namespace"], kw["to_namespace"]))
         w.written.append(("records", kw["to_key"]))
         w.log.append(("set_keys", dict(kw["set_keys"])))
+        w.dropped.append(set(kw.get("drop", ())))
         w.records_there = True
         return 2
 
     async def memory_versions(org: str, namespace: str, memory_key: str, **_: Any) -> list[int]:
-        return [40, 41, 42] if namespace == MIRROR else list(w.target_versions)
+        return list(w.source_versions if namespace == MIRROR else w.target_versions)
 
     async def fetch(org: str, namespace: str, pairs: list[tuple[str, int]], **_: Any) -> list:
         return [_row(k, version=v, source_trace=f"amend:{v}") for k, v in pairs]
@@ -372,27 +472,36 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
             w.target_versions.append(r["version"])
         return len(rows)
 
-    async def documents(org: str, namespace: str, memory_key: str, **_: Any) -> list[dict]:
-        return [{"namespace": namespace, "memory_key": memory_key, "version": 42}]
+    def held_rows(kind: str) -> Any:
+        """The read of what each store holds of `kind` (`_World.documents`, ...)."""
 
-    async def none(org: str, namespace: str, memory_key: str, **_: Any) -> list[dict]:
-        return []
+        async def read(org: str, namespace: str, memory_key: str, **_: Any) -> list[dict]:
+            held = getattr(w, kind)[namespace]
+            return [{**r, "namespace": namespace, "memory_key": memory_key} for r in held]
+
+        return read
 
     async def insert_documents(rows: list[dict[str, Any]], **_: Any) -> list:
         w.log.append(("documents", rows[0]["namespace"]))
         w.written.extend(("documents", r["memory_key"]) for r in rows)
+        w.documents[COLLECTION] = _landed(w.documents[COLLECTION], rows, "scope", "embedding_model")
         return rows
 
-    async def proposals(org: str, namespace: str, memory_key: str, **_: Any) -> list[dict]:
-        return [{"namespace": namespace, "record_json": '{"scope": "ch-1", "outcome": "x"}'}]
+    async def insert_chunks(_client: Any, table: str, rows: list[dict[str, Any]]) -> None:
+        assert table == "loom.memory_chunks"
+        w.log.append(("chunks", rows[0]["namespace"]))
+        w.chunks[COLLECTION] = _landed(w.chunks[COLLECTION], rows, "chunk_index", "content_sha256")
 
     async def insert_proposals(rows: list[dict[str, Any]], **_: Any) -> None:
         w.log.extend(("proposal", r["namespace"], r["record_json"]) for r in rows)
         w.written.extend(("proposal", r["memory_key"]) for r in rows)
+        w.proposals[COLLECTION] = _landed(w.proposals[COLLECTION], rows, "proposal_id")
 
     async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
         w.log.append(("rows", sorted(ids), kw["to_namespace"]))
         w.written.append(("rows", kw["to_key"]))
+        kept = kw.get("suggested")
+        w.links_kept_from.append(None if kept is None else set(kept))
         w.asks[MIRROR] |= w.filed_before_copy
         w.filed_before_copy = {}
         return list(w.short)
@@ -572,6 +681,33 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     async def no_sleep(_: float) -> None:
         return None
 
+    async def key_versions(key: Any, memory_ids: Any) -> list[Version]:
+        assert key[:2] in ((ORG, COLLECTION), (ORG, MIRROR)) and ID in memory_ids
+        if key[1] == MIRROR:
+            journal = w.journal_only if w.pg else []
+            return [Version(v, "sha") for v in [*w.source_versions, *journal]]
+        return list(w.target_history)
+
+    async def kind_records(key: Any, schemas: Any) -> list[RecordStamp]:
+        # The collection's key is read by no move; it answers so that one that read it
+        # again would find the records a purge stopped partway left (`target_stamps`).
+        assert key[:2] in ((ORG, MIRROR), (ORG, COLLECTION)) and list(schemas) == [SCHEMA_NAME]
+        return list(w.source_stamps if key[1] == MIRROR else w.target_stamps)
+
+    async def suggested_inputs(org: str, namespace: str, ids: Any) -> set[str]:
+        assert namespace == COLLECTION
+        return set(w.suggested)
+
+    async def records_held(org: str, namespace: str, key: str, ids: Any) -> set[str]:
+        # None of the records a redaction there could have taken is in the stores a purge
+        # deletes first: a test of one that is runs the real read (`_RECORDS_HELD`) on the
+        # `held` fixture.
+        assert namespace == COLLECTION
+        return set()
+
+    def value_chunks(head: Any, rows: Any) -> frozenset[tuple[int, str]]:
+        return w.value_chunks
+
     async def under_other_name(idents: list[Any]) -> dict[Any, Any]:
         assert {i[1] for i in idents} == {MIRROR}
         # Each key's row under the shadow carries that key.
@@ -635,16 +771,18 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     monkeypatch.setattr(m.decision_lineage_links, "Held", Held)
     monkeypatch.setattr(m.records, "copy_records", copy_records)
     monkeypatch.setattr(m.records, "check_copy", check_copy)
+    monkeypatch.setattr(m.records, "records_held", records_held)
     monkeypatch.setattr(m.store, "memory_versions", memory_versions)
     monkeypatch.setattr(m, "fetch_version_rows", fetch)
     monkeypatch.setattr(m.pg, "enabled", lambda: w.pg)
     monkeypatch.setattr(m.pg_memory, "key_versions", journal)
     monkeypatch.setattr(m, "build_memory_version_row", build)
     monkeypatch.setattr(m, "insert_memory_versions", insert_versions)
-    monkeypatch.setattr(m.store, "embedding_rows", documents)
-    monkeypatch.setattr(m.store, "chunk_rows", none)
+    monkeypatch.setattr(m.store, "embedding_rows", held_rows("documents"))
+    monkeypatch.setattr(m.store, "chunk_rows", held_rows("chunks"))
     monkeypatch.setattr(m, "insert_embedding_rows", insert_documents)
-    monkeypatch.setattr(m.store, "proposal_rows", proposals)
+    monkeypatch.setattr(m, "insert_content_rows", insert_chunks)
+    monkeypatch.setattr(m.store, "proposal_rows", held_rows("proposals"))
     monkeypatch.setattr(m.store, "insert_proposals", insert_proposals)
     monkeypatch.setattr(m.store, "copy_rows", copy_rows)
     monkeypatch.setattr(m.store, "copy_edges", copy_edges)
@@ -661,6 +799,10 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(m, "key_versions", key_versions)
+    monkeypatch.setattr(m, "kind_records", kind_records)
+    monkeypatch.setattr(m.store, "suggested_inputs", suggested_inputs)
+    monkeypatch.setattr(m, "_value_chunks", value_chunks)
     monkeypatch.setattr(m.decision_purge, "rows_under_other_name", under_other_name)
     monkeypatch.setattr(m, "content_authors_of", authors)
     monkeypatch.setattr(m.decision_purge, "whole_texts", whole_texts)
@@ -1839,6 +1981,829 @@ def test_a_repeat_over_a_landed_copy_that_stops_carries_an_ask_filed_on_it_back(
     assert _move() == decision_moves.Moved(KEY, "failed")
     assert _asks(world) == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
     assert world.control.keys == {}
+
+
+# The repeat tests over a copy a redaction in the collection changed since it landed.
+# When the value's chunks were written, and when a later write tombstoned the earlier ones.
+WRITTEN = datetime(2026, 3, 1, 9, 0, 0, tzinfo=UTC)
+LATER = datetime(2026, 3, 2, 9, 0, 0, tzinfo=UTC)
+# The source's records of the decision, as a redaction pairs them with their versions:
+# the earlier version's and the head's.
+_STAMPS = [
+    RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+    RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+]
+# A record a person erasure emptied and kept: it states no text.
+_ERASED_JSON = '{"scrubbed": true, "scope": "ch-1", "origin_item": "page-1"}'
+
+# The collection's copy of a deleted key whose newest text a redaction there scrubbed.
+_NEWEST_SCRUBBED = [
+    Version(40, FIRST),
+    Version(41, EARLIER),
+    Version(42, NOW, redacted=True),
+    Version(43, NOW, tombstoned=True, redacted=True),
+]
+
+
+def _held(world: _World, kind: str, *cols: str) -> list[tuple[Any, ...]]:
+    """`cols` of each row of `kind` the collection holds, sorted."""
+    return sorted(tuple(r[c] for c in cols) for r in getattr(world, kind)[COLLECTION])
+
+
+def _redact(world: _World, kind: str, col: str, value: Any) -> None:
+    """A redaction in the collection deletes its rows of `kind` whose `col` is `value`."""
+    held = getattr(world, kind)
+    held[COLLECTION] = [r for r in held[COLLECTION] if r[col] != value]
+
+
+def _earlier_redacted(world: _World) -> None:
+    """A redaction of the copy's earlier version 41 in the collection, which takes no lease:
+    the version keeps its content hash, scrubbed, and the head, version 42, stays live."""
+    world.head = _row(content_sha256=NOW)
+    world.there = _row(namespace=COLLECTION, content_sha256=NOW)
+    world.target_history = [
+        Version(40, FIRST),
+        Version(41, EARLIER, redacted=True),
+        Version(42, NOW),
+    ]
+    world.source_stamps = list(_STAMPS)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_proposal_a_redaction_there_deleted(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, and a redaction of an earlier
+    version of the copy in the collection, which takes no lease, then deleted the proposal
+    built on that version's record, which holds its text. At the source a person has since
+    declined another proposal, which writes it at its read version + 1, and a new one was
+    stated. Fails when the next assignment's move, over that landed copy, writes the
+    deleted proposal again from the source, where it still stands, or leaves out the new
+    one or the declined state of the one the collection holds."""
+    world.proposals[MIRROR] = [
+        _proposal("p-earlier", 41, base=_OLD),
+        _proposal("p-open", 50, base=_RID),
+    ]
+    _left_purging(world, monkeypatch, authority)
+    _earlier_redacted(world)
+    _redact(world, "proposals", "proposal_id", "p-earlier")
+    world.proposals[MIRROR] = [
+        _proposal("p-earlier", 41, base=_OLD),
+        _proposal("p-open", 51, "declined", base=_RID),
+        _proposal("p-since", AFTER, base=_RID),
+    ]
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _held(world, "proposals", "proposal_id", "version", "state") == [
+        ("p-open", 51, "declined"),
+        ("p-since", AFTER, "pending"),
+    ]
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_does_not_bring_back_search_rows_a_redaction_there_deleted(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, and a redaction of an earlier
+    version of the copy in the collection, which takes no lease, then deleted the rows that
+    do not hold the live head's text: its search document, under the model it was embedded
+    with then, the first version's, and its chunk, which the head's write tombstoned,
+    keeping its creation time. At the source the head's value has since been embedded
+    under another model, at the memory version + 1 a re-embedding writes, its stub document
+    written in full at the stub's own version, as the after-answer step writes it, a
+    fence and a document with no content hash written, and a chunk of the head's value
+    written. Fails when the next assignment's move, over that landed copy, writes the
+    deleted rows again from the source, where they still stand, or a document that names
+    no text, or leaves out the fence, a search document or chunk of the head's value the
+    collection lacks, or the full document over its stub."""
+    world.documents[MIRROR] = [
+        _document("m-first", 40, FIRST),
+        _document("m-old", 41, EARLIER),
+        _document("m", 42, excerpt="stub"),
+    ]
+    world.chunks[MIRROR] = [
+        _chunk(0, "earlier text", WRITTEN, tombstoned=LATER),
+        _chunk(0, "text now", LATER),
+    ]
+    _left_purging(world, monkeypatch, authority)
+    _earlier_redacted(world)
+    for model in ("m-first", "m-old"):
+        _redact(world, "documents", "embedding_model", model)
+    _redact(world, "chunks", "content_sha256", "earlier text")
+    world.documents[MIRROR] = [
+        _document("m-first", 40, FIRST),
+        _document("m-old", 41, EARLIER),
+        _document("m", 42, excerpt="in full"),
+        _document("m-new", 43),
+        _document("m-fence", 42, "", excerpt=""),
+        _document("m-bare", 42, "", excerpt="bare"),
+    ]
+    world.chunks[MIRROR].append(_chunk(1, "more text now", LATER))
+    world.value_chunks = frozenset({(0, "text now"), (1, "more text now")})
+    assert _move() == decision_moves.Moved(KEY, "")
+    held = (
+        _held(world, "documents", "embedding_model", "version", "content_excerpt"),
+        _held(world, "chunks", "chunk_index", "content_sha256", "tombstoned_at"),
+    )
+    assert held == (
+        [("m", 42, "in full"), ("m-fence", 42, ""), ("m-new", 43, "x")],
+        [(0, "text now", None), (1, "more text now", None)],
+    )
+
+
+def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_record_a_redaction_there_deleted(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key left `purging` with the source's head standing, and a redaction of an earlier
+    version of the copy in the collection, which takes no lease, then deleted that
+    version's record (`redaction.kind_record_scrubs`) and kept the head's. Fails when the
+    next assignment's move, over that landed copy, copies the deleted record again from the
+    source, where it still stands: the collection lacks it, which a copy takes for a record
+    an earlier call did not write."""
+    monkeypatch.setattr(records, "copy_records", _COPY_RECORDS)
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    _left_purging(world, monkeypatch, "clickhouse")
+    copied = {str(r["record_id"]): int(r["version"]) for r in held.inserted}
+    assert sorted(copied) == sorted([_RID, _OLD])
+    _earlier_redacted(world)
+    world.records_there = True
+    held.there, held.inserted = {_RID: copied[_RID]}, []
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert held.inserted == []
+
+
+# The versions before the head: another text, or the head's text at the version that
+# stamped the decision's record, which the head, a pin, repeats.
+_BEFORE_HEAD = {"restated": (EARLIER, 42), "pinned": (NOW, 41)}
+
+
+@pytest.mark.parametrize("before", sorted(_BEFORE_HEAD))
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_copy_a_redaction_there_took_every_record_of_brings_nothing_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str, before: str
+) -> None:
+    """A key left `purging` with the source's head standing, and a person then deleted the
+    copy in the collection and redacted its text, which takes no lease: the redaction of
+    the newest text scrubbed that version and the tombstone that copies it, and deleted
+    the decision's one record, the proposal built on it, its search document, its chunks
+    and every change request, and blanked its code links' suggestions. Where the head is a
+    pin of the version that stamped the record, the copy's record, written after both,
+    went with the head. Fails when the next assignment's move reads the copy, which holds
+    no record, as one stopped before its records and copies it whole again from the
+    source, where everything still stands: the move keeps the stamp the earlier one
+    stored, as over any landed copy, and writes back none of what the redaction removed."""
+    text, stamped = _BEFORE_HEAD[before]
+    world.source_stamps = [RecordStamp(_RID, stamped, _NOW_JSON, SCHEMA_NAME)]
+    world.head = _row(content_sha256=NOW)
+    world.proposals[MIRROR] = [_proposal("p-1", 42, base=_RID)]
+    world.chunks[MIRROR] = [_chunk(0, "text now", WRITTEN)]
+    world.value_chunks = frozenset({(0, "text now")})
+    _left_purging(world, monkeypatch, authority)
+    world.there = _row(namespace=COLLECTION, version=43, content_sha256=NOW, tombstoned_at=LATER)
+    world.target_history = [
+        Version(40, FIRST),
+        Version(41, text),
+        Version(42, NOW, redacted=True),
+        Version(43, NOW, tombstoned=True, redacted=True),
+    ]
+    world.records_there = False
+    for kind in ("documents", "chunks", "proposals"):
+        getattr(world, kind)[COLLECTION] = []
+    world.asks_redacted[COLLECTION], world.asks[COLLECTION] = set(world.asks[COLLECTION]), {}
+    assert _move() == decision_moves.Moved(KEY, "")
+    there = (world.documents, world.chunks, world.proposals, world.asks)
+    assert [held[COLLECTION] for held in there] == [[], [], [], {}]
+    assert (world.dropped[-1], world.links_kept_from[-1]) == ({_RID}, set())
+    assert world.control.keys == {}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_copies_a_record_a_redaction_of_an_earlier_version_of_its_text_kept(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The source's head restates the text of its first version, whose record it stamped,
+    after another text, and a redaction of the copy's first version in the collection kept
+    that record: the copy's records, written after every version, paired it with the live
+    head. Fails when the next assignment's move, over that landed copy, pairs the record
+    at the source's stamp, with the scrubbed first version, and leaves out the source's
+    state of a record the collection kept."""
+    _left_purging(world, monkeypatch, authority)
+    _earlier_redacted(world)
+    world.target_history = [
+        Version(40, NOW, redacted=True),
+        Version(41, EARLIER),
+        Version(42, NOW),
+    ]
+    world.source_stamps = [
+        RecordStamp(_RID, 40, _NOW_JSON, SCHEMA_NAME),
+        RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+    ]
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert world.dropped[-1] == set()
+
+
+@pytest.mark.parametrize(
+    ("held", "source", "stamps", "named"),
+    [
+        # A pin repeats the text of the version that stamped the record: the copy's
+        # record, written after both, is paired with the pin, which the redaction of the
+        # deleted key's newest text scrubbed.
+        (
+            [
+                Version(41, NOW),
+                Version(42, NOW, redacted=True),
+                Version(110, NOW, tombstoned=True, redacted=True),
+            ],
+            {40, 41, 42},
+            [RecordStamp(_RID, 41, _NOW_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        # The head restates the text of the first version, whose record is paired with
+        # the head in the target, and the redaction of the first version keeps it.
+        (
+            [Version(40, NOW, redacted=True), Version(41, EARLIER), Version(42, NOW)],
+            {40, 41, 42},
+            [
+                RecordStamp(_RID, 40, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+            ],
+            {_RID: False, _OLD: False},
+        ),
+        # The source restated the first version's text since the copy, whose redaction
+        # of that version took its record: paired with the target's versions alone, the
+        # record is not kept by the restatement the target never held.
+        (
+            [Version(40, NOW, redacted=True), Version(41, EARLIER)],
+            {40, 41, 42},
+            [
+                RecordStamp(_RID, 40, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+            ],
+            {_RID: True, _OLD: False},
+        ),
+        # A record the source stamped at a version it wrote since the copy was not there
+        # for the copy: it is not named, though at the copy's stamp it would be paired
+        # with the scrubbed version of its text.
+        (
+            [Version(40, EARLIER), Version(41, NOW, redacted=True)],
+            {40, 41, 42},
+            [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)],
+            {},
+        ),
+        (
+            [Version(40, NOW), Version(41, EARLIER, redacted=True)],
+            {40, 41, 42},
+            [
+                RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME),
+                RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+            ],
+            {_OLD: True},
+        ),
+        # A record is stamped after the version it was written with: the head's, stamped
+        # above every version the copy wrote and below the next one the source wrote, or
+        # with none written since, was there for the copy.
+        (
+            [
+                Version(40, FIRST),
+                Version(41, EARLIER),
+                Version(42, NOW, redacted=True),
+                Version(43, NOW, tombstoned=True, redacted=True),
+            ],
+            {40, 41, 42, 60},
+            [RecordStamp(_RID, 50, _NOW_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        (
+            [Version(41, EARLIER), Version(42, NOW, redacted=True)],
+            {41, 42},
+            [RecordStamp(_RID, 50, _NOW_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        # A history record, written with no memory version of its own since the copy, of
+        # a text no version the target holds states: no redaction there takes it.
+        (
+            [Version(42, NOW, redacted=True), Version(43, NOW, tombstoned=True, redacted=True)],
+            {42},
+            [
+                RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 60, _EARLIER_JSON, SCHEMA_NAME),
+            ],
+            {_RID: True},
+        ),
+        # A person erasure scrubbed the record at the source and kept it: it states no text
+        # and is paired as if it stated its own version's, which the redaction scrubbed.
+        (
+            [
+                Version(41, EARLIER),
+                Version(42, NOW, redacted=True),
+                Version(43, NOW, tombstoned=True, redacted=True),
+            ],
+            {41, 42},
+            [RecordStamp(_RID, 42, _ERASED_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        # An erased record of an earlier version the redaction scrubbed, outside the live
+        # head's run, went with it.
+        (
+            [Version(40, FIRST), Version(41, EARLIER, redacted=True), Version(42, NOW)],
+            {40, 41, 42},
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+            {_OLD: True},
+        ),
+        # A redaction of the newest text kept the earlier version's record, which an
+        # erasure at the source scrubbed since: its rewrite is copied over the copy.
+        (
+            _NEWEST_SCRUBBED,
+            {40, 41, 42},
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+            {_OLD: False},
+        ),
+        # An erased record of a version a pin repeats pairs with the pin.
+        (
+            [
+                Version(41, NOW),
+                Version(42, NOW, redacted=True),
+                Version(110, NOW, tombstoned=True, redacted=True),
+            ],
+            {40, 41, 42},
+            [RecordStamp(_RID, 41, _ERASED_JSON, SCHEMA_NAME)],
+            {_RID: True},
+        ),
+        # A target that holds no version of the source's holds none of its records.
+        (
+            [Version(7, NOW, redacted=True)],
+            {40, 41, 42},
+            [RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME)],
+            {},
+        ),
+    ],
+)
+def test_the_source_records_a_redaction_there_took_are_paired_as_the_target_paired_them(
+    held: list[Version], source: set[int], stamps: list[RecordStamp], named: dict[str, bool]
+) -> None:
+    """Fails when a source's record is paired with the target's versions at the stamp the
+    source wrote it at, or with a version the target never held, not as the redaction in
+    the target paired the copy's record: a copy writes every record at one version drawn
+    after the versions it copies. Fails too when a record the source wrote since the copy
+    or one the target's versions pair with none is named, the record of the newest version
+    the copy wrote is not, or one an erasure scrubbed is paired other than by the text of
+    the version its stamp falls on."""
+    assert decision_moves._records_gone(held, stamps, source) == named
+
+
+# The versions the collection holds of the copy, a redaction there having scrubbed its
+# earlier version: the head stands, or a person since deleted the key, after the source
+# wrote its head, version 42, which the copy lacks.
+_EARLIER_SCRUBBED = [Version(40, FIRST), Version(41, EARLIER, redacted=True), Version(42, NOW)]
+_DELETED_SINCE = [
+    Version(40, FIRST),
+    Version(41, EARLIER, redacted=True),
+    Version(43, EARLIER, tombstoned=True, redacted=True),
+]
+
+
+@pytest.mark.parametrize(
+    ("history", "stamps", "journal", "took"),
+    [
+        (_EARLIER_SCRUBBED, [RecordStamp(_OLD, 41, _EARLIER_JSON, SCHEMA_NAME)], None, {KEY}),
+        (_EARLIER_SCRUBBED, _STAMPS, None, set()),
+        (_DELETED_SINCE, _STAMPS, None, {KEY}),
+        # A history record the source wrote since, of a text the collection holds in no
+        # version, which no redaction there takes.
+        (
+            _NEWEST_SCRUBBED,
+            [
+                RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 60, '{"outcome": "v", "scope": "ch-1"}', SCHEMA_NAME),
+            ],
+            None,
+            {KEY},
+        ),
+        # The head's record, which a person erasure at the source scrubbed and kept.
+        (_NEWEST_SCRUBBED, [RecordStamp(_RID, 42, _ERASED_JSON, SCHEMA_NAME)], None, {KEY}),
+        # Under the Postgres authority the source restated the earlier text at version 50,
+        # which ClickHouse does not hold yet, and stamped its record after it.
+        (
+            _NEWEST_SCRUBBED,
+            [
+                RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+                RecordStamp(_OLD, 55, _EARLIER_JSON, SCHEMA_NAME),
+            ],
+            [50],
+            {KEY},
+        ),
+    ],
+)
+def test_a_copy_holding_no_record_landed_only_when_a_redaction_took_each(
+    world: _World,
+    history: list[Version],
+    stamps: list[RecordStamp],
+    journal: list[int] | None,
+    took: set[str],
+) -> None:
+    """The collection holds the copy with no record, and a redaction there scrubbed one of
+    its versions. Fails when the copy reads as landed while a record of the source the
+    copy wrote belongs to a version the collection does not hold scrubbed (the head's),
+    which only a move stopped before its records leaves missing, or reads as cut when the
+    records the copy wrote went with the scrubbed versions: a record the source stamped at
+    a version it wrote since the copy, one the Postgres journal holds among them, a
+    history record no version there pairs with, or the scrubbed version's record an
+    erasure at the source kept."""
+    world.target_history = list(history)
+    world.source_stamps = list(stamps)
+    world.pg, world.journal_only = journal is not None, list(journal or [])
+    found = asyncio.run(
+        decision_moves._records_redacted(
+            ORG, {KEY: KEY}, {KEY: {ID}}, {KEY}, from_store=MIRROR, to_store=COLLECTION
+        )
+    )
+    assert found == took
+
+
+@pytest.mark.parametrize(
+    ("history", "source", "took"),
+    [
+        (
+            [Version(42, NOW, redacted=True), Version(43, NOW, tombstoned=True, redacted=True)],
+            [40, 41, 42],
+            {KEY},
+        ),
+        # A pin repeats the head's text, and the redaction of the deleted key's newest text
+        # scrubbed the pin and the tombstone: the copy's record went with the pin.
+        (
+            [
+                Version(41, NOW),
+                Version(42, NOW, redacted=True),
+                Version(43, NOW, tombstoned=True, redacted=True),
+            ],
+            [40, 41, 42],
+            {KEY},
+        ),
+        ([Version(41, EARLIER, redacted=True), Version(42, NOW)], [40, 41, 42], set()),
+        # A pin in the collection repeats the copy's text, whose run keeps the record a
+        # redaction of the copy's version leaves.
+        ([Version(40, NOW, redacted=True), Version(41, NOW)], [40], set()),
+        # A person wrote another text after the copy, whose versions a redaction scrubbed:
+        # the copy's record went with them, whatever the later version holds.
+        (
+            [
+                Version(41, EARLIER, redacted=True),
+                Version(42, NOW, redacted=True),
+                Version(50, FIRST),
+            ],
+            [40, 41, 42],
+            {KEY},
+        ),
+        # The copy's text, scrubbed, then another and the copy's text again, the live head:
+        # the redaction keeps only the head's run's record, not the copy's.
+        (
+            [Version(40, NOW, redacted=True), Version(50, FIRST), Version(60, NOW)],
+            [40],
+            {KEY},
+        ),
+        # The source's versions are gone too: every version there is one a copy's record
+        # could pair with.
+        (
+            [Version(42, NOW, redacted=True), Version(43, NOW, tombstoned=True, redacted=True)],
+            [],
+            {KEY},
+        ),
+        ([Version(41, EARLIER, redacted=True), Version(50, FIRST)], [], set()),
+    ],
+)
+def test_a_copy_whose_source_holds_no_record_landed_when_a_redaction_took_each_text(
+    world: _World, history: list[Version], source: list[int], took: set[str]
+) -> None:
+    """A purge of the source deleted its records but was not confirmed, and the copy in the
+    collection holds no record either. Fails when a copy whose every text a redaction there
+    scrubbed at the newest version holding it, which took every record a copy could write,
+    reads as one stopped before its records, which `_finish_gone` removes, a copy whose
+    key a person wrote since among them; or when one holding such a version no redaction
+    scrubbed, or of the live head's run of copies, reads as landed."""
+    world.target_history = history
+    world.source_versions = source
+    found = asyncio.run(
+        decision_moves._records_redacted(
+            ORG, {KEY: KEY}, {KEY: {ID}}, set(), from_store=MIRROR, to_store=COLLECTION
+        )
+    )
+    assert found == took
+
+
+@pytest.mark.parametrize(
+    ("history", "stamps", "kept"),
+    [
+        # The redaction ran while a later version restated the copy's earlier text, whose
+        # run kept the copy's record; the erasure at the source scrubbed the record since.
+        (
+            [
+                Version(40, FIRST),
+                Version(41, EARLIER, redacted=True),
+                Version(42, NOW),
+                Version(50, EARLIER),
+            ],
+            [RecordStamp(_OLD, 45, _EARLIER_JSON, SCHEMA_NAME)],
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+        ),
+        # A history record of another text than any version's, which no redaction takes,
+        # that an erasure at the source scrubbed: erased, it reads as a version's record.
+        (
+            _EARLIER_SCRUBBED,
+            [RecordStamp(_OLD, 45, '{"outcome": "v", "scope": "ch-1"}', SCHEMA_NAME)],
+            [RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME)],
+        ),
+    ],
+)
+@pytest.mark.parametrize("where", ["clickhouse", "postgres", "pending"])
+def test_a_record_the_target_still_holds_is_never_left_out(
+    world: _World,
+    held: _Records,
+    monkeypatch: pytest.MonkeyPatch,
+    history: list[Version],
+    stamps: list[RecordStamp],
+    kept: list[RecordStamp],
+    where: str,
+) -> None:
+    """The collection holds a copy's record that a redaction there kept, and a person
+    erasure at the source scrubbed the record since, so it states no text. The copy is
+    superseded: under Postgres the key's head is the live record's, and the copy is in
+    `loom.memory_records`, or only in a row a pending send carries. Fails when the move
+    leaves the record out as one a redaction took, which keeps the collection's unerased
+    copy over the erasure's rewrite: a redaction's purge deletes a record there first, so
+    one the collection holds there no redaction began to take."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    world.target_history = list(history)
+    world.source_stamps = list(kept)
+    copies = {s.record_id: s.first_version for s in stamps}
+    if where == "clickhouse":
+        held.there = copies
+    else:
+        world.pg = held.pg = True
+        held.pg_heads_there = [_RID]
+        held.there = {_RID: 45, **copies} if where == "postgres" else {_RID: 45}
+        if where == "pending":
+            held.owed_there = [{"memory_key": KEY, "record_id": r} for r in copies]
+    found = _target_redacted(world)
+    assert found.scrubbed and found.records == frozenset()
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_record_a_purge_in_the_target_stopped_partway_through_is_still_left_out(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A redaction of the copy's earlier version in the collection took its superseded
+    record, and the purge of that record stopped partway: it deleted the record's row in
+    `loom.memory_records` and failed before the version mirror, which a read of the key
+    over both record tables still finds it in. Under Postgres the key's head, the live
+    record's, stands. Fails when the move reads the record as one the collection holds and
+    copies it back from the source, with the text the redaction removed."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    _earlier_redacted(world)
+    world.target_stamps = [
+        RecordStamp(_OLD, 45, _EARLIER_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, 45, _NOW_JSON, SCHEMA_NAME),
+    ]
+    held.there = {_RID: 45}
+    if authority == "postgres":
+        world.pg = held.pg = True
+        held.pg_heads_there = [_RID]
+    assert _target_redacted(world).records == frozenset({_OLD})
+
+
+def test_an_active_record_whose_head_a_purge_in_the_target_deleted_is_still_left_out(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, a redaction of the copy's newest text in the collection took the
+    head's record, and the purge of that record stopped partway: its first step deleted the
+    authority's head, and it failed before the record's row in `loom.memory_records`,
+    which still reads active. Fails when the move reads the record as one the collection
+    holds and copies it back from the source, with the text the redaction removed."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    world.target_history = list(_NEWEST_SCRUBBED)
+    world.source_stamps = list(_STAMPS)
+    world.target_stamps = [
+        RecordStamp(_OLD, 45, _EARLIER_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, 45, _NOW_JSON, SCHEMA_NAME),
+    ]
+    world.pg = held.pg = True
+    held.there = {_RID: 45, _OLD: 45}
+    assert _target_redacted(world).records == frozenset({_RID})
+
+
+def test_a_tombstoned_record_a_purge_in_the_target_has_not_reached_reads_as_held(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, a person deleted the key in the collection, which retired the head
+    and left the head's record's row `tombstoned` in `loom.memory_records`, then redacted
+    the newest text, whose purge of that record stopped before that table. No purge of
+    records reached the row, so the record reads as held and is not left out, the window
+    the docs name among the move's limits. Fails when a row at a status other than active
+    and with no head is read as one a purge stopped partway through."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    world.target_history = list(_NEWEST_SCRUBBED)
+    world.source_stamps = list(_STAMPS)
+    world.pg = held.pg = True
+    held.there = {_RID: 45, _OLD: 45}
+    held.states_there = {_RID: "tombstoned"}
+    assert _target_redacted(world).records == frozenset()
+
+
+def _target_redacted(world: _World) -> decision_moves._Redacted:
+    """What a move of the source's head, the copy adding no version, reads a redaction of
+    the copy in the collection removed there."""
+    versions = decision_moves._Versions([], 42, {ID}, [], frozenset({40, 41, 42}))
+    return asyncio.run(
+        decision_moves._target_redacted(
+            ORG,
+            _row(content_sha256=NOW),
+            _row(namespace=COLLECTION, content_sha256=NOW),
+            versions,
+            from_store=MIRROR,
+            to_store=COLLECTION,
+            to_key=KEY,
+        )
+    )
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_writes_an_erasures_rewrite_over_a_copy_the_target_still_holds(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing. A redaction in the collection
+    scrubbed the copy's earlier version while a later version restated its text, so it
+    kept the copy's record, and a person erasure at the source then rewrote that record at
+    a newer version. Under Postgres the key's head is the live record's, and the copy is a
+    superseded record in `loom.memory_records`. Fails when the next assignment's move
+    leaves the record out as one the redaction took, or writes other than the erasure's
+    rewrite over the copy: the collection would keep the unerased text."""
+    monkeypatch.setattr(records, "copy_records", _COPY_RECORDS)
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    held.pg = authority == "postgres"
+    _left_purging(world, monkeypatch, authority)
+    copied = {str(r["record_id"]): int(r["version"]) for r in _sent(held)}
+    _earlier_redacted(world)
+    world.target_history = [*world.target_history, Version(50, EARLIER)]
+    world.source_stamps = [
+        RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
+    ]
+    world.records_there = True
+    held.texts = {_OLD: _ERASED_JSON}
+    held.there, held.pg_heads_there = {_RID: copied[_RID], _OLD: 3}, [_RID]
+    held.inserted, held.sent = [], []
+    assert _move() == decision_moves.Moved(KEY, "")
+    # The erasure's rewrite, which states no text, under the keys a widening sets.
+    rewrite = {**json.loads(_ERASED_JSON), **decision_moves.WIDENED}
+    assert [(r["record_id"], json.loads(r["record_json"])) for r in _sent(held)] == [
+        (_OLD, rewrite)
+    ]
+
+
+def _sent(held: _Records) -> list[dict[str, Any]]:
+    """The record rows a copy wrote: under Postgres those it sent through the authority's
+    copy of the heads, else those it inserted."""
+    return held.sent if held.pg else held.inserted
+
+
+def test_a_copy_adds_the_chunks_the_planner_writes_for_the_source_heads_value() -> None:
+    """A long value of the source's head under the mirror's key, its chunks written by a
+    build whose cap was higher than today's. Fails when `_value_chunks` does not name each
+    chunk the real planner (`set_chunks`) writes for that value under that key, as far as
+    the highest index written, or names one of another value."""
+    from server.memory.app import set_chunks
+
+    def value(word: str) -> dict[str, str]:
+        return {
+            "outcome": " ".join(
+                f"Sentence {i} says the team {word} option {i % 7} for part {i}."
+                for i in range(800)
+            )
+        }
+
+    head = SimpleNamespace(value=value("kept"), memory_type="decision", memory_key=KEY)
+
+    def rows(of: dict[str, str]) -> list[dict[str, Any]]:
+        planned, _clipped = set_chunks.plan_set_chunks(of, "decision", KEY, at_least=60)
+        return [
+            {"chunk_index": i, "content_sha256": hashlib.sha256(c.encode()).hexdigest()}
+            for i, (c, _start, _end) in enumerate(planned)
+        ]
+
+    written = rows(head.value)
+    assert len(written) > set_chunks._max_chunks()
+    named = decision_moves._value_chunks(head, written)
+    assert {(r["chunk_index"], r["content_sha256"]) for r in written} <= named
+    other = rows(value("dropped"))
+    assert not {(r["chunk_index"], r["content_sha256"]) for r in other} & named
+
+
+def test_a_repeat_after_a_carry_raised_the_stamp_copies_what_the_source_wrote_before_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move whose purge carried an ask filed after its copy, which raised the key's stamp,
+    and then found the source's deletes unconfirmed until its time ran out, leaving the key
+    `purging` with the source's head standing; the source's value was embedded again under
+    another model after the copy and before the carry's stamp, a write that takes no lease.
+    Fails when the next assignment's move, over that landed copy, leaves out the search
+    document the collection lacks, as a copy bounded by the carry's stamp would: the carry
+    copied change requests alone."""
+    world.filed_after_copy = {MIRROR: {"asked after"}}
+    world.confirmed_after = 99
+    with monkeypatch.context() as patch:
+        patch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+        assert _move() == decision_moves.Moved(KEY, "purging")
+    assert [v.body for v in world.control.keys.values()] == [
+        {"from": MIRROR, "since": STAMP, "raised": {MIRROR: RAISED}}
+    ]
+    world.there, world.confirmed_after = _row(namespace=COLLECTION), 0
+    world.documents[MIRROR].append(_document("m-new", 43))
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _held(world, "documents", "embedding_model", "version") == [("m", 42), ("m-new", 43)]
+
+
+def _link(path: str, suggestion: str, version: int, inputs: str) -> dict[str, Any]:
+    """The decision's code link to `path` in the mirror, made from the value `inputs` names
+    and holding `suggestion`."""
+    return {
+        "org": ORG,
+        "code_namespace": "repo",
+        "path": path,
+        "qualified_name": "f",
+        "namespace": MIRROR,
+        "memory_id": ID,
+        "memory_key": KEY,
+        "agent": EXTRACTOR_AGENT,
+        "state": "fresh",
+        "inputs_hash": inputs,
+        "suggestion": suggestion,
+        "judged_hash": "judged" if suggestion else "",
+        "version": version,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_code_link_suggestion_a_redaction_blanked(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A key left `purging` with the source's head standing, and a redaction of an earlier
+    version of the copy in the collection, which takes no lease, then blanked in place, at
+    the link's version, the suggestion of the code link made from that version's value,
+    and kept the one made from the head's (`redaction.key_derivative_scrubs`). The source
+    has since updated the first link at its version + 1, keeping its suggestion, and made
+    another link from the head's value. Fails, on clickhouse-local, when the next
+    assignment's move, over that landed copy, writes the first link's suggestion back, at
+    its version, which the table serves over the blanked row, or at the version above it,
+    or leaves out a suggestion made from the head's value."""
+    tables = (
+        "memory_code_links",
+        "memory_event_refs",
+        "memory_instruction_refs",
+        "memory_belief_sources",
+        "memory_doc_stats",
+        "memory_folds",
+        "decision_rederivations",
+        "decision_reviews",
+    )
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
+    links = [
+        _link("a.py", "earlier rewrite", 10, "inputs-41"),
+        _link("b.py", "rewrite now", 10, "inputs-42"),
+    ]
+    asyncio.run(ch.insert("loom.memory_code_links", links))
+
+    async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
+        await _COPY_ROWS(org, memory_key, ids, ch=ch, **kw)
+        return []  # clickhouse-local answers no written rows to count
+
+    async def suggested_inputs(org: str, namespace: str, ids: Any) -> set[str]:
+        return await _SUGGESTED_INPUTS(org, namespace, ids, ch=ch)
+
+    monkeypatch.setattr(move_store, "copy_rows", copy_rows)
+    _left_purging(world, monkeypatch, "clickhouse")
+    _earlier_redacted(world)
+    monkeypatch.setattr(move_store, "suggested_inputs", suggested_inputs)
+    blank = (
+        "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
+        " WHERE namespace = {ns:String} AND inputs_hash = 'inputs-41'"
+    )
+    asyncio.run(ch.execute(f"{blank} SETTINGS mutations_sync = 2", {"ns": COLLECTION}))
+    since = [
+        _link("a.py", "earlier rewrite", 11, "inputs-41"),
+        _link("c.py", "rewrite since", AFTER, "inputs-42"),
+    ]
+    asyncio.run(ch.insert("loom.memory_code_links", since))
+    assert _move() == decision_moves.Moved(KEY, "")
+    held = asyncio.run(
+        ch.query_all(
+            "SELECT path, suggestion, judged_hash FROM loom.memory_code_links FINAL"
+            " WHERE namespace = {ns:String} ORDER BY path",
+            {"ns": COLLECTION},
+        )
+    )
+    assert [(r["path"], r["suggestion"], r["judged_hash"]) for r in held] == [
+        ("a.py", "", ""),
+        ("b.py", "rewrite now", "judged"),
+        ("c.py", "rewrite since", "judged"),
+    ]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
@@ -3676,6 +4641,7 @@ def test_every_copy_filters_its_rows_in_an_inner_query() -> None:
     for copy in (
         *move_store._BY_KEY,
         *move_store._BY_IDS,
+        move_store._CODE_LINKS_BLANKED,
         move_store._ASKS,
         move_store._ASKS_SINCE,
         move_store._REVIEWS,
@@ -3731,6 +4697,7 @@ def test_every_copy_writes_the_key_it_is_sent() -> None:
     for copy in (
         *move_store._BY_KEY,
         *move_store._BY_IDS,
+        move_store._CODE_LINKS_BLANKED,
         move_store._ASKS,
         move_store._ASKS_SINCE,
         move_store._REVIEWS,
@@ -3782,8 +4749,6 @@ def test_a_sources_decisions_in_its_mirror_are_read_by_its_id() -> None:
     ]
 
 
-_RID = "22222222-2222-4222-8222-222222222222"
-_OLD = "33333333-3333-4333-8333-333333333333"
 _FIELDS = {
     name: {"field_name": name, "field_type": "string"}
     for name in ("outcome", "scope", "origin_item")
@@ -3792,18 +4757,27 @@ _FIELDS = {
 
 @dataclass
 class _Records:
-    """The source's records of the key (each at version 5), what the target holds (record
-    id -> version) and receives, and under Postgres the authority's heads and the rows its
-    jobs owe ClickHouse."""
+    """The source's records of the key (each at version 5, stating its text of `texts`
+    where it has one), what the target holds in `loom.memory_records` (record id ->
+    version; a copy keeps each record's status, unless `states_there` names another) and
+    receives, and under Postgres the
+    authority's heads at the source and at the target, the rows its jobs owe ClickHouse
+    there, the ids and the rows each copy of the heads was sent."""
 
     ids: list[str] = field(default_factory=lambda: sorted([_RID, _OLD]))
+    heads_copied: list[list[str]] = field(default_factory=list)
     there: dict[str, int] = field(default_factory=dict)
+    states_there: dict[str, str] = field(default_factory=dict)
     active_there: set[str] = field(default_factory=set)
     inserted: list[dict[str, Any]] = field(default_factory=list)
     fields: list[dict[str, Any]] = field(default_factory=list)
     pg: bool = False
     pg_heads: list[str] = field(default_factory=list)
+    pg_heads_there: list[str] = field(default_factory=list)
+    texts: dict[str, str] = field(default_factory=dict)
     owed: list[dict[str, Any]] = field(default_factory=list)
+    owed_there: list[dict[str, Any]] = field(default_factory=list)
+    sent: list[dict[str, Any]] = field(default_factory=list)
     keys_read: list[str] = field(default_factory=list)
 
 
@@ -3829,6 +4803,12 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         state.keys_read.append(key)
         return {r: v for r, v in state.there.items() if r in wanted}, set(state.active_there)
 
+    async def record_states(
+        org: str, namespace: str, schema: str, key: str, wanted: Any
+    ) -> dict[str, str]:
+        assert namespace == COLLECTION
+        return {r: state.states_there.get(r, rows[r][0]) for r in state.there if r in wanted}
+
     async def stored(org: str, namespace: str, schema: str, key: str, wanted: Any, names: Any):
         assert namespace == MIRROR
         out = {
@@ -3842,7 +4822,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
                     "schema_id": "schema-0",
                     "memory_key": key,
                     "memory_id": ID,
-                    "record_json": text,
+                    "record_json": state.texts.get(rid, text),
                     "status": status,
                     "version": 5,
                     "label_set_id": 0,
@@ -3866,20 +4846,33 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         state.fields += fields_
 
     async def pending(org: str, namespace: str, keys: Any, schemas: Any, writer: Any) -> list:
-        assert (namespace, list(keys), list(schemas)) == (MIRROR, [KEY], ["decision"])
-        return list(state.owed)
+        assert (list(keys), list(schemas)) == ([KEY], ["decision"])
+        return list(state.owed if namespace == MIRROR else state.owed_there)
 
     async def heads(org: str, namespace: str, keys: Any, schemas: Any, writer: Any) -> list:
-        return [pg_records.Head("decision", KEY, rid, ID, 5, "{}") for rid in state.pg_heads]
+        rids = state.pg_heads if namespace == MIRROR else state.pg_heads_there
+        return [pg_records.Head("decision", KEY, rid, ID, 5, "{}") for rid in rids]
 
     monkeypatch.setattr(records.record_store, "writer_record_ids", ids)
     monkeypatch.setattr(records, "_active_schema", schema)
     monkeypatch.setattr(records.record_rewrites, "versions", versions)
+    monkeypatch.setattr(records.record_rewrites, "record_states", record_states)
     monkeypatch.setattr(records.record_rewrites, "stored", stored)
     monkeypatch.setattr(records.record_store, "insert_copies", insert)
     monkeypatch.setattr(records.pg, "enabled", lambda: state.pg)
     monkeypatch.setattr(records.pg_records, "pending_records", pending)
+
+    async def copy_heads(org: str, schema: str, key: str, **kw: Any) -> Any:
+        state.heads_copied.append(sorted(str(r["record_id"]) for r in kw["rows"]))
+        state.sent += kw["rows"]
+        return "job"
+
+    async def send_held(job: Any) -> None:
+        return None
+
     monkeypatch.setattr(records.pg_records, "writer_heads", heads)
+    monkeypatch.setattr(records.pg_records, "copy_heads", copy_heads)
+    monkeypatch.setattr(records.record_publish, "send_held", send_held)
     return state
 
 
@@ -3949,6 +4942,31 @@ def test_a_record_the_source_wrote_since_its_copy_is_copied_again(held: _Records
     assert _copy_records() == 1
     (row,) = held.inserted
     assert str(row["record_id"]) == _RID and row["version"] > 5
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_copy_leaves_out_the_records_a_redaction_in_the_target_deleted(
+    held: _Records, authority: str
+) -> None:
+    """The target lacks the superseded record, which a redaction of its version there
+    deleted. Fails when a copy told to leave that record out (`drop`) writes it, which
+    brings back the text the redaction deleted, or, under Postgres, sends the authority's
+    copy of the heads it; or when it leaves out the head's record the target lacks too."""
+    held.pg = authority == "postgres"
+    copy = records.copy_records(
+        ORG,
+        KEY,
+        from_namespace=MIRROR,
+        to_namespace=COLLECTION,
+        to_key=KEY,
+        set_keys=decision_moves.WIDENED,
+        drop={_OLD},
+    )
+    assert asyncio.run(copy) == 1
+    if held.pg:
+        assert held.heads_copied == [[_RID]]
+    else:
+        assert [str(r["record_id"]) for r in held.inserted] == [_RID]
 
 
 def test_a_target_holding_another_decision_at_the_key_is_refused(held: _Records) -> None:

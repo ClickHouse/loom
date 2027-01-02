@@ -147,7 +147,7 @@ test: test-integration
 # set empty; a writable directory in TIKTOKEN_CACHE_DIR fixes both.
 cl100k:
 	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
-	@$(PYTHON) -c "import sys; from server.embedding import _provider; m = _provider.cl100k_missing(); sys.exit(m and f'{m}: name a writable directory in TIKTOKEN_CACHE_DIR')"
+	@$(PYTHON) -c "import sys; from server.embedding import _provider; sys.exit(_provider.cl100k_missing('name a writable directory in TIKTOKEN_CACHE_DIR'))"
 
 test-unit: cl100k
 	$(PYTHON) -m pytest tests/unit -q -n auto

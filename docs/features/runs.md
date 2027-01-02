@@ -1858,7 +1858,10 @@ the text the run read.
   apart. [What the run was served, as it was then](../architecture/read-receipts.md#what-the-run-was-served-as-it-was-then)
   gives each rung and every removal rule.
 - **`now`** says whether today's read serves the item, at which version, and its value
-  when the item changed since.
+  when the item changed since, the history's text of that version. A changed item whose
+  version the history does not hold yet has `found: true` and the version but no
+  `value`: under the Postgres memory authority, a head written after the request's wait
+  for ClickHouse; on ClickHouse, a write cut off between its row and its history row.
 - **`past_time`** on a revision, sent on every answer, says the run read it as recorded
   at another time (a read with `known_as_of`, `as_of`, `version` or `revision`), so it
   was not necessarily the current revision when the run read it.

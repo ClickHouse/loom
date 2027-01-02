@@ -529,27 +529,18 @@ async def _finish_search(
 def _charge_annotations(
     res: CodeSearchResult, *, spent: int, reserve: int, token_budget: int
 ) -> None:
-    """Spend the unused reserve only when the requested source fits in full."""
+    """Spend the unused reserve only when the entire source selection fits."""
     res.tokens_returned += spent
     room = token_budget - res.tokens_returned
     if (
         0 < spent < reserve
-        and (pending := res.deferred_body)
+        and (pending := res.deferred_source)
         and not res.partial
         and pending.extra_tokens <= room < _WHOLE_FILE_MIN_TOKENS
+        and (units := pending.apply(res.units))
     ):
-        card, source = pending.card, pending.source
-        replacement = card.model_copy(
-            update={
-                "body": source.body,
-                "next": source.next,
-                "elided": False,
-                "granularity": "unit",
-            }
-        )
         # Risk counts values. Include field names and JSON punctuation before
         # spending the difference, with the original charge as a floor.
-        units = [replacement if u is card else u for u in res.units]
         total = max(
             res.tokens_returned + pending.extra_tokens,
             sum(map(estimate_unit_tokens, units)),

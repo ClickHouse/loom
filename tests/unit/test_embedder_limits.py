@@ -2,12 +2,14 @@
 refuses an input past the limit (counted by model) and never cuts it, `embed` cuts a
 query to the limit with the truncation mark (counted as a query cut), and a provider's
 length answer to a request of one input refuses that input instead of failing as the
-provider's error."""
+provider's error. The fake embedder hashes its inputs in a thread, off the loop, as a
+provider's call leaves the loop free."""
 
 from __future__ import annotations
 
 import json
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -175,6 +177,24 @@ async def test_the_fake_embedder_refuses_an_input_past_its_limit(
     with pytest.raises(EmbedderInputTooLarge, match="8192 tokens"):
         await fake.embed_many(["short", "x" * 32_764])
     assert counted["refused"] == [{"model": "fake-ngram-8"}]
+
+
+async def test_the_fake_embedder_hashes_its_inputs_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeNGramEmbedder(dim=8)
+    embed_raw, on_loop = fake._embed_raw, []
+
+    def hashed(text: str) -> list[float]:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return embed_raw(text)
+
+    monkeypatch.setattr(fake, "_embed_raw", hashed)
+
+    found = await fake.embed_many(["first text", "second text"])
+
+    assert found == [embed_raw("first text"), embed_raw("second text")]
+    assert on_loop == [False, False]
 
 
 async def test_a_refusal_comes_before_any_call() -> None:

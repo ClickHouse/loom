@@ -104,7 +104,9 @@ function CapacityClassBody({ data }: { data: CapacityClassData }) {
   const share =
     data.share !== null && data.bound_used !== null
       ? `${Math.round(data.share * 100)}% of its ${data.bound_used} bound`
-      : "published SLOs read not admitted until a class run admits one";
+      : data.withheld && data.class
+        ? "its share of the bounds is withheld: it counts every org's rows"
+        : "published SLOs read not admitted until a class run admits one";
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 text-sm">
