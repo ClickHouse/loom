@@ -7336,6 +7336,36 @@ that lapses later is hidden in place from those rows and the audit row alike. It
 stay those of the rows it wrote, so the removals a peer carries never decide whether its
 writer is served it.
 
+The rows Loom writes one per document it removes, defers, purges or rewrites
+(`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`), or whose waiting
+erasure it finishes once a legal hold is released (`erasure.hold_wait.finished`), name the
+document by `address_hmac` alone and store no `row_labels`: their writers read no label of
+the copy, which can be a source's copy stored under its upload's label with a removal. The
+audit readers serve such a row only to a caller whose label scope leaves no row of the
+namespace it is filed under out (`LabelScope.leaves_out`, `audit_label.whole_namespaces`),
+one scope a namespace, of the namespace it derives from. So no row of one document filed
+under a shadow is served: a scope of its target keeps the shadow's rows by label set, and
+which sets the shadow holds is a fact of its rows. The scope decides for every such row of
+the namespace, never the row: nothing in it tells whether its document is one the scope
+leaves out. A read of one namespace (`audit.list` with `namespace`, a snapshot's audit
+tail) leaves them out in its statement before any row is read, decided from a scope taken
+unnoted (`label_scope.unnoted_scope`) and noted only with the rows of one document the
+page serves, and `audit.list` then answers `documents_withheld: true` when its filters
+admit such a row; `audit.mirror_purges` reads only the mirrors whose scope leaves no row
+out, and says so when it left one out; the readers across namespaces (`audit.list` without
+one, the compliance pack's audit section, an `erasure.export` audit section) leave them
+out row by row and say nothing, and the answer takes the scope that let one in again, so
+what it admitted is noted for the run's record. The document check by day reads no hash
+for such a caller, so it matches no row, and answers `documents_withheld: true` when its
+filters admit an event it matches by hash (`knowledge.delete`, `knowledge.source.exclude`
+or a row of one document: a move, a restore or a person's delete names its document by
+`source_uri` alone, which it does not match); `/v1/admin/audit.summary`, the last activity
+of `admin.users` and the evidence pack's `grants` file count none of them for such a
+caller (below), and the compliance pack's size estimate counts none of them for any
+caller, as it counts no labelled row. A scope whose removals are unread (`summary_unread`:
+more than `label_removals_max`, or a failed read) leaves rows of every namespace out, so
+while it holds no reader is served these rows.
+
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
@@ -7493,12 +7523,12 @@ that failed while the filter took a scope still marks a snapshot's per-item entr
 uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
-A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`), the restore
-records the `below_precision` gap of a document read or search at a past time counts, the
-rows `/v1/admin/audit.summary` counts for each event type with their first and last
-times, and the last activity `admin.users` and an evidence pack's `grants` file answer
-for each account, with the evidence of a person that a `human:` row gives
+A count of audit rows counts only those its caller would be served: the proposal decisions
+of `curator.status` (its `proposals` counts and `overridden_30d`), the restore records the
+`below_precision` gap of a document read or search at a past time counts, the rows
+`/v1/admin/audit.summary` counts for each event type with their first and last times, and
+the last activity `admin.users` and an evidence pack's `grants` file answer for each
+account, with the evidence of a person that a `human:` row gives
 (`admin_users._activity`). The statement reads each row's labels as the server judges them
 (`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
 each distinct label once, as it judges a row that carries it for `audit.list`
@@ -7514,22 +7544,27 @@ default label the request does not hold and of a collection it cannot read, and 
 row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
 `erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
 the label lists first, then counts or dates, in a second statement, only the rows whose
-list is served. Both bound the same unit, the label lists of that first read, at 50,000:
-the summary's pairs of an org and a label list in its window, and the last activity's
-lists of the actors it answers for, a page's in `admin.users` and the org's in the
-evidence pack. Each bound counts every list of the rows read, served or not, so a read
-passes it or not whatever labels the caller is served, and a row of a namespace the caller
-does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`,
-`admin.users` answers no last activity and no count of active users and names
-`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
-`last_active` null with `last_active_withheld` true. A label state that cannot be read
-answers the summary's 503, and withholds the listing's and the pack's last activity the
-same way. The retirements that gap counts beside the restore records
-(`loom.chunk_supersessions`, which holds no label column) are read under the names the
-request reads, its target and the shadows it may read, and count the same way: one counts
-only when the first chunk of the ingestion it retired passes the request's label
-condition, in the statement, as the document reads judge that ingestion, and one whose
-chunks are gone or stamped by an erasure counts for no caller.
+list is served. The summary and the last activity read a row of one document, which
+carries no label (above), by the namespace it is filed under in place of its labels
+(`audit_label.COUNTED_KEY_SQL`), and count it only where the caller's scope of that
+namespace leaves no row out (`audit_label.served_keys`, `audit_label.whole_namespaces`).
+Both bound the same unit, the label lists and namespaces of rows of one document of that
+first read, at 50,000: the summary's pairs of an org and a label list or namespace in its
+window, and the last activity's label lists and namespaces of the actors it answers for, a
+page's in `admin.users` and the org's in the evidence pack. Each bound counts every list
+and namespace of the rows read, served or not, so a read passes it or not whatever the
+caller is served, and a row of a namespace the caller does not read counts toward no
+bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+answers no last activity and no count of active users and names `identity:
+last_active_unread` in `degraded`, and the evidence pack writes each grant's `last_active`
+null with `last_active_withheld` true. A label state that cannot be read answers the
+summary's 503, and withholds the listing's and the pack's last activity the same way. The
+retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which
+holds no label column) are read under the names the request reads, its target and the
+shadows it may read, and count the same way: one counts only when the first chunk of the
+ingestion it retired passes the request's label condition, in the statement, as the
+document reads judge that ingestion, and one whose chunks are gone or stamped by an
+erasure counts for no caller.
 
 ### Legal hold counts
 

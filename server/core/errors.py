@@ -836,9 +836,9 @@ class ScopeTooLargeError(ValidationError):
     read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
     `datasets`) over a namespace whose live sources are more than one read takes, which its
     `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose window's audit
-    rows carry more than 50,000 pairs of an org and a label list (`field` `since_seconds`,
-    with `ceiling`): a shorter window, or name an org or a namespace where the call named
-    none."""
+    rows carry more than 50,000 pairs of an org and a label list or namespace (`field`
+    `since_seconds`, with `ceiling`): a shorter window, or name an org or a namespace where
+    the call named none."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

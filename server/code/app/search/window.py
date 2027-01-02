@@ -23,6 +23,7 @@ from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.python_callback import place_python_callback
+from server.code.app.search.python_registry import place_python_registry
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import (
@@ -351,6 +352,10 @@ async def _focus_window(
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
             if calls is original:
                 calls = place_command_reference(st, calls, query)
+            # Preserve the positions visible after file saturation, including
+            # a competing public name in another module.
+            if calls is original and not st.result.path_prefix:
+                calls = place_python_registry(st, calls, query, duplicates)
             if calls is original and calls and calls[0].path.endswith(".java"):
                 return await place_java_readers(repo, org, ns, st, calls, query, duplicates)
             return calls

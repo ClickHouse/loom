@@ -48,13 +48,15 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   points in F's .npz, each saved as it is measured. It
                                   starts only on rung L's results files (--rung-l) and
                                   sections read whole (--rung-l-section NAME=F) that pass as
-                                  judge judges them with M
+                                  judge judges them with M. Its load runs over --loaders
+                                  processes, a writer bucket's documents in one, and
+                                  --resume continues it from each bucket's record
     run    --rung H2 ... --peak-rate R
                                   rung H2's, a shard a namespace and neighbour orgs beside
                                   its own: the filtered-rows, whole-org, latency at the 3x
                                   peak and victim, cost and spend sections, and the growth
                                   points; the cost section prices each component at M's cost
-                                  rates
+                                  rates. Its load runs and resumes as H1's
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
@@ -115,6 +117,7 @@ import argparse
 import asyncio
 import itertools
 import json
+import os
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
@@ -148,8 +151,11 @@ RIG_QUERIES = 400
 # 2% of a full shard to the one the ladder fills.
 NEIGHBOUR_DOCUMENTS = 10**6
 # A run's record of itself, which no gate reads, so the judge leaves it out: H1's runs on
-# the real corpus and on the generator each record their own corpus and load.
-RUN_RECORD = frozenset({"rung", "corpus", "shards", "loaded", "drawn", "kept"})
+# the real corpus and on the generator each record their own corpus and load, and a hosted
+# run its start until its spend is logged and the versions its erasure leg ends.
+RUN_RECORD = frozenset(
+    {"rung", "corpus", "shards", "loaded", "drawn", "kept", "deal", "started_at", "erasure_ends"}
+)
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -773,8 +779,20 @@ def run(args: argparse.Namespace) -> int:
     from bench import content_scale_hosted
 
     out, points = Path(args.out), points_path(args.out)
+    earlier: dict[str, Any] = {}
+    found: list[tuple[fits.Point, dict[str, Any]]] = []
+    if args.resume:
+        # What the run it resumes measured, which this one keeps: its refusal read the file.
+        earlier = json.loads(out.read_text())
+        found = load_points(points) if points.exists() else []
     asyncio.run(
-        content_scale_hosted.rung(args, saver(out), lambda found: save_points(points, found))
+        content_scale_hosted.rung(
+            args,
+            saver(out),
+            lambda measured: save_points(points, measured),
+            earlier=earlier,
+            points=found,
+        )
     )
     print(f"wrote {args.out} and {points}")
     return 0
@@ -782,6 +800,9 @@ def run(args: argparse.Namespace) -> int:
 
 def _rung_l(args: argparse.Namespace) -> int:
     from bench import content_scale_run
+
+    if args.in_flight is None:
+        args.in_flight = 8
 
     try:
         spec, generator = content_scale_run.rig_generator(args.rig)
@@ -903,20 +924,28 @@ def parser() -> argparse.ArgumentParser:
         "--batch",
         type=int,
         default=200,
-        help="documents a write holds, all of one namespace, split over its writer buckets",
+        help=(
+            "documents a write holds at rung L, all of one namespace, split over its writer"
+            " buckets; at a hosted rung, the documents of a loader's batch, over every"
+            " namespace"
+        ),
     )
     s.add_argument(
         "--in-flight",
         type=int,
-        default=8,
-        help="writes run at once: of one namespace at rung L, of a batch's namespaces at H1",
+        help=(
+            "writes run at once: of one namespace at rung L (8 by default), of a batch's"
+            " namespaces at a hosted rung (by default floor(half the Postgres statement"
+            " timeout / (4 x the longest loop block of the loader's second batch)), from 1"
+            " to 8)"
+        ),
     )
     s.add_argument(
         "--resume",
         action="store_true",
         help=(
             "continue a run on its stack: written documents, saved rows and the statements"
-            " section are kept"
+            " section are kept; at a hosted rung, its load from each writer bucket's record"
         ),
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
@@ -960,6 +989,18 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
     h.add_argument(
         "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
+    )
+    h.add_argument(
+        "--loaders",
+        type=int,
+        # One core for the run's own process and one for the rest of the host.
+        default=max(1, (os.cpu_count() or 3) - 2),
+        help="a hosted rung's loader processes, each writing its writer buckets' documents",
+    )
+    h.add_argument(
+        "--deal-dir",
+        help="a hosted rung's folder of the load's deal by writer bucket, the buckets' "
+        "records and the load's figures, beside --out by default",
     )
     h.add_argument("--latency-queries", type=int, default=40)
     h.add_argument("--burst-concurrency", type=int, default=64)
