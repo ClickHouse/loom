@@ -9,7 +9,8 @@ written since its judgement purged, or taken for one whose purge waits, or a pur
 stopped by a record written at the key with no row; a key taken for one with no row left
 while a head of it lives, or for one no person wrote in since a bound while their version
 with content stands in either history, or read so under Postgres before ClickHouse holds
-what the authority committed."""
+what the authority committed; a person's delete, their tombstone, read as their
+content."""
 
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources
 from server.memory.store.decision_sources import _unquoted
 from tests.unit import speaker_world as sw
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _A = ("eng", "extractor", "-", "-", "decision:a")
 _B = ("eng", "extractor", "-", "-", "decision:b")
@@ -426,6 +428,38 @@ async def test_content_a_person_wrote_since_is_read_under_both_names(
         assert await speaker_decisions.content_written_since("o", [a], 10) is None
         assert len(reads) == 2
     assert await speaker_decisions.content_written_since("o", [], 10) == set()
+
+
+def _history_row(key: str, version: int, actor: str, *, tombstone: bool = False) -> str:
+    """A version of the extractor's row of `key` in the history under `eng`'s shadow."""
+    gone = "now()" if tombstone else "NULL"
+    return (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, value, version, memory_id, actor, tombstoned_at) VALUES"
+        f" ('o', 'eng~derived', '{EXTRACTOR_AGENT}', '-', '-', '{key}', 'decision',"
+        f" 'Decided.', {version}, generateUUIDv4(), '{actor}', {gone})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_persons_tombstone_is_no_content_on_the_real_schema() -> None:
+    """On the real schema, in the history under the shadow's name, above the bound 10: a
+    person's edit of a, a person's delete of b (a tombstone) beside an edit of theirs
+    below the bound, and a worker's edit of c. Fails when the read with `content` counts
+    the person's tombstone, or the read without it leaves the tombstone out: with
+    `content` only a is answered, without it a and b."""
+    person = "human:user:u-1"
+    local = LocalCH(
+        ddl("memory_versions"),
+        _history_row("decision:a", 11, person),
+        _history_row("decision:b", 9, person),
+        _history_row("decision:b", 12, person, tombstone=True),
+        _history_row("decision:c", 13, "worker:decision-cascade"),
+    )
+    keys = ["decision:a", "decision:b", "decision:c"]
+    read = decision_sources.written_by_people
+    assert await read("o", "eng", keys, since=10, content=True, ch=local) == {"decision:a"}
+    assert await read("o", "eng", keys, since=10, ch=local) == {"decision:a", "decision:b"}
 
 
 async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the_bound(
