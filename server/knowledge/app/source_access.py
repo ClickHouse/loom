@@ -641,7 +641,8 @@ class ReadPlan:
     async def check(
         self, candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
     ) -> list[Admitted]:
-        """Check a bounded batch; any candidate read failure invalidates the whole plan.
+        """Check a batch of candidates, whose reads bind them a form field's worth at a
+        time; any candidate read failure invalidates the whole plan.
         `live` confirms the admitted copies once the lock is released; a read that holds a
         stream or filters what it shows passes False and confirms the copies it keeps."""
         async with self._checking:
@@ -1509,7 +1510,8 @@ async def prepare(
     `clamps` false for the check of a row's items, which applies the collection limits
     itself (`item_check.check`), since a row the reader wrote is read past them.
     `read_at_once` for a caller that reads under the plan as soon as it is prepared
-    (`item_check.check`): its first read takes the evidence read here, with no refresh.
+    (`item_check.check`, `decision_mirror._plan`): its first read takes the evidence read
+    here, with no refresh.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that

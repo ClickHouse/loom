@@ -2844,8 +2844,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   one admission check, and counts the admitted ones in `applied` as left out, so no
   refused decision takes an admitted one's place in the count; an admitted decision past
   the first 1,000 decisions it reads, those the caller cannot read included, is not
-  counted. The check decides up to 1,000 items in rounds of 64, at most 16, and rechecks
-  live each admitted copy past its source's recheck age, 50 at a time within
+  counted. The check reads every copy in one discovery read and one check, under the
+  scope the plan was just prepared from (`source_access.prepare`'s `read_at_once`), and
+  rechecks live each admitted copy past its source's recheck age, 50 at a time within
   `knowledge_live_search_timeout_s` in all. A
   row whose item's copy is past its source's recheck age, with no live answer from that
   source, is neither admitted nor refused, so the entry then names no count

@@ -391,6 +391,26 @@ def _checked_plan(
     return seen
 
 
+@pytest.mark.parametrize("counting", [True, False])
+async def test_a_per_item_plan_is_prepared_for_a_check_at_once(
+    monkeypatch: pytest.MonkeyPatch, counting: bool
+) -> None:
+    """Fails when a per-item plan is prepared for a later read: its first check, which
+    follows the reads of the decisions to check, would read the scope's sources, mirrors
+    and listings again, moments after the plan read them."""
+    asked: list[dict[str, Any]] = []
+
+    async def prepare(org: str, namespaces: list[str], **kw: Any) -> Any:
+        asked.append(kw)
+        return SimpleNamespace(sources={}, **READ)
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
+    per_item_scope.bind(DASHBOARD)
+    assert await decision_mirror._plan(ORG, COLLECTION, counting=counting) is not None
+    assert asked == [{"read_at_once": True}]
+
+
 @pytest.mark.parametrize("scope", [DEFAULT, DASHBOARD], ids=["serves none", "serves them"])
 async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
     monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope

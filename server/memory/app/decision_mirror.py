@@ -413,7 +413,9 @@ async def _plan(org: str, collection: str, *, counting: bool) -> ReadPlan | None
     audience (`source_access.serves_copies`): a bot's read under a group audience, served
     copies through its bindings, reads no per-item decision. A plan that binds no source
     admits no decision, nor does one whose read failed (`_unread`). Its reads are private
-    work, as the check's own are."""
+    work, as the check's own are. Each caller checks under it as soon as it has read the
+    decisions to check, so its first check takes the evidence the plan was prepared from
+    (`read_at_once`) rather than reading it again."""
     if counting:
         checking = per_item_scope.checking_rows(serves=False)
     elif (scope := per_item_scope.current()).items is per_item_scope.Items.ADMITTED:
@@ -423,7 +425,7 @@ async def _plan(org: str, collection: str, *, counting: bool) -> ReadPlan | None
     with checking, private_work():
         if not source_access.serves_copies([collection]):
             return None
-        return await source_access.prepare(org, [collection])
+        return await source_access.prepare(org, [collection], read_at_once=True)
 
 
 def _unread(plan: ReadPlan) -> bool:

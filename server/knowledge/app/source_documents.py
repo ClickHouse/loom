@@ -26,27 +26,31 @@ class CheckedDocument:
 
 
 async def _discover(plan: ReadPlan, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    out = []
+    """The candidates among `pairs`, (mirror, source URI) addresses, whose row is stored, in
+    one read of every address (`evidence.metadata` binds them a form field's worth at a
+    time). A failed read fails the plan, so it admits none of them."""
+    if not pairs:
+        return []
     with query_tag("knowledge.mirror.document_discovery"):
-        for start in range(0, len(pairs), 64):
-            batch = pairs[start : start + 64]
-            try:
-                rows = (
-                    [head.row for head in (await evidence.heads(plan.org, batch)).values()]
-                    if pg.enabled()
-                    else await evidence.metadata(plan.org, batch)
-                )
-                wanted = set(batch)
-                for row in rows:
-                    key = (row["namespace"], row["source_uri"])
-                    if key not in wanted:
-                        raise ValueError("unexpected document discovery row")
-                    wanted.remove(key)
-                    out.append({"namespace": key[0], "source_uri": key[1]})
-            except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
-                degradations.partial("knowledge", "mirror_unread")
-                plan.failed = plan.unread = True
-                request_work.mark_mirrored()
+        try:
+            rows = (
+                [head.row for head in (await evidence.heads(plan.org, pairs)).values()]
+                if pg.enabled()
+                else await evidence.metadata(plan.org, pairs)
+            )
+            wanted = set(pairs)
+            out = []
+            for row in rows:
+                key = (row["namespace"], row["source_uri"])
+                if key not in wanted:
+                    raise ValueError("unexpected document discovery row")
+                wanted.remove(key)
+                out.append({"namespace": key[0], "source_uri": key[1]})
+        except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
+            degradations.partial("knowledge", "mirror_unread")
+            plan.failed = plan.unread = True
+            request_work.mark_mirrored()
+            return []
     return out
 
 
@@ -146,8 +150,9 @@ async def admitted_copies(
     plan: ReadPlan, namespace: str, copies: list[tuple[str, str]]
 ) -> list[Admitted]:
     """The copies among `copies`, (mirror, source URI) pairs of this namespace's mirrors,
-    that the reader's access list admits now, decided from metadata in bounded batches: no
-    text is read. A failed read admits none, as every mirror leg fails closed."""
+    that the reader's access list admits now, decided from metadata in one discovery read
+    and one check of every copy found, so the scope's evidence is read once: no text is
+    read. A failed read admits none, as every mirror leg fails closed."""
     pairs = sorted(
         {
             (mirror, uri)
@@ -156,10 +161,7 @@ async def admitted_copies(
         }
     )
     with query_tag("knowledge.mirror.document_admission"), private_work(), sequential_reads():
-        candidates = await _discover(plan, pairs)
-        admitted: list[Admitted] = []
-        for start in range(0, len(candidates), 64):
-            admitted.extend(await plan.check(candidates[start : start + 64]))
+        admitted = await plan.check(await _discover(plan, pairs))
     if plan.failed or plan.unread:
         return []
     return [item for item in admitted if plan.current(item)]

@@ -109,6 +109,18 @@ async def test_each_read_tags_its_own_statements_and_leaves_the_callers_tag(worl
     ]
 
 
+async def test_an_admission_reads_every_copy_in_one_discovery_and_one_check(world):
+    """Fails when an admission of many copies reads them in rounds: each round's check reads
+    the plan's scope again, so a count over 1,000 per-item decisions sent some 80
+    statements where one discovery read and one check answer it."""
+    app, plan, _row, phases = world
+    ((_mirror, source),) = plan.discovery_sources
+    copies = [(MIRROR, f"gdrive:file-{i:03d}#native#{source}") for i in range(200)]
+    assert len(await app.admitted_copies(plan, "team", copies)) == 200
+    assert phases == [("discover", "acme", sorted(copies)), "check"]
+    assert len(plan.check.await_args.args[0]) == 200
+
+
 @pytest.mark.parametrize("state", ["failed", "unread", "other_namespace"])
 async def test_failed_plan_keeps_selected_discovery_but_never_reads_content(world, state):
     app, plan, _row, phases = world
@@ -180,7 +192,11 @@ async def test_postfetch_permission_or_identity_loss_drops_fetched_text(world, c
     assert not plan.unread
 
 
-async def test_all_bounded_discovery_queries_run_after_an_earlier_failure(world):
+async def test_a_failed_discovery_read_fails_the_plan_closed(world):
+    """Fails when the addresses are discovered in more than one read of the store's
+    (`evidence.metadata` binds them a form field's worth at a time), or when a failed
+    discovery read leaves the plan able to admit a copy, reads a copy's text, or names
+    the failure other than as one unread mirror."""
     app, plan, _row, phases = world
     plan.discovery_sources = {
         (MIRROR, f"{i:08x}-1111-4111-8111-111111111111"): "team" for i in range(65)
@@ -189,14 +205,12 @@ async def test_all_bounded_discovery_queries_run_after_an_earlier_failure(world)
 
     async def broken(_org, pairs):
         calls.append(pairs)
-        if len(calls) == 1:
-            raise RuntimeError("private database detail")
-        return []
+        raise RuntimeError("private database detail")
 
     app.evidence.metadata.side_effect = broken
     degradations.begin()
     assert await app.get(plan, "team", "gdrive:file#native") is None
-    assert [len(batch) for batch in calls] == [64, 1]
+    assert [len(batch) for batch in calls] == [65]
     assert plan.failed and plan.unread
     assert degradations.current() == ["knowledge: mirror_unread"]
     assert phases == []
