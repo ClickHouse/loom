@@ -135,6 +135,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "bot_threads_exclude": 0,
                 "bot_threads_keep_channels": [],
                 "bot_threads_keep_authors": [],
+                "bot_threads_keep_channel_prefixes": [],
                 "backfill_days": None,
                 "disclosure": "",
                 "version": 1,

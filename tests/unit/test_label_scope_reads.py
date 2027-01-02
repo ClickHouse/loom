@@ -590,12 +590,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
-            "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search_bm25:_read",
@@ -1444,6 +1442,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of what every memory version of an extractor's decision key at "
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
+    ),
+    "server.memory.store.decision_moves:redacted_keys": (
+        "a move's removal's read of which extractor's decision keys at its source hold a "
+        "redacted version, under either name and whatever their labels: a read with no "
+        "caller's scope, which returns keys and serves no row, and a key a label condition "
+        "left out would have a change request a redaction deleted there carried back"
     ),
     "server.memory.store.decision_sources:shadow_keys": (
         "the lineage worker's read of the extractor's keys under a namespace's derived shadow "

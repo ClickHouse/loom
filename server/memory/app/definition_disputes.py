@@ -348,8 +348,8 @@ class _Kept:
 # answers a mark only while the heads that mark located are the entry's: each one's
 # `(memory_id, version)` pair and whether it is redacted. A located row's names,
 # liveness fields and presence change only with those:
-# - a write to a key (set, update, rollback, restore, pin, touch, verify, lock, the
-#   sensitivity relabel) stores the head's next version, so the key's pair changes;
+# - a write to a key (set, update, namespace.rollback, restore, pin, touch, verify, lock,
+#   the sensitivity relabel) stores the head's next version, so the key's pair changes;
 # - a delete, an expiry or another status stores a version that is not located, and an
 #   erasure removes the rows: the pair leaves; a first write to a key adds one;
 # - memory.redact rewrites a version in place and sets its `redacted_at`. It refuses a
