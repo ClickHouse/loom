@@ -372,6 +372,7 @@ from server.memory.store import (
     withheld_writer_keys,
 )
 from server.memory.store import blacklist as blacklist_store
+from server.memory.store import change_requests as change_request_store
 from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -2792,9 +2793,10 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
-    holds, its residue check, by id too, the keys' rows under their other name, the
-    versions there that state a text a version plan purges or scrubs, and the page of the
-    shadow's keys whose rows a purge of the namespace's name alone left there."""
+    holds, its residue check, by id too, a move's check of the change requests the store it
+    moves the keys to lacks, the keys' rows under their other name, the versions there that
+    state a text a version plan purges or scrubs, and the page of the shadow's keys whose
+    rows a purge of the namespace's name alone left there."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2826,6 +2828,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
     )
     await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
+    await change_request_store.not_held_in(
+        "acme", "team-items", "team", ["m1"], since={"m1": 1}, ch=c
+    )
     # The rows of the keys' other name, where a labelled write stored a decision, which
     # the purge and the cascade read.
     await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
@@ -2866,8 +2871,10 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     whether a kept decision's documents have a copy in the mirror or the collection, a key
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, the records a copy reads at both ends, and what
-    judges a row the purge finds under the source's derived shadow."""
+    versions, every keyed copy's count, the count of the change requests a move carries
+    once its purge found the target lacks them, the read of the source's redactions before
+    a removal carries one back, the records a copy reads at both ends, and what judges a
+    row the purge finds under the source's derived shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2888,7 +2895,32 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
         [], 0, {str(head.memory_id)}
     )
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
+    mid = str(head.memory_id)
+
+    @asynccontextmanager
+    async def open_fence(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        yield lambda _: None
+
+    async def unraised(*_: Any, **__: Any) -> None:
+        return None
+
+    # The fence a carry draws its stamp in admits it, and the stamps are raised in the
+    # control state, which `test_decision_moves.py` checks.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", open_fence)
+        patch.setattr(m, "_raise_stamps", unraised)
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
+        stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
+        carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
+        back = await m._carry_asks(
+            "acme",
+            {"k": [mid]},
+            from_store="team",
+            to_store="team-items",
+            renamed={},
+            stamps=stamps,
+        )
+    assert carried == back == {"k"}
     # The row a move's purge finds under the source's derived shadow, and for a served one
     # the edges and the author of its content that tell whether a person stands behind it.
     there: Any = SimpleNamespace(

@@ -748,11 +748,18 @@ def postings_and_pairs(
         group_index=group_index,
         chunks=chunks,
     )
-    passages = {s.chunk: s.hidden_passage for s in segments}
-    return (
-        [p._replace(hidden_passage=passages[p.chunk]) for p in postings],
-        [p._replace(hidden_passage=passages[p.chunk]) for p in pairs],
-    )
+    # A mark built without its passage gives 0, so only a chunk whose segment names one
+    # takes new rows.
+    passages = {s.chunk: s.hidden_passage for s in segments if s.hidden_passage}
+    if passages:
+        postings = [_with_passage(p, passages) for p in postings]
+        pairs = [_with_passage(p, passages) for p in pairs]
+    return postings, pairs
+
+
+def _with_passage(p: Posting, passages: Mapping[int, int]) -> Posting:
+    passage = passages.get(p.chunk)
+    return p if passage is None else p._replace(hidden_passage=passage)
 
 
 # A restore's marker: a `pass_sets` row in a partition no pass run's number takes, naming
@@ -784,7 +791,20 @@ def restore_marker(
 # -- the batch log's payload ----------------------------------------------------------------
 
 
+# The types JSON holds as they are, which `_plain` returns unchanged.
+_JSON: Final = frozenset({str, int, float, bool, type(None)})
+# The types `_plain` tags, each as a dict of one key.
+_TAGGED: Final = frozenset({bytes, UUID, datetime, date})
+# A row whose values are all of these is encoded as it stands (`_encoded`).
+_FLAT: Final = _JSON | _TAGGED
+# Not a setting: the rows of one encode (`_encoded`), which holds the GIL from its start to
+# its end. It bounds only that hold, a few milliseconds; no operator has a reason to tune it.
+_ENCODE_ROWS: Final = 1000
+
+
 def _plain(value: Any) -> Any:
+    if type(value) in _JSON:
+        return value
     if isinstance(value, bytes):
         return {"b": base64.b64encode(value).decode()}
     if isinstance(value, UUID):
@@ -794,10 +814,41 @@ def _plain(value: Any) -> Any:
     if isinstance(value, date):
         return {"day": value.isoformat()}
     if isinstance(value, (list, tuple)):
+        if _JSON.issuperset(map(type, value)):
+            return list(value)
         return [_plain(v) for v in value]
     if isinstance(value, dict):
         return {"d": {k: _plain(v) for k, v in value.items()}}
     return value
+
+
+def _tagged(value: Any) -> Any:
+    """The tag `_plain` gives a value of `_TAGGED`, as the encoder's `default`: the encoder
+    calls it for a value JSON does not hold."""
+    if type(value) not in _TAGGED:
+        raise TypeError(f"a batch log holds no {type(value).__name__}")
+    return _plain(value)
+
+
+_ENCODER: Final = json.JSONEncoder(separators=(",", ":"), sort_keys=True, default=_tagged)
+
+
+def _encoded(rows: Sequence[Mapping[str, Any]]) -> str:
+    """`rows` as a JSON array holds them, less its brackets, each value as `_plain` gives
+    it. A dict whose values are all of `_FLAT` is encoded as it stands, its tagged values by
+    the encoder's `default`, so no copy of it is made; any other row through `_plain`. The
+    rows are encoded `_ENCODE_ROWS` at a time: a payload built on a worker thread then
+    leaves the event loop the GIL between them."""
+    out = []
+    for i in range(0, len(rows), _ENCODE_ROWS):
+        part = [
+            r
+            if type(r) is dict and _FLAT.issuperset(map(type, r.values()))
+            else {k: _plain(v) for k, v in r.items()}
+            for r in rows[i : i + _ENCODE_ROWS]
+        ]
+        out.append(_ENCODER.encode(part)[1:-1])
+    return ",".join(out)
 
 
 def _value(value: Any) -> Any:
@@ -819,31 +870,69 @@ def _value(value: Any) -> Any:
 def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
     """A batch log's payload: every row the batch inserts, by table, as inserted (sealed
     where sealed), less the tables `NOT_LOGGED` names; a `term_df` row also names its
-    delta's deduplication token (`TERM_DF_TOKEN`)."""
-    return json.dumps(
-        {
-            table: [{k: _plain(v) for k, v in r.items()} for r in found]
-            for table, found in rows.items()
-            if table not in NOT_LOGGED and found
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    delta's deduplication token (`TERM_DF_TOKEN`). The text is `json.dumps` of the tables'
+    rows, each value as `_plain` gives it, with sorted keys and no spaces."""
+    tables = [
+        f"{_ENCODER.encode(table)}:[{_encoded(rows[table])}]"
+        for table in sorted(rows)
+        if table not in NOT_LOGGED and rows[table]
+    ]
+    return "{" + ",".join(tables) + "}"
 
 
 def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     """The rows a batch log's payload holds, by table, as the batch inserted them."""
-    return {
-        table: [{k: _value(v) for k, v in r.items()} for r in found]
-        for table, found in json.loads(text).items()
-    }
+    return {table: _rows(found) for table, found in json.loads(text).items()}
 
 
-def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """`rows` in groups that share their columns, in order: one insert's rows do."""
-    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+def _rows(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: _value(v) for k, v in r.items()} for r in found]
+
+
+_DECODER: Final = json.JSONDecoder()
+
+
+def heads_of(text: str) -> list[dict[str, Any]]:
+    """`rows_of(text).get("heads", [])`, reading no table after the heads. A payload holds
+    its tables in sorted order and without spaces, so the postings and pairs, most of a
+    large payload, come after the heads and are never parsed. The tables before them are
+    parsed a row a call: one call holds the GIL, and on the build thread the event loop
+    takes it back between two."""
+    at = 1
+    while text.startswith('"', at):
+        table, at = _DECODER.raw_decode(text, at)
+        if table > "heads":
+            break
+        found, at = _array_at(text, at + 1)
+        if table == "heads":
+            return _rows(found)
+        at += 1
+    return []
+
+
+def _array_at(text: str, at: int) -> tuple[list[Any], int]:
+    """The JSON array that starts at `at` in `text`, parsed an item a call, and the index
+    just past it."""
+    items = []
+    at += 1
+    while text[at] != "]":
+        item, at = _DECODER.raw_decode(text, at)
+        items.append(item)
+        if text[at] == ",":
+            at += 1
+    return items, at + 1
+
+
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[Sequence[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do. When every
+    row has row 0's columns, the one group is `rows` itself, not a copy."""
+    if rows:
+        first = rows[0].keys()
+        if all(r.keys() == first for r in rows):
+            return [rows]
+    groups: dict[frozenset[str], list[Mapping[str, Any]]] = {}
     for r in rows:
-        groups.setdefault(tuple(sorted(r)), []).append(r)
+        groups.setdefault(frozenset(r), []).append(r)
     return list(groups.values())
 
 

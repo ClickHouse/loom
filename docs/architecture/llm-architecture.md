@@ -347,10 +347,15 @@ saved later, a failed load is answered from memory for a minute before the next 
 `PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
 so a knowledge pass, an ingest job and the memory embedding drain hold their items with no
 attempt spent. A deferred `memory.set_from_messages` replay, which embeds inline, goes
-back to `pending`, also with no attempt spent. A save of such an embedder in Settings →
-Models & keys where the file does not load answers `unsupported_provider`, naming
-`TIKTOKEN_CACHE_DIR`. The fake embedder reads no file. A batch's counts are taken on a
-worker thread, and a span estimates a cache hit's tokens at four characters a token.
+back to `pending`, also with no attempt spent. `loom knowledge sync` refuses before its
+pass with the boot's answer (`embedder.start_refusal`), where the pass would hold every
+item, and `loom code backfill --embed` before it indexes, where it would store every chunk
+as a stub. They and any other `loom` command that meets the refusal, such as
+`loom reembed`, print its message, which names `TIKTOKEN_CACHE_DIR`, and exit with code 2.
+A save of such an embedder in Settings → Models & keys where the file does not load
+answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no
+file. A batch's counts are taken on a worker thread, and a span estimates a cache hit's
+tokens at four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

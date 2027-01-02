@@ -469,9 +469,10 @@ class _Restore:
     `restorable_counts` and `restore_for_document`. The edge writes land on what the reads
     answer after them (`stored`, by memory id and address), but with `lose_live` a write of
     `live` edges, and a stamp of an edge whose memory id is in `lose_stamp`, which lands
-    none. A restore serves its row from then on, and answers restored only for a row it
-    found tombstoned; an answer `("written", error)` raises once it has served it, and
-    `live` serves it first, as another call's restore just before. A review
+    none, and with `fail_clear` a clear of a stamp raises. A restore serves its row from
+    then on, and answers restored only for a row it found tombstoned; an answer
+    `("written", error)` raises once it has served it, and `live` serves it first, as
+    another call's restore just before. A review
     lease of a memory id in `busy` is held elsewhere and raises OverloadedError; `waits`
     lists each lease's wait. `events` orders the review leases taken, the stamps, restores,
     clears and live writes."""
@@ -491,6 +492,7 @@ class _Restore:
         self.events: list[tuple[str, str]] = []
         self.lose_live = False
         self.lose_stamp: set[str] = set()
+        self.fail_clear = False
         self.busy: set[str] = set()
         self.waits: list[float] = []
         self.stored = {(e.memory_id, e.source_uri): (e.state, e.kept_by) for e in edges}
@@ -551,6 +553,8 @@ class _Restore:
             kept_by = kw.get("kept_by", "")
             kind = "live" if kw["state"] == "live" else "stamp" if kept_by else "clear"
             self.events.extend((kind, e.memory_id) for e in edges)
+            if self.fail_clear and kind == "clear":
+                raise RuntimeError("the clear failed")
             lost = kind == "stamp" and any(e.memory_id in self.lose_stamp for e in edges)
             if (self.lose_live and kind == "live") or lost:
                 return 0
@@ -824,6 +828,122 @@ async def test_a_restore_that_finds_the_row_served_since_its_read_counts_it_in_n
     last = ("live", M2) if stamped else ("clear", M2)
     assert fake.events == [("lease", M2), ("stamp", M2), ("restore", "decision:back"), last]
     assert fake.stored == {(M2, "a.md"): ("live", "") if stamped else ("retired", "")}
+
+
+@pytest.mark.parametrize("other", ["retired", "stamped", "live"])
+async def test_a_row_another_documents_restore_served_since_the_read_is_finished(
+    monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """Restores of a.md and b.md both read the decision's row tombstoned; b.md's restore
+    brought the row back first, so a.md's finds it served with a.md's edge read unstamped.
+    Fails when a.md's restore answers the row as one a person restored while b.md's edge
+    carries b.md's stamp (its live write still to come) or is live: a.md counts none and
+    gets no audit row, and its edge stays `retired` while a.md is live, so a mining of b.md
+    that no longer states the decision finds no other live source. With b.md's edge
+    `retired` and unstamped, as a person's restore leaves the row, it counts in none and
+    its stamp is cleared."""
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    row = _row("decision:back", **gone)
+    kept_by = "document" if other == "stamped" else ""
+    edges = [
+        _edge(row, state="retired", changed_at=datetime.now(UTC)),
+        _edge(
+            row,
+            "b.md",
+            state="live" if other == "live" else "retired",
+            kept_by=kept_by,
+            changed_at=datetime.now(UTC),
+        ),
+    ]
+    fake = _Restore(monkeypatch, edges, [row], restore={"decision:back": "live"})
+    finished = other != "retired"
+    counts = (1, 0, 0) if finished else (0, 0, 0)
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == counts
+    assert fake.stored[(M2, "a.md")] == (("live", "") if finished else ("retired", ""))
+    assert fake.audited == ([("ns", [M2])] if finished else [])
+
+
+async def test_a_strict_clear_that_fails_defers_the_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restore of a.md finds the row served, brought back by another call after its
+    read, and the clear of its stamp fails. Fails when the failure is dropped or fails the
+    request: the decision counts in none and is noted `decisions_deferred`, the stamp left
+    on the row, which then answers to its documents."""
+    noted: list[str] = []
+    monkeypatch.setattr(
+        decision_lineage.degradations, "partial", lambda op, effect, e: noted.append(effect)
+    )
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    row = _row("decision:back", **gone)
+    edge = _edge(row, state="retired", changed_at=datetime.now(UTC))
+    fake = _Restore(monkeypatch, [edge], [row], restore={"decision:back": "live"})
+    fake.fail_clear = True
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
+    assert noted == ["decisions_deferred"]
+    assert fake.stored == {(M2, "a.md"): ("retired", "document")}
+    assert fake.audited == []
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["cleared at its new version", "moved again"])
+async def test_a_strict_clear_a_privacy_mark_overtook_clears_the_stamp_at_its_new_version(
+    monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """A document's restore stamped the row's edges and found the row served, brought back
+    by another call, a person's perhaps; a privacy mark (`mark_source`, which keeps
+    `kept_by`) rewrote a.md's edge between the stamp and the clear. Fails when the clear
+    answers done with a.md's stamp on: the row the person restored answers to its
+    documents, and the mark's pass purges it (R9). Read again, a.md's edge is cleared at
+    its new version with the mark's cause kept; a clear whose edges keep moving (`again`:
+    rewritten before each clear) raises, so its failure is noted. The edges land as
+    `decision_sources.set_edge_state` lands them: only on an edge still at the version
+    read."""
+    now = datetime.now(UTC)
+    row = _row("decision:back")
+    stored = {
+        e.source_uri: e
+        for e in (
+            _edge(row, state="retired", cause="deleted", changed_at=now),
+            _edge(row, "b.md", state="retired", cause="deleted", changed_at=now),
+        )
+    }
+
+    async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
+        return {k: [e for e in stored.values() if e.key == k] for k in keys}
+
+    async def set_edge_state(edges: Any, *, state: str, kept_by: str = "", **kw: Any) -> int:
+        written = 0
+        for e in edges:
+            held = stored[e.source_uri]
+            if again and not kept_by:
+                held = replace(held, version=held.version + 1)
+            if held.version == e.version:
+                held = replace(
+                    held,
+                    state=state,
+                    cause=kw.get("cause", ""),
+                    kept_by=kept_by,
+                    version=held.version + 1,
+                )
+                written += 1
+            stored[e.source_uri] = held
+        return written
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
+    monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+    stamped = await decision_lineage.stamp_restore(list(stored.values()))
+    assert stamped is not None
+    marked = stored["a.md"]
+    stored["a.md"] = replace(marked, cause="retention", version=marked.version + 1)
+    if again:
+        with pytest.raises(RuntimeError):
+            await decision_lineage.clear_served_stamps(stamped)
+        return
+    await decision_lineage.clear_served_stamps(stamped)
+    assert {(e.source_uri, e.state, e.cause, e.kept_by) for e in stored.values()} == {
+        ("a.md", "retired", "retention", ""),
+        ("b.md", "retired", "deleted", ""),
+    }
 
 
 async def test_a_restore_leaves_a_decision_another_writer_holds(
