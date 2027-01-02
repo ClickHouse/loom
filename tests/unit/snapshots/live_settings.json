@@ -144,6 +144,7 @@
  "content_hedge_min_samples",
  "content_hedge_window",
  "content_hold_release_page",
+ "content_label_reach_page_documents",
  "content_list_min_rows",
  "content_list_rows",
  "content_metering_backfill_hours",
