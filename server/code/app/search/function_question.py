@@ -617,6 +617,7 @@ def _collection_result(query: str) -> str:
     from server.code.domain.extract.lang_text import _TEXT_BASENAMES
     from server.code.domain.facets import extract_code_facets
 
+    query = query.rstrip()
     if not (request := _CONTENTS.search(query)):
         return ""
     # The source object in a copy operation describes input data.
@@ -636,8 +637,9 @@ def _collection_result(query: str) -> str:
     # operation. Require a named input or the fields of a supplied record.
     targets = {s.strip("`") for s in request.groups()[2:] if s}
     snippets = [
-        _NON_CODE.sub(" ", snippet).partition("#")[0]
-        for snippet in re.findall(r"`([^`\n]+)`", example)
+        _NON_CODE.sub(" ", quote[0][1:-1]).partition("#")[0]
+        for quote in _QUOTED_INPUT.finditer(example)
+        if quote[0].startswith("`")
     ]
     if not any(re.search(r"\b\w+\s*\(.*\)", code) for code in snippets):
         return ""
@@ -676,7 +678,7 @@ def _collection_result(query: str) -> str:
         )
         or re.search(
             r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
-            r"occurrences?|matches? of|calls? to|invocations? of|"
+            r"occurrences?|matches? of|calls? to|invocations?|"
             r"(?:its|their|all) (?:uses|invocations|callers))\b",
             prefix,
             re.I,
@@ -719,7 +721,7 @@ def _collection_result(query: str) -> str:
         or re.match(
             r"(?i)(?:(?:please|also|then) +)*(?:return|(?:I|we) (?:need|want|would like))\b", s
         )
-        for s in re.split(r"(?<=[.?!;])\s+|\n+", prefix)
+        for s in re.split(r"(?<=[.?!;,])\s+|\s+(?:and|then|also)\s+|\n+", prefix, flags=re.I)
     ):
         return ""
     if "?" in setup or not (

@@ -400,6 +400,7 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "I make `result = parser.read(text)`. What is `result.name`?",
         "I assign `rows := load(input)`. What is `rows[0].id`?",
         "I call `queue.extend(batch)`. What are the contents of the queue afterward?",
+        "I call `queue.extend(batch)`. What are the contents of the queue afterward?  ",
         "I call `append(q, row)`. What are the contents of `q` afterward?",
         # Asking for the output already requests source without a container binding.
         "After `queue.update() // output`, what are the contents of output?",
@@ -653,6 +654,9 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "I call `queue.extend(x)` and need its call graph. What are the contents of queue afterward?",
         "With the call tree, after `queue.extend(x)`, what are the contents of queue?",
         "Enumerate all calls to `queue.extend()`. After `queue.extend(batch)`, what are the contents of queue?",
+        "I call `queue.extend(batch)`, please list every invocation. What are the contents of queue afterward?",
+        "I call `queue.extend(batch)` and please list its clients. What are the contents of queue afterward?",
+        'I use "`queue.extend(batch)`" as a string. What are the contents of queue afterward?',
         "I call `queue.extend(batch)` and would like a list of all its uses. What are the contents of the queue afterward?",
         "I call `queue.extend(batch)` and check its invocations. What are the contents of the queue afterward?",
         "I am looking for invocations of `queue.extend`. After `queue.extend(x)`, what are the contents of queue?",
