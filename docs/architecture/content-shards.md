@@ -3381,6 +3381,17 @@ Each namespace, under its writer leases:
   parses a batch only when the replay takes it, so it also holds one parsed batch waiting
   for its turn. A batch has no size bound, so a read or a page passes its bound by at most
   one batch. Each namespace the run brings back at once reads and holds pages of its own.
+  The batches are parsed, and the rows each page inserts are picked (the candidates, the
+  leads their presence reads take, the rows the shard lacks), off the event loop, on a
+  thread of the replays' own (`content_restore._REPLAYS`), one step at a time in a process;
+  a move's replay picks its buckets' rows there too. The loop runs the statements and renews
+  the leases, so no step holds the interpreter lock for long: a payload is parsed a row a
+  call (`content_batch.rows_of`), the leads are sorted a slice a call
+  (`content_replay.leads`), and a row's key is one string (`content_replay.joined`), as a
+  set of a batch's keys is freed in one call. A closing row's payload is read up to its
+  heads alone (`content_batch.heads_of`). The writers' build thread is not shared: a parse
+  of a batch of 100 long documents takes about a second, which a take's close of a batch
+  would wait for there.
   The buckets' batches go in one order, by when each was logged, a bucket's own in head
   order. A batch row is replayed when the bucket's next row records that it reached its head
   insert, or when no row records its outcome: its callers got no answer (`outcome_unknown`).
