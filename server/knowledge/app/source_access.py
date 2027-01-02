@@ -64,7 +64,7 @@ from server.knowledge.domain.org_identity import (
     evidence_routes,
 )
 from server.knowledge.domain.permission_feeds import FeedRow, declares_feed
-from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.serving import Serving, serves_copy
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     OBSERVED_ACCESS,
@@ -1347,14 +1347,8 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
     state = head.serving
     if state.deleted or head.row.get("revision") != state.revision:
         return False
-    if not chunks:
-        return True
-    return (
-        state.chunks_revision is not None
-        and state.chunks_version is not None
-        and state.chunks_revision == state.revision
-        and int(candidate["revision"]) == state.revision
-        and int(candidate["doc_version"]) == state.chunks_version
+    return not chunks or serves_copy(
+        state, int(candidate["revision"]), int(candidate["doc_version"])
     )
 
 
