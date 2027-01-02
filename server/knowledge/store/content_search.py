@@ -808,7 +808,6 @@ class WordSizes:
         words = () if synonyms is None else synonyms.words
         # A definition's words are scored whatever the statement reads.
         self._scored = frozenset(t for t in words if t in idfs)
-        self._ranges = settings.knowledge_content_lexical_cut_ranges
 
     def bare(self) -> WordCounts:
         """A statement's counts with no word read: the definition's words it scores."""
@@ -879,9 +878,10 @@ class WordSizes:
         # Past the setting's ranges a term is one range; short of them its reads are split
         # until there are as many ranges as the setting or each holds one read (`_runs`),
         # and no more ranges hold several reads than there are reads past one a range.
-        runs = max(counts.cut_words, min(self._ranges, counts.cut_reads))
+        ranges = settings.knowledge_content_lexical_cut_ranges
+        runs = max(counts.cut_words, min(ranges, counts.cut_reads))
         shared = counts.shared
-        if counts.cut_words < self._ranges:
+        if counts.cut_words < ranges:
             shared = min(runs, counts.cut_reads - runs)
         v = counts.values
         values = {
