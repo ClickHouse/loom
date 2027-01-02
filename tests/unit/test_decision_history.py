@@ -811,53 +811,93 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     assert resumed_below(1) == 301
 
 
-async def test_the_history_cursor_tells_nothing_of_a_version_the_guards_hide(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the `next_cursor` of a page whose last read version the guards hide can
-    be read for that version, whose number and time say when a revision no caller is
-    served was written, or when a cursor in the readable form is read as a position."""
-    import base64
-
+async def _history_of(
+    monkeypatch: pytest.MonkeyPatch, versions: Sequence[int], hidden: set[int], **asked: Any
+) -> tuple[Any, Any]:
+    """`memory.history` of the key with `versions`, newest first, of which the guards hide
+    `hidden` (aged past the retention window): the answer and the input asked."""
     import server.memory.store as memory_repo
-    from server.core.cursors import encode_bound_cursor
-    from server.core.errors import ValidationError
     from server.memory.api.models_temporal import MemoryHistoryInput
     from server.memory.app import curation
 
-    hidden = 1_954_000_000_123_456_789
-    stored = [
-        replace(_row(v), confidence=1.0, source_trace="", created_at=BORN)
-        for v in (hidden + 2_000, hidden, hidden - 2_000)
-    ]
+    stored = [replace(_row(v), confidence=1.0, source_trace="", created_at=BORN) for v in versions]
 
     async def list_history(*_a: Any, limit: int, below: int | None = None, **_k: Any) -> Any:
         return [r for r in stored if below is None or r.version < below][:limit]
 
     async def aged(*_a: Any) -> HistoryGuard:
-        return replace(_guard(), aged=frozenset({(MEMORY_ID, hidden)}))
+        return replace(_guard(), aged=frozenset((MEMORY_ID, v) for v in hidden))
 
-    async def versions(*_a: Any, **_k: Any) -> Any:
+    async def no_versions(*_a: Any, **_k: Any) -> Any:
         return decision_history.NO_HISTORY
 
     _history_reads(monkeypatch)
     monkeypatch.setattr(memory_repo, "list_history", list_history)
     monkeypatch.setattr(curation, "history_guard", aged)
-    monkeypatch.setattr(decision_history, "versions", versions)
-    asked = MemoryHistoryInput(
-        org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, limit=2
+    monkeypatch.setattr(decision_history, "versions", no_versions)
+    sent = MemoryHistoryInput(
+        org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, **asked
     )
-    out = await curation.handle_memory_history(asked)
-    assert [r.version for r in out.rows] == [hidden + 2_000] and out.next_cursor
+    return await curation.handle_memory_history(sent), sent
+
+
+@pytest.mark.parametrize(
+    ("hidden", "limit", "listed"),
+    [
+        # v2 hidden: one page of two holds v3 and v1, as it would if v2 never existed.
+        ({200}, 2, [300, 100]),
+        # Every version below the one listed hidden: no next page leads to an empty one.
+        ({200, 100}, 1, [300]),
+    ],
+)
+async def test_a_history_page_lists_and_ends_as_though_no_hidden_version_existed(
+    monkeypatch: pytest.MonkeyPatch, hidden: set[int], limit: int, listed: list[int]
+) -> None:
+    """Fails when the versions a `memory.history` page lists, or whether it names a next
+    page, depend on versions the guards hide: a page stops at its first read that lists
+    anything, or names a next page because hidden versions follow it."""
+    out, _ = await _history_of(monkeypatch, (300, 200, 100), hidden, limit=limit)
+    assert ([r.version for r in out.rows], out.next_cursor) == (listed, None)
+
+
+async def test_the_history_cursor_tells_nothing_of_the_version_it_continues_below(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `next_cursor` of a page can be read for the version it continues
+    below, or for a hidden one, whose number and time say when a revision was written,
+    or reads back for another caller, or when a cursor in the readable form is read as a
+    position: each is refused `CURSOR_INVALID`."""
+    import base64
+
+    from server.auth.context import set_current_auth
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import CursorInvalidError
+    from server.memory.app import curation
+    from tests.unit.test_memory_verify import _token
+
+    top = 1_954_000_000_123_456_789
+    versions = (top, top - 2_000, top - 4_000, top - 6_000)
+    out, asked = await _history_of(monkeypatch, versions, {top - 2_000}, limit=2)
+    assert [r.version for r in out.rows] == [top, top - 4_000] and out.next_cursor
     text = base64.urlsafe_b64decode(out.next_cursor + "=" * (-len(out.next_cursor) % 4))
-    assert str(hidden).encode() not in text
-    assert bound_time(hidden).isoformat().encode() not in text
-    assert curation._history_below(asked.model_copy(update={"cursor": out.next_cursor})) == hidden
+    for version in (top - 2_000, top - 4_000):
+        assert str(version).encode() not in text
+        assert bound_time(version).isoformat().encode() not in text
+    resumed = asked.model_copy(update={"cursor": out.next_cursor})
+    assert curation._history_below(resumed) == top - 4_000
     readable = encode_bound_cursor(
-        curation._history_cursor_scope(asked), bound_time(hidden), str(hidden)
+        ["memory.history", *curation._history_cursor_scope(asked)[2:]],
+        bound_time(top - 4_000),
+        str(top - 4_000),
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(CursorInvalidError):
         curation._history_below(asked.model_copy(update={"cursor": readable}))
+    set_current_auth(_token("bo@acme.com"))
+    try:
+        with pytest.raises(CursorInvalidError):
+            curation._history_below(resumed)
+    finally:
+        set_current_auth(None)
 
 
 async def test_a_failed_refusal_probe_fails_the_page(monkeypatch: pytest.MonkeyPatch) -> None:

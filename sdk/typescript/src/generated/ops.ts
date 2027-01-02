@@ -7419,6 +7419,7 @@ export interface DecisionReviewQueueOutput {
   rows: QueueRow[];
   total: number;
   participant_items: number;
+  total_capped?: boolean;
   older_total?: number;
   no_reviewer_count?: number;
   no_reviewer_capped?: boolean;

@@ -3861,18 +3861,21 @@ sees nothing rather than a refusal.
   the queue's default view and every count leave it out, and `memory_key` still lists it.
   An item with a participant known only by a person key that none of its recorded emails
   gives (a chat handle with no email) claims nothing, since no list check can ask after
-  that person. The queue reads a mirror leg of at most `decision_mirror.leg_size(limit)`
-  rows a page, so its `total` counts the per-item decisions only as far as the page read.
-  A page that ends where a full leg stopped, short of a row past the last it serves,
-  reads on from there, twice as many rows each time, until it holds such a row, the
-  mirror ends or it read `decision_mirror.MIRROR_FETCH_MAX` rows, so the rows a page
-  serves and whether a next page follows depend on no decision the caller's lists
-  refuse; only a page that read that many ends short, or empty, with a next page, which
-  the dashboard and the CLI word as a part of the list with nothing in it. The page's
-  cursor is sealed (`cursors.seal_bound`), since that page ends at a mirror row its
-  caller is not served. The
-  `discussion_decision` count and a collection admin's `no_reviewer_count` read at most
-  `decision_mirror.MIRROR_FETCH_MAX` mirror rows; past that the kind is `capped`, and the
+  that person. A first page of the queue reads the newest
+  `decision_mirror.MIRROR_FETCH_MAX` mirror rows of its view in one leg, and the
+  decisions the caller's lists admit among them are the per-item part of its `total` and
+  `participant_items`, which its cursor carries, so every page of a list answers the same
+  count. A later page reads a leg of `decision_mirror.leg_size(limit)` rows from its
+  position, and one that ends where that leg stopped, short of a row past the last it
+  serves, reads on from there (`decision_mirror.read_on_size`) until it holds such a row,
+  the mirror ends or it read `decision_mirror.MIRROR_FETCH_MAX` rows. So the rows a page
+  serves and whether a next page follows depend on no decision the caller's lists refuse;
+  only a page that read that many ends short, or empty, with a next page, which the
+  dashboard and the CLI word as a part of the list with nothing in it. The page's cursor
+  is sealed for its caller (`cursors.seal_bound`), since that page ends at a mirror row
+  its caller is not served. The queue's count, the `discussion_decision` count and a
+  collection admin's `no_reviewer_count` read at most `decision_mirror.MIRROR_FETCH_MAX`
+  mirror rows; past that the queue answers `total_capped`, the kind is `capped` and the
   admin's count `no_reviewer_capped`, a floor, once its per-item part counted a decision,
   since a caller it counted none for would learn of rows their items' lists refuse them.
   The worklist's `discussion_decision` entries are the newest of the rows both parts

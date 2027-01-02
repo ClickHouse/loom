@@ -8812,6 +8812,7 @@ type DecisionReviewQueueOutput struct {
 	Rows             []QueueRow         `json:"rows"`
 	Total            int64              `json:"total"`
 	ParticipantItems int64              `json:"participant_items"`
+	TotalCapped      *bool              `json:"total_capped,omitempty"`
 	OlderTotal       *int64             `json:"older_total,omitempty"`
 	NoReviewerCount  *int64             `json:"no_reviewer_count,omitempty"`
 	NoReviewerCapped *bool              `json:"no_reviewer_capped,omitempty"`

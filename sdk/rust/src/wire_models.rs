@@ -51596,6 +51596,8 @@ pub struct DecisionReviewQueueOutput {
     pub rows: Vec<QueueRow>,
     pub total: Integer,
     pub participant_items: Integer,
+    #[serde(default = "default_decision_review_queue_output_total_capped")]
+    pub total_capped: bool,
     #[serde(default = "default_decision_review_queue_output_older_total")]
     pub older_total: Integer,
     #[serde(default = "default_decision_review_queue_output_no_reviewer_count")]

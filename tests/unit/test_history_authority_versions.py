@@ -169,7 +169,9 @@ async def test_a_run_of_lost_versions_longer_than_the_page_is_read_in_widening_p
     monkeypatch.setattr(curation, "_audit_high_history", _no_audit)
     out = await curation.handle_memory_history(_INPUT.model_copy(update={"limit": 1}))
     widest = curation._HISTORY_READ_MAX + 1
-    assert asked == [2, 4, 8, 16, 32, 64, 128, 256, widest, widest]
+    # The first read takes the page, one more version to tell whether a listed one follows
+    # it, and one more to tell whether any row does.
+    assert asked == [3, 6, 12, 24, 48, 96, 192, 384, widest]
     assert [r.version for r in out.rows] == [held] and out.next_cursor is None
 
 

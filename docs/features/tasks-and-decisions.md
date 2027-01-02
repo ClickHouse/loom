@@ -1210,11 +1210,12 @@ memory row, as decision trust serves it: a record whose writer's row took a remo
 record was written names neither kind, in the list, `total` or the worklist's count. A mined row holds the quote the
 decision was mined from, the turns before and after it, its check flags, its confirmation and the review actions the
 caller may take. A viewer reads it. `total` counts the namespace's own decisions over every page, an upper bound since a
-page drops the rows its reviews settle, and on a collection the per-item decisions the mirror rows that page read admit,
-a floor that can change from page to page. `participant_items` counts the decisions from items the caller took part in,
-matched by their verified emails, verified aliases and person keys as for a confirm, those whose owner or decision maker
-is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their
-verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+page drops the rows its reviews settle, and on a collection the per-item decisions you are admitted to among its newest
+1,000, the same on every page of the list; `total_capped` says more follow them while that part is above 0, and it is
+then a floor. `participant_items` counts the decisions from items the caller took part in, matched by their verified
+emails, verified aliases and person keys as for a confirm, those whose owner or decision maker is linked to the caller
+(the row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their verified emails or verified
+aliases), and those the caller confirmed or corrected and did not withdraw.
 `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded
 decisions), `source`, `source_uri` (each of which also leaves out the recorded decisions), `has_check_flags` and
 `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of each decision.
@@ -1339,7 +1340,8 @@ carries `access: per_item` and the collection as its `namespace`. As `memory.get
 check flags and item title, link and address come only from the item the decision governs from, and a pending revision
 stated in another item shows only its origin, its quotes' times and the fields it changes. The decisions the lists
 refuse you change neither which rows a page holds nor whether a `next_cursor` follows, unless a page reads 1,000
-per-item decisions first, and the cursor is sealed, so it tells nothing of the decision a page ends at.
+per-item decisions first. The cursor is sealed and reads back only for you, so it tells nothing of the decision a page
+ends at.
 
 - **No reviewer.** When the list admits none of the collection's writers and no one who took part in the item and
   reads the collection, the decision has no reviewer: a person with no access to the collection can't reach the

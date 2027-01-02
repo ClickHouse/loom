@@ -334,38 +334,60 @@ async def test_an_empty_first_page_of_an_undated_kind_counts_nothing_older(
     assert mirror.calls == ["unadmitted_owners"]
 
 
-async def test_a_page_whose_full_leg_admits_nothing_reads_on_from_its_bound(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a page whose first full leg the caller's lists refuse whole answers no row
-    and a next page while admitted decisions follow, which both clients show as a list
-    with nothing waiting, or when it reads on from anywhere but that leg's bound."""
-    served = _as_reader(monkeypatch)
-    mirror.page = [_key(n) for n in range(100, 0, -1)]
-    mirror.admitted = {"m-10", "m-09"}
-    mirror.reviewing = mirror.unreviewed = frozenset()
-    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=20)
-    page = await rq._waiting(inp, CALLER, IDS, None)
-    assert served == [["m-10", "m-09"]] and page.last is None
-    # The first leg of twice the limit, then twice as many rows from its bound.
-    assert mirror.limits == [40, 80]
-    assert mirror.asked["after"] == _at(mirror.page[39])
+def _later() -> Any:
+    """A later page's position, before every row a case holds, with the count its cursor
+    carries."""
+    return rq._Resume(rq._Position(T0 + timedelta(hours=10_000), "", ""), rq._ItemCount())
 
 
-async def test_a_page_reads_on_no_further_than_the_mirror_bound(
+async def test_a_first_page_reads_the_newest_rows_its_count_covers_in_one_leg(
     mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a page whose legs admit nothing reads more than
-    `decision_mirror.MIRROR_FETCH_MAX` mirror rows, or does not hand the next page the
-    position after the last row it read."""
+    """Fails when a first page reads its mirror rows in another read than the one its
+    per-item count covers, the newest `decision_mirror.MIRROR_FETCH_MAX` of the view, or
+    hands the next page another position than after the last row that read."""
     served = _as_reader(monkeypatch)
     mirror.page = [_key(n) for n in range(1_100, 0, -1)]
     mirror.admitted = set()
     inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=20)
     page = await rq._waiting(inp, CALLER, IDS, None)
     assert served == [] and page.rows == []
-    assert sum(mirror.limits) == rq.decision_mirror.MIRROR_FETCH_MAX
-    assert mirror.limits == [40, 80, 160, 320, 400]
+    assert mirror.limits == [rq.decision_mirror.MIRROR_FETCH_MAX]
+    assert page.last == _at(mirror.page[999])
+
+
+async def test_a_later_page_whose_full_leg_admits_nothing_reads_on_from_its_bound(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later page whose first full leg the caller's lists refuse whole answers
+    no row and a next page while admitted decisions follow, which both clients show as a
+    list with nothing waiting, or when it reads on from anywhere but that leg's bound, or
+    by other sizes than `decision_mirror.read_on_size`."""
+    served = _as_reader(monkeypatch)
+    mirror.page = [_key(n) for n in range(100, 0, -1)]
+    mirror.admitted = {"m-10", "m-09"}
+    mirror.reviewing = mirror.unreviewed = frozenset()
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=20)
+    page = await rq._waiting(inp, CALLER, IDS, _later())
+    assert served == [["m-10", "m-09"]] and page.last is None
+    # The leg of twice the limit, then three times as many rows from its bound.
+    assert mirror.limits == [40, 120]
+    assert mirror.asked["after"] == _at(mirror.page[39])
+
+
+async def test_a_later_page_reads_on_no_further_than_the_mirror_bound(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page whose legs admit nothing reads more than
+    `decision_mirror.MIRROR_FETCH_MAX` mirror rows, takes more than three reads on to get
+    there, or does not hand the next page the position after the last row it read."""
+    served = _as_reader(monkeypatch)
+    mirror.page = [_key(n) for n in range(1_100, 0, -1)]
+    mirror.admitted = set()
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=20)
+    page = await rq._waiting(inp, CALLER, IDS, _later())
+    assert served == [] and page.rows == []
+    assert mirror.limits == [40, 120, 480, 360]
     assert page.last == _at(mirror.page[999])
 
 
@@ -377,19 +399,21 @@ def _own(hours: int) -> store.QueueKey:
 
 
 async def _reader_page(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, *, limit: int
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, *, limit: int, later: bool
 ) -> tuple[list[str], rq._Position | None]:
     """The ids of the page `_waiting` serves a reader of the collection, in its order, and
-    its next page's position."""
+    its next page's position: the first page, or with `later` a page from a position
+    before every row."""
     _as_reader(monkeypatch)
     inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=limit)
-    page = await rq._waiting(inp, CALLER, IDS, None)
+    page = await rq._waiting(inp, CALLER, IDS, _later() if later else None)
     return [r.memory_id for r in page.rows], page.last
 
 
+@pytest.mark.parametrize("later", [False, True])
 @pytest.mark.parametrize("refused", [0, 7, 30])
 async def test_the_rows_a_page_serves_and_where_it_ends_depend_on_no_refused_row(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int, later: bool
 ) -> None:
     """Fails when mirror rows the caller's lists refuse cut the collection's own rows from
     a page, or set where the next page starts: with one own row newer than them and two
@@ -398,13 +422,14 @@ async def test_the_rows_a_page_serves_and_where_it_ends_depend_on_no_refused_row
     mirror.own = [_own(50), _own(20), _own(10)]
     mirror.page = [_key(n) for n in range(40, 40 - refused, -1)]
     mirror.admitted = set()
-    rows, last = await _reader_page(mirror, monkeypatch, limit=3)
+    rows, last = await _reader_page(mirror, monkeypatch, limit=3, later=later)
     assert (rows, last) == (["o-50", "o-20", "o-10"], None)
 
 
+@pytest.mark.parametrize("later", [False, True])
 @pytest.mark.parametrize("refused", [0, 5, 30])
 async def test_a_full_page_ends_at_its_last_row_and_names_a_next_page_by_readable_rows(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, refused: int, later: bool
 ) -> None:
     """Fails when a page whose full leg ends in refused rows resumes after one of them
     rather than after the last row it served, or names a next page that refused rows
@@ -414,11 +439,70 @@ async def test_a_full_page_ends_at_its_last_row_and_names_a_next_page_by_readabl
     mirror.page = [admitted, *(_key(n) for n in range(44, 44 - refused, -1))]
     mirror.admitted = {admitted.memory_id}
     mirror.reviewing = mirror.unreviewed = frozenset()
-    rows, last = await _reader_page(mirror, monkeypatch, limit=2)
+    rows, last = await _reader_page(mirror, monkeypatch, limit=2, later=later)
     assert (rows, last) == (["o-50", "m-45"], None)
     mirror.own.append(_own(5))
-    rows, last = await _reader_page(mirror, monkeypatch, limit=2)
+    rows, last = await _reader_page(mirror, monkeypatch, limit=2, later=later)
     assert (rows, last) == (["o-50", "m-45"], _at(admitted))
+
+
+@pytest.mark.parametrize("order", ["AAAAAA", "ARRRAAAAA", "AAARAAA"])
+async def test_the_per_item_count_is_the_same_on_every_page_whatever_refused_rows_it_read(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """Fails when `total` counts the per-item decisions only as far as a page read, so
+    where refused rows fall moves it (with a limit of 2: 4, 1 and 3 for six admitted
+    decisions), or when a later page answers another count than its first page did."""
+    _as_reader(monkeypatch)
+    mirror.page = [_key(n) for n in range(len(order), 0, -1)]
+    mirror.admitted = {k.memory_id for k, c in zip(mirror.page, order, strict=True) if c == "A"}
+    mirror.reviewing = mirror.unreviewed = frozenset()
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=2)
+    first = await rq._waiting(inp, CALLER, IDS, None)
+    assert (first.total, first.participant_items) == (6, 0)
+    assert not first.counted.capped and first.last is not None
+    later = await rq._waiting(inp, CALLER, IDS, rq._Resume(first.last, first.counted))
+    assert (later.total, later.participant_items, later.counted) == (6, 0, first.counted)
+    assert later.last is not None and later.last != first.last
+
+
+async def test_a_per_item_count_past_the_mirror_bound_is_capped_once_it_counted_one(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the per-item part of `total`, which counts the newest
+    `decision_mirror.MIRROR_FETCH_MAX` mirror rows, answers as exact when more follow and
+    it counted one, or capped to a caller it counted none for, who would learn of rows
+    their items' lists refuse them."""
+    _as_reader(monkeypatch)
+    monkeypatch.setattr(rq.decision_mirror, "MIRROR_FETCH_MAX", 3)
+    mirror.page = [_key(n) for n in range(5, 0, -1)]
+    mirror.admitted = {"m-05", "m-01"}
+    mirror.reviewing = mirror.unreviewed = frozenset()
+    inp = DecisionReviewQueueInput(org=ORG, namespace=COLLECTION, window_days=0, limit=1)
+    page = await rq._waiting(inp, CALLER, IDS, None)
+    assert page.total == 1 and page.counted == rq._ItemCount(1, 0, True)
+    mirror.admitted = {"m-01"}
+    page = await rq._waiting(inp, CALLER, IDS, None)
+    assert page.total == 0 and page.counted == rq._ItemCount(0, 0, False)
+
+
+def test_reading_on_keeps_the_review_rights_of_every_read() -> None:
+    """Fails when a leg read on drops who reviews, or who no one may review among, the
+    rows its first read found: those rows are then served with every action refused, or
+    listed though no person may review them."""
+    first = rq._Leg(
+        MIRROR,
+        [_key(8)],
+        _at(_key(7)),
+        rq._PerItem(COLLECTION, frozenset({"m-08"}), frozenset({"m-07"})),
+    )
+    more = rq._Leg(
+        MIRROR, [_key(5)], None, rq._PerItem(COLLECTION, frozenset({"m-05"}), frozenset({"m-04"}))
+    )
+    both = rq._read_on(first, more)
+    assert (_ids(both.keys), both.bound) == (["m-08", "m-05"], None)
+    assert both.per_item.reviewing == {"m-08", "m-05"}
+    assert both.per_item.unreviewed == {"m-07", "m-04"}
 
 
 async def test_an_owner_unadmitted_page_reads_the_owned_rows_its_entry_counts(

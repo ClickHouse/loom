@@ -21029,6 +21029,7 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
     rows: Required[list["QueueRow"]]
     total: Required[int]
     participant_items: Required[int]
+    total_capped: NotRequired[bool]
     older_total: NotRequired[int]
     no_reviewer_count: NotRequired[int]
     no_reviewer_capped: NotRequired[bool]

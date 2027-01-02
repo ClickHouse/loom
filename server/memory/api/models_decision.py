@@ -521,11 +521,6 @@ ReviewKind = Literal[
     "owner_unadmitted",
 ]
 
-# The longest `cursor` of decision.review_queue: a page's position sealed
-# (`cursors.seal_bound`), padded to 2,048 bytes when the key of the decision it ends at is
-# long.
-CURSOR_MAX_CHARS = 4096  # not a setting: the length of that sealed text
-
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
@@ -576,8 +571,9 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     include_quotes: bool = False
     # Decisions per page (1-100, default 20).
     limit: int = Field(default=20, ge=1, le=100)
-    # The `next_cursor` of the page before; '' reads the first page.
-    cursor: str = Field(default="", max_length=CURSOR_MAX_CHARS)
+    # The `next_cursor` of the page before, sent by the same caller with the same filters;
+    # '' reads the first page.
+    cursor: str = ""
 
 
 class QueueItem(BaseModel):
@@ -694,16 +690,18 @@ class DecisionReviewQueueOutput(AudienceEcho):
     # Newest said first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
     # About how many decisions the filters select: of the namespace's own all pages, an
-    # upper bound, and of its per-item decisions those the mirror rows this page read
-    # admit, a floor. A page drops the rows it finds confirmed or changed since the count
-    # was read, and reads at most 1,000 of the mirror's rows from its position, so the
-    # per-item part can change from page to page. A page with no row past the first
-    # answers the first page's counts.
+    # upper bound, since a page drops the rows it finds confirmed or changed since the
+    # count was read; and of its per-item decisions those your items' lists admit you to
+    # among the newest 1,000 of the collection's that the filters select, the same on
+    # every page of the list (see total_capped).
     total: int
     # Of `total`, those participant_mine keeps: mined from items you took part in (matched
     # by your verified emails and verified aliases, or by your person keys), owned or
     # decided by you, or confirmed by you; 0 with marked_wrong.
     participant_items: int
+    # True when the collection's per-item decisions the filters select run past the newest
+    # 1,000 and the per-item part of `total` is above 0: that part is then a floor.
+    total_capped: bool = False
     # When a window is set on a view of a kind it bounds (every kind but owner_inactive and
     # owner_unadmitted, which list every date) and the first page holds nothing and names
     # no next_cursor: about how many decisions the same filters select outside the window
