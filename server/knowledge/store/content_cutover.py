@@ -285,22 +285,41 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
 # Postgres lookup takes them as one array. The rows of those with no head are read apart,
 # a page of the copy's at a time (`headless_rows`).
 HEADLESS_PAGE: Final = 10_000  # not a setting: bounded by the lookup, not by the copy
+# A key-paged FINAL read selects every mark from its cursor to the namespace's end. Under
+# these settings a page costs about a block of each part, however many marks remain, so a
+# namespace's pass grows with its size, not with its square
+# (docs/architecture/content-shards.md#the-cutover-copy).
+PAGED_FINAL: Final = (
+    " SETTINGS "
+    # Splitting intersecting parts into layers walks every selected mark.
+    "split_intersecting_parts_ranges_into_layers_final = 0, "
+    # A skip index under FINAL is checked on every selected mark and prunes none.
+    "use_skip_indexes = 0, "
+    # Each part's stream reads a whole block before the LIMIT stops it.
+    "max_block_size = 1024"
+)
 # A page of the live documents main keeps of a namespace in ClickHouse past an address, in
 # address order; `_HEADED` names those of them with a head in Postgres.
 _LIVE_ADDRESSES = (
     "/* cutover:main_live_addresses */ SELECT source_uri FROM loom.documents FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
-    "AND superseded_at IS NULL ORDER BY source_uri LIMIT {limit:UInt32}"
+    "AND superseded_at IS NULL ORDER BY source_uri LIMIT {limit:UInt32}" + PAGED_FINAL
 )
 _HEADED = (
     "SELECT source_uri FROM loom.knowledge_heads "
     "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
 )
-# The newest rows of the sources asked for, as a writer builds them, the enums as text.
+# The newest rows of the sources asked for, as a writer builds them, the enums as text and
+# the text's size in place of the text, which a first head does not keep (`slim_head`).
+# `content.size` reads the size stream: under FINAL `length(content)` reads the text.
 _ENUMS = ("blob_content_type", "source_class", "format")
+_HEADLESS_COLUMNS = {
+    **{c: f"toString({c}) AS {c}" for c in _ENUMS},
+    "content": f"content.size AS {CONTENT_BYTES}",
+}
 _DOCUMENT_ROWS = (
     "/* cutover:main_headless */ SELECT "
-    + ", ".join(f"toString({c}) AS {c}" if c in _ENUMS else c for c in DOCUMENT_COLUMNS)
+    + ", ".join(_HEADLESS_COLUMNS.get(c, c) for c in DOCUMENT_COLUMNS)
     + " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
     "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
 )
@@ -326,7 +345,8 @@ async def headless_page(
 
 async def headless_rows(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
     """The newest live row main keeps in ClickHouse of each document at `uris`, as a writer
-    builds it, read in lists that fit a field (`ch_params.chunks`)."""
+    builds it but with its text's UTF-8 bytes (`CONTENT_BYTES`) in place of its text, read
+    in lists that fit a field (`ch_params.chunks`)."""
     rows = []
     for part in ch_params.chunks(uris):
         read = await ch.get_client().query_all(
@@ -693,11 +713,11 @@ async def rows_page(
         past, bound = _after(table, after)
         where += f" AND {past}"
         params |= bound
-    final = " FINAL" if table.final else ""
+    final, paged = (" FINAL", PAGED_FINAL) if table.final else ("", "")
     order = ", ".join(c for c, _ in table.key)
     sql = (
         f"/* cutover:main_rows */ SELECT {columns} FROM loom.{table.name}{final} WHERE {where} "
-        f"ORDER BY {order} LIMIT {{limit:UInt32}} WITH TIES"
+        f"ORDER BY {order} LIMIT {{limit:UInt32}} WITH TIES{paged}"
     )
     return list(await ch.get_client().query_all(sql, params))
 

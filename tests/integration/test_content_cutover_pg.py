@@ -47,6 +47,7 @@ import uuid
 from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -1162,6 +1163,112 @@ async def test_a_slice_above_the_exhaustive_threshold_is_trained_before_it_is_co
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
     )
     assert [int(r["generation"]) for r in lists] == [1]
+
+
+@contextlib.asynccontextmanager
+async def _merges_stopped(*tables: str) -> AsyncIterator[None]:
+    """Each insert into `tables` stays a part of its own."""
+    cell = ch.get_client()
+    for table in tables:
+        await cell.execute(f"SYSTEM STOP MERGES loom.{table}")
+    try:
+        yield
+    finally:
+        for table in tables:
+            await cell.execute(f"SYSTEM START MERGES loom.{table}")
+
+
+async def _parts(table: str, org: str) -> int:
+    """The parts that hold the org's rows of `NS` in `table`."""
+    sql = (
+        f"SELECT uniqExact(_part) AS n FROM loom.{table} "
+        "WHERE org = {org:String} AND namespace = {ns:String}"
+    )
+    return await _count(sql, org=org, ns=NS)
+
+
+async def test_step_0_and_the_copys_pages_read_interleaved_parts_a_key_at_a_time(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace's rows in parts whose keys interleave, read four keys a page: step 0
+    gives each live document with no head a head at its newest version holding its text's
+    UTF-8 bytes, and leaves a deleted newest version, a head a writer committed first and
+    the namespaces around it; the copy's pages of a carried table read each key once, its
+    newest row, in key order."""
+    org = unique_org("cutover-parts")
+    v = time.time_ns()
+    texts = {f"doc://p{i}": "é" * (i + 1) for i in range(9)}
+    versions = dict.fromkeys(texts, v)
+    doc = {"org": org, "namespace": NS, "revision": 1}
+    turn = {**doc, "topic": "first"}
+    cell = ch.get_client()
+    async with _merges_stopped("documents", "discussion_turns"):
+        for k in range(3):
+            uris = list(texts)[k::3]
+            await cell.insert(
+                "documents",
+                [{**doc, "source_uri": u, "version": v, "content": texts[u]} for u in uris],
+            )
+            turns = [{**turn, "source_uri": u, "version": v} for u in uris]
+            await cell.insert("discussion_turns", turns)
+        texts["doc://p1"], versions["doc://p1"] = "newer text", v + 1
+        # A newer live version of p1, a newer deleted one of p5, and p0 around the namespace.
+        last = [
+            (NS, "doc://p1", "newer text", None),
+            (NS, "doc://p5", "", _now()),
+            ("doc", "doc://p0", "x", None),
+            ("docs-", "doc://p0", "x", None),
+        ]
+        await cell.insert(
+            "documents",
+            [
+                {
+                    **doc,
+                    "namespace": ns,
+                    "source_uri": u,
+                    "version": v + 1,
+                    "content": text,
+                    "superseded_at": gone,
+                }
+                for ns, u, text, gone in last
+            ],
+        )
+        newer = {**turn, "source_uri": "doc://p1", "version": v + 1, "topic": "newer"}
+        await cell.insert("discussion_turns", [newer])
+        assert await _parts("documents", org) == await _parts("discussion_turns", org) == 4
+        await _main_head(org, "doc://p3", v, texts["doc://p3"], revision=1, chunks=None)
+
+        read = store.headless_page
+
+        async def pages_of_four(org: str, namespace: str, after: str) -> tuple[list[str], str]:
+            return await read(org, namespace, after, 4)
+
+        monkeypatch.setattr(store, "headless_page", pages_of_four)
+        assert await content_cutover.adopt_headless(org, NS) == 7
+        heads = {
+            str(h["source_uri"]): h
+            for h in await pg.fetch(
+                "SELECT namespace, source_uri, version, row FROM loom.knowledge_heads "
+                "WHERE org = $1",
+                org,
+            )
+        }
+        assert sorted(heads) == [u for u in texts if u != "doc://p5"]
+        assert {h["namespace"] for h in heads.values()} == {NS}
+        # The writer's head is kept; each other holds its text's size alone.
+        assert heads.pop("doc://p3")["row"]["title"] == "title of doc://p3"
+        assert {u: (h["version"], h["row"]["content_bytes"]) for u, h in heads.items()} == {
+            u: (versions[u], len(texts[u].encode())) for u in heads
+        }
+        assert not any("content" in h["row"] for h in heads.values())
+
+        entry = SimpleNamespace(org=org, namespace=NS)
+        table = (await store.cell_tables(["discussion_turns"]))["discussion_turns"]
+        rows = [r async for page in content_cutover._pages(entry, table, 4) for r in page]
+        topics = {u: "newer" if u == "doc://p1" else "first" for u in texts}
+        assert [(r["source_uri"], r["version"], r["topic"]) for r in rows] == [
+            (u, versions[u], topics[u]) for u in sorted(texts)
+        ]
 
 
 async def test_the_copy_reads_main_past_the_guard_and_a_stale_reader_raises(

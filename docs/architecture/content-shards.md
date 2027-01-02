@@ -1855,8 +1855,9 @@ path calls either yet. For a namespace it:
    newest row (`pg_documents.first_heads`), reading the namespace's live addresses
    `content_cutover.HEADLESS_PAGE` (10^4) at a time, before the placement, so a
    10^8-document namespace takes about 10^4 reads, and the rows of those with no head a page
-   of `content_cutover_page_documents` at a time, one statement each, as the copy reads
-   texts. Main's reads serve such a document from ClickHouse, as the served check of a
+   of `content_cutover_page_documents` at a time, one statement each, each row with the
+   UTF-8 bytes of its text read from the size stream in place of the text, which a head does
+   not keep. Main's reads serve such a document from ClickHouse, as the served check of a
    decided assistant rule whose document has none does (`pg_learnings.rule_promoted`); step
    2 copies only documents with a head and the run drops main's rows, so without one it
    would be served nowhere. A document whose address, keys or revision Postgres cannot store
@@ -1957,6 +1958,21 @@ path calls either yet. For a namespace it:
    lacks its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a head
    the hash of the text it holds, the checksum checks that text. The namespace's progress
    row in `loom.cursors` then reads `done`, and a later run skips it.
+
+Step 0's pages of addresses and the copy's pages of a per-document table kept as a
+`ReplacingMergeTree` read `FINAL` by key past a cursor, so each selects every mark from the
+cursor to the end of the namespace. They run with FINAL's split of intersecting parts into
+layers and the skip indexes off, in blocks of 1,024 rows (`content_cutover.PAGED_FINAL`): a
+page then reads about a block of each part that holds the namespace, however much of it is
+left past the cursor, so a namespace's pass grows with its rows, not with their square.
+Measured over a namespace of 10^7 documents on a ClickHouse server of 4 cores, a page's time
+did not change from the namespace's start to its end: 12-14 ms for step 0's page of 10^4
+addresses over 5 parts that each span the namespace, 37-42 ms over 25 and 141-152 ms over
+100, and 65-76, 212-249 and 794-924 ms for a page of 10^4 rows of `discussion_turns`. So
+step 0 reads the addresses of 10^8 documents in 10^4 pages, 0.03-0.04 hours of ClickHouse
+time at 5 parts, 0.10-0.12 at 25 and 0.39-0.42 at 100, whether they sit in one namespace or
+spread over eight, and the copy pages a table of 10^8 rows as wide as `discussion_turns` in
+0.18-0.21, 0.59-0.69 and 2.2-2.6 hours.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
