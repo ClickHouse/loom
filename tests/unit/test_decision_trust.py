@@ -714,6 +714,41 @@ async def test_a_kept_version_and_the_shared_one_on_one_page_each_take_their_own
     assert all(t is not None and t <= 1.0 for _, t in calls)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_first", [False, True], ids=["original_first", "copy_first"])
+async def test_a_copy_under_another_writer_and_its_original_on_one_page_each_take_their_own_fields(
+    reads, records, copy_first: bool
+):
+    """A namespace restored into itself under another agent holds each decision's id at a
+    second writer: the extractor's mined decision speaks from its meeting with its own
+    record's owner, and the copy, another agent's row, reads as recorded with its own
+    record's owner. A page that lists both serves each row what a page of that row alone
+    serves, whichever comes first. Fails when the page is read in one call, where the trust
+    read answers by id and one row's origin or record serves both."""
+    original = _row()
+    copy = {**original, "agent": "agent:restorer"}
+    _with_edge(reads, original, _edge(original))
+    records.by_ns = {
+        NS: [
+            _people_record(original, owner="Ana Ruiz", owner_basis="stated"),
+            _people_record(copy, owner="Bo Chen", owner_basis="stated"),
+        ]
+    }
+
+    async def page(rows: list[dict[str, Any]]) -> list[tuple[str | None, Any]]:
+        entries = [_list_entry(r["memory_key"]) for r in rows]
+        await apply_page_trust(ORG, list(zip(entries, rows, strict=True)))
+        return [(e.origin, e.model_dump(mode="json").get("owner")) for e in entries]
+
+    alone = {r["agent"]: (await page([r]))[0] for r in (original, copy)}
+    assert alone == {
+        EXTRACTOR_AGENT: ("meeting", "Ana Ruiz"),
+        "agent:restorer": ("recorded", "Bo Chen"),
+    }
+    rows = [copy, original] if copy_first else [original, copy]
+    assert await page(rows) == [alone[r["agent"]] for r in rows]
+
+
 def _classed(*namespaces: str) -> list[Any]:
     from server.core.field_classes import Declaration
 
@@ -2126,8 +2161,15 @@ def stored_records(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     if request.param == "postgres":
 
         async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "FROM loom.records r" in sql, sql
-            return [r for r in state.rows if r["memory_key"] in args[3]]
+            assert "FROM loom.records r" in sql and "w.*" in sql, sql
+            # The lateral join returns the writer's label columns even for an unlabelled row.
+            writer = {
+                "input_namespaces": [],
+                "reach_removed": [],
+                "label_set_id": 0,
+                "derived_from_run": "",
+            }
+            return [r | writer for r in state.rows if r["memory_key"] in args[3]]
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "fetch", fetch)
@@ -2512,3 +2554,59 @@ async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
     assert (entry.memory_key, entry.memory_id) == ("beta-date", _MINUTED_ID)
     assert (entry.memory_type, entry.sensitivity) == ("decision", "high")
     assert (entry.value, entry.value_truncated) == (None, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["score", "recency"])
+@pytest.mark.parametrize("sensitivity", ["high", "medium", ""])
+async def test_memory_list_serves_no_people_tag_of_a_high_decision_in_either_order(
+    reads, records, monkeypatch, sensitivity, order
+):
+    """A people tag names the decision's owner or decision maker, and a list serves a
+    `high` decision without its value. Fails when either order of `memory.list` serves a
+    people tag of a `high` decision, drops one of its other tags, or drops a tag of a
+    decision that is not `high`."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
+    from server.memory.store import MemoryRow
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(query.labels, "view_of", nothing)
+    monkeypatch.setattr(query, "mark_protected", nothing)
+    # With a known outcome, so the trust read asks no directory whether the owner left.
+    known = "decision:outcome-known"
+    tags = ["decision", "decision:owner:kb", "deploy", "Decision:Maker:ka", known]
+    stored = {**_minuted(reads, records, sensitivity), "org": ORG, "source_class": "derived"}
+    stored |= {"value": json.dumps("Ship the beta on the 18th"), "created_at": SAID}
+    stored |= {"expires_at": None, "on_expire": "", "tombstoned_at": None, "tags": tags}
+    asked = MemoryListInput(org=ORG, namespace=NS, agent="*")
+    head = MemoryRow(
+        **{k: v for k, v in stored.items() if k in MemoryRow.model_fields},
+        confidence=1,
+        version=1,
+    )
+
+    async def listed(*_: Any, **__: Any) -> list[MemoryRow]:
+        return [head]
+
+    async def one(*_: Any, **__: Any) -> int:
+        return 1
+
+    async def no_refs(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", one)
+    monkeypatch.setattr(memory_repo, "namespace_version", one)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    query.reset_list_counts_cache()
+    if order == "score":
+        (entry,) = await query._score_entries(asked, [stored], {}, code_states=False)
+    else:
+        (entry,) = (await query._handle_memory_list(asked, None)).entries
+    served = ["decision", "deploy", known] if sensitivity == "high" else tags
+    assert entry.tags == served
+    assert entry.sensitivity == sensitivity

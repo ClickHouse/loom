@@ -60,7 +60,12 @@ chunks an evidence import stores with no user in a derived shadow
 parent row lies in the target, and its links, and passes its census, and it names a chunk
 with no user in the target by every link at its session and index, so one a removal hides
 names and holds the one beside it; the check refuses while an imported chunk with no user
-is stored under a label, in a shadow or in the target with a removal. Every line reads with
+is stored under a label, in a shadow or in the target with a removal. Below the release
+whose change request asks carry the label of what their agent read
+(`change_requests.LABEL_MIGRATION`) a build shows an ask's text to every reader of its
+memory and accepts it under the deciding person's label alone, so the check refuses while
+any change request, waiting or decided, holds an ask whose label names a namespace, a
+removal or an item, which a decision does not clear. Every line reads with
 the deployment's credentials:
 ClickHouse, and the registered bots, the memory and document rows not yet delivered to
 ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
@@ -110,9 +115,11 @@ from server.core.label_scope import (
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+from server.memory.domain.change_requests import LABEL_MIGRATION as CHANGE_LABELS_MIGRATION
 from server.memory.domain.provenance import OKF_TRACE_PREFIX
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import subject_of
+from server.memory.store import change_requests
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.settings import settings
 from server.tasks.domain.questions import ANSWER_SET
@@ -141,6 +148,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (TURN_PER_ITEM_MIGRATION, "conversation turns carry items"),
     (CAPTURE_TURNS_MIGRATION, "a capture's turns are stored with its facts"),
     (IMPORT_CHUNKS_MIGRATION, "an import's chunks are stored with no user in a shadow"),
+    (CHANGE_LABELS_MIGRATION, "a change request's ask carries its agent's label"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
@@ -359,6 +367,12 @@ _LABELLED_IMPORTS = (
     "SELECT 1 FROM loom.memory_chunks"
     f" WHERE ({naming.shadow_name_sql()} OR notEmpty(reach_removed)) AND user_id = '-'"
     f" AND startsWith(source_url, '{OKF_TRACE_PREFIX}') LIMIT 1"
+)
+# Whether a change request, waiting or decided, holds an ask whose label names a namespace,
+# a removal or an item: row metadata alone. Both memory authorities keep the requests in
+# ClickHouse.
+_LABELLED_ASKS = (
+    f"SELECT 1 FROM loom.memory_change_requests FINAL WHERE {change_requests.LABELLED_ASK} LIMIT 1"
 )
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
@@ -946,6 +960,28 @@ def _import_chunks_line(query: Query) -> Line:
     )
 
 
+def _change_asks_line(query: Query) -> Line:
+    """FAIL while a change request, waiting or decided, holds an ask whose label names a
+    namespace, a removal or an item: a build below `CHANGE_LABELS_MIGRATION` reads no
+    ask's label, so it shows the asked text to every reader of the memory and accepts a
+    waiting one under the deciding person's label alone. A decision keeps its asks, so
+    only a roll-forward clears the check."""
+    try:
+        held = bool(query(_LABELLED_ASKS, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_change_request_labels", FAIL, f"could not read the change requests: {e}")
+    if not held:
+        return ("rollback_change_request_labels", PASS, "no change request ask carries a label")
+    return (
+        "rollback_change_request_labels",
+        FAIL,
+        "a change request holds an ask whose agent read a namespace, a removal or an item, "
+        f"and a build below migration {CHANGE_LABELS_MIGRATION} shows its text to every "
+        "reader of the memory and accepts a waiting one under the deciding person's label "
+        "alone. Deciding the change keeps the ask: roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -1067,15 +1103,15 @@ def rollback_checks(
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
     the per-item reads', the task lines', the question lines', the turns', the capture
-    turns' and the imported chunks'; the registry's reads and the source disclosure
-    options' wait 10 seconds.
+    turns', the imported chunks' and the change requests'; the registry's reads and the
+    source disclosure options' wait 10 seconds.
     `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
     `pg_query` (the rows not yet delivered, the label sets, the item reads, the bots that
     keep contexts apart, the tasks, the unsent task events and the source registry under
     the Postgres authority) stand in for ClickHouse, the bot registry and Postgres in
     tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= IMPORT_CHUNKS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= CHANGE_LABELS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -1122,5 +1158,7 @@ def rollback_checks(
             lines.append(_turns_line(scan))
         if target_schema < CAPTURE_TURNS_MIGRATION:
             lines.append(_capture_turns_line(scan))
-        lines.append(_import_chunks_line(scan))
+        if target_schema < IMPORT_CHUNKS_MIGRATION:
+            lines.append(_import_chunks_line(scan))
+        lines.append(_change_asks_line(scan))
     return lines

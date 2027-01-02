@@ -343,6 +343,25 @@ async def test_a_folded_persons_activity_is_the_latest_under_any_of_their_spelli
     ]
 
 
+async def test_a_withheld_last_activity_is_marked_on_every_grant_not_left_null(
+    monkeypatch,
+) -> None:
+    """Where `admin.users` would withhold the last activity, each row says so beside its
+    null `last_active`, so the file holds no null that reads as no activity; with the
+    activity judged, no row carries the mark."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    _team_world(world)
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert not any("last_active_withheld" in r for r in rows)
+    world.activity_withheld = True
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert [(r["subject"], r["last_active"], r["last_active_withheld"]) for r in rows] == [
+        ("ana@example.com", None, True),
+        ("bo@example.com", None, True),
+    ]
+
+
 async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
     world = World().install(monkeypatch)
     world.registry = [{"name": "b1", "org": "acme"}, {"name": "x9", "org": "globex"}]
@@ -493,6 +512,36 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     world.namespaces["acme"] = ["team", "alpha", "beta"]
     assert await sections.READERS["governance"].estimate("acme", WINDOW) == 3 * 1024
     assert world.calls == []
+
+
+async def test_governance_keeps_whether_a_sources_counts_were_withheld(monkeypatch) -> None:
+    """Fails when a source whose counts the listing withheld from the exporting admin
+    reaches the file with its 0 and {} counts and no `counts_withheld`, which would read
+    as real zeros, or when a hold row carries its own flag over no count."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    _team_world(world)
+    withheld = {
+        "name": "calls",
+        "kind": "recording",
+        "retention_pending": 0,
+        "excluded_items": {},
+        "pending_changes": [{"id": "pc_1", "cause": "retention", "documents": None}],
+        "counts_withheld": True,
+    }
+    world.serve("knowledge.source.list", "acme", "team", {"sources": [withheld]})
+    world.serve(
+        "knowledge.legal_hold.list",
+        "acme",
+        "team",
+        {"holds": [{"hold_id": "h1", "namespace": "team", "counts_withheld": True}]},
+    )
+    [sources, holds] = await section_pages("governance")
+    [row] = [r for r in sources if r.get("name") == "calls"]
+    assert row["counts_withheld"] is True
+    assert (row["retention_pending"], row["excluded_items"]) == (0, {})
+    assert row["pending_changes"][0]["documents"] is None
+    assert holds == [{"hold_id": "h1", "namespace": "team"}]
 
 
 def test_one_live_listing_page_holds_every_live_source_a_namespace_may_hold() -> None:

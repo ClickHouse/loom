@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -444,12 +444,40 @@ async def covering_candidates(
     )
 
 
+async def _served(
+    org: str, namespace: str, params: dict[str, Any], one: str = ""
+) -> tuple[str, str]:
+    """The names the request's label scope reads the namespace's documents under, as a
+    term over the anchors' `namespace` (`label_scope.key_sql`), and the term that keeps an
+    anchor only at an address holding a live document the scope's condition admits there
+    (`label_scope.namespaces_sql`), each bound in `params`; `one` narrows the documents to
+    the one a report names. An anchor carries no label, so its document decides, matched
+    by namespace and address, as a read serves a document's anchors with the document: a
+    document carrying a removal the caller does not hold, one of a shadow set it does not
+    read, and the tombstone a labelled write left under the namespace when it moved the
+    document into the shadow, whose anchors can stay at the address, lend their anchors
+    nothing. The statement reads the anchors and documents of those names, a hidden one's
+    too, so the request's store figures are decided by the scope and the org before it
+    (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, [namespace])
+    names = label_scope.key_sql(scope, params)
+    admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+    served = (
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND {admitted}{one} AND superseded_at IS NULL)"
+    )
+    return names, served
+
+
 async def totals(
     org: str, namespace: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live anchors of the namespace's documents in `code_namespaces` ('' for those
-    that found no repository) by state and channel, with how many track code and how many
-    documents hold them, and one row more (`rolled` = 1) over all of them."""
+    """The live anchors in `code_namespaces` ('' for those that found no repository) of the
+    namespace's live documents the request's label scope serves, under its name and the
+    shadow sets the scope reads (`_served`), by state and channel, with how many track code
+    and how many documents hold them, and one row more (`rolled` = 1) over all of them."""
+    params: dict[str, Any] = {"org": org, "cns": sorted(set(code_namespaces))}
+    names, served = await _served(org, namespace, params)
     if not code_namespaces:
         return []
     return await (ch or _default_client()).query_all(
@@ -459,11 +487,11 @@ async def totals(
                uniqExact(source_uri) AS documents, grouping(state, channel) AS rolled
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND code_namespace IN {{cns:Array(String)}}
-          AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+          AND {names} AND tombstoned_at IS NULL{served}
         GROUP BY GROUPING SETS ((state, channel), ())
         LIMIT 64
         """,
-        {"org": org, "ns": namespace, "cns": sorted(set(code_namespaces))},
+        params,
     )
 
 
@@ -479,39 +507,41 @@ async def broken(
     namespace: str,
     *,
     code_namespaces: Sequence[str],
-    after: tuple[str, str] | None,
+    after: tuple[str, str, str] | None,
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live, unmuted anchors of the namespace's documents that resolve to nothing at
-    the indexed head (missing, or unresolved by a name with no definition or several, or by
-    a target several repositories hold: repo_id ''), after `after` (source_uri, anchor_key)
-    in that order, at most `limit`. Read by repository (`code_namespaces`, '' for rows that
-    found none), one key-prefix range each; with `source_uri`, the one document's rows
-    through the `source_uri` bloom index."""
+    """The live, unmuted anchors of the namespace's live documents the request's label
+    scope serves, under its name and the shadow sets the scope reads (`_served`), that
+    resolve to nothing at the indexed head (missing, or unresolved by a name with no
+    definition or several, or by a target several repositories hold: repo_id ''), after
+    `after` (source_uri, namespace, anchor_key) in that order, at most `limit`, each with
+    the `namespace` of the document that holds it, so a kept pair's two documents at one
+    address keep their anchors apart. Read by repository (`code_namespaces`, ''
+    for rows that found none), one key-prefix range each; with `source_uri`, the one
+    document's rows through the `source_uri` bloom index."""
+    one = " AND source_uri = {uri:String}" if source_uri else ""
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "cns": sorted(set(code_namespaces)),
+        "not_broken": list(NOT_BROKEN_REASONS),
+        "limit": int(limit),
+        **after_key_params(after or ()),
+    }
+    names, served = await _served(org, namespace, params, one)
     if source_uri:
-        filters = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        where = f"1{keyed_by_index(TABLE, _KEY, filters)}"
+        where = f"1{keyed_by_index(TABLE, _KEY, f'org = {{org:String}} AND {names}{one}')}"
     elif code_namespaces:
-        where = (
-            "org = {org:String} AND code_namespace IN {cns:Array(String)}"
-            " AND namespace = {ns:String}"
-        )
+        where = f"org = {{org:String}} AND code_namespace IN {{cns:Array(String)}} AND {names}"
     else:
         return []
-    since = f" AND {after_key_sql(('source_uri', 'anchor_key'), ('String',) * 2)}" if after else ""
+    by = ("source_uri", "namespace", "anchor_key")
+    since = f" AND {after_key_sql(by, ('String',) * 3)}" if after else ""
     return await (ch or _default_client()).query_all(
-        "SELECT source_uri, anchor_key, section_key, section_path, channel, kind, declared,"
-        f" state, reason, repo_id FROM {TABLE} FINAL WHERE {where} AND {_BROKEN}"
-        f"{since} ORDER BY source_uri, anchor_key LIMIT {{limit:UInt32}}",
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "cns": sorted(set(code_namespaces)),
-            "not_broken": list(NOT_BROKEN_REASONS),
-            "limit": int(limit),
-            **after_key_params(after or ()),
-        },
+        "SELECT namespace, source_uri, anchor_key, section_key, section_path, channel, kind,"
+        f" declared, state, reason, repo_id FROM {TABLE} FINAL WHERE {where} AND {_BROKEN}"
+        f"{served}{since} ORDER BY source_uri, namespace, anchor_key LIMIT {{limit:UInt32}}",
+        params,
     )

@@ -1,4 +1,4 @@
-import type { WaitingOnHold } from "../api/admin";
+import type { ErasureHoldFields, WaitingOnHold } from "../api/admin";
 
 /** "H-7", "H-7 and H-9", "H-7, H-9 and H-12". */
 export function holdList(names: readonly string[]): string {
@@ -26,9 +26,16 @@ function releasedTip(n: number): string {
     : `${documents(n)} whose legal holds were released are erased on the release leg's next pass.`;
 }
 
+/** Whether a receipt's waits name their holds without a count: its counts are withheld
+ *  (`counts_withheld`) and it tells no held documents (`held_skipped` null). A receipt
+ *  that tells an org admin its scope counts withholds the rest and still tells these. */
+export function holdCountsWithheld(receipt: ErasureHoldFields & { counts_withheld?: boolean }): boolean {
+  return receipt.counts_withheld === true && receipt.held_skipped == null;
+}
+
 /** The badge an erasure whose documents wait on legal holds carries, with its tooltip;
- *  null when nothing waits. `withheld`: the receipt's counts are withheld
- *  (`counts_withheld`), so its waits name their holds alone. */
+ *  null when nothing waits. `withheld`: the receipt withholds its hold counts
+ *  (`holdCountsWithheld`), so its waits name their holds alone. */
 export function holdBadge(
   waiting: readonly WaitingOnHold[] | undefined,
   withheld = false,
@@ -48,6 +55,9 @@ export function holdBadge(
       : `${documents(n)} ${on} are not erased yet. They are erased when the ${several ? "holds are" : "hold is"} released.`;
   return { text: `${n} on legal hold`, tip: released ? `${tip} ${releasedTip(released)}` : tip };
 }
+
+/** Why an erasure answers no count of what legal holds keep (`hold_counts_withheld`). */
+export const HELD_WITHHELD = "Any documents legal holds keep aren't counted: labels may hide some documents from you.";
 
 const RELEASED_UNCOUNTED = "Documents whose legal holds were released are erased on the release leg's next pass.";
 
@@ -69,8 +79,8 @@ export function leftBehindLabel(partial: boolean | undefined): string {
 }
 
 /** "1 document waits on", per hold, before its link; for documents whose hold was
- *  released, the whole phrase. `withheld`: the receipt's counts are withheld, so the
- *  phrase names no count. */
+ *  released, the whole phrase. `withheld`: the receipt withholds its hold counts
+ *  (`holdCountsWithheld`), so the phrase names no count. */
 export function waitsOn(w: WaitingOnHold, withheld = false): string {
   if (withheld) return w.hold_id === null ? "documents are erased on the release leg's next pass" : "documents wait on";
   if (w.hold_id === null)

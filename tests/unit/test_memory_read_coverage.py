@@ -17,7 +17,7 @@ import pytest
 import server.memory.app.records as records
 import server.memory.store as memory_repo
 from server.auth import authz, reach
-from server.core import label_scope, pg
+from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import Coverage
 from server.knowledge.app import coverage_tally
@@ -300,7 +300,7 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(records, "_records_by_ids", _by_ids)
     monkeypatch.setattr(records, "_record_rows", _versions)
     monkeypatch.setattr(past_time, "_fence", _fence)
-    monkeypatch.setattr(label_scope, "scope", _scope)
+    monkeypatch.setattr(records.label_scope, "scope", _scope)
     monkeypatch.setattr(records, "_build_record_query", lambda *_, **__: ("SELECT 1", {}))
     monkeypatch.setattr(
         records, "get_client", lambda: _Rows([{"record_id": RID, "memory_key": "refunds"}])

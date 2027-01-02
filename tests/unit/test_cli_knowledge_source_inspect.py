@@ -191,44 +191,6 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
-@pytest.mark.parametrize(
-    ("degraded", "cause"),
-    [
-        ([], "your labels may hide a row of this namespace"),
-        (
-            ["knowledge.source.inspect: label_scope_unread (RuntimeError)"],
-            "your label scope could not be read",
-        ),
-    ],
-    ids=["labels", "scope_unread"],
-)
-def test_counts_the_server_did_not_make_print_as_not_counted_with_their_cause(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    degraded: list[str],
-    cause: str,
-) -> None:
-    """Fails when an answer whose counts over the namespace's rows were not made for its
-    caller (`counts_withheld`) prints no line saying so, gives labels as the cause where
-    `degraded` names the scope as unread (or the reverse), names a block the caller may
-    never be answered, or prints the flag as a bare field. The decision counts, which the
-    server counts over the rows the caller is served, still print."""
-    answer = _plain(cascade={"retired": 2, "deleted": 0, "kept": 1}, counts_withheld=True)
-    lines = _shown(monkeypatch, capsys, {**answer, "degraded": degraded})
-    assert f"counts over the namespace's rows: not counted ({cause})" in lines
-    assert not any("retirements" in line for line in lines)
-    assert not any(line.startswith("counts_withheld") for line in lines)
-    assert any(line.startswith("cascade") for line in lines)
-
-
-def test_an_answer_that_made_every_count_prints_no_uncounted_line(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when an answer whose counts were made prints the uncounted line."""
-    lines = _shown(monkeypatch, capsys, _plain())
-    assert not any("not counted" in line for line in lines)
-
-
 def test_a_chat_source_s_archive_imports_print_a_row_each(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -381,6 +343,33 @@ def test_a_source_s_decision_mining_prints_the_card_s_lines(
     lines = _shown(monkeypatch, capsys, _plain(mining=never))
     assert lines[-1] == "Decision mining: not mined. Decisions are mined only from a source shown."
     assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_a_source_whose_counts_were_withheld_prints_no_mining_count_or_spend(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A caller whose labels may hide a document of the namespace is answered the mining
+    view's counts, spend and backfill as 0 and false (`counts_withheld`). Fails when they
+    print as a real spend of $0 or a queue, or the line that says they are not shown is
+    missing; or a source whose counts were answered prints that line."""
+    view = KnowledgeSourceMiningView(
+        mine_decisions=True,
+        origin="document",
+        default_reason="set_by_admin",
+        daily_budget_usd=10.0,
+        daily_budget_default=False,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(mining=view, counts_withheld=True))
+    assert lines[-5:] == [
+        "Decision mining: on. Set by an admin.",
+        inspect_cli.MINING_WITHHELD,
+        "Mines everything",
+        "Daily budget: $10",
+        "Quiet period: none (deployment default)",
+    ]
+    assert not any(line.startswith("Spent today") for line in lines)
+    answered = _shown(monkeypatch, capsys, _plain(mining=view))
+    assert "Spent today (UTC): $0" in answered and inspect_cli.MINING_WITHHELD not in answered
 
 
 def test_an_admin_s_unread_record_prints_under_not_read(
@@ -737,8 +726,8 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the purge a credential revocation started prints as JSON, or when its
-    due time, its end, the copies a hold defers or the holds an admin is shown go
-    unsaid."""
+    due time, its end, the copies a hold defers or the holds go unsaid, or when a done
+    purge whose counts the server withheld does not say so."""
     times = {"learned_at": "2026-04-01T09:00:00+00:00", "due_by": "2026-04-01T10:00:00+00:00"}
 
     def line(**fields: Any) -> str:
@@ -746,12 +735,13 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
         return _shown(monkeypatch, capsys, _plain(sync=sync))[-1]
 
     assert line(state="pending") == "  revocation: purging, due 2026-04-01T10:00:00+00:00"
-    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "purged": 12}
+    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "removed": 12, "purged": 12}
     assert line(**done) == "  revocation: purged 2026-04-01T09:40:00+00:00"
-    held = line(**done, deferred=2, hold_ids=["H-3", "H-7"])
+    held = line(**(done | {"removed": 14}), deferred=2, hold_ids=["H-3", "H-7"])
     assert held == "  revocation: purged 2026-04-01T09:40:00+00:00, 2 deferred by H-3, H-7"
-    # A viewer who is not an admin is told how many wait, not on which hold.
-    assert line(**done, deferred=2).endswith(", 2 deferred")
+    # A caller with a principal is answered no count and no hold.
+    withheld = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00"}
+    assert line(**withheld) == "  revocation: purged 2026-04-01T09:40:00+00:00, counts withheld"
     assert line(state="not_rolling") == "  revocation: not rolling"
     assert line(state="cancelled") == "  revocation: cancelled"
     # A state a newer server adds prints as it was sent, never as another state, and an

@@ -8,7 +8,10 @@ publish, the read of its label set by id) runs as private work or not at all, an
 its held values is placed again in the new document. A live document a hold keeps refuses
 the write 422 `row_key_held`, and one an erasure under way leaves live at the address,
 under either name, refuses it 409, as it refuses a `knowledge.bulk_add` entry the batch
-writes over it; neither stores anything. In an org that may hold a labelled row, the
+writes over it; neither stores anything. That private work runs apart from the request:
+the request's memos it fills are copies, its notes reach no `degraded`, and its lines,
+a failure's included, are logged from no request. A `knowledge.bulk_add` batch over such
+a head does the same as a single write. In an org that may hold a labelled row, the
 `Server-Timing` of `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
 whatever the address holds. A `knowledge.bulk_add` batch whose entry lands over such a
 head does the same: its removal, the re-read after it, the whole-row read and the
@@ -47,19 +50,24 @@ hidden document's, or retires held rows when its own row did not land; one over 
 hidden document a hold keeps, or an erasure under way leaves live under either name, that
 stores a document row or a parse record, or that removes the other name's document after
 the head's removal met such an erasure, and a batch entry over such a head that stores its
-row; an answer whose store part tells the statements or bytes a hidden document cost; and
-the same in a bulk batch: a removal, re-read, whole-row read or retirement as counted
-work, a held row placed again, or the entry's own held row retired."""
+row; an answer whose store part tells the statements or bytes a hidden document cost;
+private work over a hidden head that fills a memo of the request, notes a `degraded` note
+or logs a line with the request id; and the same in a bulk batch: a removal, re-read,
+whole-row read or retirement as counted work, a held row placed again, the entry's own
+held row retired, the held rows of its hidden heads retired in one delete per entry, or a
+served head's held rows retired as private work."""
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import dataclasses
 import json
+import logging
 import re
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -68,11 +76,20 @@ from typing import Any, NamedTuple, cast
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope, per_item_scope, pg, request_work, secrets_at_rest, set_ids
+from server.core import (
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    secrets_at_rest,
+    set_ids,
+)
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
-from server.core.errors import ValidationError
+from server.core.errors import ValidationError, classified
 from server.core.event_source import STORE_PARTS_WITHHELD
+from server.core.logging_config import request_id_var
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
@@ -80,6 +97,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
+    KnowledgeBulkDeleteInput,
+    KnowledgeBulkDeleteOutput,
+    KnowledgeDeleteInput,
+    KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
@@ -107,6 +128,7 @@ from server.knowledge.store import (
     document_marks,
     document_parses,
     held_items,
+    pg_documents,
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
@@ -114,7 +136,7 @@ from server.knowledge.store.documents import DocumentRow, ReconcileRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
-from server.observability import event_args
+from server.observability import degradations, event_args
 from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH, write_attempt
@@ -521,7 +543,9 @@ def _world(
     """The documents in memory, under either authority, a removal that lands, and the
     seam; `_counting` is the caller's, once its own fakes are in. Under Postgres the
     label sets are Postgres's: a read of some by id is one statement there, and finds
-    none."""
+    none. So is a read of the heads a label read of an address takes first
+    (`pg_documents.heads`): as `DocumentWrites.head_versions`, no head stands above the
+    rows ClickHouse holds."""
     _anchoring_reads(monkeypatch)
     docs = DocumentWrites(monkeypatch, postgres=postgres)
     _removal_runs(monkeypatch, postgres=postgres)
@@ -531,7 +555,12 @@ def _world(
             request_work.note_pg_statement(0.0)
             return {}
 
+        async def heads(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
+            request_work.note_pg_statement(0.0)
+            return {}
+
         monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+        monkeypatch.setattr(pg_documents, "heads", heads)
     return docs, _seam(monkeypatch)
 
 
@@ -1597,6 +1626,45 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_hidden_documents_removal_records_what_a_write_at_an_empty_address_does(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when what a `knowledge.upsert` stored in the target over another label's
+    document in its derived shadow leaves on the run's record of the reply's reads
+    (`request_work.collect_served`) differs from a write at an empty address: the
+    document's removal runs apart from the request, its effects' wave over the shadow
+    included under the ClickHouse authority (`writes._remove_landed_over`,
+    `document_effects._wave`; under Postgres its effects are its publication's), and the
+    open marks that wave judges take the target's label scope, whose shadows it lets in
+    are noted as a read under it notes them; the write's own read of the address takes
+    the same scope. The writer reads another set of each target's shadow, so the record
+    names the shadow of each namespace a scope was taken over, and a scope of another
+    namespace taken only beside the hidden document would be noted."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (5,) for t in targets or () if not naming.is_shadow(t)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def recorded() -> request_work.Served:
+        with request_work.collect_served() as served:
+            await _sent(seam, _upsert_op)
+        return served
+
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    over_hidden = await recorded()
+    assert names[SHADOW][HIDDEN[1]].superseded_at is not None
+    _emptied(docs, seam, names)
+    assert over_hidden == await recorded()
+    assert over_hidden.admitted == {SHADOW: {5}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
 async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2429,6 +2497,384 @@ async def test_an_add_over_a_head_under_a_removal_answers_no_store_part(
     assert counted  # counted, and left out of the answer
 
 
+def _noted(what: str) -> None:
+    """Log a line, note a `degraded` note and fill a memo of the request, each named
+    `what`."""
+    writes.log.warning("%s's line", what)
+    degradations.note("documents", what, f"{what}'s note", health=False)
+    request_work.memo(what)["learned"] = True
+
+
+def _noting_in_private(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    name: str,
+    what: str,
+    when: Callable[[dict[str, Any]], bool] = lambda k: True,
+) -> None:
+    """`module.name`, run as private work with keyword arguments `when` keeps, first logs,
+    notes and learns `what` (`_noted`); run counted, as written."""
+    real = getattr(module, name)
+
+    async def noted(*a: Any, **k: Any) -> Any:
+        if codes_only() and when(k):
+            _noted(what)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(module, name, noted)
+
+
+class _Apart(logging.Handler):
+    """Each line logged at INFO or above, with the request id it carries (None for none)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.lines: list[tuple[str, str | None]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.getMessage(), request_id_var.get()))
+
+
+async def _in_request(
+    seam: _Seam,
+    op: Callable[[], Awaitable[Any]],
+    caplog: pytest.LogCaptureFixture,
+    *,
+    marked: bool = False,
+) -> tuple[Any, Counter[str], list[tuple[str, str | None]]]:
+    """`op` as one HTTP request whose bag counts its statements and whose request id its
+    log lines carry, which a mirror leg marked first when `marked`
+    (`test_hidden_removals_private._call`): its world, whose answer is the op's (or its
+    error) with the names of the memos the request filled, the statements it counted, and
+    every line logged at INFO or above, with its request id."""
+    from tests.unit.test_hidden_removals_private import _call, _Running
+
+    async def call() -> tuple[Any, list[str]]:
+        try:
+            out = await op()
+            answer = out.model_dump(exclude=_DIFFER)
+        except Exception as e:  # noqa: BLE001 — the answer compared: the error, by its text
+            answer = repr(e)
+        bag = request_work.current()
+        assert bag is not None
+        return answer, sorted(bag.memos)
+
+    start, lines = len(seam.sent), _Apart()
+    caplog.set_level(logging.INFO, logger=writes.log.name)
+    logging.getLogger().addHandler(lines)
+    try:
+        world = await _call(_Running(), call, caplog, marked=marked)
+    finally:
+        logging.getLogger().removeHandler(lines)
+    return world, _counted(seam.sent[start:]), lines.lines
+
+
+def _whole_reads_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole-row read under the claim (`heads_under_claim`, an own write's read by
+    argument) learns and logs, as private work."""
+    _noting_in_private(
+        monkeypatch, documents_repo, "get_many_by_uris", "whole read", lambda k: "own_write" in k
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_the_work_over_a_hidden_head_logs_notes_and_learns_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removed: bool
+) -> None:
+    """Fails when what a `knowledge.upsert` over a document its writer is not served, under
+    the name it lands in, logs, notes or learns reading that document whole under the
+    claim because it names a person (`source_claims.heads_under_claim`), ending what it
+    left (`document_effects.end_left_behind`) or retiring its held rows
+    (`screening.retire_unserved`) reaches the request: a line with the request id, a
+    `degraded` note or a memo of the request, none of which a write at an empty address
+    leaves. Each line is logged for the operator once the work ends, from no request; the
+    request answers, learns and counts what a write at an empty address does."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    _labels_possible(monkeypatch)
+    _removal_unheld(monkeypatch)
+    _noting_in_private(monkeypatch, document_effects.drafts, "outdate_after", "end")
+    _noting_in_private(monkeypatch, held_items, "retire_absent", "retirement")
+    _whole_reads_noted(monkeypatch)
+    content = f"# Theirs\n\nThe key: {HELD}\n"
+    _unheld(names, removed=removed, content=content, published_by="human:hid")
+    hidden, over_hidden, _ = await _in_request(seam, _upsert_op, caplog)
+    _emptied(docs, seam, names)
+    none, at_empty, _ = await _in_request(seam, _upsert_op, caplog)
+    assert hidden.answer == none.answer  # the answer, and the memos the request filled
+    assert over_hidden == at_empty
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert hidden.notes == []
+    assert {"whole read's line", "end's line", "retirement's line"} <= set(hidden.apart)
+
+
+def _take_back_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The take-back of what the end of a hidden document wrote learns and logs, then
+    fails (`EndedLineage.take_back`'s wave)."""
+
+    async def fails(*_: Any, **__: Any) -> None:
+        _noted("take-back")
+        raise RuntimeError("the take-back was cut off")
+
+    monkeypatch.setattr(mark_writes, "write_wave", fails)
+
+
+def _retirement_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The retirement of a hidden document's held rows learns and logs, then fails; the
+    write's own counted retirement runs."""
+    real = held_items.retire_absent
+
+    async def fails(*a: Any, **k: Any) -> None:
+        if codes_only():
+            _noted("retirement")
+            raise RuntimeError("the retirement was cut off")
+        await real(*a, **k)
+
+    monkeypatch.setattr(held_items, "retire_absent", fails)
+
+
+async def _their_record(names: dict[str, dict[str, DocumentRow]]) -> None:
+    """The hidden document at the address under the target, written with its parse record
+    and deleted since, under the removal entry the caller does not hold."""
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=HIDDEN[1], title="Theirs", content=THEIRS
+    )
+    await writes.handle_knowledge_upsert(body)
+    row = names[NS][HIDDEN[1]]
+    gone = {"version": row.version + 1, "superseded_at": AT, "reach_removed": [REMOVAL]}
+    names[NS][HIDDEN[1]] = row.model_copy(update=gone)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "mirror-marked"])
+@pytest.mark.parametrize(
+    ("fails", "said"),
+    [
+        ("take-back", "what a write over a hidden document ended stays"),
+        ("retirement", "screen: the held rows of a document a write replaced stay until its purge"),
+    ],
+)
+async def test_a_failure_over_a_hidden_head_is_logged_from_no_request(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: str,
+    said: str,
+    marked: bool,
+) -> None:
+    """Fails when what a failed take-back of what a `knowledge.upsert` ended over a hidden
+    document (`EndedLineage.take_back`, once the write's row is known not to have landed),
+    or a failed retirement of that document's held rows (`screening.retire_unserved`),
+    logs, notes or learns reaches the request: its failure line with the request id, a
+    `degraded` note or a memo of the request. A write at an empty address leaves none of
+    them, so they would tell the address held a document its writer cannot read. The
+    lines are logged for the operator from no request, and the request answers, learns,
+    notes and logs as at an empty address. In a request a mirror leg marked, whose
+    diagnostics withhold lines, it fails when the failure line names the error's type:
+    there it is the fixed text alone."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    _labels_possible(monkeypatch)
+    _removal_unheld(monkeypatch)
+    if fails == "take-back":
+        _take_back_fails(monkeypatch)
+        await _their_record(names)
+
+        async def cut(row: Any, **_: Any) -> None:  # refused before it was sent
+            raise RuntimeError("the insert was cut off")
+
+        monkeypatch.setattr(writes.documents_repo, "insert_one", cut)
+    else:
+        _retirement_fails(monkeypatch)
+        _unheld(names, removed=False, content=f"# Theirs\n\nThe key: {HELD}\n")
+    hidden, _, lines = await _in_request(seam, _upsert_op, caplog, marked=marked)
+    _emptied(docs, seam, names)
+    none, _, _ = await _in_request(seam, _upsert_op, caplog, marked=marked)
+    assert hidden.answer == none.answer  # the answer, and the memos the request filled
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert hidden.notes == []
+    failed = [(line, rid) for line, rid in lines if said in line]
+    assert failed == [(said if marked else f"{said}: RuntimeError", None)]
+    # Where the diagnostics withhold lines, the private work's own lines are dropped.
+    assert (f"{fails}'s line" in hidden.apart) is not marked
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_bulk_batch_removal_of_a_hidden_head_logs_notes_and_learns_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a live head
+    its caller is not served (here under a removal it does not hold) removes that head, or
+    reads the address again after, as counted work (`writes._over_unserved`), or when what
+    that removal logs, notes or learns reaches the request: a write at an empty address
+    sends none of it and leaves no such line, note or memo. Its lines are logged for the
+    operator once it ends, from no request."""
+    docs, seam, names = await _batch_world(monkeypatch)
+    real = writes._delete_stored
+
+    async def noted(*a: Any, **k: Any) -> Any:
+        _noted("removal")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(writes, "_delete_stored", noted)
+    hidden_row = _unheld(names, removed=True)
+    hidden, over_hidden, _ = await _in_request(seam, _batch_op, caplog)
+    stored = names[NS][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none, at_empty, _ = await _in_request(seam, _batch_op, caplog)
+    outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
+    assert outcomes == [["published"], ["published"]]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+    assert over_hidden == at_empty
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert hidden.notes == []
+    assert hidden.apart.count("removal's line") == 1
+    assert (stored.superseded_at, stored.reach_removed) == (None, [])
+    assert stored.version > hidden_row.version + 1  # over the removal's tombstone
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_bulk_batch_logs_a_hidden_head_that_stays_from_no_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line a `knowledge.bulk_add` logs for a head its caller is not served
+    that a hold placed since the claim's read keeps (`writes._removed_unserved`) carries
+    the request id: it is logged for the operator from no request, and the call logs and
+    notes as one at an empty address. The entry is refused 422 `row_key_held`, as a single
+    write's."""
+    docs, seam, names = await _batch_world(monkeypatch)
+
+    async def held(*_: Any, **__: Any) -> None:
+        raise writes.LegalHoldError("held", namespace=NS, source_uri=HIDDEN[1])
+
+    monkeypatch.setattr(writes, "_delete_stored", held)
+    _unheld(names, removed=True)
+    hidden, _, lines = await _in_request(seam, _batch_op, caplog)
+    _emptied(docs, seam, names)
+    none, _, _ = await _in_request(seam, _batch_op, caplog)
+    outcomes = hidden.answer[0]["outcomes"]
+    assert [(o["outcome"], o["refused"]["reason"]) for o in outcomes] == [
+        ("refused", "row_key_held")
+    ]
+    assert [rid for line, rid in lines if "another label's document stays" in line] == [None]
+    # The harness has no fleet to read: both calls log that alike, with the request id.
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+async def test_a_bulk_batch_builds_no_label_scope_in_its_private_work(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a live head
+    its caller is not served builds a label scope inside the private work that removes
+    that head (`writes._delete_stored` and the effects it runs) or reads it again: the
+    scope the loader builds there (`namespace_labels.request_scope`, the loader a served
+    process installs) would fill the request's scope memo (`namespace_labels.scope_memo`,
+    which no copy of the request's memos keeps apart) and note what it admits on the
+    request, which a call at an empty address does not. Every scope the call takes is
+    built outside private work, and the call's scope memo holds the same scopes whatever
+    its address holds."""
+    from server.auth import context
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op)
+    _labels_possible(monkeypatch)
+    auth = AuthInfo(
+        subject="ada", org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=False
+    )
+    built: list[bool] = []  # each scope the loader built: whether it ran as private work
+    taken: list[bool] = []  # each scope the call took: whether it ran as private work
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(None)
+
+    async def scope_of(auth: Any, org: str, targets: Any, removals: Any) -> label_scope.LabelScope:
+        built.append(codes_only())
+        return label_scope.LabelScope(targets=targets, unheld={NS: (REMOVAL,)})
+
+    async def with_shadows(
+        org: str, scope: label_scope.LabelScope, **_: Any
+    ) -> label_scope.LabelScope:
+        return scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        taken.append(codes_only())
+        return await namespace_labels.request_scope(org, targets)
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", scope_of)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    real = writes._delete_stored
+    removed: list[bool] = []
+
+    async def delete_stored(*a: Any, **k: Any) -> Any:
+        removed.append(codes_only())
+        return await real(*a, **k)
+
+    monkeypatch.setattr(writes, "_delete_stored", delete_stored)
+
+    async def op() -> Any:
+        """The batch as `auth`, then the scopes its memo holds, by key."""
+        namespace_labels.scope_memo.set(None)
+        token = context.current_auth_var.set(auth)
+        try:
+            out = await _batch_op()
+            memo = namespace_labels.scope_memo.get()
+            scopes.append(sorted(map(repr, memo[1])) if memo is not None else [])
+            return out
+        finally:
+            context.current_auth_var.reset(token)
+
+    scopes: list[list[str]] = []
+    hidden_row = _unheld(names, removed=True)
+    hidden, _, _ = await _in_request(seam, op, caplog)
+    stored = names[NS][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none, _, _ = await _in_request(seam, op, caplog)
+    outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
+    assert outcomes == [["published"], ["published"]]
+    assert removed == [True]  # the removal ran, as private work
+    assert stored.version > hidden_row.version + 1  # over the removal's tombstone
+    assert built and taken and not any(built) and not any(taken)
+    assert scopes[0] == scopes[1]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the batch's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_bulk_batch_reads_a_hidden_head_that_names_a_person_as_private_work(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removed: bool
+) -> None:
+    """Fails when a `knowledge.bulk_add` whose one entry the batch writes over a head its
+    caller is not served (under a removal it does not hold), live for the batch to remove
+    or deleted before, reads that head whole under the claim as counted work because it
+    names a person (`published_by`, `source_claims.heads_under_claim`'s `unserved`), or
+    when what that read logs, notes or learns reaches the request: a call at an empty
+    address sends no such read. The entry lands as at an empty address, naming no person
+    of the hidden head."""
+    docs, seam, names = await _batch_world(monkeypatch)
+    _whole_reads_noted(monkeypatch)
+    hidden_row = _unheld(names, removed=removed, published_by="human:hid")
+    hidden, over_hidden, _ = await _in_request(seam, _batch_op, caplog)
+    stored = names[NS][HIDDEN[1]]
+    _emptied(docs, seam, names)
+    none, at_empty, _ = await _in_request(seam, _batch_op, caplog)
+    outcomes = [[o["outcome"] for o in w.answer[0]["outcomes"]] for w in (hidden, none)]
+    assert outcomes == [["published"], ["published"]]
+    assert hidden.answer[1] == none.answer[1]  # the memos the request filled
+    assert over_hidden == at_empty
+    assert (hidden.logs, hidden.notes) == (none.logs, none.notes)
+    assert "whole read's line" in hidden.apart
+    assert (stored.published_by, stored.superseded_at) == ("", None)
+    assert stored.version > hidden_row.version
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 async def test_an_add_in_an_org_with_no_labelled_row_keeps_its_store_parts(
@@ -2449,3 +2895,451 @@ async def test_an_add_in_an_org_with_no_labelled_row_keeps_its_store_parts(
     assert re.search(rf'ch;dur=[0-9.]+;desc="{counted} statements?, ', timing)
     assert STORE_PARTS_WITHHELD not in ledger
     assert ledger[event_args.RESULT_PREFIX + "ch_statements"] == str(counted)
+
+
+# Scopes that cannot tell the documents their caller reads from those it does not: the
+# org's removals unread, a gate check of a lapsed entry unverified, or more removals than
+# one read takes. Each hides a row carrying an entry its caller may hold.
+UNJUDGED = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        (
+            {"summary_unread": True, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        (
+            {"unheld": {NS: (REMOVAL,)}, "removals_unverified": True},
+            namespace_labels.LabelStateUnavailable,
+        ),
+        ({"summary_unread": True}, namespace_labels.LabelSetsPastBound),
+    ],
+    ids=["unread", "unverified", "past-bound"],
+)
+
+
+def _unjudged(monkeypatch: pytest.MonkeyPatch, unjudged: dict[str, Any]) -> None:
+    """The op's label scope of the target, built with `unjudged`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={}, **unjudged)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+async def _refused[E: Exception](
+    seam: _Seam, op: Callable[[], Awaitable[Any]], refusal: type[E]
+) -> tuple[E, Sent]:
+    """The refusal `op` answers, of exactly the type `refusal`, and the statements it
+    sent first."""
+    start = len(seam.sent)
+    with pytest.raises(refusal) as refused:
+        await _sent(seam, op)
+    assert type(refused.value) is refusal
+    return refused.value, seam.sent[start:]
+
+
+async def _delete_op(uri: str = HIDDEN[1]) -> KnowledgeDeleteOutput:
+    """A knowledge.delete of `uri`, as its op runs it."""
+    return await writes.handle_knowledge_delete(
+        KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri=uri)
+    )
+
+
+async def _bulk_delete_op(uri: str = HIDDEN[1]) -> KnowledgeBulkDeleteOutput:
+    """A knowledge.bulk_delete of `uri` alone, as its op runs it."""
+    return await writes.handle_knowledge_bulk_delete_op(
+        KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[uri])
+    )
+
+
+# Every op that writes or removes a document under its caller's label scope of the target.
+SCOPED_WRITES = pytest.mark.parametrize(
+    "op",
+    [_upsert_op, _wire_add_op, _batch_op, _delete_op, _bulk_delete_op],
+    ids=["upsert", "add", "bulk-add", "delete", "bulk-delete"],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@SCOPED_WRITES
+@UNJUDGED
+async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A labelled write or delete at an address whose live document carries a removal
+    entry, under a label scope that cannot tell whether its caller holds that entry: the
+    scope hides the document though the caller may read it. Fails when the op decides
+    over it as a document its caller is not served, removing it unannounced, past its
+    protection, and landing its row as at an empty address, or when the refusal reads the
+    address first, names it, or differs from the one at an address that holds nothing: it
+    is decided on the scope alone, 503 `label_state_unavailable`, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    served = _doc(
+        HIDDEN[1],
+        namespace=NS,
+        reach_removed=[REMOVAL],
+        superseded_at=None,
+        protected_by="human:bob",
+        protected_at=AT,
+    )
+    names[NS][HIDDEN[1]] = served
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[NS][HIDDEN[1]] == served and len(names[NS]) == 1
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[NS]
+
+
+# Scopes that may hide a document of the derived shadow its caller reads, which no read of
+# the sets at the address by their ids settles: the shadow's label sets went unread, or a
+# set that carries items was refused without a check of every item.
+SPLIT = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        ({"shadows_unread": True}, namespace_labels.LabelStateUnavailable),
+        ({"items_unchecked": True}, namespace_labels.LabelStateUnavailable),
+    ],
+    ids=["shadows-unread", "items-unchecked"],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@SCOPED_WRITES
+@SPLIT
+async def test_a_scope_that_may_hide_a_shadow_document_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A write or delete in the target at an address whose live document, which a person
+    protected, is stored in the derived shadow under a label set the scope did not judge,
+    so it reads as one the caller is not served though the caller may read it. Fails when
+    the op removes it as the other name's document its caller is not served, unannounced
+    and past its protection, or when the refusal reads the address first, names it, or
+    differs from the one at an address that holds nothing: it is decided on the scope
+    alone, marked safe to resend, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    theirs = _theirs(protected_by="human:bob", protected_at=AT)
+    names[SHADOW][HIDDEN[1]] = theirs
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[SHADOW][HIDDEN[1]] == theirs and len(names[SHADOW]) == 1
+    assert not names[NS]
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused) and "bob" not in str(refused)
+    assert refused.extra["retryable"] is True
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[SHADOW]
+
+
+# Scopes that read the derived shadow short: more label sets than one read loads, whose
+# unloaded sets it admits none of that carries items, or past a bound on the items the
+# request checks. Each may hide a document of the shadow its caller reads; the op judges
+# the sets of the documents at its addresses by their ids instead.
+NARROWED = pytest.mark.parametrize(
+    "short",
+    [{"capped": frozenset({SHADOW})}, {"items_past_bound": True}],
+    ids=["capped", "items-past-bound"],
+)
+
+
+def _whole(monkeypatch: pytest.MonkeyPatch, *, reads: bool) -> None:
+    """The op's label scope of the target, which loads every set of the shadow and reads
+    the set 7 when `reads`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={SHADOW: (7,)} if reads else {},
+            loaded={SHADOW: frozenset({7})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _checking(
+    targets: tuple[str, ...] | None,
+    short: dict[str, Any],
+    checked: Collection[tuple[str, int]],
+    *,
+    reads: bool,
+) -> label_scope.LabelScope:
+    """The op's label scope of the target, built with `short` by a build that checks the
+    items of the sets `checked` alone, as a citation's does (`namespace_labels.citing`):
+    one that checks the set 7's loads it, as read by its id, and reads it when `reads`;
+    one that checks other sets' reads none. Each leaves out the rows of the target that
+    `short` leaves out (`unheld`), which no check of the shadow's sets changes."""
+    kept = {"capped": short.get("capped", frozenset()), "unheld": short.get("unheld", {})}
+    if (SHADOW, 7) not in checked:
+        return label_scope.LabelScope(targets=targets, shadows={}, **kept)
+    return label_scope.LabelScope(
+        targets=targets,
+        shadows={SHADOW: (7,)} if reads else {},
+        loaded={SHADOW: frozenset({7})},
+        items_judged={SHADOW: frozenset({7})},
+        **kept,
+    )
+
+
+def _judged_by_id(
+    monkeypatch: pytest.MonkeyPatch, short: dict[str, Any], *, reads: bool
+) -> dict[str, label_scope.LabelScope]:
+    """The op's label scope of the target, built with `short`, until the op judges the sets
+    at its address (`namespace_labels.citing`): a build that checks the set 7's items alone
+    loads it, as read by its id, and reads it when `reads`; one that checks no set's items
+    reads none. After that, the request's reads take the last scope the citation built, as
+    the request's scopes then serve it (`namespace_labels.judged_at`). The dict holds that
+    scope; clear it for a new request."""
+    built: dict[str, label_scope.LabelScope] = {}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        checked = per_item_scope.current().checked_sets
+        if checked is None:
+            return built.get("cited") or label_scope.LabelScope(
+                targets=targets, shadows={}, **short
+            )
+        return _checking(targets, short, checked, reads=reads)
+
+    real = namespace_labels._cited_scope
+
+    async def cited_scope(org: str, namespace: str) -> label_scope.LabelScope:
+        built["cited"] = await real(org, namespace)
+        return built["cited"]
+
+    async def by_id(org: str, shadow: str, ids: frozenset[int]) -> tuple[Any, ...]:
+        return ()
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "_cited_scope", cited_scope)
+    monkeypatch.setattr(namespace_labels, "_unloaded_sets", by_id)
+    return built
+
+
+async def _outcome(seam: _Seam, op: Callable[[], Awaitable[Any]]) -> tuple[Any, Sent]:
+    """What `op` answers, less what differs between runs (`_stripped`), or the refusal it
+    raises, and the statements it sent, run as a request of its own (in a task, so
+    nothing it judged outlives it)."""
+
+    async def run() -> Any:
+        return await op()
+
+    start = len(seam.sent)
+    try:
+        out, _ = await _sent(seam, lambda: asyncio.create_task(run()))
+    except Exception as e:  # noqa: BLE001 — a refusal is an outcome to compare
+        return (type(e), str(e), getattr(e, "extra", None)), seam.sent[start:]
+    return _stripped(out.model_dump()), seam.sent[start:]
+
+
+def _stripped(value: Any) -> Any:
+    """`value`, an answer's fields, less those that differ between runs (`_DIFFER`), at
+    any depth."""
+    if isinstance(value, dict):
+        return {k: _stripped(v) for k, v in value.items() if k not in _DIFFER}
+    if isinstance(value, list):
+        return [_stripped(v) for v in value]
+    return value
+
+
+def _held(names: dict[str, dict[str, DocumentRow]]) -> dict[str, Any]:
+    """What each name holds at each address: whose document, under which set, live or
+    not, and its text."""
+    return {
+        name: {
+            uri: (row.label_set_id, row.user_id, row.superseded_at is None, row.content)
+            for uri, row in held.items()
+        }
+        for name, held in names.items()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@SCOPED_WRITES
+@NARROWED
+@pytest.mark.parametrize("reads", [True, False], ids=["served", "hidden"])
+async def test_a_short_scope_decides_the_address_by_its_own_sets(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    short: dict[str, Any],
+    reads: bool,
+) -> None:
+    """A write or delete in the target at an address whose live document is stored in the
+    derived shadow under the set 7, past what the caller's scope reads of the shadow
+    (`capped`, where a set that carries items is never admitted unloaded, or
+    `items_past_bound`). Fails when the op decides otherwise than under a scope that reads
+    the shadow whole: removing a document the caller reads as one it is not served, or
+    refusing the write for the namespace's bound; or when, over a document the caller may
+    not read, its answer or counted statements differ from those at an address that holds
+    nothing. The op reads the heads at its address and judges their sets by their ids
+    (`writes.judge_addresses`)."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _whole(monkeypatch, reads=reads)
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    whole, _ = await _outcome(seam, op)
+    after_whole = _held(names)
+    _emptied(docs, seam, names)
+    built = _judged_by_id(monkeypatch, short, reads=reads)
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    narrowed, over_document = await _outcome(seam, op)
+    assert (narrowed, _held(names)) == (whole, after_whole)
+    if reads:
+        return
+    _emptied(docs, seam, names)
+    built.clear()
+    at_empty, sent = await _outcome(seam, op)
+    assert narrowed == at_empty
+    assert _counted(over_document) == _counted(sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.parametrize(
+    "op",
+    # `knowledge.bulk_add` leaves a document stored under the other name of its address.
+    [_upsert_op, _wire_add_op, _delete_op, _bulk_delete_op],
+    ids=["upsert", "add", "delete", "bulk-delete"],
+)
+async def test_a_document_stored_since_the_write_judged_its_address_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, op: Callable[[], Awaitable[Any]]
+) -> None:
+    """A write or delete under a capped scope, which reads another set of the shadow,
+    that judged its address while it held nothing, and then finds a document there in the
+    shadow under a set it neither judged nor loaded (one stored since). Fails when the op
+    decides over it as one its caller is not served, removing it unannounced though the
+    caller may read it, or answering it as missing: it refuses, marked safe to resend, and
+    leaves the document live (`write_labels.unjudged`)."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={SHADOW: (5,)},
+            loaded={SHADOW: frozenset({5})},
+            capped=frozenset({SHADOW}),
+        )
+
+    async def by_id(org: str, shadow: str, ids: frozenset[int]) -> tuple[Any, ...]:
+        return ()
+
+    def held_nothing(uris: Any, heads: Any, scope: Any) -> write_labels.Judged:
+        # The address as the write judged it, before the document was stored.
+        return write_labels.Judged(frozenset(uris), ())
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "_unloaded_sets", by_id)
+    monkeypatch.setattr(write_labels, "judgement", held_nothing)
+    theirs = _theirs(label_set_id=9)
+    names[SHADOW][HIDDEN[1]] = theirs
+    outcome, _ = await _outcome(seam, op)
+    assert names[SHADOW][HIDDEN[1]] == theirs and not names[NS]
+    assert outcome[0] is namespace_labels.LabelStateUnavailable, outcome
+    assert outcome[1] == write_labels.UNJUDGED_DOCUMENT_TEXT
+    assert outcome[2]["retryable"] is True
+
+
+def test_a_write_judges_a_document_at_its_address_by_what_it_judged_there() -> None:
+    """`write_labels.unjudged` over the documents at an address a write judged: the sets
+    of 7 (read) and 8 (hidden) were judged there, the scope loads and reads 7. Fails when
+    a row the scope reads, one under a set judged hidden, one of the target, one at
+    another address or one outside the write is refused, or when one under a set judged
+    read that a scope hides, or one under a set stored since that the scope neither loads
+    nor judges by its entries, is not."""
+    scope = label_scope.LabelScope(
+        targets=(NS,),
+        shadows={SHADOW: (7,)},
+        loaded={SHADOW: frozenset({7})},
+        capped=frozenset({SHADOW}),
+    )
+    entries = ["r1#0"]
+    plain_set = label_scope.label_identity(entries, 0)
+    loads_plain = dataclasses.replace(scope, loaded={SHADOW: frozenset({7, plain_set})})
+    heads = ({"label_set_id": 7}, {"label_set_id": 8})
+    with write_labels.deciding_in_block():
+        write_labels.deciding(
+            NS, write_labels.Judged(frozenset({HIDDEN[1]}), heads, frozenset({7}))
+        )
+        assert not write_labels.unjudged(_theirs(), scope)
+        assert not write_labels.unjudged(_theirs(label_set_id=8), scope)
+        assert not write_labels.unjudged(_doc(HIDDEN[1], namespace=NS, label_set_id=0), scope)
+        assert not write_labels.unjudged(
+            _doc("kb/other.md", namespace=SHADOW, label_set_id=9), scope
+        )
+        assert not write_labels.unjudged(
+            _theirs(label_set_id=plain_set, input_namespaces=entries), loads_plain
+        )
+        assert write_labels.unjudged(_theirs(), dataclasses.replace(scope, shadows={}))
+        assert write_labels.unjudged(_theirs(label_set_id=9), scope)
+        assert write_labels.unjudged(
+            _theirs(label_set_id=plain_set, input_namespaces=entries), scope
+        )
+    assert not write_labels.unjudged(_theirs(label_set_id=9), scope)
+
+
+# Each bound a refusal can name: the org's removal entries, then the shadow's sets that
+# carry items and their item rows per request, then the shadow's sets per read.
+_BOUNDS = ("LOOM_LABEL_REMOVALS_MAX", "(1,000)", "(20,000)", "(50,000)")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refused", "named"),
+    [
+        ({"summary_unread": True}, {"LOOM_LABEL_REMOVALS_MAX"}),
+        ({"items_past_bound": True}, {"(1,000)", "(20,000)"}),
+        ({"capped": frozenset({SHADOW})}, {"(50,000)"}),
+        ("address", {"(1,000)", "(20,000)"}),
+    ],
+    ids=["removals", "items", "sets", "address"],
+)
+async def test_each_refusal_past_a_bound_names_that_bound_and_what_lifts_it(
+    monkeypatch: pytest.MonkeyPatch, refused: dict[str, Any] | str, named: set[str]
+) -> None:
+    """Fails when a refusal past a bound names another bound than the one passed, or not
+    what lifts it, or is marked otherwise than below: the org's removal entries past
+    `label_removals_max`, which an operator raises (`namespace_labels.short_scope`); the
+    shadow's sets that carry items or their item rows past what one request checks, or
+    its sets past what one read loads, which no setting raises, each marked safe to
+    resend, as raised before the op ran, after `retry_after_s`; and the sets of the
+    documents at a write's own addresses past the item bounds
+    (`namespace_labels.judged_at`), marked not `retryable`, with no retry hint and of the
+    `configuration` category, which no SDK resends, since the same write is refused
+    again."""
+    done = "nothing was changed."
+    if refused == "address":
+
+        @asynccontextmanager
+        async def past(*_: Any, **__: Any) -> Any:
+            raise namespace_labels.LabelSetsPastBound("past")
+            yield
+
+        monkeypatch.setattr(namespace_labels, "citing", past)
+        with pytest.raises(namespace_labels.LabelSetsPastBound) as raised:
+            await namespace_labels.judged_at(ORG, NS, [_theirs().model_dump()], done)
+        error: Exception | None = raised.value
+    else:
+        assert isinstance(refused, dict)
+        error = namespace_labels.short_scope(label_scope.LabelScope(targets=(NS,), **refused), done)
+    assert type(error) is namespace_labels.LabelSetsPastBound
+    text = str(error)
+    assert {b for b in _BOUNDS if b in text} == named, text
+    lifts = "an operator raises" if "LOOM_LABEL_REMOVALS_MAX" in named else "no setting raises"
+    assert lifts in text and done in text
+    resent = refused != "address"
+    detail = classified(error.to_detail(), 503)
+    assert (detail["retryable"], detail.get("retry_after_s")) == (resent, 5 if resent else None)
+    assert (detail["category"] == "configuration") is not resent

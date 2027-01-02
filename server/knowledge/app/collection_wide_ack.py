@@ -369,18 +369,16 @@ async def exposure_of(
     (`sources.served_copies`), since each carries its upload's label. The count is shown
     and kept in the summary, never hashed (`Exposure.hash_parts`), so a confirmation by
     a caller of another scope matches its preview."""
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
     if mailboxes:
         return await mail_access.exposure(src, mailboxes, adding=adding)
     read = _exposure_reader(src)
     if read is not None and credential:
-        from server.knowledge.app import sources as source_ops  # it imports this module
-
         with source_ops.store_refusals():
             return await read(src, credential, adding)
     counted = 0
     if not adding and domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
-        from server.knowledge.app import sources as source_ops  # it imports this module
-
         with sequential_reads():
             counted = await source_ops.served_copies(src, src.namespace)
     return exposure.stored_exposure(exposure.source_roots(src), counted=counted)

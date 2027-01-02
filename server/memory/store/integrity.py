@@ -35,12 +35,13 @@ from typing import Any
 from server.core import naming
 from server.core.repo_base import _CHClient, _default_client
 
-# Rows search can never return: a vector is present, the dim says none.
+# Rows search can never return: a vector is present, the dim says none. The length test
+# reads the size subcolumn, not the vector.
 DIM0_WITH_VECTOR_SQL = """
 SELECT org, namespace, agent, user_id, session_id, memory_key, embedding_model,
-       length(embedding) AS vector_len
+       embedding.size0 AS vector_len
 FROM loom.memory_embeddings FINAL
-WHERE tombstoned_at IS NULL AND embedding_dim = 0 AND length(embedding) > 0
+WHERE tombstoned_at IS NULL AND embedding_dim = 0 AND embedding.size0 > 0
 """
 
 # Dead by tombstoned_at, alive by status.
@@ -63,8 +64,9 @@ WHERE tombstoned_at IS NULL AND status = 'active'
 # missing-row reconcile is the path most likely to break this (it would
 # re-embed a `high` row right after the sweep tombstoned its embedding).
 HIGH_WITH_EMBEDDING_SQL = """
-SELECT m.org AS org, m.namespace AS namespace, m.memory_key AS memory_key
-FROM (SELECT org, namespace, agent, user_id, session_id, memory_key
+SELECT m.org AS org, m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id,
+       m.session_id AS session_id, m.memory_key AS memory_key, m.version AS version
+FROM (SELECT org, namespace, agent, user_id, session_id, memory_key, version
       FROM loom.memory FINAL
       WHERE tombstoned_at IS NULL AND sensitivity = 'high') AS m
 INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key

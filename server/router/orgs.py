@@ -516,6 +516,7 @@ async def update(
                 f"so a reissue is claim version {row['owner_claim_version'] + 1}, not {claim[1]}",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "version"},
             )
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
@@ -627,16 +628,17 @@ async def delete(
             action, detail = "org_delete_receipt", {"org": name}
         elif after is not None:
             # A scheduled deletion starts, once due or at an `immediate`, and keeps the
-            # first call's facts and receipt.
+            # first call's facts and receipt. An `immediate` is audited with its reason,
+            # past `delete_after` or not.
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
                 "version = version + 1, updated_at = now() WHERE org = $1",
                 name,
             )
-            if row["past"]:
-                action, detail = "org_deleting", {"org": name}
-            else:
+            if immediate:
                 action, detail = "org_delete", {"org": name, "immediate": True, "reason": reason}
+            else:
+                action, detail = "org_deleting", {"org": name}
         elif immediate:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET state = 'deleting', deleting_at = now(), "
@@ -674,8 +676,8 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     verified mail domains, with an `org_deleted` audit row. It loses who asked for the
     deletion and why, and keeps the receipt's hash, so the receipt answers to the end. A
     row already deleted answers as it is and changes no count, so a resend or a re-run's
-    post is harmless; any other state answers 409 `PRECONDITION_FAILED`. The placement
-    stays, so the name is retired."""
+    post is harmless; any other state answers 409 `PRECONDITION_FAILED`, reason `state`. The
+    placement stays, so the name is retired."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, lock=True)
@@ -689,6 +691,7 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
                 f"org {quoted_name(name)} is {row['state']}, not deleting",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "state"},
             )
         await conn.execute(
             "UPDATE loom_router.org_directory SET state = $2, deleted_at = now(), "
@@ -901,6 +904,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
                 "nothing to carry",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "version"},
             )
         prior = None if held is None else held["state"]
         # A copy with no claim columns posts no claim version: the directory's claim

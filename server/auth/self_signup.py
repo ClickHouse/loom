@@ -45,14 +45,13 @@ from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
-from server.auth.login import session_refused
+from server.auth.login import SentOrg, session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
 from server.core import (
-    absorbs_here,
     governance_journal,
     grant_cache,
     leases,
@@ -176,7 +175,7 @@ class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
     # settings.self_signup_org, the only org a sign-up without `invite` may name; with
     # `invite`, the link's org, sent with it.
-    org: str | None = None
+    org: SentOrg | None = None
     # Needed without `invite`; with it the account takes the invitation's email, and one
     # sent must be that one.
     email: Annotated[str, Field(max_length=320)] = ""
@@ -293,17 +292,17 @@ async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
     """With no router under the ClickHouse authority (`org_admins.local`), a sign-up with no
     invitation link waits (503) while an absorb begun here brings `org` and has not landed
     it: each of the absorb's passes deletes the org's rows here as its own copies
-    (`absorbs_here`). Read before the per-address limit, so a resend after the wait spends
-    none of it, and skipped for an address this process saw over the limit, which `limit`
-    then refuses with no store read. Under the Postgres authority a pass refuses the rows of
-    its orgs it finds rather than deleting them, and a cell runs no pass. A link reads no
-    claim, so a made-up one learns nothing of its org: a live invitation is a row of its org
-    here, which an absorb's checks refuse."""
+    (`org_admins.absorb_brings`). Read before the per-address limit, so a resend after the
+    wait spends none of it, and skipped for an address this process saw over the limit,
+    which `limit` then refuses with no store read. Under the Postgres authority a pass
+    refuses the rows of its orgs it finds rather than deleting them, and a cell runs no
+    pass. A link reads no claim, so a made-up one learns nothing of its org: a live
+    invitation is a row of its org here, which an absorb's checks refuse."""
     from server.core import org_admins
 
-    if not org_admins.local() or known_over(limit, address):
+    if known_over(limit, address):
         return
-    if await absorbs_here.unlanded(get_client(), [org]):
+    if await org_admins.absorb_brings(org, get_client()):
         raise BackendUnavailableError(
             f"an absorb from another deployment brings org {quoted_name(org)} here and has "
             "not landed it: sign up once it lands",
@@ -822,7 +821,7 @@ def _rate_limited(message: str) -> HTTPException:
 
 class AgentSignupInput(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    org: str | None = None  # defaults to settings.self_signup_org
+    org: SentOrg | None = None  # defaults to settings.self_signup_org
     purpose: Annotated[str, Field(max_length=500)] = ""
     ttl_days: Annotated[int, Field(ge=1, le=3650)] | None = 365
 

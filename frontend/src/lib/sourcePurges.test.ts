@@ -36,11 +36,10 @@ describe("sourcePurge", () => {
     );
   });
 
-  // Fails when a receipt whose counts the server withheld reads as one that deleted nothing.
-  it("says a receipt's counts are withheld where the server answers them null", () => {
-    const purge = sourcePurge(row({ ...base, removed: null, deferred: null, purged: null, late: true }));
+  it("says a receipt served without its counts withholds them, with no number", () => {
+    const purge = sourcePurge(row({ ...base, removed: null, purged: null, deferred: null, late: true }));
     expect(purge.words).toBe(
-      "copies deleted for good after its credential was revoked; counts withheld: they may count a copy you cannot read; finished past its due time",
+      "Copies deleted for good after its credential was revoked, or deferred by legal holds; counts withheld; finished past its due time",
     );
   });
 

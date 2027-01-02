@@ -228,6 +228,7 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 | `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
 | `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
 | `not_shown` | `list[str]` | The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. |
+| `counts_withheld` | `bool` | True when your labels may hide a row of the namespace or of its shadow: the pass counted every row, so `codes`, `days` and `not_shown` are empty, not read. |
 
 ## `namespace.get`
 
@@ -950,11 +951,11 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | --- | --- | --- |
 | `dry_run` | `bool` | Echoes the request: true when nothing was written. |
 | `as_of` | `datetime` | The instant rolled back to, as UTC. |
-| `version_at` | `int` | `as_of` as an epoch-nanosecond version: the highest version a key may keep. |
+| `version_at` | `int` | `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or below it, or to the newest version above it, stored under the same name, that carries an `anonymize` expiry's `redaction_reason`. |
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
 | `remove` | `int` | Keys created after as_of that were (or would be) tombstoned, and keys whose head the caller reads over a version at as_of it does not read, which are tombstoned the same way. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
-| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; where the caller may not read every row, also a key whose readable head deletes a version at as_of hidden from the caller, or whose head was written after the call read it. |
+| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; keys to reinstate whose head an `anonymize` expiry wrote after the plan read it; where the caller may not read every row, keys whose head deletes a hidden version or was written since. |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
 | `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
@@ -1087,7 +1088,7 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 | `recent_recalls` | `int` | memory.search calls in the window |
 | `distinct_agents` | `int` | Distinct agents with a call in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
 | `last_activity_at` | `datetime \| None` | Time of the newest call in the activity window, the same calls left out. |
-| `served_7d` | `int \| None` | Memories this namespace served to agents in the last seven days: one for each memory an agent's read returned, context packs included. |
+| `served_7d` | `int \| None` | Memories of this namespace and its derived shadow that the caller may read, served to agents in the last seven days: one for each such memory an agent's read returned, context packs included. |
 
 ## `namespace.taxonomy`
 

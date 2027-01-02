@@ -27,6 +27,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SH
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import key_write_lock, pg_records
@@ -210,35 +211,49 @@ LIMIT {lim:UInt32}"""
 # not a setting: the records of one writer at a key the history reads
 KIND_RECORD_HISTORY_PER_WRITER = 200
 
-# Each identity, by namespace and key, whose row there the request's label condition
-# leaves out: the newest version, of any type and deleted or not, judged after FINAL
-# (`/*rows_label*/`) within the names the request reads (`/*rows_key*/`), at the keys a
-# read binds (`_AT_KEYS`) and under the identity terms its records pass (both at
-# `/*rows_at*/`). A read that binds no key reads every row under those names its terms
-# admit: bounding it by the writers and keys of the records there builds a set as large
-# as the records, which costs more than the rows it skips.
-_HIDDEN_WRITERS = """
-    SELECT namespace, memory_key, agent, user_id, session_id
-    FROM loom.memory FINAL
-    WHERE org = {org:String}
-      AND /*rows_key*//*rows_at*/
-      AND NOT /*rows_label*/"""
-_AT_KEYS = "\n      AND memory_key IN {keys:Array(String)}"
-
 # Racing inserts can leave two active ids. Read the newest per key and writer so an
 # edit and its review choose the same record. Break ties as _JUDGED_RECORD_LABELS does.
 # The writer's live row carries the proposed tag. `/*writer_hidden*/` leaves out a record
-# whose writer's row the request is not served (`writer_hidden`).
+# whose writer's row the request is not served (`writer_hidden`). Each record comes with
+# where it is stored and its label columns, which the run's record takes of a record a
+# reader is served (`decision_targets.reader_view`).
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id, source_class, version,
+  identity_agent, user_id, session_id, source_class, version, namespace, label_set_id,
+  reach_removed,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}/*writer_hidden*/
 ORDER BY memory_key, identity_agent, user_id, session_id, version DESC, toString(record_id)
 LIMIT 1 BY memory_key, identity_agent, user_id, session_id"""
+
+# The same records (`/*records*/`), each with the label columns of its writer's memory row
+# at the key: the newest version, of any type and deleted or not, under the record's own
+# name, when the request's label condition admits it (`/*writer_label*/`, after FINAL). A
+# decision row or not, the run's record takes that row of a record a reader is served
+# (`decision_targets.reader_view`). Under a scope that narrows, `/*writer_hidden*/` judges
+# the record by that same row and keeps it only while the condition admits the row, so
+# the row joined is the row judged; under one that does not, the record is judged by its
+# own label alone, and a writer's row the condition leaves out, such as one in a shadow
+# set the caller does not read, joins as no row and is never noted. `writer_found` is 0
+# for no row joined. The row's columns take names of their own, so none is ambiguous
+# beside the record's.
+_WRITER_LABELLED_DECISION_RECORDS = """
+SELECT r.*, w.found AS writer_found, w.w_set AS writer_label_set_id,
+  w.w_removed AS writer_reach_removed
+FROM (/*records*/) AS r
+LEFT JOIN (
+  SELECT namespace AS w_ns, memory_key AS w_key, agent AS w_agent, user_id AS w_user,
+    session_id AS w_session, label_set_id AS w_set, reach_removed AS w_removed, 1 AS found
+  FROM loom.memory FINAL
+  WHERE org = {org:String}
+    AND /*writer_label*/
+    AND memory_key IN {keys:Array(String)}
+) AS w
+  ON w.w_ns = r.namespace AND w.w_key = r.memory_key AND w.w_agent = r.identity_agent
+  AND w.w_user = r.user_id AND w.w_session = r.session_id"""
 
 # The active record each key is judged by, its id and label columns alone and no content,
 # read whatever the request may read: one row a key on the sort key's prefix, the
@@ -422,7 +437,8 @@ LIMIT {lim:UInt32}"""
 
 
 # Every record version of the keys, read as each record's latest row: the newest record
-# and the ordinal a link names. The newest record is the active one, else the one said
+# and the ordinal a link names, one row a key across the names the request reads (a
+# namespace and its derived shadow). The newest record is the active one, else the one said
 # latest (its stated time, else its write time), then the one first written latest; its
 # version is the one it was first written at, so a rewrite in place never moves it. The
 # ordinal is the highest `revision` a record stores, else the record ids written at the
@@ -432,12 +448,13 @@ LIMIT {lim:UInt32}"""
 # versions takes either, so the label condition may judge the key by the copy sent first,
 # as it did before the reconcile. No Nullable column is an argMax argument: argMax skips a
 # NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
-# to the newest record's label columns once the key is resolved (`/*label*/`), so a hidden
-# newest record hides the key and never brings back the record before it. Each level
-# selects those columns only while the condition reads them (`/*newest_label*/`).
-# `newest_active` says whether the newest record is active, the first element of the
-# order that picks it.
-_DECISION_RECORD_HISTORY = """
+# to the newest record's name and label columns once the key is resolved (`/*label*/`),
+# so a hidden newest record hides the key and never brings back the record before it, one
+# stored under the other name included. Each level selects those columns whatever the
+# condition reads: the run's record takes them of the newest record a reader is served
+# (`decision_targets.reader_view`). `newest_active` says whether the newest record is
+# active, the first element of the order that picks it.
+_DECISION_RECORD_HISTORY = f"""
 SELECT memory_key,
   if(max(revision) > 0, max(revision), count()) AS ordinal,
   argMax(first_version, newest) AS newest_version,
@@ -446,7 +463,7 @@ SELECT memory_key,
   argMax(rec_uid, newest) AS newest_user_id,
   argMax(rec_sid, newest) AS newest_session_id,
   tupleElement(max(newest), 1) AS newest_active,
-  namespace/*newest_label:newest*/
+  argMax(namespace, newest) AS namespace, {label_scope.newest_label("newest")}
 FROM (
   SELECT namespace, memory_key, record_id,
     argMax(record_json, version) AS rec_json,
@@ -456,14 +473,15 @@ FROM (
     min(version) AS first_version,
     JSONExtractUInt(rec_json, 'revision') AS revision,
     (argMax(status = 'active' AND tombstoned_at IS NULL, version),
-     argMax(ifNull(valid_at, created_at), version), first_version) AS newest/*newest_label*/
+     argMax(ifNull(valid_at, created_at), version), first_version) AS newest,
+    {label_scope.newest_label()}
   FROM loom.memory_record_versions
-  WHERE org = {org:String}
+  WHERE org = {{org:String}}
     AND /*key*/
-    AND schema_name = {schema:String}
-    AND memory_key IN {keys:Array(String)}
+    AND schema_name = {{schema:String}}
+    AND memory_key IN {{keys:Array(String)}}
   GROUP BY namespace, memory_key, record_id)
-GROUP BY namespace, memory_key
+GROUP BY memory_key
 HAVING /*label*/"""
 
 # The tail both reads of the decision rows of keys inside a read scope share, after the
@@ -486,6 +504,12 @@ WHERE org = {{org:String}}
 # Who may know of each key, and who wrote each row's newest version.
 _DECISION_ROWS_IN_SCOPE = f"""
 SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
+
+# The same with where each row is stored and its label columns, which the run's record
+# takes (`ScopedRow`).
+_LABELLED_DECISION_ROWS = f"""
+SELECT memory_key, user_id, session_id, actor, version, namespace, label_set_id,
+  reach_removed,{_SCOPED_DECISION_ROWS}"""
 
 # A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
 # block names, with a row for each identity that wrote one. A slice that reaches it is
@@ -555,6 +579,19 @@ class DecisionRecord(NamedTuple):
     # The record row's stored version, which an in-place rewrite of it is conditioned on
     # (`RecordChange.read_version`); 0 from a read that does not take it.
     version: int = 0
+    # Where the record is stored (a derived shadow's name for a labelled one) and its label
+    # columns, which the run's record takes of a record a reader is served
+    # (`request_work.note_served_aside`); a Postgres head's are its writer's memory row's
+    # (`active_decision_records`). '' and None from a read that does not take them.
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
+    # The label set and removals of its writer's memory row at the key, of any type, from a
+    # read `writer_labels`, when the request's label condition admits that row: the row a
+    # ClickHouse read judges it by beside its own under a scope that narrows
+    # (`writer_hidden`). None when the writer holds no such row there, under Postgres,
+    # where the record's own are that row's, and from any other read.
+    writer_label: tuple[int, tuple[str, ...]] | None = None
 
     @property
     def made_at(self) -> datetime:
@@ -617,16 +654,39 @@ class RecordHistory(NamedTuple):
     # Whether that record is active: a read that serves the key's active records serves
     # no other record's text in place of one it left out (`decision_targets._view`).
     newest_active: bool
+    # Where that record is stored and its label columns, which the run's record takes of a
+    # record a reader is served (`request_work.note_served_aside`). Every read selects
+    # them: the defaults serve only a history built by hand, as a test's fake.
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
 
 class ScopedRow(NamedTuple):
-    """A decision row inside a read scope."""
+    """A decision row inside a read scope. A read `labelled` gives it the namespace it is
+    stored in (a derived shadow's for a labelled row) and its label columns, as the run's
+    record takes a row (`request_work.note_served_row`); any other read leaves them '' and
+    None, which note nothing."""
 
     user_id: str
     session_id: str
     actor: str  # the writer of the row's newest version
     version: int  # that version
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
+
+
+def _label_columns(row: Mapping[str, Any]) -> tuple[int | None, tuple[str, ...] | None]:
+    """`label_set_id` and `reach_removed` of a read row. Every read that calls it selects
+    both (the active records, the Postgres heads and the record history): the None branch
+    serves only a row built by hand, as a test's fake."""
+    set_id, removed = row.get("label_set_id"), row.get("reach_removed")
+    return (
+        None if set_id is None else int(set_id),
+        None if removed is None else tuple(str(e) for e in removed),
+    )
 
 
 def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
@@ -899,12 +959,11 @@ async def assessed_fields(
     (`records._with_assessment`). The field rows are read by a field's values, which no
     prefix of the sort key holds, so the read scans the namespace's fields by its names
     and holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     names = [ASSESSMENT, *ASSESSED_FIELDS]
     params: dict[str, Any] = {"org": org, "schema": schema_name}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     rows = await ch.query_all(
         label_scope.fill(_ASSESSMENT_ROWS, label, params),
         params=params | {"names": names, "ids": sorted(ids), "lim": len(names) * len(ids)},
@@ -1056,16 +1115,24 @@ async def writer_versions(
     namespace: str,
     writers: Iterable[tuple[str, str, str, str]],
     *,
+    every_name: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str, str, str], list[Version]]:
     """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
     key that writer holds, with its content hash and actor, in no order, bound a slice at a
     time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
-    twice is listed twice."""
+    twice is listed twice. `every_name`: a person erasure's read, of every version under
+    both names of `namespace` (`naming.key_names`) whatever its caller reads, so it redacts
+    a version a labelled write stored in the derived shadow too; else the versions the
+    request's scope serves."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
-    sql = await label_scope.filled(
-        _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    if every_name:
+        every = label_scope.every_row(*naming.key_names(namespace))
+        sql = label_scope.fill(_WRITER_VERSIONS, every, params, table="loom.memory_versions")
+    else:
+        sql = await label_scope.filled(
+            _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
+        )
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
@@ -1076,46 +1143,6 @@ async def writer_versions(
             Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
         )
     return out
-
-
-def writer_hidden(
-    scope: label_scope.LabelScope,
-    params: dict[str, Any],
-    *,
-    alias: str = "",
-    keyed: bool = True,
-    row_terms: Sequence[str] = (),
-) -> str:
-    """The condition that leaves out an active record of `loom.memory_records` (columns
-    under the table alias `alias`, '' for none) whose writer's memory row at the key
-    `scope` leaves out, its values bound in `params` beside `{org}`, and `{keys}` when
-    `keyed` (a read of keys; otherwise every row under the scope's names); '' when
-    `scope` leaves out no row of its targets (`LabelScope.narrows`). `row_terms` are terms
-    over a memory row's own columns that the writer's row of every record the statement
-    keeps passes, its agent, user and session bounds: they prune the rows read by the sort
-    key and leave the answer as it is. A record is a typed copy of that row and carries
-    the removals the row had when it was written, and a later write of the row alone,
-    such as a `memory.set` under the writer's identity, can add one, so the record is
-    served only with the row: its newest version, of any type and deleted or not, as a
-    Postgres head is judged (`pg_records._hidden`). A record whose writer has no row there
-    is judged by its own label alone."""
-    if not scope.narrows:
-        return ""
-    scope = label_scope.without_requested(scope)
-    names = label_scope.key_sql(scope, params, prefix="lv", table="loom.memory")
-    label = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
-    at = (_AT_KEYS if keyed else "") + "".join(f"\n      AND {term}" for term in row_terms)
-    writers = (
-        _HIDDEN_WRITERS.replace("/*rows_at*/", at)
-        .replace("/*rows_key*/", names)
-        .replace("/*rows_label*/", label)
-    )
-    col = f"{alias}." if alias else ""
-    return (
-        f"NOT ({col}status = 'active'\n"
-        f"       AND ({col}namespace, {col}memory_key, {col}identity_agent, {col}user_id, "
-        f"{col}session_id)\n           IN ({writers}))"
-    )
 
 
 def _and_writer_hidden(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
@@ -1138,17 +1165,25 @@ async def active_decision_records(
     keys: list[str],
     *,
     own_rows: bool = False,
+    writer_labels: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The newest active decision record per key and writer, with its stored version.
-    Bind keys a slice at a time. Postgres reads the heads the namespace itself holds.
-    With `own_rows`, read only the namespace's own records and exclude its derived
-    shadow (`label_scope.without_shadows`), as `scoped_record_rows` does. The condition is
-    applied after the merge, so the read holds the request's store figures back by its
-    scope (`request_work.withhold_store_parts_under`).
+    """The newest active decision record per key and writer, with its stored version,
+    where it is stored and its label columns. Bind keys a slice at a time. Postgres reads
+    the heads the namespace itself holds, each with the label columns of its writer's
+    memory row, which the head is judged by. With `own_rows`, read only the namespace's
+    own records and exclude its derived shadow (`label_scope.without_shadows`), as
+    `scoped_record_rows` does. The condition is applied after the merge, so the read holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`).
 
     A record is judged by its writer's memory row at the key too, on ClickHouse
-    (`writer_hidden`) as a Postgres head is (`pg_records._served`)."""
+    (`writer_hidden`, under a scope that narrows) as a Postgres head is
+    (`pg_records._served`). With `writer_labels`, a ClickHouse record also carries that
+    row's label columns when the request's label condition admits the row
+    (`writer_label`), for a caller that notes the row on the run's record beside the
+    record; the join costs one more read of the rows at the keys, which no other caller
+    pays."""
     scope = await label_scope.scope(org, [namespace])
     if own_rows:
         scope = label_scope.without_shadows(scope)
@@ -1164,14 +1199,15 @@ async def active_decision_records(
             "proposed": PROPOSED_TAG,
         }
         rows_label = label_scope.namespaces_sql(scope, params, prefix="lw", table="loom.memory")
-        sql = label_scope.fill(
-            _and_writer_hidden(_ACTIVE_DECISION_RECORDS, scope, params).replace(
-                "/*rows_label*/", rows_label
-            ),
-            scope,
-            params,
-            table="loom.memory_records",
+        sql = _and_writer_hidden(_ACTIVE_DECISION_RECORDS, scope, params).replace(
+            "/*rows_label*/", rows_label
         )
+        if writer_labels:
+            label = label_scope.namespaces_sql(scope, params, prefix="lj", table="loom.memory")
+            sql = _WRITER_LABELLED_DECISION_RECORDS.replace("/*records*/", sql).replace(
+                "/*writer_label*/", label
+            )
+        sql = label_scope.fill(sql, scope, params, table="loom.memory_records")
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1184,9 +1220,21 @@ async def active_decision_records(
             r["valid_at"],
             str(r.get("source_class") or ""),
             int(r.get("version") or 0),
+            str(r.get("namespace") or namespace),
+            *_label_columns(r),
+            _writer_label(r),
         )
         for r in rows
     ]
+
+
+def _writer_label(row: Mapping[str, Any]) -> tuple[int, tuple[str, ...]] | None:
+    """The label set and removals of the writer's row a `writer_labels` read joined; None
+    for a writer with no row at the key, and for a row of any other read."""
+    if not row.get("writer_found"):
+        return None
+    removed = row.get("writer_reach_removed") or ()
+    return int(row.get("writer_label_set_id") or 0), tuple(str(e) for e in removed)
 
 
 class JudgedRecord(NamedTuple):
@@ -1492,10 +1540,11 @@ async def live_writer_record(
 async def decision_record_history(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, RecordHistory]:
-    """key -> its record history, the keys bound a slice at a time; a key with no record
-    version is absent, and so is one whose newest record the request's label scope hides.
-    A decision a person deleted keeps its last record here, with the identity that wrote
-    it."""
+    """key -> its record history over the namespace and its derived shadow, the keys bound
+    a slice at a time; a key with no record version is absent, and so is one whose newest
+    record, under either name, the request's label scope hides. A decision a person
+    deleted keeps its last record here, with the identity that wrote it, where it is
+    stored and its label columns."""
     return await _record_history(org, await label_scope.scope(org, [namespace]), keys, ch)
 
 
@@ -1523,6 +1572,8 @@ async def _record_history(
             str(r["newest_session_id"]),
             int(r["newest_version"]),
             bool(r["newest_active"]),
+            str(r["namespace"]),
+            *_label_columns(r),
         )
         for r in rows
     }
@@ -1534,23 +1585,33 @@ async def decision_rows_in_scope(
     keys: list[str],
     *,
     scope: ReadFilters,
+    labelled: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, list[ScopedRow]]:
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
-    could read its row; an erased one is gone. A key with no row in scope is absent."""
-    sql, params = await _in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope)
+    could read its row; an erased one is gone. A key with no row in scope is absent.
+    `labelled`: each row with where it is stored and its label columns, for a caller that
+    notes them on the run's record (`decision_targets.namespace_hints`,
+    `decision_targets.reader_view`); no other read takes those columns."""
+    sql = _LABELLED_DECISION_ROWS if labelled else _DECISION_ROWS_IN_SCOPE
+    sql, params = await _in_scope(sql, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
-        out.setdefault(str(r["memory_key"]), []).append(
-            ScopedRow(
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["actor"] or ""),
-                int(r["version"]),
-                bool(r["live"]),
-            )
+        row = ScopedRow(
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["actor"] or ""),
+            int(r["version"]),
+            bool(r["live"]),
         )
+        if labelled:
+            row = row._replace(
+                namespace=str(r["namespace"]),
+                label_set_id=int(r["label_set_id"] or 0),
+                reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+            )
+        out.setdefault(str(r["memory_key"]), []).append(row)
     return out
 
 
@@ -1634,8 +1695,11 @@ async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[
 async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order; under Postgres those holding its head."""
+    """The namespaces of `org` with an active decision record at `key` that the request's
+    org-wide label scope admits, at most `limit`, in name order; under Postgres those
+    holding its head that the scope admits (`pg_records.namespaces_holding`). The statement
+    reads the records of namespaces the caller cannot reach too, so its caller runs it
+    apart from the request (`decision_targets.namespace_hints`)."""
     if pg.enabled():
         return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}

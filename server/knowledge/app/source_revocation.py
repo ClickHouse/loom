@@ -208,9 +208,6 @@ async def _receipt(src: KnowledgeSource, ns: str, since: datetime, now: datetime
             cause=CAUSE,
             removed=counts.get("removed", 0) + counts.get("purged", 0),
             deferred=counts.get("deferred", 0),
-            # Where its copies can be, never whether one was: the key is served to a reader
-            # its counts are withheld from.
-            mirrored=ns != src.namespace,
             actor=SYNC_WORKER_ACTOR,
             now=now,
         )
@@ -229,19 +226,13 @@ async def _receipt(src: KnowledgeSource, ns: str, since: datetime, now: datetime
 
 
 async def write_receipt(
-    src: KnowledgeSource,
-    *,
-    cause: str,
-    removed: int,
-    deferred: int,
-    mirrored: bool,
-    actor: str,
-    now: datetime,
+    src: KnowledgeSource, *, cause: str, removed: int, deferred: int, actor: str, now: datetime
 ) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
-    read the audit log: the source, the cause, the records removed and deferred, whether
-    they may count a copy in the namespace's mirror (`mirrored`), and when. Ids, names,
-    counts and times only. Raises when the row is not written."""
+    read the audit log: the source, the cause, the records removed and deferred, and when.
+    Ids, names, counts and times only, written whole; each read cuts the counts for a
+    caller who may not read every copy (`failure_reason.caller_audit_subject`). Raises when
+    the row is not written."""
     subject = removals.receipt_subject(
         source=src.name,
         source_id=src.source_id,
@@ -251,7 +242,6 @@ async def write_receipt(
         removed=removed,
         deferred=deferred,
         done_at=slack_domain.iso_second(now),
-        mirrored=mirrored,
     )
     await audit.emit_strict(
         removals.COPIES_PURGED,

@@ -285,6 +285,8 @@ are on `agent.account` and `agent.deployment`.
 | Health → Sources: Retry failed          | `loom knowledge source sync-now --namespace <ns> --name <source> --retry dependency` (`item`, or `item,dependency`) prints the `requeued` counts; `loom knowledge source list` prints each source's health and failures ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                                                                                         | `agent.client.knowledge.source_sync_now(...)` with `retry` (the answer's `requeued`)                                                                               |
 | Check a source's connection             | `loom knowledge source check --namespace <ns> --name <source>` (exit 0 only when the source was reached); `knowledge.source.check`                                                                                                                                                                                                                                                                                                                              | `agent.client.knowledge.source_check(...)`                                                                                                                         |
 | Sources: Worker profiles                | `loom knowledge source worker-profiles --namespace <ns>` lists each profile with the collection's approval; `loom knowledge source worker-approve --namespace <ns> --worker-id <id> --profile-digest <digest> --mode live --expected-generation <n>` sets it and `--revoke` in place of `--mode` ends it, as the collection's administrator at a terminal ([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals))          | `agent.client.knowledge.source_worker_profiles(...)`, `.source_worker_approve(...)`, on an agent built with `declare_session_protection=True`                      |
+| Sources: Worker accounts                | `loom knowledge source worker-accounts --namespace <ns>` lists the approved profiles with your account on each; `loom knowledge source worker-connect` prints where to connect one; `loom knowledge source worker-enroll --namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <id> --connection-generation <n>` enrolls a connection an operator provisions; `loom knowledge source worker-disconnect` with that profile ends it         | `agent.client.knowledge.source_worker_accounts(...)`, `.source_worker_enroll(...)`, `.source_worker_disconnect(...)`, on an agent built as for Worker profiles     |
+| Sources: a team source's links          | `loom knowledge source worker-link --namespace <ns> --name <source> --connection-id <id>` reads the source with your own account; `loom knowledge source worker-unlink --namespace <ns> --name <source>` ends your link, and with `--reader <subject>` a reader's as the collection's administrator, on a paused source and with team reads off too ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources))                                | `agent.client.knowledge.source_worker_link(...)`, `.source_worker_unlink(...)`, on an agent built with `declare_session_protection=True`                           |
 | Privacy and retention…                  | `loom sources retention --namespace <ns> --name <source> --retention-days 30 --dry-run`, then the command it prints; `--no-retention` turns it off; `--cancel-pending <id>` stops a deletion; the SDK CLI, signed in with `loom login` ([retention](../features/knowledge.md#retention-of-a-source))                                                                                                                                                            | `agent.client.knowledge.source_set_retention(...)`                                                                                                                 |
 | Source details: Privacy and retention   | `loom sources show --namespace <ns> --name <source>` prints the retention or what keeps the documents without one, and each pending deletion                                                                                                                                                                                                                                                                                                                    | `agent.client.knowledge.source_inspect(...)`                                                                                                                       |
 | Add a source: Delete automatically      | `loom knowledge source add ... --retention-days <D>`, with `--retention-scope all` on notion, linear and github; the server package's client, given `--server-url` and a token from `loom mint-token` or signed in with `loom login`                                                                                                                                                                                                                            | `agent.client.knowledge.source_add(...)` with `retention`                                                                                                          |
@@ -1243,6 +1245,14 @@ work stopped early. `--json` holds it under `opinions.request`.
 request curq-1799999940: done, 2 of 2 answered, $0.0026
 ```
 
+The curator's worker reads every row of the namespace. When the server withholds the
+figures of the last run from you, its line gives the id, the start, the status and
+`its figures are withheld: your labels may hide a row of the namespace` in place of the
+counts and the cost. When it withholds the request's figures, the line gives the id, the
+state and
+`its figures are withheld: labels in this org may hide a proposal the request counted`
+([withheld figures](../architecture/curator.md#withheld-figures)).
+
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each
@@ -1909,8 +1919,9 @@ A 503 is a retry: another run of the rule is writing, or a rolling upgrade is un
 A run that was made answers 200 and is recorded, and the job reads its `outcome`:
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
-- `waiting`: the rule already held 25 undecided proposals when the run started, so
-  nothing was proposed; exit 0. The reviewers of the namespace decide some.
+- `waiting`: the rule already held 25 undecided proposals that every reader of the
+  namespace reads when the run started, so nothing was proposed; exit 0. The reviewers of
+  the namespace decide some.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.

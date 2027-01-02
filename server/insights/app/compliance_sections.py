@@ -126,7 +126,9 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
         for name, fields in erasures.NESTED_FIELDS.items()
     },
     # `grants.list`'s rows, each with its namespace and the person's last activity under
-    # any of the spellings the row folds (`also`).
+    # any of the spellings the row folds (`also`). `last_active_withheld`, on a row only
+    # where true, says its null `last_active` was withheld, as `admin.users` withholds it,
+    # not that none is recorded.
     "grants": frozenset(
         {
             "namespace",
@@ -138,6 +140,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
             "granted_at",
             "granted_by",
             "last_active",
+            "last_active_withheld",
         }
     ),
     # The bot registry's rows as `/v1/admin/bots.list` lists them, then `delegation.list`'s.
@@ -207,7 +210,8 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     "credentials.uses": frozenset({"kind", "namespace", "name", "role"}),
     # Sources and live registrations with their upstream host, the tracker sources, and
     # the legal holds; `tier` and `tier_check` as `knowledge.source.list` and
-    # `live.source.list` serve them.
+    # `live.source.list` serve them. A source's `counts_withheld` says its 0 and {} counts
+    # were not made for the caller (a hold's is dropped: a hold row keeps no count).
     "governance": frozenset(
         {
             "namespace",
@@ -225,6 +229,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
             "backfill_days",
             "retention_pending",
             "retention_unreadable",
+            "counts_withheld",
             "on_hold",
             "hold_ids",
             "rule_counts",
@@ -632,9 +637,11 @@ class _Grants(_Listing):
     """`grants.list` on each namespace in scope, its pages in the read's order, each row
     with its namespace and the person's `last_active`: the latest that `admin.users` lists
     for the row's subject and the other spellings it folds (`also`), read for every
-    subject of the org in one statement before the first namespace
-    (`admin_users.last_active_by_subject`). The estimate reads the scope the walk reads,
-    then is `admin.users`' count of users times its first page's grants per user."""
+    subject of the org at once before the first namespace
+    (`admin_users.last_active_by_subject`). Where `admin.users` would withhold it, every
+    row's `last_active` is null, with `last_active_withheld` true beside it. The estimate reads the
+    scope the walk reads, then is `admin.users`' count of users times its first page's
+    grants per user."""
 
     name = "grants"
 
@@ -660,14 +667,16 @@ class _Grants(_Listing):
 
         def latest(row: Mapping[str, Any]) -> str | None:
             spellings = (row["subject"], *row.get("also", ()))
-            return _json_time(max((active[s] for s in spellings if s in active), default=None))
+            return _json_time(max((seen[s] for s in spellings if s in seen), default=None))
 
         namespaces = await in_scope(org)
         active = await admin_users.last_active_by_subject(org) if namespaces else {}
+        seen = active or {}
+        mark = {"last_active_withheld": True} if active is None else {}
         async for read in _by_namespace(namespaces, grants):
             for pages in read:
                 for page in pages:
-                    yield [project("grants", {**r, "last_active": latest(r)}) for r in page]
+                    yield [project("grants", {**r, "last_active": latest(r), **mark}) for r in page]
 
 
 class _Bots(_Listing):
@@ -710,6 +719,12 @@ def _source_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
         return {**source, "namespace": namespace, "upstream_host": "", "held_by": "source_worker"}
     origin = KIND_ORIGINS.get(str(source.get("kind")), "")
     return {**source, "namespace": namespace, "upstream_host": host_of(origin)}
+
+
+def _hold_row(hold: Mapping[str, Any]) -> dict[str, Any]:
+    """A `knowledge.legal_hold.list` row less its `counts_withheld`, which speaks of the
+    hold's counts, and the governance file keeps none."""
+    return {k: v for k, v in hold.items() if k != "counts_withheld"}
 
 
 def _live_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
@@ -773,7 +788,7 @@ class _Governance(_Listing):
                 page += [project("governance", _live_row(ns, s)) for s in live["sources"]]
             holds = _paged("knowledge.legal_hold.list", org, ns, "holds", include_released=True)
             async with aclosing(holds) as pages:
-                held = [[project("governance", h) for h in p] async for p in pages]
+                held = [[project("governance", _hold_row(h)) for h in p] async for p in pages]
             return [[*page, *trackers.get(ns, [])], *held]
 
         async for read in _by_namespace(namespaces, listed):

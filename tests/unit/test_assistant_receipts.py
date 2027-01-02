@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app.charts import Charting, ChartLimits
+from server.assistant.app.charts import Charting, ChartLimits, declare
 from server.assistant.domain.receipts import QueryReceipt, bare, find_receipt, query_receipts
 from server.live.domain.receipts import result_digest
+from tests.unit._assistant_script import composite_call, composite_part, composite_receipt
 
 HEX = hashlib.sha256(b"SELECT day, count() FROM tickets GROUP BY day").hexdigest()
 SQL_DIGEST = f"sha256:{HEX}/48"
@@ -79,7 +80,7 @@ def test_an_insights_query_result_is_one_receipt_named_by_its_sql_digest() -> No
     assert receipt.rows == ((12, "2026-01-01", "eu"), (7, "2026-01-02", None))
     assert receipt.kinds == ("number", "temporal", "text")
     assert receipt.digest == SQL_DIGEST
-    assert (receipt.rows_cut, receipt.lower_bound) == (False, False)
+    assert (receipt.rows_cut, receipt.read_cut) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -107,7 +108,7 @@ def test_an_insights_query_result_without_a_digest_is_no_receipt() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changes", "rows_cut", "lower_bound"),
+    ("changes", "rows_cut", "read_cut"),
     [
         ({"truncated": True}, True, False),
         ({"cut": {"reason": "budget", "dropped": 3}}, True, False),
@@ -116,10 +117,121 @@ def test_an_insights_query_result_without_a_digest_is_no_receipt() -> None:
     ],
 )
 def test_a_cut_insights_result_says_so(
-    changes: dict[str, Any], rows_cut: bool, lower_bound: bool
+    changes: dict[str, Any], rows_cut: bool, read_cut: bool
 ) -> None:
     (receipt,) = query_receipts("insights.query", {}, _insights(**changes))
-    assert (receipt.rows_cut, receipt.lower_bound) == (rows_cut, lower_bound)
+    assert (receipt.rows_cut, receipt.read_cut) == (rows_cut, read_cut)
+
+
+@pytest.mark.parametrize(
+    ("cut", "lower_bound", "misassigned"),
+    [
+        ((), False, False),
+        (("all",), True, False),
+        (("red",), False, True),
+        (("all", "blue"), False, True),
+    ],
+)
+def test_a_cut_set_a_categorisation_tests_makes_no_count_a_lower_bound(
+    cut: tuple[str, ...], lower_bound: bool, misassigned: bool
+) -> None:
+    # A categorisation of docs_all that tests docs_blue and docs_red: a document a tested
+    # set lost is counted under a later label, whose count can then be too high.
+    sets = [
+        {"name": name, "truncated": name in cut, "tested": name != "all"}
+        for name in ("all", "blue", "red")
+    ]
+    (receipt,) = query_receipts("insights.query", {}, _insights(doc_sets=sets))
+    assert (receipt.read_cut and not receipt.misassigned) is lower_bound
+    assert receipt.misassigned is misassigned
+
+
+def _chart(found: tuple[QueryReceipt, ...], x: str, y: str) -> dict[str, Any]:
+    """What the model reads back for a bar of `y` by `x` over the one receipt in `found`."""
+    charting = Charting(ChartLimits(per_answer=2, max_points=100, max_series=5))
+    charting.add(found)
+    (receipt,) = found
+    raw = {"receipt": bare(receipt.digest), "mark": "bar", "x": x, "y": y, "title": "T"}
+    return declare(raw, charting)
+
+
+_LOWER = {"chart": {"title": "T (lower bound)", "points": 2, "lower_bound": True}}
+
+
+def _refused(answered: dict[str, Any]) -> Any:
+    """The reason a declaration was refused for, else what it answered."""
+    return answered["error"]["reason"] if "error" in answered else answered
+
+
+@pytest.mark.parametrize("cut", ["all", "a"])
+def test_over_a_cut_set_only_a_count_is_a_lower_bound(cut: str) -> None:
+    # A set keeps the documents it reached first: an average, a sum, a minimum or a
+    # maximum over them can sit on either side of the whole set's, and only a count can
+    # only grow with the documents the cut left out.
+    result = _insights(
+        columns=[
+            {"name": "day", "type": "Date"},
+            {"name": "tickets", "type": "UInt64", "counts": True},
+            {"name": "mean_age", "type": "Float64"},
+        ],
+        rows=[["2026-01-01", 12, 3.5], ["2026-01-02", 7, 1.25]],
+        doc_sets=[{"name": name, "truncated": name == cut} for name in ("a", "all")],
+    )
+    found = query_receipts("insights.query", {}, result)
+    assert _chart(found, "day", "tickets") == _LOWER
+    assert _refused(_chart(found, "day", "mean_age")) == "partial_values"
+
+
+def test_over_an_incomplete_dataset_only_a_count_is_a_lower_bound() -> None:
+    plan = {
+        "aggregates": [
+            {"fn": "count", "column": None, "name": "open"},
+            {"fn": "count_distinct", "column": {"dataset": "t", "name": "owner"}, "name": "owners"},
+            {"fn": "avg", "column": {"dataset": "t", "name": "age"}, "name": "age"},
+        ]
+    }
+    result = _knowledge(
+        columns=[
+            {"name": "team", "type": "string"},
+            {"name": "open", "type": "number"},
+            {"name": "owners", "type": "number"},
+            {"name": "age", "type": "number"},
+        ],
+        rows=[["core", 4, 2, 2.5], ["edge", 2, 1, 1.0]],
+        complete=False,
+        receipt={**_knowledge()["receipt"], "plan": plan},
+    )
+    found = query_receipts("knowledge.query", {"datasets": [{"alias": "t"}]}, result)
+    assert _chart(found, "team", "open") == _LOWER
+    assert _chart(found, "team", "owners") == _LOWER
+    assert _refused(_chart(found, "team", "age")) == "partial_values"
+
+
+def test_a_partial_composite_query_part_bounds_only_the_counts_of_its_plan() -> None:
+    # A composite's query part runs a `knowledge.query` plan and takes its counts from it:
+    # over an incomplete dataset its count is a lower bound and its average is no bound.
+    plan = {
+        "aggregates": [
+            {"fn": "count", "column": None, "name": "changes"},
+            {"fn": "avg", "column": {"dataset": "t", "name": "age"}, "name": "age"},
+        ]
+    }
+    result = _knowledge(
+        columns=[
+            {"name": "branch", "type": "string"},
+            {"name": "changes", "type": "number"},
+            {"name": "age", "type": "number"},
+        ],
+        rows=[["main", 14, 3.5], ["release", 2, 1.0]],
+        complete=False,
+        receipt={**_knowledge()["receipt"], "plan": plan},
+    )
+    call = composite_call()
+    call["parts"] = [composite_part("branches", "query", "partial", result)]
+    found = query_receipts("live.query", {}, composite_receipt(call).result)
+    assert [r.counts for r in found] == [(False, True, False)]
+    assert _chart(found, "branch", "changes") == _LOWER
+    assert _refused(_chart(found, "branch", "age")) == "partial_values"
 
 
 def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
@@ -133,8 +245,8 @@ def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     assert query_receipts("knowledge.query", arguments, changed)[0].digest != receipt.digest
     incomplete = query_receipts("knowledge.query", arguments, _knowledge(complete=False))
     truncated = query_receipts("knowledge.query", arguments, _knowledge(truncated=True))
-    assert (incomplete[0].lower_bound, incomplete[0].rows_cut) == (True, False)
-    assert (truncated[0].lower_bound, truncated[0].rows_cut) == (False, True)
+    assert (incomplete[0].read_cut, incomplete[0].rows_cut) == (True, False)
+    assert (truncated[0].read_cut, truncated[0].rows_cut) == (False, True)
 
 
 @pytest.mark.parametrize(
@@ -193,7 +305,7 @@ HANDLE = {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}
 
 
 @pytest.mark.parametrize(
-    ("changes", "rows_cut", "lower_bound"),
+    ("changes", "rows_cut", "read_cut"),
     [
         # A reduction names the handle of the input it grouped: every group is here.
         ({"handle": HANDLE}, False, False),
@@ -204,11 +316,21 @@ HANDLE = {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}
     ],
 )
 def test_a_cut_or_partial_live_call_says_so(
-    changes: dict[str, Any], rows_cut: bool, lower_bound: bool
+    changes: dict[str, Any], rows_cut: bool, read_cut: bool
 ) -> None:
     call = _call("c1", [["T-1", "open", 3]], **changes)
     (receipt,) = query_receipts("live.query", {}, {"calls": [call]})
-    assert (receipt.rows_cut, receipt.lower_bound) == (rows_cut, lower_bound)
+    assert (receipt.rows_cut, receipt.read_cut) == (rows_cut, read_cut)
+
+
+def test_a_partial_live_call_bounds_no_column() -> None:
+    # A live call's columns say nothing of what they measure, so one that answered in part
+    # bounds none of them: a column not known to be a count is never a lower bound.
+    call = _call("c1", [["T-1", "open", 3], ["T-2", "open", 9]], status="partial")
+    found = query_receipts("live.query", {}, {"calls": [call]})
+    assert _refused(_chart(found, "ticket", "age_days")) == "partial_values"
+    (receipt,) = found
+    assert receipt.counts == (False, False, False)
 
 
 def test_an_objects_row_missing_a_column_reads_it_as_null() -> None:

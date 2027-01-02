@@ -197,6 +197,10 @@ class RecordingCH:
         form_params: bool = False,
         dedup: bool = True,
     ) -> int:
+        from server.core.ch import _marked
+
+        # As `CHClient.execute` sends it: a mutation of rows inside a saga carries its mark.
+        sql, params = _marked(sql, params)
         self.calls.append(("execute", sql, dict(params or {}), external_data))
         return 0
 
@@ -302,6 +306,21 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
         current_auth_var.reset(token)
 
 
+@contextlib.contextmanager
+def _label_scope_kept() -> Iterator[None]:
+    """The label scope loader and the check of an org's labelled rows as they were before
+    the combination. A drive that installs a loader (`label_scope.install`) also sets the
+    check that every org may hold labelled rows, which would otherwise reach every later
+    combination, case and test in the process."""
+    from server.core import label_scope
+
+    kept = label_scope._loader, label_scope._labels_possible
+    try:
+        yield
+    finally:
+        label_scope._loader, label_scope._labels_possible = kept
+
+
 @dataclasses.dataclass
 class CaseRun:
     case: Case
@@ -358,7 +377,12 @@ async def run_case(case: Case) -> CaseRun:
         ch = RecordingCH(case.rows)
         setting_values = {k: v for k, v in combo.items() if k in fields}
         claim = combo.get("claim", "listed")
-        with _settings_applied(setting_values), _client_patched(ch), _auth_context(claim):
+        with (
+            _settings_applied(setting_values),
+            _client_patched(ch),
+            _auth_context(claim),
+            _label_scope_kept(),
+        ):
             try:
                 await case.drive(ch, combo)
             except Exception as exc:  # noqa: BLE001 — a builder that stops after its first statement still rendered it
@@ -888,7 +912,8 @@ def pending_migrations(client: Any) -> tuple[str, ...]:
     return ledger_report(applied_migrations(client), files).pending
 
 
-def _ch_client() -> Any:
+def ch_client() -> Any:
+    """A client of the ClickHouse the LOOM_CH_* environment names."""
     import clickhouse_connect
 
     port = int(os.environ.get("LOOM_CH_PORT", "8123"))
@@ -933,7 +958,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"imported {p}: {n} new shapes")
     verdicts = None
     if args.check:
-        client = _ch_client()
+        client = ch_client()
         pending = pending_migrations(client)
         if pending:
             print(

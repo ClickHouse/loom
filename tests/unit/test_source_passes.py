@@ -464,6 +464,7 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
             {"docs": {passes.LISTING: listing}, "private": {}},
             op="knowledge.source.list",
             sync_block_shown={"docs", "private"},
+            counted=True,
         )
     )
     docs = covered["docs"]
@@ -501,6 +502,7 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
             {},
             op="knowledge.source.list",
             sync_block_shown={"docs"},
+            counted=True,
         )
     )
     assert [p.pass_id for p in covered["docs"].last_good_pass] == ["p1"]
@@ -520,6 +522,7 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
             {},
             op="knowledge.source.list",
             sync_block_shown=(),
+            counted=True,
         )
     )
     assert ch.statements("last_ended_at") == ch.statements("sum(written)") == []
@@ -550,6 +553,7 @@ def test_a_mirrored_sources_coverage_reads_nothing_of_its_mirror(
             {"private": home},
             op="knowledge.source.list",
             sync_block_shown={"private"},
+            counted=True,
         )
     )
     progress = covered["private"].progress

@@ -1,6 +1,8 @@
 """A user's spellings as a user erasure's Postgres statements bind them, so that each
-matches a person as its ClickHouse-only statement does with lowerUTF8
-(`trust.names_user`), whatever the database's locale.
+matches a stored name that `str.lower()` lowers to it, whatever the database's locale. A
+ClickHouse-only statement folds the stored name and the spelling with lowerUTF8 instead
+(`ch_params.spelled`); the two agree but on a capital Python keeps and lowerUTF8 lowers (such
+as U+A7DC), which the Postgres tables keep apart from its lower case.
 
 Postgres's lower() follows the database's locale, and under C it keeps `É` as it is. So a
 statement folds a person under "C" (`predicates.pg_names_user`), which lowers ASCII letters
@@ -29,8 +31,9 @@ _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 HEAD_WRITER = f"row->>'{WRITER}'"
 
 # Per table, the values a user erasure matches a person in: a document's user and the people
-# it names; a memory's writer, and with `MEMORY_PEOPLE` the principal of each act; and all
-# of them (`PEOPLE`).
+# it names; a memory's writer, and with `MEMORY_PEOPLE` the principal of each act and the
+# writer who committed a revision, which its delivery and delivery marker name; and all of
+# them (`PEOPLE`).
 DOCUMENT_PEOPLE: Mapping[str, Sequence[str]] = {_HEADS: _DOCUMENT, _OWED: _DOCUMENT}
 MEMORY_WRITERS: Mapping[str, Sequence[str]] = {
     "loom.memory_current": (HEAD_WRITER,),
@@ -40,12 +43,16 @@ MEMORY_PEOPLE: Mapping[str, Sequence[str]] = {
     "loom.memory_current": (HEAD_WRITER, *(f"row->>'{c}'" for c in MEMORY_ACTS)),
     # The journal's writer column holds its row's writer.
     "loom.memory_journal": (WRITER, *(f"payload->'row'->>'{c}'" for c in MEMORY_ACTS)),
+    # Who committed a revision, which a copy's journal row does not hold: a delete or a
+    # pin of another writer's memory keeps that writer there.
+    "loom.memory_deliveries": (WRITER,),
+    "loom.memory_unconfirmed": (WRITER,),
 }
 PEOPLE: Mapping[str, Sequence[str]] = {**DOCUMENT_PEOPLE, **MEMORY_PEOPLE}
 
 
 def lowers_to(value: str, wanted: Container[str]) -> bool:
-    """Whether `value` lowers to one of `wanted` as lowerUTF8 lowers it."""
+    """Whether `value`, lowered by `str.lower()`, is one of `wanted`."""
     return value.lower() in wanted
 
 

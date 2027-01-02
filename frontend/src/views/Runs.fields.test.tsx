@@ -83,14 +83,24 @@ const FULL: RunRow = {
   graded_at: "",
 };
 
+// The fields besides the id that run.list sends whatever `fields` names (the server's
+// `_RUN_LIST_ALWAYS`). A row reads them, and RUNS_FIELDS leaves them out: a build that does
+// not know one refuses it as a field name.
+const ALWAYS_SENT = new Set(["counts_withheld"]);
+
 describe("Runs: the projected field list covers what the row reads", () => {
   it("RUNS_FIELDS names every field Runs.tsx reads off a row", () => {
     // Row parameters in this file are `r`; a `r.<field>` read is a field the list must carry.
     const read = new Set(Array.from(runsSource.matchAll(/\br\.([a-z_]+)/g), (m: RegExpMatchArray) => m[1]));
-    for (const field of read) expect(RUNS_FIELDS, `row reads r.${field}`).toContain(field);
+    for (const field of read) {
+      if (!ALWAYS_SENT.has(field)) expect(RUNS_FIELDS, `row reads r.${field}`).toContain(field);
+    }
     // The opened row (`open`) is a list row too: the replay reads anything else off run.get.
     const opened = new Set(Array.from(runsSource.matchAll(/\bopen\??\.([a-z_]+)/g), (m: RegExpMatchArray) => m[1]));
-    for (const field of opened) expect(RUNS_FIELDS, `the replay reads open.${field}`).toContain(field);
+    for (const field of opened) {
+      if (!ALWAYS_SENT.has(field)) expect(RUNS_FIELDS, `the replay reads open.${field}`).toContain(field);
+    }
+    for (const field of ALWAYS_SENT) expect(RUNS_FIELDS, `${field} is sent unasked`).not.toContain(field);
     expect(RUNS_FIELDS).toContain("memories_used");
     expect(RUNS_FIELDS).toContain("memories_written");
   });

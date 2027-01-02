@@ -42,6 +42,8 @@ ENTRY = "finance#0:default_label"
 HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 TESTS = "NOT hasAny(reach_removed, {ls_u0:Array(String)})"
 NAMES = "namespace IN {lk_n:Array(String)}"
+# How a read of ids without FINAL groups their versions: one group a key that holds the id.
+BY_KEY = "GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id"
 MID = "00000000-0000-0000-0000-000000000001"
 
 
@@ -237,6 +239,34 @@ async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
         "deleted, max(version) DESC, namespace LIMIT 1 BY memory_id"
         " SETTINGS select_sequential_consistency = 1"
     )
+
+
+async def test_a_status_or_version_read_by_id_judges_each_key_that_holds_the_id() -> None:
+    """Fails when a status or version read by id groups an id's versions by the name
+    alone: the newest version under any key of the name then answers, so an id a restore
+    left live under another key reads deleted once the key it was first written under is
+    deleted."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await memory_reads.versions_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) == 2
+    for statement in ch.calls:
+        assert f" {BY_KEY} HAVING " in " ".join(statement.sql.split())
+
+
+async def test_the_scope_check_of_conflict_peers_judges_each_key_that_holds_the_id(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the scope check of a conflict's peers groups an id's versions by the
+    name alone: the label condition then tests the id's newest version under any key of
+    the name, so a peer a restore left under another key is reported as hidden once the
+    scope leaves out the newest version of the key it was first written under."""
+    ch = RecordingCH(strict=False)
+    await conflicts_repo.ids_in_scope(ch, ORG, NS, [MID], WHOLE_NAMESPACE)
+    (statement,) = ch.calls
+    grouped, having = " ".join(statement.sql.split()).split(" HAVING ", 1)
+    assert grouped.endswith(f" {BY_KEY}")
+    assert "argMax(reach_removed, version) AS reach_removed" in grouped and TESTS in having
 
 
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
@@ -494,7 +524,7 @@ async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
     every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     parent = RowKey(NS, "bot", "-", "-", "k")
     await pg_memory.parent_heads(ORG, NS, [parent], ["k"], agent=None, run_id=None, **every)
-    await pg_memory.usage_rows(ORG, [NS], ["k"], **every)
+    await pg_memory.usage_rows(ORG, [NS], ["k"], agent=None, run_id=None, **every)
     assert len(calls) == 5
     for sql, args in calls:
         assert "?|" in sql and [ENTRY] in args and [NS] in args, sql
@@ -555,7 +585,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
         "memory_key": "k",
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [located])
-    ch.on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on(BY_KEY, [{"mid": readable}])
     (row,) = await conflicts_repo.list_conflicted(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     named = [readable] if hides else [hidden, readable]
     assert (row["conflict_with"], row["conflict_with_hidden"]) == (named, hides)
@@ -579,7 +609,7 @@ async def test_a_proposal_names_no_conflicting_peer_the_scope_hides_under_the_wh
 
     monkeypatch.setattr(label_scope, "_loader", load)
     page = [MemoryProposal(memory_key="k", memory_id=MID, conflict_with=[hidden, readable])]
-    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch = RecordingCH().on(BY_KEY, [{"mid": readable}])
     await proposals_ops._keep_visible_conflicts(ch, ORG, NS, page, WHOLE_NAMESPACE)
     assert page[0].conflict_with == ([readable] if hides else [hidden, readable])
     assert [TESTS in c.sql for c in ch.calls] == ([True] if hides else [])
@@ -843,6 +873,7 @@ async def test_a_gap_revision_the_scope_hides_joins_no_verdict(
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=1234.5,
+        label=await pg_admission.peer_scope(ORG, NS, 0),
     )
     assert out is not None and [r["memory_key"] for r in out[1]] == ["shown"]
     assert hiding == [(ORG, (NS,))]
@@ -1128,7 +1159,10 @@ async def test_a_hidden_heads_lock_pin_and_writer_guard_no_set(
     token = member_writes._member_write.set(True)
     try:
         for value in ("old", "new"):
-            assert await _guard_existing_row(None, _set_input(value), "") == (False, None)
+            assert await _guard_existing_row(None, _set_input(value), "", label=None) == (
+                False,
+                None,
+            )
     finally:
         member_writes._member_write.reset(token)
 

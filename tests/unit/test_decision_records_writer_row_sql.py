@@ -204,6 +204,38 @@ async def test_an_active_version_read_by_id_is_hidden_with_its_writer_row(
 
 
 @needs_clickhouse
+async def test_a_record_read_with_its_writers_label_carries_the_row_it_is_judged_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `writer_labels` each record carries the label columns of its writer's newest
+    version at the key that the label condition admits, of any type and deleted or not
+    (Erin's deleted fact at k5 carries the removal), which the run's record takes of a
+    record a reader is served, and none for a writer with no row there (Dan at k4). Under
+    a reader that leaves the removal out, the row of each record served is the row the
+    read judged it by (`writer_hidden`), and the records are those the read without it
+    serves."""
+    _reader(monkeypatch, ())
+    local = LocalCH(*SETUP)
+    got = await records.active_decision_records(ORG, NS, KEYS, writer_labels=True, ch=local)  # type: ignore[arg-type]
+    assert {r.memory_key: r.writer_label for r in got} == {
+        "k1": (0, (ENTRY,)),
+        "k2": (0, ()),
+        "k3": (0, ()),
+        "k4": None,
+        "k5": (0, (ENTRY,)),
+        "k6": (0, ()),
+    }
+    _reader(monkeypatch, (ENTRY,))
+    held = await records.active_decision_records(ORG, NS, KEYS, writer_labels=True, ch=local)  # type: ignore[arg-type]
+    assert {r.memory_key: r.writer_label for r in held} == {
+        "k2": (0, ()),
+        "k3": (0, ()),
+        "k4": None,
+    }
+    assert sorted(r.memory_key for r in held) == await _served(monkeypatch, (ENTRY,))
+
+
+@needs_clickhouse
 async def test_the_record_a_key_is_judged_by_carries_its_writer_rows_label_and_its_own() -> None:
     """`judged_record_labels`, read whatever the request reads, says a record carries a
     label by its writer's row and by its own, as the reads judge it, so a report's stored
@@ -214,6 +246,36 @@ async def test_the_record_a_key_is_judged_by_carries_its_writer_rows_label_and_i
     assert judged == {
         key: JudgedRecord(_rid(n), key in ("k1", "k5", "k6")) for key, (n, _) in RECORDS.items()
     }
+
+
+async def _mentor_count(unheld: tuple[str, ...], setup: tuple[str, ...] = SETUP) -> int:
+    """The insights mentor's count of the namespace's active records
+    (`ProfileReads.active_records`) for a reader whose label condition does not hold
+    `unheld`."""
+    from server.insights.store.mentor import ProfileReads
+
+    reads = ProfileReads(
+        ORG,
+        NS,
+        "bot",
+        86400,
+        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=LabelScope(targets=(NS,), unheld={NS: unheld} if unheld else {}),
+        ch=LocalCH(*setup),  # type: ignore[arg-type]
+    )
+    return await reads.active_records()
+
+
+@needs_clickhouse
+async def test_the_mentor_counts_no_record_whose_writer_row_the_reader_does_not_read() -> None:
+    """Fails while the mentor's count judges a record by its own label alone: the reader
+    would count Alice's record at k1 and Erin's at k5, whose rows it is not served, and the
+    count would tell their rows from no rows. It answers as a world without those rows and
+    their records answers; a reader that holds the removal counts every active record."""
+    assert await _mentor_count((ENTRY,)) == 3
+    assert await _mentor_count((ENTRY,), _setup(without=(ALICE, ERIN))) == 3
+    assert await _mentor_count(()) == len(RECORDS)
 
 
 @needs_clickhouse

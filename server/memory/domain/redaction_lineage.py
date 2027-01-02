@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
@@ -40,9 +41,15 @@ STATED_ONLY_REASONS: Final = (ERASURE_SCRUB_REASON, SOURCE_REMOVAL_SCRUB_REASON)
 
 
 def caller_redaction_reason(reason: str) -> str:
-    """`reason` when a caller of `memory.redact` may store it; raises otherwise."""
+    """`reason` when a caller of `memory.redact` may store it; raises otherwise. The
+    reasons of the stated-only scrubs and the marker of an `anonymize` expiry are theirs
+    alone: a version is told as one of theirs by its stored reason."""
     if reason in STATED_ONLY_REASONS:
         raise ValueError(f"`reason` may not be {reason!r}: a scrub of an erasure step stores it")
+    if reason.startswith(ANONYMIZED_REASON):
+        raise ValueError(
+            f"`reason` may not start with {ANONYMIZED_REASON!r}: an `anonymize` expiry stamps it"
+        )
     return reason
 
 
@@ -278,3 +285,31 @@ def same_text(sha: str, other: str) -> bool:
     A version stored without a content hash names no text, so two that hold the same
     placeholder for one are not the same text."""
     return is_content_hash(sha) and sha == other
+
+
+# Where a writer's operands are stored: (agent, user_id, session_id, memory_key).
+OperandKey = tuple[str, str, str, str]
+
+
+def operands_gone(
+    stamped: Mapping[OperandKey, Collection[str]], heads: Mapping[OperandKey, str]
+) -> list[tuple[str, str, str, str, str]]:
+    """The operands a redaction of each stamped version would delete, as (agent, user_id,
+    session_id, memory_key, content hash) with the empty string for the operands stored
+    with no hash. `stamped` holds, for each key, the content hashes of its redacted
+    versions, and `heads` the content hash of each key's live head that is not redacted;
+    a key with no such head is absent. Each redacted text the head does not hold
+    (`same_text`) takes the key's operands stored with no hash and, when the version
+    names a text (`is_content_hash`), those stated beside it. A text the head still holds
+    keeps its operands, and a key whose every redacted text is the head's loses none.
+    Sorted, each once."""
+    gone: set[tuple[str, str, str, str, str]] = set()
+    for key, hashes in stamped.items():
+        head = heads.get(key, "")
+        for sha in hashes:
+            if same_text(sha, head):
+                continue
+            gone.add((*key, ""))
+            if is_content_hash(sha):
+                gone.add((*key, sha))
+    return sorted(gone)

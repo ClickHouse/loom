@@ -425,7 +425,8 @@ class SpeakerQuotingDecision(BaseModel):
     memory_id: str
     namespace: str
     memory_key: str
-    outcome: Annotated[str, CONTENT]  # its first 200 characters
+    # Its first 200 characters; '' for a decision whose sensitivity is high.
+    outcome: Annotated[str, CONTENT]
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
@@ -447,6 +448,7 @@ class SpeakerQuotingDecision(BaseModel):
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
+    # As `SpeakerQuotingDecision.outcome`.
     outcome: Annotated[str, CONTENT]
     # As `SpeakerQuotingDecision.source_class`.
     source_class: str = ""

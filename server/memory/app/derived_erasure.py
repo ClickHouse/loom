@@ -14,7 +14,8 @@ An erased shadow row, a fact a capture drawn from per-item reads stored apart, t
 turns that capture stored beside it (`purge_turns`): the evidence rows its links name and
 the raw-turn chunks that copy them, whether or not each quotes the person, since the fact
 was judged on what it took from them. A turn another fact of the capture links goes with
-it: that fact keeps its links, with no turn text.
+it: that fact keeps its links, with no turn text. A label namespace's erasure deletes the
+turns of a shadow it finds through the rows it takes the same way (`shadow_turns`).
 
 An erased key costs one history lookup per version and one redaction per distinct text:
 a redaction also scrubs the later versions that copy its text, whose lookup then finds
@@ -29,8 +30,9 @@ many rows as a parameter carries.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import server.memory.store as memory_repo
 from server.core import pg
@@ -189,17 +191,76 @@ async def turns_left(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> dict[st
 async def _turns(org: str, ends: Sequence[tuple[MemoryKey, int]], *, apply: bool) -> dict[str, int]:
     """table -> the rows of the turns the rows of `ends` link (`apart_turns`), deleted with
     `apply`."""
-    found = await apart_turns.linked(org, ends)
+    return await _scrubbed(org, await apart_turns.linked(org, ends), apply=apply)
+
+
+async def shadow_turns(
+    org: str,
+    namespace: str,
+    named: Mapping[str, Collection[tuple[str, str]]],
+    *,
+    reached: tuple[str, Mapping[str, Any]],
+    apply: bool,
+) -> dict[str, int]:
+    """table -> the rows of the turns of the derived shadow `namespace` that `named` names
+    (evidence id -> the session and user of each row that names it), with the chunks that
+    copy them (`apart_turns.copied`), deleted with `apply`, the chunks first: a chunk's user
+    is read from the evidence row of the turn it copies. A label namespace's erasure takes
+    them so (`label_reach`). The chunks that meet `reached`, a condition with its
+    parameters, stay: the step takes those raw-turn chunks itself, after the turns, so
+    until the turns are gone a rerun and the census still find them through those
+    chunks."""
+    if not named:
+        return {}
+    found = {namespace: await apart_turns.copied(org, namespace, named)}
+    return await _scrubbed(org, found, reached=reached, apply=apply)
+
+
+LIVE_IDS_PAGE = 10_000  # not a setting: the memory ids one read of the heads binds
+
+
+async def live_ids(org: str, pairs: Collection[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+    """Those of the (namespace, memory id) `pairs` whose namespace holds a head of the id
+    under the Postgres authority, a tombstoned or expired one too
+    (`pg_memory.head_keys_by_ids`): a memory that stays, whatever ClickHouse's copy says.
+    Each namespace is asked only for its own ids, since a person's kept version in a
+    derived shadow and the shared row beside it in the target can hold one memory id. A
+    page of ids a read per namespace."""
+    by_namespace: dict[str, set[str]] = {}
+    for namespace, mid in pairs:
+        by_namespace.setdefault(namespace, set()).add(mid)
+    out: set[tuple[str, str]] = set()
+    for namespace, ids in sorted(by_namespace.items()):
+        asked = sorted(ids)
+        for start in range(0, len(asked), LIVE_IDS_PAGE):
+            page = asked[start : start + LIVE_IDS_PAGE]
+            heads = await pg_memory.head_keys_by_ids(org, namespace, page)
+            out.update((namespace, mid) for mid in heads)
+    return frozenset(out)
+
+
+async def _scrubbed(
+    org: str,
+    found: Mapping[str, apart_turns.Turns],
+    *,
+    reached: tuple[str, Mapping[str, Any]] | None = None,
+    apply: bool,
+) -> dict[str, int]:
+    """table -> the rows of the turns `found`, but the chunks that meet `reached`, deleted
+    with `apply`."""
     with sequential_reads():  # a count that misses a row would leave it
-        return await memory_repo.run_scrubs(apart_turns.scrubs(org, found), apply=apply)
+        scrubs = apart_turns.scrubs(org, found, reached=reached)
+        return await memory_repo.run_scrubs(scrubs, apply=apply)
 
 
 __all__ = [
     "HeadNow",
     "authority_heads",
     "authority_left",
+    "live_ids",
     "purge_turns",
     "redact",
+    "shadow_turns",
     "tombstone",
     "tombstone_id",
     "turns_left",

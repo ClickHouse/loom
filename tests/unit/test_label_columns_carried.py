@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
+from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import label_scope
 from server.knowledge.app import reports as reports_app
 from server.knowledge.domain import reports as report_rules
@@ -183,8 +185,14 @@ async def test_memory_set_over_a_labelled_key_keeps_the_label_on_its_dependents(
     async def stored_heads(*_a: Any, **_k: Any) -> list[Any]:
         return [head]
 
+    # The namespaces LABEL names are in the incarnations its entries name.
+    async def facts(_org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        now = {"finance": 7, "hr": 3}
+        return {n: NamespaceLabelFacts(incarnation=now.get(n, 0)) for n in names}
+
     ch = harness._CH()
     harness._wire_set(monkeypatch, ch, harness._BatchEmbedder())
+    monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
     monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
     monkeypatch.setattr("server.memory.store.live_heads_of_key", stored_heads)

@@ -70,11 +70,11 @@ The live head comes from `live_revisions`, the read `memory.get` serves its hash
 with the whole namespace as its scope (`stewardship_heads` in
 `server/memory/app/stewardship.py`). A head is reviewable when the row is live, shared,
 served by the namespace, not of high sensitivity and at most 16,384 bytes. Under the
-Postgres memory authority the read waits until ClickHouse holds what was committed.
-ClickHouse can still trail the authority's head of a key: a write committed after the
-wait began, or one whose delivery is parked. Such a memory is live: its head is read
-once more, and while ClickHouse still trails, the call answers 503 with a one-second
-retry, never `missing`.
+Postgres memory authority the read waits until ClickHouse holds what the namespace
+committed that the caller's label scope admits. ClickHouse can still trail the
+authority's head of a key: a write committed after the wait began, or one whose delivery
+is parked. Such a memory is live: its head is read once more, and while ClickHouse still
+trails, the call answers 503 with a one-second retry, never `missing`.
 
 The head is read under the caller's label scope on `loom.memory`, as `memory.get` reads
 it ([labels](labels.md#reading-labelled-rows)), so the caller's own row of a set read on
@@ -94,8 +94,28 @@ long as a row of it is left to judge: under ClickHouse the memory retention wind
 an operator or the namespace's administrator sets one, removes a deleted key's rows once
 it passes, and the item then reads `missing` with its key.
 
+Every op decides the request's store figures before its first read of
+`loom.stewardship_events` (`request_work.withhold_store_parts_under`,
+[labels](labels.md#reading-labelled-rows)). Each decides by the request's scope of the
+namespace: the list before it reads the namespace's items, and `stewardship.get`,
+`stewardship.assign` and `stewardship.review` before they read their target's rows. The
+`stewardship` section of [`curator.status`](curator.md#store-figures), the review kind of
+`namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list` derive
+the items as the list does and decide as it does. The reminder pass has no caller, and its
+status row counts its statements whatever the reads hold back. The scope's condition reads
+a label column wherever that of a memory's or a document's head read does. A document's
+head read keeps the version an open publication request lets in, and a memory's leaves it
+out, so a caller whose only label term is such a request holds the figures back before its
+first read, whatever this replica's org check has seen. Only an item's or an assigned
+target's head is read, so `Server-Timing` and the request's ledger row would otherwise
+tell a namespace whose one item is hidden from one with no item, and an assigned hidden
+target from a key nobody assigned. A read at a target's key prefix also takes its granule
+whole, so they would also tell a hidden target's rows sorted beside it from none. A scope
+that reads a label column holds them back. Under the plain filter an org that may hold a
+labelled row holds them back, and one with no label set and no removal entry keeps them.
+
 For a memory that `live_revisions` served no row for, the key's newest row under the
-namespace and under its shadow, a deleted one included, is judged by the same scope
+namespace and under its shadow, a deleted one included, is judged by the head's scope
 (`label_scope.admits` on `loom.memory`). That read (`label_heads_by_identity_keys`, the
 authority's heads under Postgres) takes the identity, the version, the deletion, the label
 columns and the writer of at most two rows a key, never a value, and runs only for the
@@ -138,7 +158,7 @@ document's head is read under the namespace alone and served only when the scope
 its own row, so a document stored in the shadow reads `missing` to a reader of its
 label, under either authority.
 
-The reminder pass has no caller and reads the plain filter, which reads no shadow, so it
+The reminder pass reads in the scope of no principal, which reads no shadow, so it
 leaves out an item whose memory or document is stored there; each pass over a namespace
 with document items sends the reads of `documents.label_split` described above, under
 either authority.
@@ -416,12 +436,18 @@ for a later pass, and the other namespaces go on.
 **What waits.** Something waits when an item under stewardship has a state other than
 `current`, or has a state and nobody to act on it: no steward that can, and no fallback
 steward that can. The counts come from the derivation `stewardship.list` serves its
-`counts.by_state` and `counts.nobody_to_act` from. The pass has no caller and reads the
-plain filter, so it counts what a reader of no label who holds every removal would be
-listed: it leaves out an item whose memory or document is stored in the namespace's
-derived shadow, which a reader of its label is listed, and counts one whose row carries
-a removal, which a caller who lacks the removal is not. A namespace whose only waiting
-item is stored in the shadow gets no reminder.
+`counts.by_state` and `counts.nobody_to_act` from. The readers of the inbox are not
+known, so the pass reads every count in the [label scope](labels.md#reading-labelled-rows)
+of no principal: the rows every reader of the namespace reads. It leaves out an item
+whose memory or document is stored in the namespace's derived shadow, which a reader of
+its label is listed, and one whose row carries a removal entry whose rule lapsed, which a
+reader the rule still admits is listed; past `label_removals_max` entries it leaves out
+every row that carries one. So no count a reader of the inbox is sent depends on a row
+that some reader's labels hide. A namespace whose only waiting items are such rows gets no
+reminder, and a pass that finds nothing else waiting cancels an open one (reason
+`nothing waits`). A turn whose removal entries cannot be read would hide every row that
+carries one, rows a reader of the inbox may read, so it ends as an unread count does:
+nothing is posted or cancelled, and a later pass reads the namespace again.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
@@ -442,24 +468,34 @@ is shown and causes no post; the oldest one causes a post once it has waited the
 days a review is due in. Open marks are counted the same way: the number holds moved
 code and labelled body changes too, so the objective words it as "3 document sections to
 recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
+The pass counts the open marks in the scope it reads the items in: the marks stored under
+the namespace's own name of the documents every reader of the namespace reads, none of a
+document that carries a removal entry whose rule lapsed and none of a document stored in
+the derived shadow. `namespace.worklist` counts for its caller only the marks of the
+documents that caller's labels let them read.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored
 for the namespace:
 
-| Key                   | Counts                                                                                             | Posts a reminder | Absent when                                                                     |
-| --------------------- | -------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------- |
-| `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, or the row is older than two cadences.      |
-| `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, or the row is older than two cadences. |
-| `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                               |
+| Key                   | Counts                                                                                             | Posts a reminder | Absent when                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, the row is older than two cadences, or the scope may leave a row out.      |
+| `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, the row is older than two cadences, or the scope may leave a row out. |
+| `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                                                              |
 
 None of the three is in the map while the curator worker is off or the namespace's
 curator mode is `off` (the table is then not read), or before the namespace's first
 pass stored a row: turning the mode on tells nobody that counts stopped. A count is
 present with 0 when its report ran and found none, and absent when it did not run, so an
-absent key never reads as zero. A warning, an info finding and a worklist kind are in
-neither number. The objective words the three as "2 critical audit findings",
-"1 validation error" and "daily findings are no longer stored".
+absent key never reads as zero. The curator's pass counted every row of the namespace,
+so while the scope may leave a row out, by a removal entry whose rule lapsed or past
+`label_removals_max` entries, neither number is read (`codes.pass_figures_served`,
+decided by the label state alone): the reminder sends no count that may hold a row some
+reader's labels hide, and `findings_not_stored` still says whether the
+counts stopped. A warning, an info finding and a worklist kind are in neither number.
+The objective words the three as "2 critical audit findings", "1 validation error" and
+"daily findings are no longer stored".
 
 One key counts the namespace's [schema checks](schema-checks.md#in-the-weekly-reminder):
 
@@ -562,20 +598,24 @@ past which a token is refused: a steward whose sign-in is revoked must not read 
 to act. A process that runs the workers reads the list at its start and again every
 `jwt_revocation_cache_ttl_seconds`, whether it also serves requests or is the workers'
 own process, and logs each read that fails; a serving process with sign-in required also
-reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
-stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
-A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
-again. The list is judged once, where a pass starts; a pass that started runs to its
-end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
-seconds. A namespace is read only when the deployment's workers may read it: one whose
-classification cannot be read is skipped, and so is a restricted one while
-`LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
-after the pass has written its `namespace.restricted_access` audit row under the actor
-`worker:namespace_reminder`; a row that is not written ends the namespace's turn, and
-the counts of proposals, reports, drafts and schema checks are read after that row with
-the items. The two reads of the pass's own reminder tasks come before these gates, so a
-namespace that holds the week's task and no open one costs a handful of statements. The
-inbox is checked to be the namespace's own again at each post.
+reports its own list on [`/v1/health`](../operations/monitoring.md#v1health), as
+`revocation_not_loaded` until its first read lands and, once it stopped refreshing, as
+`revocation_stale` and past the bound as `revocation_too_stale`. The workers' own
+process (`LOOM_WORKERS_PROCESS=child`, the default) answers no `/v1/health`: with
+sign-in required and metrics exported, its list shows under the same three codes as its
+`loom.health.problems` series (1 while open). A pass the list holds posts and cancels
+nothing, and the next pass, an hour later, tries again. The list is judged once, where a
+pass starts; a pass that started runs to its end: it starts no namespace later than 600
+seconds into the pass and its deadline is 900 seconds. A namespace is read only when the
+deployment's workers may read it: one whose classification cannot be read is skipped,
+and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
+namespace that is served is read only after the pass has written its
+`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
+row that is not written ends the namespace's turn, and the counts of proposals, reports,
+drafts and schema checks are read after that row with the items. The two reads of the
+pass's own reminder tasks come before these gates, so a namespace that holds the week's
+task and no open one costs a handful of statements. The inbox is checked to be the
+namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the

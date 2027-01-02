@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from server.auth import machines
 from server.auth.context import caller_in, current_auth
+from server.auth.fail_closed import private_answer
 from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
@@ -41,7 +42,7 @@ from server.core.ch import (
     query_step_tag,
 )
 from server.core.datetimes import naive_utc_now
-from server.core.diagnostics import log_apart, private_work
+from server.core.diagnostics import log_apart
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -146,11 +147,11 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead, split_chunk_key
-from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
+from server.memory.store.code_links import StoredAt
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -441,10 +442,19 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
     # The passage is built from several chunks: it takes the strictest of their classes,
-    # each read with its parent key's rows under any identity of the namespace.
+    # each read with its parent key's rows under any agent, session and run of the
+    # namespace, inside the read's user bound: a row of another user classes no chunk.
     copied = chunk_class(
         *await with_parent_classes(
-            rows, org=input.org, namespace=input.namespace, session_id=None, session_ids=[], ch=ch
+            rows,
+            org=input.org,
+            namespace=input.namespace,
+            agent="*",
+            user_id=bound,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            ch=ch,
         )
     )
 
@@ -755,14 +765,14 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
 async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
     """The live row `memory.get_by_id` would serve the caller for `memory_id` in
     `namespace`, or None: a tombstoned or absent row, one outside the request's read
-    scope, or a `high` row past its retention. Nothing of the row is served, so no read
-    receipt and no sensitive-read audit is recorded."""
+    scope, or a row past its expiry. Nothing of the row is served, so no read receipt
+    and no sensitive-read audit is recorded."""
     import server.memory.store as memory_repo
 
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None or lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
+    if row is None or protection.expired(row):
         return None
     return row
 
@@ -1163,7 +1173,7 @@ async def _row_get(
         or (row.memory_type == "decision" and "use_guidance" in input.fields)
     )
 
-    async def code_states() -> dict[str, CodeStateOut]:
+    async def code_states() -> dict[StoredAt, CodeStateOut]:
         if not (wants_states(input.fields) or wants_dependencies(input.fields)):
             return {}
         return await read_states("memory.get", input.org, [row], within_s=None)
@@ -1239,8 +1249,8 @@ async def _row_get(
         label=await labels.view_of(input.org, row, disclosable=True),
         **served,
     )
-    set_states([out], states)
-    set_dependencies(out, states)
+    set_states([(out, row)], states)
+    set_dependencies(out, row, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if governed_by:
         _item_words(out, trust, input.namespace, governed_by)
@@ -1809,6 +1819,11 @@ async def _retire_other_names(
     return counts
 
 
+# What a failure judging the summaries of versions a delete's caller is not served logs
+# where the request's diagnostics withhold lines (`diagnostics.log_apart`).
+_SUMMARIES_UNJUDGED_WITHHELD = "summaries of versions a request is not served were left unjudged"
+
+
 async def _delete_unserved(
     rows: Sequence[Any], asked: Any, *, judge: bool = True, beside: bool = False
 ) -> bool:
@@ -1880,6 +1895,7 @@ async def _delete_each_unserved(
             log_apart(
                 log,
                 logging.WARNING,
+                _SUMMARIES_UNJUDGED_WITHHELD,
                 "memory.delete: summaries of versions the caller is not served unjudged: %s",
                 error_summary(e),
             )
@@ -1896,6 +1912,7 @@ async def _judge_unserved_apart(row: Any) -> None:
         1,
         functools.partial(_judge_unserved_summaries, row),
         left="summaries of versions the caller is not served unjudged",
+        withheld=_SUMMARIES_UNJUDGED_WITHHELD,
     )
 
 
@@ -3540,7 +3557,8 @@ async def _memory_get_by_id_at(
         return missing()
     # A per-item decision's key is read as private work until its item's list admits the
     # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
-    with private_work() if collection else nullcontext():
+    # A label condition that could not verify still marks the request's ledger row.
+    with private_answer(bool(collection)):
         key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
         return missing()
@@ -3552,6 +3570,8 @@ async def _memory_get_by_id_at(
     )
     if collection and not item:
         return missing()
+    if collection:
+        decision_mirror.note_admitted_item(input.org, collection, namespace, key[3], item)
     read = await past_time.read_keys(
         input.org,
         namespace,
@@ -3640,10 +3660,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention), and for an id
-    whose lookup found no namespace the caller reads it in. It is the answer for an id no
-    namespace holds, so the call's ledger row names no namespace either and the answer
-    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or past its expiry), and for an id whose lookup
+    found no namespace the caller reads it in. It is the answer for an id no namespace
+    holds, so the call's ledger row names no namespace either and the answer carries no
+    `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3698,7 +3718,8 @@ async def handle_memory_get_by_id(
         return _not_served() if in_namespace is None else MemoryGetByIdOutput(found=False)
     # A per-item decision's row is read as private work until its item's list admits the
     # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
-    with private_work() if collection else nullcontext():
+    # A label condition that could not verify still marks the request's ledger row.
+    with private_answer(bool(collection)):
         row = await memory_repo.get_by_id(
             input.memory_id,
             org=input.org,
@@ -3714,11 +3735,10 @@ async def handle_memory_get_by_id(
     item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
     if collection and not item:
         return _not_served()
-    # Only a row within retention can be served. The id lookup may have checked
-    # the reviewer without marking the answer for the documents the row used.
-    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()) or not await per_item_marks.served(
-        input.org, namespace, [row]
-    ):
+    # A row past its expiry is served to nobody, as memory.get serves its key to nobody.
+    # The id lookup may have checked the reviewer without marking the answer for the
+    # documents the row used.
+    if protection.expired(row) or not await per_item_marks.served(input.org, namespace, [row]):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"
@@ -3802,7 +3822,7 @@ async def handle_memory_get_by_id(
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:
-        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
+        set_states([(out, row)], await read_states("memory.get_by_id", input.org, [row]))
     if input.with_entity_types and omit_value:
         # The row's entity names are its content: the answer serves none, so it types none.
         out.entity_types, out._entity_types_read = {}, True
@@ -3816,10 +3836,16 @@ async def handle_memory_get_by_id(
 
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
     """The item `row`, read by id in `collection`'s mirror, governs from when it is a
-    per-item decision the list of that item admits the caller to now; '' otherwise."""
+    per-item decision the list of that item admits the caller to now; '' otherwise. An
+    admitted decision's key and item then ride the call's access rows under the collection
+    (`decision_mirror.note_admitted_item`)."""
     if row.memory_type != "decision":
         return ""
-    return await decision_mirror.admitted_item(org, collection, mirror, str(row.memory_key))
+    key = str(row.memory_key)
+    item = await decision_mirror.admitted_item(org, collection, mirror, key)
+    if item:
+        decision_mirror.note_admitted_item(org, collection, mirror, key, item, row)
+    return item
 
 
 def _as_per_item(out: MemoryGetByIdOutput, collection: str) -> None:

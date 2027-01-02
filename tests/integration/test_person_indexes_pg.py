@@ -128,11 +128,11 @@ _SMALL_ORGS = (
 @pytest.fixture
 async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The server's pool on a migrated database of the test's own, the copies of the single
-    sign-on links, the alias rows and the service accounts taken as passed, and a connection
-    to it with the server's JSON codecs."""
+    sign-on links, the alias rows, the service accounts and the grants taken as passed, and a
+    connection to it with the server's JSON codecs."""
     import asyncpg
 
-    passed = {pg_sso_links.STEP, pg_alias_rows.STEP, pg_service_accounts.STEP}
+    passed = {pg_sso_links.STEP, pg_alias_rows.STEP, pg_service_accounts.STEP, pg_grants.STEP}
     monkeypatch.setattr(mode_steps, "_passed", passed)
     async with own_database() as dsn:
         await pg.close_pool()
@@ -238,6 +238,10 @@ def _reads(person: str) -> dict[str, Read]:
             {grants},
         ),
         "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
+        "grant subjects": (
+            lambda: pg_grants.subject_candidates(ORG, person),
+            {grants, "namespace_grants_wide_subjects"},
+        ),
         "administered tokens": (
             lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
@@ -323,6 +327,41 @@ async def test_each_read_in_a_large_org_beside_many_small_ones_reads_the_person(
     found = await grant_cache._read(ORG, person)
     assert found.held == (person, person, person, "alias@example.com")
     await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
+
+
+async def test_the_grant_subjects_read_are_each_case_and_each_one_wider_than_ascii(
+    admin: Any,
+) -> None:
+    """Every spelling of the org's grants that may fold to the name, each once and of any
+    status: one whose ASCII letters do, and each wider than ASCII for the caller to fold.
+    Fails when either probe drops a row, or a row both match comes back twice."""
+    rows = [
+        (ORG, "one", "Zo\u00eb@example.com", "active"),
+        (ORG, "one", "zo\u00eb@example.com", "active"),
+        (ORG, "two", "zo\u00eb@example.com", "active"),
+        (ORG, "two", "\u0141ukasz@example.com", "active"),
+        (ORG, "one", "Ann@example.com", "active"),
+        (ORG, "two", "ann@example.com", "revoked"),
+        (ORG, "two", "annette@example.com", "active"),
+        ("acme", "one", "ANN@example.com", "active"),
+        ("acme", "one", "ZO\u00cb@example.com", "active"),
+    ]
+    await admin.executemany(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status)"
+        " VALUES ($1, $2, $3, 'viewer', $4)",
+        rows,
+    )
+    wide = ["Zo\u00eb@example.com", "zo\u00eb@example.com", "\u0141ukasz@example.com"]
+
+    async def read(name: str, **kw: Any) -> list[str]:
+        return sorted(await pg_grants.subject_candidates(ORG, name, **kw))
+
+    assert await read("zo\u00eb@example.com") == sorted(wide)
+    assert await read("ann@example.com") == sorted([*wide, "Ann@example.com", "ann@example.com"])
+    assert await read("ann@example.com", namespaces=["one"]) == sorted(
+        ["Ann@example.com", *wide[:2]]
+    )
+    assert await pg_grants.granted_namespaces(ORG, ["ANN@example.com"]) == ["one", "two"]
 
 
 async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(

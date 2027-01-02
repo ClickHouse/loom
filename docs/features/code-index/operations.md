@@ -822,7 +822,12 @@ no site.
 
 For a prose question, `code.search` favors implementation files over tests,
 benchmarks, lockfiles, CI workflows and documentation trees. A question that
-names a file or asks about one of those categories keeps its usual ranking.
+asks about one of those categories keeps its usual ranking. Naming a source
+file keeps the penalty for test filenames. For example, if a long bug report
+names both `test_requests.py` and `requests/sessions.py` in a traceback,
+search lowers the test file's score unless the opening asks for tests.
+Naming only `test_requests.py` keeps its usual score.
+
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
 directory matches the repository name. A tour also ranks licenses, locale
@@ -1000,9 +1005,10 @@ memory was written against. Where the branch's files cannot be read, the lesson
 carries trunk's last `code_state` and `rev`, and its `use_guidance` is decided
 with the code state unknown, so it never reads `follow_if_applicable`.
 
-`code.search` has no response token cap by default. Set
-`LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
-`0` means unlimited. A request's `token_budget` overrides that default, including
+HTTP `code.search` and explicit MCP source requests have no response token
+cap by default. Set `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token
+count to set a deployment default. The value `0` means unlimited.
+A request's `token_budget` overrides that default, including
 `token_budget: 0` for an unlimited response. This applies to HTTP and to an MCP reply
 with source, cursor pages and searches across repositories. `top_k` still limits the
 number of results per page, and `bodies: "none"` still returns pointers without code bodies.
@@ -1112,12 +1118,38 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes
-`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
-Use places to locate code. When an answer depends on the order of checks,
-a return value or an exception, use `bodies: "auto"` to request source.
-This can cost more tokens. If you already know the file and line range,
-request just the missing lines with `code.read`.
+Over MCP, `code.search` lists places for location, test and documentation
+lookups. On a `coding` connection, a clear behavior question such as
+`What does read(0) return?` can bring back source on the first page.
+The question can describe a test input. If it also asks for the test,
+callers or a definition, Loom lists places.
+
+For a behavior question that omits both `bodies` and `token_budget`, Loom
+uses `bodies: "auto"` with a budget of 2,400 estimated tokens or the
+deployment's smaller positive `LOOM_CODE_SEARCH_TOKEN_BUDGET`. The budget
+includes linked lessons.
+
+This default applies to a single index. A cursor, namespace list or repository
+group keeps the usual places reply. So does a deployment that sets
+`LOOM_CODE_SEARCH_BODIES_DEFAULT=none` or changes the default value of
+`LOOM_CODE_SEARCH_PLACES_TOKEN_BUDGET` or `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES`.
+To keep places for a behavior question, pass only a `token_budget` with your
+query. To request source on any page, pass `bodies: "auto"`.
+
+Keep the full behavior question in `query`. Leaving out an input or a
+second call can hide the code that determines the answer. The `graph`
+profile's `loom_op` example sets a budget for the source and locations.
+
+```json
+{
+  "op": "code.search",
+  "arguments": { "query": "What does read(0) return?", "bodies": "auto", "token_budget": 2400 }
+}
+```
+
+If the result leaves a branch or return value unclear, use `code.read`
+with `ranges` to request just the missing lines. If you already know the
+file and line range, call `code.read` directly.
 
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
 It normally shows up to two matching `lines` of at most 120 characters each.
@@ -1204,9 +1236,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
-  `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
-  The budget bounds the places alone. The op reads every body without a budget,
-  and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+  `has_more` is true. A call's `token_budget` replaces the 600. The value
+  `0` means no limit. This budget applies to the places alone. The op reads
+  every body without a budget, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does
+  not apply.
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
@@ -1409,31 +1442,54 @@ when more than 2,000 lay past the cursor it counts no further, and `remaining_lo
 is true. The index page lists the first 500 modules, each with its first purpose sentence
 or `not drafted yet`, then how many more. Each purpose is read from the module's newest
 open draft from code, else from its live document, so every caller is given the same page.
-The page is stored with the strictest class its purposes are read by. A draft records in
-its metadata where the purpose it prints came from, in the word its row answers
-(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
-caller's own open draft is read by the class that draft stores. Any other is read as
-`imported`: a purpose quoted from the repository, one whose draft records no origin, and
-one of another caller's draft or of a live document, since the row that states it does not
-show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
-cap stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-module whose path a document's `paths` entry cannot hold is passed over with
-`paths_refused_skipped`, and a one-path call on it answers 422.
+The page is stored with the strictest class its purposes are read by. A draft records
+in its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote
+for the caller's own open draft is read by the class that draft stores. Any other is
+read as `imported`: a purpose quoted from the repository, one whose draft records no
+origin, and one of another caller's draft or of a live document, since the row that
+states it does not show that the caller wrote it. A page that prints no purpose is
+stored `derived`. A drafts cap stops a tree with `stopped` and the rows written so
+far. A document a person protected against agents' writes refuses an agent's call
+before any model is asked: a tree passes it over and reports `protected_skipped` in
+`degraded`, and a one-path call answers 423. A document you do not read counts as
+none, its protection too: a draft at an address whose live document you do not read is
+held as at an address that holds nothing and removes that document, as any write of
+yours there does, with a model or without one. Under a protected prefix it is refused
+as at an address that holds nothing, the 423 naming the prefix's setter. The document
+goes when the draft is stored, before anyone reviews it, and rejecting the draft does
+not bring it back. Where a legal hold covers that document, the draft is refused
+before any model is asked: a tree passes it over with `row_key_held_skipped`, and a
+one-path call answers 422 `row_key_held`. A module whose path a document's `paths`
+entry cannot hold is passed over with `paths_refused_skipped`, and a one-path call on
+it answers 422.
 
-Refusals: a repository the caller cannot read answers as missing (404); a path that is not
-indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
-a repository with no indexed head answers 409 with `reason: index_not_ready`, and one whose
-index could not be read answers a retryable 503 with `reason: index_unread`; a caller who
-may not write the target answers 403 with `reason: namespace_role`, in maintainer words on a
-trunk. Until every replica runs a build that reads drafts of new documents, the op answers
-503 with `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule
-350). For a repository another Loom instance indexes, a document is drafted only while no
-shipped index is half applied, since the index then holds rows of two commits: the op
-answers 503 with `reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose
-apply failed stays half applied until a complete snapshot is shipped. A shipment applied
-while a document's files and facts are read has them read again.
+Refusals: a repository the caller cannot read answers as missing (404); while the label
+state of the target cannot be read or verified, every call answers a retryable 503 with
+`reason: label_state_unavailable` before it reads a document or asks a model, since it
+could not tell a document you read from one you do not and would remove it, and so it
+does while the org holds more label removals than `label_removals_max`, until the org
+holds fewer or an operator raises it past them. Where the target's derived shadow holds
+more label sets than one read loads (50,000), or more label sets that carry items than
+one request checks (1,000) or item rows (20,000), the label sets of the documents at
+each address are judged by their ids before any model is asked for it, or at its write
+where none is. The call then answers the retryable 503 only where those sets could not
+be read or a document was stored at the address since under another set, and a 503 with
+that reason that is not retryable and carries no `retry_after_s` where those sets
+themselves pass the item bounds: no setting raises them, so the same call is refused
+again, and a tree passes such a module over with `labels_past_bound_skipped`; a path
+that is not indexed answers 404 with `reason: path_not_indexed`, the head and the
+closest indexed paths; a repository with no indexed head answers 409 with
+`reason: index_not_ready`, and one whose index could not be read answers a retryable 503
+with `reason: index_unread`; a caller who may not write the target answers 403 with
+`reason: namespace_role`, in maintainer words on a trunk. Until every replica runs a
+build that reads drafts of new documents, the op answers 503 with `retry_after_s`
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350). For a repository
+another Loom instance indexes, a document is drafted only while no shipped index is half
+applied, since the index then holds rows of two commits: the op answers 503 with
+`reason: shipment_unfinished` and `retry_after_s` 60. A shipment whose apply failed
+stays half applied until a complete snapshot is shipped. A shipment applied while a
+document's files and facts are read has them read again.
 
 `code.draft_targets` is the read behind the dashboard's draft buttons: for one indexed
 file of the repository's trunk it lists the file's directory and, when the file sits

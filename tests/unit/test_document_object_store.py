@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 import threading
 import weakref
 from collections.abc import Awaitable, Callable
@@ -945,6 +946,21 @@ def test_object_residue_reopens_the_documents_step() -> None:
     assert erasure_census.steps_to_reopen({erasure_census.OBJECT_RESIDUE: 1}, "namespace") == {
         "documents.tombstone"
     }
+
+
+def test_a_bucket_error_is_a_boto3_calls_and_none_without_boto3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an error that is no boto3 call's, such as a dropped connection, is taken
+    for the bucket's, or when a botocore error that is an OSError is not, or when the check
+    raises where boto3 is not installed."""
+    from botocore.exceptions import SSLError
+
+    assert object_store.is_bucket_error(client_error("AccessDenied"))
+    assert object_store.is_bucket_error(SSLError(endpoint_url="https://b/", error="verify"))
+    assert not object_store.is_bucket_error(ConnectionResetError("connection reset"))
+    monkeypatch.setitem(sys.modules, "botocore.exceptions", None)
+    assert not object_store.is_bucket_error(ConnectionResetError("connection reset"))
 
 
 def test_the_s3_store_needs_a_bucket_and_a_clean_prefix() -> None:
@@ -2092,7 +2108,7 @@ def test_a_namespace_verify_counts_the_bucket_objects_left(
     monkeypatch.setattr("server.auth.aliases.verified_spellings", spellings)
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError):
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder, {"detail": ""}))
     assert holder["per_table"] == {"loom.chunks": 0, erasure_census.OBJECT_RESIDUE: 3}
     holder = {}
     assert asyncio.run(saga_steps._step_verify_residue("o", "user_id", "u", holder)) == 0

@@ -257,18 +257,20 @@ materialized view on every insert; it is the history that `memory.history`,
 
 A history row carries `version` (the write's nanosecond epoch), `written_at`, `value`,
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
-`redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
+`redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. It also
+carries the version's `tags`, its attestation (`verified_by`, `verified_at`,
+`verified_sha256`) and its lock (`lock_mode`, `lock_reason`, `lock_until`). `created_at`
 is the row's first write and repeats on every version. `actor` is who wrote the value
 the version holds, which for a version that changes only the row's state is the writer
 of the version before it ([who wrote it](#who-wrote-it-actor-and-source-class)).
-`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value
-the version serves: the hash
-`memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
-results take. Under the ClickHouse authority an object's stored text can hold a null
-member, an empty object, a whole float or a dotted key that the served value drops or
-renders otherwise, so the hash of that text can differ. Under the Postgres authority a
-head serves its stored text. A history row's `value` is the stored text, so for such an
-object under ClickHouse `content_sha256` is not the hash of `value`.
+`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value the
+version serves: the hash `memory.get` answers for it as the head, which
+`if_match_sha256` and a required suite's results take. Under the ClickHouse authority an
+object's stored text can hold a null member, an empty object, a whole float or a dotted
+key that the served value drops or renders otherwise, so the hash of that text can
+differ. Under the Postgres authority a head serves its stored text. A history row's
+`value` is the stored text, so for such an object under ClickHouse `content_sha256` is
+not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
 `memory.reject` was called with (at most 512 characters), or the one stored for a
@@ -349,13 +351,18 @@ namespace's retention window and a key labelled `high` in any version whose row 
 its expiry list no revisions. Neither does a key whose newest write has not reached the
 version history yet: a read of one of its versions answers `pending` until it has. A key
 deleted and written again lists no revision of the earlier life once the retention
-window has removed that life. Every revision of a key an expiry anonymized is listed as
-its redaction marker, with no text or hash. The anonymized revision's `redaction_reason`
+window has removed that life. Every revision of a key at or below the newest revision an
+expiry anonymized is listed as its redaction marker, with no text or hash, and a revision
+written after it is listed as any other. The anonymized revision's `redaction_reason`
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
 earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
 text copied from outside Loom, and only the anonymized revision names the class it was
-written under. A revision whose text matches a deletion is listed with
-`withheld: "refused"` and no text.
+written under. A `memory.redact` of the anonymized revision leaves that reason as stored
+([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
+deletion is listed with `withheld: "refused"` and no text. A revision listed without its
+text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no
+`set-aside-note:`, `sensitivity:` or `attribute:` tag, each taken from that text or
+written about it; it keeps `verified_by`, `verified_at`, `lock_mode` and `lock_until`.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -744,6 +751,21 @@ The response counts links by scope, so a check can tell a cited fact from a loos
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
 
+`loom.memory_belief_sources` keeps one row per namespace, key and turn, with no memory id
+in its key: another user's row can share the key, so a later link of another memory with
+the same key replaces a memory's link to a turn, and a later live link ends a tombstone.
+`memory.evidence` reads each link by its latest row, the one a merge keeps, and lists the
+links whose latest row names the memory and is live, oldest first by that row. Where the
+rows carry different seconds of `created_at`, the answer is the same before a merge as
+after it: a turn two memories link in different seconds is listed for the memory of the
+later link alone, and a link written again in a later second than its tombstone is listed. `created_at` is whole
+seconds. A tombstone wins a tie, so a link written again in its tombstone's second is left
+out until a merge keeps the row written last, and of two live links of one second the read
+takes the first it meets until a merge keeps the one written last. A turn linked under both
+the namespace and its derived shadow is listed once, with the span of its latest link. The
+evidence count of `memory.backlinks` judges each link of the key's live memories the caller
+reads by its latest row the same way.
+
 An item also names the recorded turn it came from. A capture may send each message's
 `msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
 Code and Codex plugins send the transcript row's id, or the turn journal's, which their
@@ -766,7 +788,10 @@ recorded, was deleted or is out of reach.
 ## Lineage
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
-  `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
+  `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items. An item
+  carries its source memory's text while that memory is live, readable to the caller and
+  not `high`, read under the Postgres authority from the authority's heads; any other
+  source leaves the item's text empty, as for a source that no longer exists.
 - A session digest lists the keys it compressed, a current-state observation the key of the
   memory row it repeats and a derived aggregate the keys of the memories whose derived
   facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an
@@ -776,8 +801,14 @@ recorded, was deleted or is out of reach.
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
   `review`, `import`, `auto` or `unknown`.
 - `memory.backlinks` is the inverse: what points at a row. Its `evidence_count` counts
-  the live source links of the key's live memories that the caller reads, and none of a
-  deleted memory or of another row of the key the caller does not read.
+  the turns linked by the live source links of the key's live memories that the caller
+  reads. It counts each turn once, however many memories link it, under the namespace or
+  its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
+  counts none of a deleted memory or of another row of the key the caller does not read.
+  With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
+  key, and leaves every list empty. A key held only by rows the caller does not read
+  answers, in either form, as a key nothing names: `found` false, nothing listed or
+  counted, and, besides the key check, the statements such a key sends.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.
@@ -822,6 +853,9 @@ with who verified each and when
 
 - An edit makes an attestation `stale` until someone re-verifies, except that a person's
   own edit of a text a person verified verifies the new text under the editor's name.
+  `memory.history` serves `verified_sha256` on a version whose served text it names: a
+  version that carries the attestation of an earlier text lists who attested and when,
+  and no hash ([versions](#versions-memoryhistory)).
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too.
@@ -1231,6 +1265,29 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
+The reason it stamps is the call's `reason` and `redacted_by`, joined by `|`. Where the
+call names a version an expiry anonymized, that version is scrubbed like any other and
+keeps the reason the expiry stamped, which starts with the expiry's marker,
+`expired:anonymize`: its `redaction_reason` stays as stored, the `|<expire_reason>` its
+write gave included, and its `redacted_at` takes the call's time. A later copy of that
+version (a delete's tombstone, for one) and a profile version built from the memory whose
+reason starts with the marker are scrubbed with it the same way, at each call that reaches
+them. The call's own `reason` and `redacted_by` are not written on such a version: the
+call's audit row names the memory, the version and `redacted_by` as sent and keeps the
+length of the `reason`; where the deployment keeps a governance journal, the call's record
+in it names the token's actor, the memory and the version; and under the Postgres memory
+authority the `loom.memory_redactions` row of the version the call names holds both for
+the journal's horizon after the call. After a restore of the Postgres memory authority,
+`loom reconcile` runs that redaction again where ClickHouse records it after the restore
+point, with no reason and no actor ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)), and the row then
+holds the time of the replay and neither. `memory.history` and `run.reliance` answer an
+earlier version the expiry's version redacts with the `redacted_at` of the key's newest
+version whose reason starts with the marker, so with the call's time once that version is
+scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
+version with its own `redacted_at`. A `reason` that starts with `expired:anonymize` is
+refused: the marker is the expiry's alone.
+
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
@@ -1293,16 +1350,23 @@ that deletes operands, one the live head stated included, since no column names 
 it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
 version of the key: an entry that restates the stored row unchanged writes none. The
 operands are deleted before the version is stamped, so a redaction that fails there
-stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
-`memory.redact` on each `(memory_id, version)` stamped `redacted_at` before it, which
-deletes the operands of its text. The step leaves out a version whose reason, the part of
-`redaction_reason` before its `|`, starts with `expired:anonymize`, an expiry's marker
-that holds no text, and every version of a key one of whose versions has the reason
-exactly `person erasure` or `source removal`: a person erasure or a decision's removal
-scrubbed that version and kept typed records of the key, which a `memory.redact` at the
-key, a caller's redaction, deletes. At any other key a version whose reason is
-`person erasure` followed by an erasure id is repeated like any other: that scrub kept no
-record ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+stamps nothing. After an upgrade from a server that stored no hash, once every live server
+process stores the hash, the `redacted_operand_sweep` worker deletes, at each key that
+holds a redacted version, the operands stated beside a redacted text the key's live head
+does not hold and, with any such text, the key's operands stored with no hash. It deletes
+nothing else. No lock on the key holds it, as none holds a recorded redaction that is
+replayed: each redaction was allowed when it was made, so a key whose live head a lock
+holds loses its operands stored with no hash with the rest. A version whose reason, the
+part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
+marker and counts as none, and so does a profile version a builder folded, which a
+redaction of a memory it was built from stamps while it deletes no operand at the
+profile's key. Under the Postgres memory authority the worker starts once ClickHouse holds
+the row of every version redacted while a server process that stored no hash could still
+write; a parked delivery of such a version holds the start until it is sent (`loom
+deliveries release`), and the worker's log names the org and namespace of one such
+delivery. The worker reads each key once; a `memory.redact` of a version deletes its
+operands whenever the version was redacted ([rolling
+upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
@@ -1415,11 +1479,12 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 ## Rolling a namespace back: `namespace.rollback`
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
-`as_of` as the new head, and tombstones keys created after it. The rollback is itself new
-versions, so it can be undone the same way. A version it reinstates carries the `actor`
-of the version it reinstates, the tombstone of a key it removes carries that of the
-version it was written over, and the rollback's audit row names who rolled back
-([who removed a memory](#who-removed-a-memory)).
+`as_of` as the new head, or the version an `anonymize` expiry wrote of the key since
+(below), and tombstones keys created after it. The rollback is itself new versions, so it
+can be undone the same way, except for a key it set back to an anonymized version. A
+version it reinstates carries the `actor` of the version it reinstates, the tombstone of a
+key it removes carries that of the version it was written over, and the rollback's audit
+row names who rolled back ([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1429,16 +1494,67 @@ version it was written over, and the rollback's audit row names who rolled back
   whose live row already holds what its version at `as_of` held, a delete then and now or
   a key an earlier rollback returned, is not planned again, so the same rollback sent
   again goes on from where the last one stopped.
+- A key that holds, above `as_of`, a version that carries the `redaction_reason` of an
+  [`anonymize` expiry](./retention-and-erasure.md#writer-set-expiry) goes back to the
+  newest such version, in the name that stores it, not to its version at `as_of`: a read
+  of the past answers every version at or below that one as its redaction marker. It is
+  the version the expiry wrote, with its marker value, `redacted_at` and
+  `redaction_reason`, or a version that kept the marker since, such as a delete of the
+  anonymized row, which is written as a delete. So an `as_of` after the expiry and before
+  such a later version sets the key back to the later version too. A key whose live row
+  is that version is not planned. A key created after `as_of` is tombstoned as any other,
+  and so is one that was a delete at `as_of` and written again since, whose anonymized
+  version is of that later life. Every version stored at the key under the name counts,
+  whoever it is kept for: a read of the past leaves another person's kept version out,
+  and the rollback does not, as it takes the newest version at or before `as_of` for the
+  key's version then whoever reads it. So where two people's kept versions are stored at
+  one key, the key goes back to the newest version that carries the marker, and a caller
+  who does not read that version sees the key go out of its reads (below). The version
+  written becomes the key's newest anonymized version, so `memory.history` lists every
+  version below it as its redaction marker, a value written between the expiry and the
+  rollback included, and a later rollback to a time before it sets the key back to that
+  version, not to the value. The rows stay stored. A key to reinstate whose live row an
+  expiry anonymized after the plan read it and before a batch reads its live rows stays
+  that row, and counts under `skipped_already_gone`. On ClickHouse alone, in a namespace
+  the caller reads whole, an expiry that lands between a batch's read of its live rows and
+  its insert is not seen and the planned version is written: the same rollback sent again
+  sets the key back to the expiry's version. Under the Postgres authority that write is
+  refused.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
-  who read that version read it again. Nothing the caller read is added to its label.
+  who read that version read it again. Nothing the caller read is added to its label, and
+  no row moves between the namespace and its shadow: each name's version of a key is set
+  back by that name's own history, and under the Postgres authority each version is read
+  back as the authority holds it under the name that stores it.
+- The shadow's history is read by the shadow's own
+  [retention window](./retention-and-erasure.md#configured-retention): a row of the shadow
+  keeps the retention of the name that stores it, its organization's default, else the
+  table's, whatever the namespace sets. The `as_of` refusal still takes the namespace's
+  window.
+- [Evidence](#evidence-which-turns-a-fact-came-from) follows a memory's links by its id,
+  and a turn a capture stored beside a labelled memory in the shadow is served to whoever
+  reads the version that links it. So before it writes, a rollback retires the memory's
+  links to the turns stored in the shadow wherever the version it puts back would serve
+  one to a reader the live version does not: a version put back without an entry, a
+  removal or a document the live version holds (one from before a kept revision, or
+  before a revision whose capture read more namespaces), over a deleted live version, or
+  over a live version of another memory. Links to the namespace's turns stay. A retired
+  link is not brought back by a later rollback, and a person erasure still finds its
+  turns. A retirement that fails stops the rollback at that batch, with nothing of the
+  batch written. A batch refused before any of its rows lands, for a memory protected
+  since, a live version that moved or a required suite, gets its links back. A memory
+  deleted or erased since, or a live version written since under another label, has them
+  retired again. None come back while an erasure of the organization other than a
+  session's is queued, running or due a retry, or when the batch is cancelled before its
+  write is refused; a batch cancelled while its links come back finishes checking them
+  first.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
   The keys of the namespace itself count the same way when a
   [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
-  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  hides some of its rows: a row that carries the removal
   is a row the caller does not read. A key whose live row and version at `as_of` the
   caller reads counts as any key does. A key of which it reads one row counts as what it
   sees: under `reinstate` when it reads the version at `as_of` and not the live row, and
@@ -1460,6 +1576,23 @@ version it was written over, and the rollback's audit row names who rolled back
   session, in the namespace and its shadow, wherever it changed since `as_of`. A reader of
   that version without the administrator role cannot run the rollback, and no other op
   writes that version back.
+- While the caller's label scope hides rows it may read, a rollback answers 503
+  `label_state_unavailable` and plans and writes nothing, a dry run as an applied one,
+  since it would delete a key whose version at `as_of` is one of those rows where a whole
+  read sets it back, and write a key whose live row is one of them back to its version at
+  `as_of` even when the caller does not read that version, so that `memory.history` would
+  later list that row ending with no delete. The scope hides such rows while the removals,
+  the shadow's label sets, a grant that decides what the caller reads or an item's access
+  check could not be read, or a check of them could not verify: send the rollback again.
+  It hides them too while the organization holds more removal entries than
+  `label_removals_max`, the shadow more label sets than one read loads (50,000), or the
+  shadow's label sets that carry items and whose entries the caller holds number more than
+  1,000 or hold more than 20,000 item rows. The rollback is then refused again until the
+  organization holds fewer removal entries, or the shadow fewer such label sets or item
+  rows, and the message names the bound; only `label_removals_max` is a setting an
+  operator can raise. The refusal is decided from the label state alone, before any memory
+  row is read: rows the caller does not read move it only by the label sets they add to a
+  bound's count.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
   written since, whatever its label, is left and counts under `skipped_already_gone`;
@@ -1751,6 +1884,10 @@ wherever that version is stored; `skipped_kind_row_apart` counts those. Save suc
 text with `memory.set` under a type of no kind and without the `decision` tag. A restore
 answers 503 when a grant, the sealing root, the caller's reads or the label state cannot be
 read, and writes nothing.
+
+A restore that matches a file's memories to stored versions has no `ch` or `pg` part in
+its `Server-Timing`, and its ledger row no statement figures: the match reads versions in
+every namespace of the organization, those the caller cannot read included.
 
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build
 does not read `labelled_memories`: it restores the rest of the file, answers
@@ -2044,7 +2181,11 @@ person's entry, and the removals that lapsed whose namespace the reader reads, e
 why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
 name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
-answers for ([declassify](../../architecture/labels.md#declassify)).
+answers for ([declassify](../../architecture/labels.md#declassify)). A `filter` whose
+`tags` name a people tag of a decision (`decision:owner:<key>`, `decision:maker:<key>`)
+selects no memory whose sensitivity is `high`, on the dry run and on the confirm alike;
+`items` name one ([who decided, who owns
+it](../tasks-and-decisions.md#who-decided-who-owns-it)).
 
 ## Where to use it
 

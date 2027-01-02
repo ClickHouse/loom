@@ -287,7 +287,7 @@ describe("SourceDetailsDialog", () => {
       hold_ids: ["H-7"],
       documents_on_hold: 3,
       deferred_deletions: null,
-      counts_withheld: true,
+      hold_counts_withheld: true,
     });
     render(
       <SourceDetailsDialog

@@ -46,7 +46,8 @@ file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
-repository, runs that rebuild, and reads them all back.
+repository, runs the table rebuild of each table that holds rows and that a migration the
+release lacks declares, and reads them all back.
 
 [Consolidating installations](./consolidation.md) joins deployments of one type and one
 version: upgrade each team's deployment in place first.
@@ -120,6 +121,15 @@ The journal, numbering, runner directives and the rules for writing a migration 
   existing rows and tombstones. It cannot recover a copy already lost in a merge.
   Restart any evidence export that spans the upgrade. The server refuses an incompatible
   chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
+- **Code links of restored copies.** Migration 559 adds the writer of the memory row to
+  the sort keys of `memory_code_links` and `memory_event_refs`, so a copy restored into
+  its namespace under another agent keeps links and PR and issue refs of its own. On an
+  installation with rows, run the table rebuild above for each populated table before
+  the deploy; the previous release serves throughout
+  ([rolling upgrades](../architecture/rolling-upgrades.md)). Verify the rows and drop
+  each rollback copy with the same tool and `--drop-pre-rebuild --yes` before an erasure
+  runs: erasure cannot reach those copies. A link or a ref a merge dropped before the
+  rebuild comes back at its row's next write.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -692,6 +702,20 @@ placed, a set of `hnsw` that would place one is refused, no `ivf` band is alloca
 `loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
 writes and placed indexes go on.
 
+## The remote-replica grant for erasure
+
+On a self-hosted replicated cluster, every erasure reads each replica before it records a
+step: `system.mutations` for each delete, a vector index table's partitions before a
+partition drop, and `loom.namespaces` for an org deletion
+([replicated MergeTree tables](./deployment.md#replicated-mergetree-tables)). The user on
+each remote replica needs `SELECT` on `system.mutations` and on the Loom tables. Before
+the upgrade, grant it as step 4 of that section lists, for example
+`GRANT SELECT ON loom.* TO <user>` on each replica beside the system tables it already
+reads. Without it, each erasure step that reads the replicas fails with code 497, every
+attempt counts, and the saga ends abandoned after its attempts: once the grant is in
+place, resume each one with `loom erasure-re-verify --resume`. A deployment on one server,
+or on ClickHouse Cloud, needs no step.
+
 ## Embedding key at boot
 
 Every Loom server and workers process refuses to boot when the embedder it serves needs a
@@ -1081,9 +1105,11 @@ from it before the decision itself: the rows of any writer at a key declared
 `derived_from` the decision since it was mined, written since then, the promoted row at
 the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
 leaves every read first, is then purged with every version and copy, and cannot be
-restored. Each writes a `decision.cascade` audit subject with reason
-`derived_from:rolling_expired` and counts as `derived_deleted` in
-`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+restored. The purged served rows write `decision.cascade` audit subjects with reason
+`derived_from:rolling_expired` and count as `derived_deleted` in `loom.decision.cascade`:
+one for a memory whose rows under the namespace's name and its derived shadow go on one
+pass, and one each for a promoted row and the row it was promoted from. Every other
+removal cause purges the extractor's decisions only,
 as before.
 
 No migration runs and no setting gates the step: a replica of the release runs it from
@@ -1212,6 +1238,73 @@ token when the endpoint reads it only from the path. Add an endpoint live
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
 
+## The self-signup org
+
+`LOOM_SELF_SIGNUP_ORG` (or the settings file's `self_signup_org`) set to `*` or `-`, spaces
+around it included, stops the server, `loom migrate` and the CLI at settings load with
+`LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none`, since neither names an org
+anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
+unset to take the default, `dev`.
+
+A deployment that ran with `*` keeps what it wrote there under org `*`: the accounts
+self-signup made, with their namespaces, and with sign-in off every row a call without a
+token wrote. Once the new release runs, a call that names no org acts in the new org, no org
+admin administers `*`, and `loom instance export`, `import` and `merge` refuse it, since `*`
+is also the org of the deployment's own rows. Move its memories with these commands of the
+new release, where `loom export` and `loom import` run without a token against a server with
+sign-in off:
+
+1. `loom export --org '*' --out DIR` writes a folder for each memory namespace registered
+   under `*`.
+2. It leaves out a namespace with no registry row, such as one a write without a token
+   started there. `loom namespaces-adopt --org '*' --owner NAME` lists those: it prints the
+   first 30, `--show N` prints more, and it writes nothing without `--apply`. It is a store
+   command and takes no server address: it reads the stores the deployment's settings name,
+   so run it where those settings are, such as inside the server container. On Loom Lite,
+   which holds its data directory while it runs, stop Lite and, with that directory as
+   `<dir>`, run the command with `LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH=<dir>`,
+   `LOOM_ENV_FILE=<dir>/loom.env` and Lite's sealing root set, as for [`loom revoke-token`
+   on a stopped Lite directory](deployment-moves.md#adding-postgres), and start Lite again.
+3. `loom export --org '*' --namespace NS --out DIR/NS` writes the folder of each. A
+   namespace named outside the naming rule, such as `my_project`, goes to a folder outside
+   DIR instead, whether step 2 listed it (a write without a token could start one) or step 1
+   named it, skipped it and exited 1 (a registered one). The new org takes no new namespace
+   by such a name, so import that folder under a new one,
+   `loom import <folder> --namespace <new-name> --org <new org>` ([a name outside the
+   rule](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
+4. `loom import DIR --org <new org>` writes each folder into the namespace of its name in
+   the new org. Where sign-in is on, read the accounts below before this step.
+
+Where sign-in is on, run steps 1 and 3 against one process of the new release with sign-in
+off, bound to 127.0.0.1, and stop it after. A setting that needs sign-in, such as
+`LOOM_ORG_HOST_SUFFIX` or `LOOM_SCIM_TOKEN`, refuses to start that process, so leave it
+unset there only. A cell runs no process with sign-in off, so this way is closed on a cell.
+
+The accounts do not move. A self-signup account is named for its namespace, an import's
+first write to a namespace registers it, and self-signup refuses a name in use. So before
+step 4, each person whose account was under `*` signs up again in the new org under the same
+name. Move each of their folders out of DIR and hand it to its owner, who imports it with
+their own token, `loom import <folder> --namespace NAME`. Then run step 4 with a token of
+the new org that writes the namespaces left in DIR, and grant each person the namespaces
+they held.
+
+What the export does not carry, documents among them, stays under `*`: sync or ingest it
+into the new org again. Rows written under `-` are out of every call's reach, since a call's
+`-` names the org it acts in.
+
+On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
+configured orgs, so the configuration fingerprint changes when a blank value, which now
+names `dev`, is kept (a value of spaces always, an empty one only where no other setting
+names `dev`), or when `*` or `-` with spaces around it is replaced: no fingerprint a cell
+serves names either one bare. Before the rollout, reserve the new configuration with the
+new release's `loom cell update --config`, and run its `--finish` once every replica runs
+the new release ([update a cell's configuration](cell-update.md)): a replica whose
+fingerprint matches neither of the cell's values answers 503 to every request but its
+health probes. An org another cell holds refuses the reservation, and a serving later cell
+adds only an org placed on it: where `dev` is held elsewhere or the cell is a later one,
+name an org the cell already holds. An attaching later cell takes no change to its
+configured orgs, so finish its attach first.
+
 ## Credentials in a repository remote
 
 An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
@@ -1331,27 +1424,34 @@ involved. Upgrade in this order:
    entry. An older replica ignores the key.
 2. On a cell, stage the new configuration fingerprint before the rollout. A cell's
    configured orgs count the orgs operator namespace entries name in place of
-   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names
-   the former tracker org, as with self-service sources alone. Run the new release's
-   `loom doctor` with the new configuration. When it reports a changed fingerprint,
-   reserve it as the cell's next value with that release's `loom cell update --config`
-   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
-   matches neither of the cell's values answers 503 to every request but its health
-   probes. An attaching later cell's configured orgs are fixed at registration, so there
-   keep the former tracker org named by an operator namespace entry, which may read that
-   org's self-service source by its name.
+   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names the
+   former tracker org, as with self-service sources alone. Run the new release's
+   `loom cell update --config` with the new configuration
+   ([update a cell's configuration](cell-update.md)). A `next` digest in its output means it
+   reserved the new fingerprint as the cell's next value, and its `changed_fields` name the
+   fields that differ, `configured_orgs` when the former tracker org leaves. The file
+   overlays the command's own settings, so run it with the settings of the cell's replicas:
+   a replica whose fingerprint matches neither of the cell's values answers 503 to every
+   request but its health probes. An attaching later cell's configured orgs are fixed at
+   registration, so there keep the former tracker org named by an operator namespace entry,
+   which may read that org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
-4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
-   a fingerprint, run `loom cell update --finish` once every replica runs the new
-   release.
+4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 printed a
+   `next` digest, run `loom cell update --finish` once every replica runs the new release.
 5. Add namespace entries of other orgs only once no older replica runs: an older replica
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
 
-A rollback stages the reverse: set `LOOM_TRACKER_ORG` again, reserve the older release's
-fingerprint with its `loom cell update --config` before the rollback when it differs, and
-run `loom cell update --finish` once no replica of the new release runs.
+While the new fingerprint is still the cell's next value, because step 2 printed a `next`
+digest and step 4's `--finish` has not run, a rollback keeps the current value: roll the
+replicas back with `LOOM_TRACKER_ORG` set, then run `loom cell update --revert` once no
+replica of the new release runs ([finish or revert](cell-update.md#finish-or-revert)). The
+older release's `--config` refuses while another value is pending, and `--finish` would
+leave every older replica answering 503. Otherwise a rollback stages the reverse: set
+`LOOM_TRACKER_ORG` again and run the older release's `loom cell update --config` with that
+configuration before the rollback. When it prints a `next` digest, run
+`loom cell update --finish` once no replica of the new release runs.
 
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.
@@ -2465,6 +2565,23 @@ what your operators rely on:
 - The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
   platform ops, and a bundle still carries the whole orgs it names, content included.
 
+## Document windows in exact tokens
+
+Under an OpenAI, compatible, Gemini or Bedrock embedder, a document written after the
+upgrade is cut into windows of the stated size in real cl100k tokens. Builds before it
+counted about four characters a token, about 18% more tokens than cl100k finds in English
+text, so their windows held fewer tokens than the settings stated: an English document
+now makes about 15% fewer windows, and as many fewer vectors. A Chinese, Japanese or
+Korean document makes more, as that count put its text at about a quarter of its tokens.
+A document already stored keeps its windows until it is written again or re-chunked
+(`loom rechunk`, [re-chunking stored documents](../features/knowledge.md#re-chunking-stored-documents)):
+its chunks belong to the version that wrote them.
+
+The server image carries the cl100k file. A server from source reads it from the
+directory `TIKTOKEN_CACHE_DIR` names, or fetches it at its first start under such an
+embedder; with neither it refuses to start, and `loom doctor` fails naming the variable
+([input limits](../architecture/llm-architecture.md#input-limits)).
+
 ## Upgrade procedure
 
 Before replacing replicas, check whether the
@@ -2744,17 +2861,20 @@ Upgrading to the first release after 1.4 does not roll: it is
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
    deletes five things in each erasure's scope: orphan row links (rows of
-   `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
-   live row and no row written since the erasure's census), read receipts that landed
-   after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
-   rows of the history of shared copies stamped before that census
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse
-   records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247), and the lineage edges of mined decisions written before it, which it
-   deletes or stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
+   `entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
+   `memory_folds` whose memory has no live row and no row written since the erasure's
+   census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), the rows of the history of
+   shared copies stamped before that census
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse records
+   and anchors of documents written before it, which an old replica's erasure left (rule
+   247), and the lineage edges of mined decisions written before it, which it deletes or
+   stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
    left. Data
    written after the erasure stays. A run that stops on a store error has not checked
-   the erasures after it ([maintenance](./maintenance.md#erasure)).
+   the erasures after it ([maintenance](./maintenance.md#erasure)). An old replica's
+   decision purge, and the purge that ends its decision move, leave the decisions' folded
+   counts too; delete them with the statement under [rollback](#rollback) (rule 1302).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -3151,6 +3271,76 @@ Upgrading to the first release after 1.4 does not roll: it is
     `stale_term` worklist kind. Until every live replica runs the migration, a register
     that sends `code_refs` answers 503 `rollout_incomplete`
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+28. Moving to a build whose user and speaker erasures fold the spellings they bind with
+    `lowerUTF8`, a roll forward after a rollback included: once the newer build serves
+    alone, request again each user erasure and each speaker erasure that completed before
+    then and is still in the erasure ledger, which keeps a saga 90 days from its request.
+    Every older build compares a stored name folded with `lowerUTF8` with the spellings as
+    Python lowered them, and Python keeps a few capitals `lowerUTF8` lowers, U+A7DC among
+    them: for a user or person whose id or spelling holds one, its saga can complete with
+    their rows in place ([rolling upgrades](../architecture/rolling-upgrades.md),
+    rule 1324). Only an id or a spelling (a verified email or alias) that holds a
+    character beyond ASCII can be affected. With an org admin's token, once per org, list
+    them with `erasure.list` and `status: "completed"`: only that org-wide view lists the
+    `user_id` sagas. Each row carries its `scope_type` (`user_id`, `speaker`), its
+    `scope_value` and its `completed_at`. A speaker erasure's `scope_value` holds its
+    namespaces and identifier counts, never an address: its `requester`, with the ticket
+    in its `reference`, supplies the person's identifiers, which say whether it is
+    affected and make a new `erasure.speaker_preview` to request it again. A saga with an
+    empty `reference` and a service account as its `requester` names nobody: whoever runs
+    that service account supplies the identifiers, and `erasure.list` with `person_email`,
+    which matches an email's hash, confirms a candidate address; a saga no one can name
+    is not requested again. As in step 10, a user erasure requested again also erases what
+    the user wrote since.
+29. Moving to a build whose subject revocation reads a stored handle's case as `lowerUTF8`
+    reads it, a roll forward after a rollback included: once the newer build serves alone,
+    send each subject revocation an older build recorded again for a subject that holds
+    one of U+019B, U+0264, U+1C89–U+1C8A, U+A7CB–U+A7CF, U+A7D2–U+A7D5, U+A7DA–U+A7DC,
+    U+10D50–U+10D65, U+10D70–U+10D85, U+16EA0–U+16EB8 or U+16EBB–U+16ED3, or a Greek sigma
+    (U+03A3, U+03C2, U+03C3). Python keeps 55 capitals among those letters that
+    `lowerUTF8` lowers, and beside a character its Unicode data reads otherwise it can
+    pick the other sigma, so an older build left out a stored handle that is such a
+    subject in another case only by one of them, and that handle's tokens stay valid
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1343). List the
+    unexpired revocations: `loom revoke-token --list --json` on the host lists them all,
+    and `GET /v1/admin/revocations?limit=10000` up to 10,000, newest first. Each row
+    carries its subject (`jti`), its `kind`, its `org`, its `revoked_by`, its
+    `issued_before` and its `reason`. Take each row of `kind` `revocation` or `cutoff`
+    that carries an `org`, whose `revoked_by` starts with `admin:` or `security-event:`
+    and whose subject holds one of those characters: only those revocations read the
+    stored handles. An org admin's revocation and the CLI's read none, and an `org_admin`
+    row cuts off an org admin role alone. For each, send `POST /v1/admin/revoke_subject`
+    with a platform admin's token every org admits, the subject, the row's `org` and, when
+    the row has one, its `issued_before`: without it the request revokes outright, where
+    the first revocation only cut off the tokens issued before it. Pass the row's `reason`
+    too. A session-revoked event's revocation is a `cutoff` row 6 seconds past the event's
+    time. The request records the handles the older build left out and keeps an outright
+    `revocation` row as it is. It records a cutoff 6 seconds past the `issued_before`
+    sent, as every cutoff does, so each `cutoff` row of the subject is written again 6
+    seconds later, refusing a token issued in those seconds too, and names the resending
+    admin and the request's `reason`. Each request moves it again: send each subject once.
+30. A deployment of the Postgres authority that moves to a build naming who committed each
+    revision in its memory delivery and delivery marker (`214_delivery_writer.sql`), a roll
+    forward after a rollback included: once the newer build serves alone, run again each
+    user erasure that completed while a replica of an older build served since the newer
+    build first served. An older build's saga does not read the `actor` column of
+    `loom.memory_deliveries` and `loom.memory_unconfirmed`, and its census does not count
+    it, so it verifies clean while a delivery or marker the newer build wrote keeps the
+    user's name there until the delivery lands, the marker is confirmed, or an operator
+    releases or deletes a parked delivery
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1403). As in step 10, a
+    user erasure requested again also erases what the user wrote since. These are the user
+    erasures completed since `<start>`, the time in UTC the newer build first served (the
+    `user_id` rows of `loom.erasure_requests`, kept 90 days). A row does not name the build
+    that ran its saga, so the list can also hold erasures the newer build completed, which
+    need no second run:
+
+    ```sql
+    SELECT id, org, scope_value, completed_at FROM loom.erasure_requests FINAL
+    WHERE scope_type = 'user_id' AND status = 'completed'
+      AND completed_at >= toDateTime('<start>', 'UTC')
+    ORDER BY completed_at
+    ```
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -3181,12 +3371,18 @@ Most erasures reach one of the two tables alone, while an org deletion and a `co
 namespace purge reach both, so before its exchange, before each copy and after its last
 read the rollback checks that each delete or update `system.mutations` lists on one
 table ran on the other too, and that none still runs on the new layout. One erasure
-saga's delete on both tables reads as one, and a later erasure of the same rows as
-another; an org deletion's runs outside a saga, so the rollback names each table's for
-the other, which deletes nothing more there. On the old table it reads those since the
-new layout's metadata time: its creation, or a later `ALTER` of it (an index, a setting,
-a TTL), which leaves a delete on the old table before that `ALTER` uncompared. These
-times come from the replicas' clocks, which it takes to agree.
+saga's delete or update is one statement to these checks and to the swap's, on both
+tables or sent to one of them more than once: a refusal or a stop counts it as one and
+its `next:` line names it once for a table, as the last listed of its mutations reads,
+and it is done once each of its mutations is. The checks read a statement as listed,
+less the hex after the saga in its tag and nothing else: a value it binds counts as
+written, so a delete or update of the saga that binds another value is another
+statement, and so are a later erasure of the same rows and an update sent again that
+sets another time; an org deletion's runs outside a saga, so the rollback names each
+table's for the other, which deletes nothing more there. On the old table it reads
+those since the new layout's metadata time: its creation, or a later `ALTER` of it (an
+index, a setting, a TTL), which leaves a delete on the old table before that `ALTER`
+uncompared. These times come from the replicas' clocks, which it takes to agree.
 
 A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
 keeps all), so the rollback refuses once the new layout lists that many, or the old table
@@ -3442,13 +3638,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    [upgrade procedure](#upgrade-procedure). Leave a refusal that waits for a pending file,
    as step 2 there describes, until after step 5: no 1.4 process may serve on the new
    build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
-   migration 257 adds, and the command migration 200's check names past a million turns
-   needs the table migration 199 creates. After step 5, clear each with step 2's
-   `loom migrate --target` from the new build, then run the dry run again until it passes.
-   Size the stop first: past a million turns, which this counts as migration 200's check
-   does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns, and the first boot copies the document chunks' vectors into
-   their coded copy ([document vectors stored in the coded
+   migration 257 adds, the command migration 200's check names past a million turns
+   needs the table migration 199 creates, and the command migration 557's check names past
+   ten million document rows needs the table migration 556 creates. After step 5, clear
+   each with step 2's `loom migrate --target` from the new build, then run the dry run
+   again until it passes.
+   Size the stop first: past a million turns, which the first query below counts as
+   migration 200's check does, the stop also lasts `loom lexical-stats-rebuild --backfill`,
+   about 180 minutes per 100 million turns; past ten million rows in `loom.documents`,
+   which the second counts, `loom document-label-heads-fill`, about 10 minutes per 100
+   million rows however many namespaces hold them; and the first boot copies the document
+   chunks' vectors into their coded copy ([document vectors stored in the coded
    copy](#document-vectors-stored-in-the-coded-copy)). Put the database
    `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
@@ -3456,6 +3656,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    SELECT sum(rows) FROM system.parts
    WHERE active AND database = '<LOOM_CH_DATABASE>'
      AND table IN ('conversations', 'memory_evidence')
+   ```
+
+   ```sql
+   SELECT sum(rows) FROM system.parts
+   WHERE active AND database = '<LOOM_CH_DATABASE>'
+     AND table = 'documents'
    ```
 
    Under the Postgres authority, also list the unfinished erasures whose scope is a
@@ -4419,6 +4625,19 @@ An erasure the previous build runs leaves the user's principal and run on the us
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
 
+A user or speaker erasure the previous build completes can leave the rows of a user or
+person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
+it again once the newer build serves, as in step 28 (rule 1324).
+
+A subject revocation the previous build records can leave out a stored handle that is its
+subject in another case only by a capital Python keeps and `lowerUTF8` lowers, the letter
+it lowers to, or a sigma the two lower apart; send it again once the newer build serves,
+as in step 29 (rule 1343).
+
+Under the Postgres authority, a user erasure the previous build runs leaves the user's
+name as the writer of the memory deliveries and delivery markers the newer build wrote;
+run it again once the newer build serves alone, as in step 30 (rule 1403).
+
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
@@ -4574,6 +4793,47 @@ them, and reports no residue: that build's erasure has no step for the table. Re
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 
+A namespace or user erasure the previous build completes once the label heads exist
+(migration 556), during the rollout or after a rollback, leaves the rows of its scope in
+`loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
+reports no residue. So does the erasure of a label namespace, at the documents of other
+namespaces it takes whole because their newest row carries the label and its plan admits
+that row, and a release of the documents a legal hold kept from an erasure, when the
+previous build runs either. Once the newer build serves alone, run
+`loom erasure-re-verify --completed-since <the rollout's start> --resume`: it finds each
+erasure whose steps name no `document_label_heads.delete` and deletes the head rows its
+scope left, and for each whose steps name `label_reached.erase` the head rows of those
+documents, and reads the hold waits (`loom.erasure_hold_waits`) whose release finished
+since that time and deletes the head rows each left at its document's address (a user's
+rows alone, for a user's erasure). A wait is kept 90 days after its release finished,
+whether or not its erasure's ledger row, which expires 90 days after the request, is still
+there, so a run within 90 days of the rollout's start finds every release since
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1384). Once the label heads
+exist, during the rollout and after a rollback, run `loom erasure-re-verify --resume`
+with this build's CLI alone: the previous build's run of it takes whole documents of
+other namespaces written since an erasure's census and leaves heads no later run finds
+([erasure](maintenance.md#erasure)).
+
+Migration 557 copies every row `loom.documents` held before the label heads existed, in
+a statement that stops after 240 seconds. Before it runs, the migration
+runner counts the rows of `loom.documents` from part metadata (every row, deleted ones
+included). Past ten million it refuses the boot with a message naming the command below,
+and the previous build keeps serving. Run it with this build's CLI against the same
+database:
+
+```bash
+loom document-label-heads-fill
+```
+
+It copies namespaces of up to ten million rows together, thousands to a statement, and
+a larger namespace a month at a time, and prints `k/N batches` as it goes. A row the
+table already holds is left out, so a stopped run resumes where it stopped. It ends by
+writing the mark the migration reads; migrate again, and the migration then reads
+nothing and is recorded. Allow about 10 minutes per 100 million rows: on two CPUs it took
+3.4, and a large namespace that spans more months takes longer. The number of namespaces
+adds little: 960,000 rows in 20,000 namespaces over 24 months took 7 statements and 3
+seconds.
+
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
@@ -4728,6 +4988,22 @@ WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
       UNION ALL
       SELECT org, namespace, memory_id FROM loom.memory_versions
       WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-')
+```
+
+A decision purge run by a build without `loom.memory_folds`, during a rollout or after a
+rollback to such a build, leaves the folded counts of the decisions it purged, and so does
+the purge of the source that ends such a build's decision move: each row holds a decision's
+key and counts, no text, and no read serves it, since each is read only for a memory row a
+read serves ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1302). Once the
+newer build serves alone, delete the rows of the extractor's identity whose memory has no
+row left:
+
+```sql
+DELETE FROM loom.memory_folds
+WHERE agent = 'loom-decisions' AND user_id = '-'
+  AND (org, namespace, memory_id) NOT IN (
+      SELECT org, namespace, memory_id FROM loom.memory
+      WHERE agent = 'loom-decisions' AND user_id = '-')
 ```
 
 A rollback to a build without the review's extractor guards (before rule 318) can let its
@@ -4905,16 +5181,17 @@ removals (migration 475), the release that leaves a person's kept version beside
 shared version of its key (migration 477), the release that reads a source's disclosure
 option (migration 483), the release that stores a conversation turn drawn from per-item
 reads in its thread's derived shadow (migration 499), the release that erases the turns a
-capture stores with its facts in a derived shadow (migration 507) and the release that
-erases the chunks an evidence import stores with no user in a derived shadow
-(migration 533). A build below migration 427 serves a row whose label carries items to
+capture stores with its facts in a derived shadow (migration 507), the release that erases
+the chunks an evidence import stores with no user in a derived shadow (migration 533) and
+the release whose change request asks carry the label of what their agent read
+(migration 558). A build below migration 427 serves a row whose label carries items to
 every reader its other entries admit; a build below the derived release serves a thread
 title, a link, a facet or a derivation record that carries removals to every reader of its
 namespace; a build below the block release reads a block under its namespace alone; a
 build below the writing release stores a bot's write without the label its reads call for;
 a build below the reading release serves labelled rows to every reader of the namespace.
 The lines below say what a build below each later release does. A target at or above
-migration 533 gets the target line alone. Before any rollback, run the check on the build
+migration 558 gets the target line alone. Before any rollback, run the check on the build
 you roll back from, with the target build's schema version: the number of its last
 migration, the highest-numbered file in that release's `schemas/migrations/`, which its
 processes write into `loom.instances` as `schema_version`:
@@ -5056,6 +5333,13 @@ Follow its lines:
   target and passes its census, and it names a chunk in the target by every link at its
   session and index, so a chunk a removal hides names and holds the one beside it. Its
   read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
+- `rollback_change_request_labels`, below the release whose change request asks carry the
+  label of what their agent read (migration 558), fails while any change request, waiting
+  or decided, holds an ask whose label names a namespace, a removal or an item: the older
+  build reads no ask's label, so it shows the asked text to every reader of the memory and
+  accepts a waiting one under the deciding person's label alone. Its read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A decision keeps its asks, so roll forward
+  instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

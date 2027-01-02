@@ -84,6 +84,40 @@ def test_a_labelled_table_reads_the_namespace_under_the_callers_removals() -> No
         statement(plan, "db", "o", "team")
 
 
+def test_a_report_reads_a_high_memorys_tags_without_its_people_tags() -> None:
+    """A report reads no memory value, so wherever it names the `tags` of `memory` (a
+    field, a filter, its `ARRAY JOIN`) the statement reads the expression that leaves the
+    people tags of a `high` row out. Fails when one of the three reads the stored column,
+    or when the tags of `documents`, which are no memory row's, stop being read as
+    stored."""
+    from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL as SERVED
+
+    plan = parse(
+        "SELECT memory_key, length(tags) AS n, tag FROM memory ARRAY JOIN tags AS tag "
+        "WHERE tags IS NOT NULL AND tag LIKE 'decision:%'"
+    )
+    label = LabelScope(targets=("team-b",))
+    sql, params = statement(plan, "db", "org-a", "team-b", label)
+    assert sql == (
+        f"SELECT memory_key AS _r0, length({SERVED}) AS _r1, tag AS _r2 FROM db.memory FINAL "
+        f"ARRAY JOIN {SERVED} AS tag "
+        "WHERE org = {tenant:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL "
+        f"AND {SERVED} IS NOT NULL AND tag LIKE {{p2:String}}"
+    )
+    assert params == {"tenant": "org-a", "ls_t0": "team-b", "p2": "decision:%"}
+    assert [f.label() for f in plan.fields] == ["memory_key", "n", "tag"]
+    documents, _ = statement(
+        parse("SELECT tags, tag FROM documents ARRAY JOIN tags AS tag"),
+        "db",
+        "org-a",
+        "team-b",
+        label,
+    )
+    assert documents.startswith(
+        "SELECT tags AS _r0, tag AS _r1 FROM db.documents FINAL ARRAY JOIN tags AS tag WHERE "
+    )
+
+
 def test_comparison_and_simple_counts_use_only_request_slots() -> None:
     plan = parse("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)")
     assert statement(plan, "db", "o", "n") == (
@@ -118,6 +152,43 @@ def test_a_categorisation_binds_its_labels_and_reads_only_request_slots() -> Non
         "GROUP BY _r0 ORDER BY _r1 DESC",
         {"p0": "red", "p1": "it's blue", "p2": "neither", "p3": "a%"},
     )
+
+
+def test_a_categorisation_tests_each_set_but_the_one_it_reads_from() -> None:
+    # A document a tested set lost falls to a later label; one the set after FROM lost is
+    # in no row, so testing that set moves no document.
+    assert parse(_FIRST_MATCH).tested == frozenset({"red", "blue"})
+    own = parse(
+        "SELECT multiIf(source_uri IN docs_all, 'all', source_uri IN docs_red, 'red', 'x') "
+        "AS c, count() AS n FROM docs_all GROUP BY c"
+    )
+    assert own.tested == frozenset({"red"})
+    compared = parse("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)")
+    assert compared.tested == frozenset()
+    assert parse("SELECT count() FROM docs_red WHERE title LIKE 'a%'").tested == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("sql", "counted"),
+    [
+        (
+            "SELECT count() AS n, countDistinct(tag) AS t, uniqExact(title) AS u, "
+            "sum(length(title)) AS s, avg(length(title)) AS a, min(dated_at) AS lo, "
+            "max(dated_at) AS hi, toString(count()) AS c FROM docs_all ARRAY JOIN tags AS tag",
+            (True, True, True, False, False, False, False, False),
+        ),
+        ("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)", (True, True)),
+        (_FIRST_MATCH, (False, True)),
+        ("SELECT toStartOfMonth(dated_at) AS m, count() FROM docs_all GROUP BY m", (False, True)),
+        ("SELECT * FROM docs_all", (False,) * 6),
+    ],
+)
+def test_a_field_counts_when_a_count_is_its_outermost_function(
+    sql: str, counted: tuple[bool, ...]
+) -> None:
+    # Only a count can only grow with rows a cut set left out; a sum is no count either,
+    # since it grows only while every value it adds is not negative.
+    assert parse(sql).counted == counted
 
 
 def test_a_categorisation_reads_only_the_sets_the_call_defines() -> None:
@@ -155,6 +226,13 @@ def test_a_categorisation_reads_only_the_sets_the_call_defines() -> None:
         "SELECT multiIf('b') AS c FROM docs_c",
         "SELECT multiIf(source_uri IN (SELECT 1), 'a', 'b') AS c FROM docs_c",
         "SELECT toString(multiIf(source_uri IN docs_a, 'a', 'b')) AS c FROM docs_c",
+        # A set is read only after FROM, in a comparison or in a categorisation's test:
+        # no filter or negation tests one, so a cut set can raise no other count.
+        "SELECT count() FROM docs_a WHERE source_uri IN docs_b",
+        "SELECT count() FROM docs_a WHERE source_uri NOT IN docs_b",
+        "SELECT count() FROM docs_a WHERE NOT source_uri IN docs_b",
+        "SELECT multiIf(source_uri NOT IN docs_a, 'a', 'b') AS c FROM docs_c",
+        "SELECT multiIf(NOT source_uri IN docs_a, 'a', 'b') AS c FROM docs_c",
     ],
 )
 async def test_unsupported_requests_never_start_a_read(

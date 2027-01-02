@@ -14,37 +14,23 @@ export interface SourcePurge {
   words: string;
 }
 
-/** What a receipt says in place of its counts where the server withheld them. */
-const PURGE_COUNTS_WITHHELD = "counts withheld: they may count a copy you cannot read";
-
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copies"}`;
 
 /** One receipt in words: what was deleted for good and why, the copies legal holds defer
  *  (naming the holds the row names) and whether it ran past its due time. A receipt without
- *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. The
- *  server answers `removed` null and no holds to a reader whose labels may hide a copy the
- *  purge counted, and to anyone but a namespace admin when the purge could reach the
- *  namespace's mirror: the line then says the counts are withheld instead of reading as
- *  none. */
+ *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. One whose
+ *  `removed` is null is served to a signed-in reader without its counts and holds, since
+ *  they count copies the reader may not read: it says so, without a number. */
 export function sourcePurge(row: AuditEntry): SourcePurge {
   const s = parseAuditSubject(row.subject);
   const source = typeof s.source === "string" ? s.source : "";
   const kind = typeof s.kind === "string" ? s.kind : "";
   const cause = typeof s.cause === "string" ? s.cause : "";
-  const deferred = count(s.deferred);
-  const purged = s.purged === undefined ? Math.max(count(s.removed) - deferred, 0) : count(s.purged);
-  const holds = Array.isArray(s.hold_ids)
-    ? s.hold_ids.filter((h): h is number => typeof h === "number").map((h) => `H-${h}`)
-    : [];
   const parts =
     s.removed === null
-      ? [`copies deleted for good ${causeBy(cause, kind)}`, PURGE_COUNTS_WITHHELD]
-      : [`${copies(purged)} deleted for good ${causeBy(cause, kind)}`];
-  if (deferred > 0)
-    parts.push(
-      `${copies(deferred)} deferred by ${holds.length ? `${holds.length === 1 ? "hold" : "holds"} ${holds.join(", ")}` : "legal holds"}`,
-    );
+      ? [`Copies deleted for good ${causeBy(cause, kind)}, or deferred by legal holds; counts withheld`]
+      : counted(s, causeBy(cause, kind));
   if (s.late === true) parts.push("finished past its due time");
   return {
     key: `${row.ts}/${row.request_id}/${typeof s.source_id === "string" ? s.source_id : source}`,
@@ -52,4 +38,19 @@ export function sourcePurge(row: AuditEntry): SourcePurge {
     doneAt: typeof s.done_at === "string" && s.done_at ? s.done_at : row.ts,
     words: parts.join("; "),
   };
+}
+
+/** A counted receipt's copies deleted for good `by` its cause, and those legal holds defer. */
+function counted(s: Record<string, unknown>, by: string): string[] {
+  const deferred = count(s.deferred);
+  const purged = s.purged === undefined ? Math.max(count(s.removed) - deferred, 0) : count(s.purged);
+  const holds = Array.isArray(s.hold_ids)
+    ? s.hold_ids.filter((h): h is number => typeof h === "number").map((h) => `H-${h}`)
+    : [];
+  const parts = [`${copies(purged)} deleted for good ${by}`];
+  if (deferred > 0)
+    parts.push(
+      `${copies(deferred)} deferred by ${holds.length ? `${holds.length === 1 ? "hold" : "holds"} ${holds.join(", ")}` : "legal holds"}`,
+    );
+  return parts;
 }

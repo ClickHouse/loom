@@ -46,8 +46,9 @@ first writes the audit chain's `revoked` markers of the receipts it takes
 (`receipt_markers.revoked`), so a sealed window's recount reads the removal as lawful. It
 pulls each home's vector purge window in to the entry's bound, as the document purge worker
 can have purged its records first. Then it files one `knowledge.source.copies_purged` audit
-row, the receipt, naming the source, its counts and the holds that keep the rest, and the
-entry is `done`, unless a home was added since its walk. A hold's release removes what it
+row, the receipt, naming the source, its counts and the holds that keep the rest, stored
+whole and read without its counts and holds by a caller who may not read every copy, and
+the entry is `done`, unless a home was added since its walk. A hold's release removes what it
 kept (`revoked_verdicts`); each pass then reads the done entries a hold defers copies of,
 and for each one some of whose records changed state since it last looked, deletes the read
 receipts filed for the copies a release removed while the hold kept them
@@ -978,13 +979,11 @@ def _receipts_path(
 
 async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
-    read the audit log, naming the entry's removal cause and its mechanism, and whether its
-    counts may count a copy in the namespace's mirror (`mirrored`): whether it walked a home
-    other than the namespace, as the source's access and the namespace's mirror decide,
-    never whether a copy was there, which the key would tell a reader its counts are
-    withheld from. An assigned source's walk takes the live mirror whatever it holds
-    (`mirrors.assigned_homes`). Raises when the row is not written: the entry stays
-    pending."""
+    read the audit log, naming the entry's removal cause and its mechanism. Written whole,
+    the compliance record: its counts take the copies at every home, the mirror's among
+    them, so each read cuts them and the holds for a caller who may not read every copy
+    (`failure_reason.caller_audit_subject`). Raises when the row is not written: the entry
+    stays pending."""
     assert entry.done_at is not None
     cause = entry.removal_cause
     subject = removals.receipt_subject(
@@ -996,7 +995,6 @@ async def _receipt(entry: Revocation) -> None:
         removed=entry.removed,
         deferred=entry.deferred,
         done_at=entry.done_at.isoformat(),
-        mirrored=any(home != entry.namespace for home in entry.homes),
         learned_at=entry.learned_at.isoformat(),
         due_by=entry.due_by.isoformat(),
         late=entry.done_at > entry.due_by,

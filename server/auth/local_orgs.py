@@ -535,7 +535,9 @@ async def delete(
             # The earlier receipt stops answering.
             new["delete_receipt_sha256"] = receipt_sha256
             written = await _write(audits, new, actor, "delete_receipt")
-        elif past:
+        elif past and not immediate:
+            # An `immediate` falls to the start below, past `delete_after` or not, so its
+            # audit row keeps its reason.
             new.update(state=org_names.DELETING, deleting_at=now)
             written = await _write(audits, new, actor, "deleting")
         else:
@@ -565,7 +567,8 @@ async def mark_deleted(name: str) -> dict[str, Any]:
     becomes `deleted`, with no display name, request hash, owner claim, owner address, or
     who asked for the deletion and why. The row stays as the org's tombstone, with its
     receipt's hash, so the receipt answers the deletion's end. A row already deleted
-    answers as it is."""
+    answers as it is; any other state raises `PreconditionFailedError`, reason `state`, as
+    the router's close answers."""
     async with _changing(name) as (row, _):
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
@@ -573,7 +576,7 @@ async def mark_deleted(name: str) -> dict[str, Any]:
             return answer(row)
         if row["state"] != org_names.DELETING:
             raise PreconditionFailedError(
-                f"org {quoted_name(name)} is {row['state']}, not deleting"
+                f"org {quoted_name(name)} is {row['state']}, not deleting", reason="state"
             )
         now = _now()
         new = {

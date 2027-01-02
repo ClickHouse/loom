@@ -414,14 +414,11 @@ async def retired_in_second(
     range of the table's key, the first chunk of each. The documents in `besides` are
     left out: the caller counted them. With no `source_uri` the count scans the namespace
     by its names, so the read holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`), as it does at one address."""
+    (`request_work.decided_terms`), as it does at one address."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
     params: dict[str, Any] = {"org": org, "uri": source_uri, "besides": besides or [], "k_s": k_s}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    admitted = label_scope.namespaces_sql(label, params)
-    names = label_scope.key_sql(label, params)
+    admitted, names = await request_work.decided_terms(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT uniqExact(source_uri) AS n FROM loom.chunks
@@ -485,10 +482,9 @@ async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = Non
     adds no gap. No `FINAL`: a row of that class a later write replaced counts until a
     merge drops it, which only adds a gap. The read scans the namespace by its names, so
     it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS held FROM loom.documents WHERE org = {org:String} AND "

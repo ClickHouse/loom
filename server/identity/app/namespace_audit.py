@@ -14,10 +14,11 @@ that leaves rows of the namespace out, `_Audit.codes`), each one read over exist
 scoped to (org, namespace). No mutation, no new storage. A check that fails to run is
 reported in `skipped` and the rest still return. Samples carry keys and counts
 only, never a value. Under Postgres the checks start once ClickHouse holds what the
-namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
-another writer's lapsed deliveries), a sample read from the memory tables is listed only
-while the authority holds a head under its key (`drop_unheld_samples`), and a sample is
-cited only while the authority serves its row at the version read.
+namespace committed that the caller's label scope admits (`pg_validation.published_reads`;
+as for a search, the wait may publish another writer's lapsed deliveries), a sample read
+from the memory tables is listed only while the authority holds a head under its key
+(`drop_unheld_samples`), and a sample is cited only while the authority serves its row at
+the version read.
 
 There is no query-shape check: the ledger keeps no query text
 (`server/observability/event_args.py` replaces every free-text argument with
@@ -1217,6 +1218,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         input.org,
         label_scope.read_names(audit.label, table="loom.memory"),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
+        scope=audit.label,
     )
     async with published:
         await run_checks(audit, audit.codes())

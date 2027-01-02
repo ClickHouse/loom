@@ -2143,11 +2143,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations with `query`. "
-        "Get matching lines, `bodies: 'paths'` for file names only in one index, "
-        "`'auto'` for source and `next_cursor`. Raise `top_k` or `token_budget` for more places. "
+        "For source set `query` (full behavior question), "
+        "`bodies: 'auto'` and `token_budget: 2400`. "
+        "`coding` may default to source. "
+        "Omit `bodies` for matching lines. `paths` lists file names only (one index). "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
+        "Pass `next_cursor` as `cursor` to continue. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
         "`expand: true` adds a model call for vocabulary. "
@@ -2770,7 +2772,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
         "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
-        "`scheduled: false`: no count is stored from now on."
+        "`counts_withheld: true`: your labels may hide a row the pass counted, so no day, "
+        "code or kind is answered. `scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2970,12 +2973,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "and never its client secret; for the org's admins."
     ),
     "org.sso.delete": (
-        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
-        "admin on a token of their own, may call it."
+        "Remove one of the org's OIDC sign-in connections; an org admin on a token of their "
+        "own may call it."
     ),
     "org.sso.set": (
-        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
-        "an org admin on a token of their own, may call it."
+        "Create or change one of the org's OIDC sign-in connections; an org admin on a token "
+        "of their own may call it."
     ),
     "admin.users": (
         "The org's users, each with their namespace grants, last activity and whether they "

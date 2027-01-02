@@ -64,11 +64,10 @@ _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
 # A batch's range of the walk, which the chunk copy's back-fill walks too (`vector_copy`).
 RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # A chunk row the index serves: no tombstone, of the build's model; and one it takes a row
-# of, whose vector has the build's width too.
+# of, whose vector has the build's width too. The width test reads the size subcolumn, not
+# the vector.
 _SERVABLE = "tombstoned_at IS NULL AND embedding_model = {model:String}"
-_INDEXABLE = (
-    f"{_SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
-)
+_INDEXABLE = f"{_SERVABLE} AND embedding_dim = {{dim:UInt16}} AND embedding.size0 = {{dim:UInt16}}"
 _OF_SOURCE = "org = {org:String} AND namespace = {ns:String}"
 _SOURCE = f"loom.memory_chunks FINAL WHERE {_OF_SOURCE}"
 

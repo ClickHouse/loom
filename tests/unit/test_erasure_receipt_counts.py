@@ -37,7 +37,6 @@ from server.erasure.domain.failure_reason import caller_audit_subject
 from server.erasure.store import ledger as erasure_ledger
 from server.insights.app import audit as audit_app
 from server.insights.store.audit import AuditRow
-from server.knowledge.app import removal_audit
 from server.operations.base import Role
 from tests.unit.erasure_saga_stub import saga_runner
 
@@ -564,7 +563,7 @@ async def test_a_row_written_with_counts_before_this_build_is_served_without_the
 
     monkeypatch.setattr(audit_app, "readable_names", none_read)
     monkeypatch.setattr(audit_app, "listed_namespaces", none_read)
-    monkeypatch.setattr(removal_audit, "administered_namespaces", none_administered)
+    monkeypatch.setattr(audit_app, "administered_namespaces", none_administered)
     set_current_auth(ADMIN)
     [cut] = await audit_app._answered(ORG, [row], notes=False)
     set_current_auth(None)

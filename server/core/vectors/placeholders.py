@@ -121,12 +121,17 @@ def placeholder_width(table: str, column: str) -> int:
     return stored or dim
 
 
+def placeholder_columns(table: str) -> tuple[str, ...]:
+    """The columns of `table` whose empty vectors an insert pads (`pad_rows`); none for a
+    table without a vector column."""
+    return _placeholder_spec(table)[1]
+
+
 def pad_rows(table: str, rows: list[dict[str, Any]]) -> list[tuple[int, str]]:
     """Replace empty vectors in `rows` (in place) for a table that has
     placeholder columns. Returns the (row index, column) of each placeholder."""
-    _, cols, _ = _placeholder_spec(table)
     padded: list[tuple[int, str]] = []
-    for c in cols:
+    for c in placeholder_columns(table):
         width = placeholder_width(table, c)
         if width <= 0:
             continue

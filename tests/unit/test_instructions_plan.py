@@ -39,7 +39,6 @@ from server.memory.store import event_refs as ref_store
 from server.memory.store import instructions as refs_store
 from server.memory.store import reads
 from server.memory.store.instructions import LeftOutHead, LocateTooBroad
-from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -1301,7 +1300,7 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.folded = {"rules/k4": (10, mid(4))}
+    world.folded = {"rules/k4": (10, mid(4), "P")}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
 
@@ -1319,40 +1318,65 @@ async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
     world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
     world.memory(2, "Rule two is here.", reinforcement=1)
     world.memory(3, "Rule three is here.", reinforcement=1)
-    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    world.folded = {f"rules/k{i}": (score, mid(i), "P") for i, score in ((1, 50), (2, 4), (3, 2))}
     out = await plan()
     assert added_ids(out) == [mid(2), mid(1), mid(3)]
     assert world.folded_reads == [["rules/k2", "rules/k3"]]
 
 
 async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
-    """A key written in two sessions is two memories and one folded row, and a row of an
-    older release names none."""
+    """A key written in two sessions is two memories, each with its own folded row: the
+    copy in `s2` takes none of the one in `s1`."""
     world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
     world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
     world.memory(3, "Rule three is here.", updated_days_ago=3)
     world.memory(4, "Rule four is here.", updated_days_ago=4)
-    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    world.folded = {"rules/k": (50, mid(1), "P")}
     out = await plan()
     assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
 
 
-async def test_a_rule_of_a_derived_shadow_ranks_by_no_folded_score(
+async def test_a_rule_of_a_derived_shadow_ranks_by_its_own_folded_score_alone(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fold keeps one row for an identity of the shadow, written for whichever copy it
-    folded last, the caller's or one under a set the caller does not read. Fails when the
-    caller's rule ranks by its own folded score (`mid(1)` first) and so would move once the
-    other copy is folded after it."""
+    """A rule of the shadow takes its own folded row under the shadow's name, and none of a
+    copy under a set the caller does not read. Fails when the caller's rule takes no score
+    (`mid(2)` first both times), or a hidden copy's (`mid(1)` first both times)."""
     _label_scope(monkeypatch, shadows={SHADOW: (1,)})
     world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
     world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
     orders = []
     for folded_for in (mid(1), mid(9)):
-        world.folded = {"rules/k1": (50, folded_for)}
+        world.folded = {"rules/k1": (50, folded_for, SHADOW)}
         orders.append(added_ids(await plan()))
-    assert orders == [[mid(2), mid(1)], [mid(2), mid(1)]]
-    assert world.folded_reads == []
+    assert orders == [[mid(1), mid(2)], [mid(2), mid(1)]]
+    assert world.folded_reads == [["rules/k2", "rules/k1"]] * 2
+
+
+async def test_a_rule_of_the_shadow_takes_no_fold_written_under_the_namespaces_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule of the shadow can hold the id of a row of the namespace, as a kept version
+    keeps the shared row's, so the plan asks for its fold under the shadow's name. Fails
+    when the fold of the id under the namespace's name ranks the rule (`mid(1)` first both
+    times), or its own under the shadow's does not (`mid(2)` first both times)."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
+    world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
+    orders = []
+    for name in ("P", SHADOW):
+        world.folded = {"rules/k1": (50, mid(1), name)}
+        orders.append(added_ids(await plan()))
+    assert orders == [[mid(2), mid(1)], [mid(1), mid(2)]]
+
+
+async def test_a_rule_takes_the_fold_of_its_own_writer(world: World) -> None:
+    """The fold keeps a row per writer: a rule filed under a user takes the row of its own
+    agent and user. Fails when the plan asks for it under another writer (`mid(2)` first)."""
+    world.memory(1, "Rule one is here.", user_id="x", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", user_id="x", updated_days_ago=1)
+    world.folded = {"rules/k1": (50, mid(1), "P")}
+    assert added_ids(await plan(user_id="x")) == [mid(1), mid(2)]
 
 
 async def test_pre_rank_bounds_the_folded_scores_read(

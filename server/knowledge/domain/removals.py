@@ -13,7 +13,6 @@ listing its size and digest, and the reader profile the source runs under."""
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -22,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.knowledge.domain.served_counts import LABELS_FIELD
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -308,7 +308,6 @@ def receipt_subject(
     removed: int,
     deferred: int,
     done_at: str,
-    mirrored: bool,
     learned_at: str = "",
     due_by: str = "",
     late: bool | None = None,
@@ -316,15 +315,11 @@ def receipt_subject(
     hold_ids: Sequence[int] = (),
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
-    was decided, the records removed and deferred, when no live copy was left, and whether
-    the purge could reach a copy in the namespace's mirror (`mirrored`), always; each of
-    the other keys only when given, so every purge's row has one shape and an unset key
-    never reads as null. Ids, names, counts and times only. The counts and the holds take
-    every copy the purge reached, so a reader whose labels may hide one of them is answered
-    neither (`uncounted`), and neither is anyone but an admin of the namespace where one
-    could be in the mirror, under its own access list (`counts_mirror_copies`).
-    `mirrored`, which every reader is answered, says where the purge could find a copy,
-    never whether it found one."""
+    was decided, the records removed and deferred, and when no live copy was left, always;
+    each of the other keys only when given, so every purge's row has one shape and an
+    unset key never reads as null. Ids, names, counts and times only. Stored whole, and
+    read without its counts and holds by a reader who may not read every copy
+    (`uncounted_receipt`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -334,7 +329,6 @@ def receipt_subject(
         "removed": removed,
         "deferred": deferred,
         "done_at": done_at,
-        RECEIPT_MIRRORED: mirrored,
     }
     optional: dict[str, Any] = {
         "learned_at": learned_at,
@@ -347,21 +341,8 @@ def receipt_subject(
     return subject
 
 
-# The audit rows whose subject counts or names documents of a namespace, which may carry
-# a removal entry a reader of the namespace does not hold: a `knowledge.delete` row that
-# names its addresses in a list (a retirement page's and a released hold's delete,
-# `address_hmacs` and an earlier build's `address_sha256s`), a removal's row, which
-# counts the documents left (`documents_pending`) and those a legal hold keeps
-# (`documents_on_hold`), and a purge's receipt, which counts the copies it removed,
-# purged and saw a hold defer and names those holds (`RECEIPT_COUNTS`). A person's delete
-# and a sync's retirement of one document name one `source_uri` and count nothing.
-COUNTING_EVENTS: Final = frozenset({"knowledge.delete", "knowledge.source.remove", COPIES_PURGED})
-LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
-REMOVAL_COUNTS: Final = ("documents_pending", "documents_on_hold")
-RECEIPT_COUNTS: Final = ("removed", "deferred", "purged")
-RECEIPT_HOLDS: Final = "hold_ids"
-# The receipt's key that says whether its purge could reach a copy in the namespace's mirror.
-RECEIPT_MIRRORED: Final = "mirrored"
+# The keys of a `COPIES_PURGED` subject that count the source's copies.
+RECEIPT_COUNTS: Final = ("removed", "purged", "deferred")
 # The audit rows that each name one document of their namespace by the keyed hash of its
 # address (`address_hmac`, an earlier build's `address_sha256`), which a document check
 # matches: the row a removal writes for one copy it removed, saw a legal hold defer or
@@ -379,33 +360,40 @@ ONE_DOCUMENT_EVENTS: Final = frozenset(
 )
 
 
-def counts_mirror_copies(event_type: str, subject: str) -> bool:
-    """Whether an audit row's stored subject is a purge's receipt that may count a copy in
-    the namespace's mirror, whose access list is the copy's own: one that says it could
-    reach the mirror, and one that does not say `mirrored: false`, as an earlier build
-    wrote every receipt. False for any other row."""
-    if event_type != COPIES_PURGED:
-        return False
-    try:
-        parsed = json.loads(subject)
-    except ValueError:
-        return True
-    return not isinstance(parsed, dict) or parsed.get(RECEIPT_MIRRORED) is not False
+def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `COPIES_PURGED` subject as a reader who may not read every copy gets it
+    (`failure_reason.caller_audit_subject`): each count it holds (`RECEIPT_COUNTS`) null,
+    and no `hold_ids`. Its source, cause, mechanism and times stay. The counts take the
+    source's copies at every home, its namespace's mirror among them, which each reader
+    reads through its own access list, and a hold named says a copy was deferred; the
+    copies are gone once the purge has counted them, so no reader with a principal, a
+    namespace admin included, can be judged to read them all."""
+    cut = {k: v for k, v in subject.items() if k != "hold_ids"}
+    cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
+    return cut
 
 
-def uncounted(event_type: str, subject: Mapping[str, Any]) -> dict[str, Any]:
-    """`subject`, a parsed row of one of COUNTING_EVENTS, with nothing that counts or names
-    its documents: a `knowledge.delete` row that names its addresses in a list
-    (`LISTED_ADDRESSES`) with `documents` null and neither list, as a retirement writes one
-    wherever the org may hold a labelled row; a removal's counts null; a receipt's counts
-    null and no holds, since a hold that deferred only a hidden copy would name it. Any
-    other subject as given."""
-    if event_type == "knowledge.delete" and any(f in subject for f in LISTED_ADDRESSES):
-        kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
-        return {**kept, "documents": None}
-    if event_type == "knowledge.source.remove":
-        return {**subject, **{k: None for k in REMOVAL_COUNTS if k in subject}}
-    if event_type == COPIES_PURGED:
-        kept = {k: v for k, v in subject.items() if k != RECEIPT_HOLDS}
-        return {**kept, **{k: None for k in RECEIPT_COUNTS if k in subject}}
-    return dict(subject)
+# The event of a delete's audit row. One of a retirement page or of a released hold's
+# delete names its addresses in a list (`LISTED_ADDRESSES`: `address_hmacs`, or an earlier
+# build's `address_sha256s`), counts them and names the lapsed removal entries of the
+# namespace when it was written (`served_counts.LABELS_FIELD`, which an earlier build's
+# row lacks); a person's delete and a sync's retirement of one document name one
+# `source_uri` and count nothing.
+DELETE_EVENT: Final = "knowledge.delete"
+LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
+
+
+def lists_addresses(subject: Mapping[str, Any]) -> bool:
+    """Whether a `DELETE_EVENT` subject names its addresses in a list (`LISTED_ADDRESSES`)."""
+    return any(f in subject for f in LISTED_ADDRESSES)
+
+
+def uncounted_delete(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `DELETE_EVENT` subject as a reader not served its counts gets it
+    (`failure_reason.caller_audit_subject`): one that lists its addresses with `documents`
+    null and neither list nor the removal entries it names; any other as given."""
+    if not lists_addresses(subject):
+        return dict(subject)
+    cut = (*LISTED_ADDRESSES, LABELS_FIELD)
+    kept = {k: v for k, v in subject.items() if k not in cut}
+    return {**kept, "documents": None}

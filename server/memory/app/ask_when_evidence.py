@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.naming import named
 from server.memory.domain.probation import HELD_TURN_CLASS
 from server.memory.domain.prompt_fence import fence, new_nonce, turn_role
 from server.memory.domain.sensitivity import without_high
@@ -180,13 +181,18 @@ ADVICE_NOTE = (
 
 def _recalled_session(session_id: str | None, session_ids: list[str]) -> dict[str, str] | None:
     """The session field of a recall for a read bounded to `session_id` and `session_ids`:
-    that session, and no field for a read of every session. memory.recall reads one
-    session or every session, so a read bounded to a set recalls the turns of
-    `session_id` when the set holds it; None when it does not, where the caller recalls
-    no turn."""
+    that session, and no field for a read of every session (`session_id` None).
+    memory.recall reads one session or every session, so a read bounded to a set recalls
+    the turns of `session_id` when the set holds it; None when it does not, where the
+    caller recalls no turn. A session is a name, as the search's legs read it
+    (`user_session_bounds`): the empty string and the `-` of no session, which
+    memory.recall reads as every session, name sessions it cannot read alone, so a read
+    bounded to one of them recalls no turn either."""
     if session_ids and session_id not in session_ids:
         return None
-    return {"session_id": session_id} if session_id else {}
+    if session_id is None:
+        return {}
+    return {"session_id": session_id} if named(session_id) is not None else None
 
 
 async def window_turns(

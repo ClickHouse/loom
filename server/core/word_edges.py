@@ -6,13 +6,17 @@ written without spaces between words: Thai and Lao, Myanmar, Khmer, hiragana, ka
 with its half-width letters, and Han ideographs. A character of such a script is a word
 by itself, so no place beside one is inside a word.
 
-A place is inside a word as written when a word character or a combining mark stands on
-both sides of it. A combining mark is a character of the general category Mn or Mc, an
-accent or a vowel sign written after its letter, that is of no script written without
-spaces between words and is not drawn as nothing (`server.core.invisible_chars`: a
-variation selector, a grapheme joiner); an enclosing mark, a joiner and any other format
-character are no such mark. The word edge a spelling or a quote is found by reads no
-mark; a mask widens a range it replaces over the word as written. Pure: no I/O.
+A place is inside a word as written when a word character, a combining mark or a
+character drawn as nothing that is written between the letters of a word stands on both
+sides of it. A combining mark is a character of the general category Mn or Mc, an accent
+or a vowel sign written after its letter, that is of no script written without spaces
+between words and is not drawn as nothing (`server.core.invisible_chars`). The
+characters drawn as nothing that are written between the letters of a word are the soft
+hyphen, the combining grapheme joiner, the zero width non-joiner and joiner, and the
+Mongolian free variation selectors with the vowel separator; an enclosing mark, any
+other format character and any other variation selector are neither. The word edge a
+spelling or a quote is found by reads no mark and none of these characters; a mask
+widens a range it replaces over the word as written. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -43,15 +47,21 @@ UNSPACED: Final = re.compile(f"[{_RANGES}]")
 # One mark written on a Han ideograph, the four tone marks (U+302A to U+302D) and the
 # two reading marks (U+16FF0, U+16FF1): marks of such a script outside its ranges.
 _IDEOGRAPH_MARKS: Final = re.compile("[\u302a-\u302d\U00016ff0\U00016ff1]")
+# The characters drawn as nothing that are written between the letters of a word, as
+# code point ranges: the soft hyphen, the combining grapheme joiner, the Mongolian free
+# variation selectors with the vowel separator between them, the zero width non-joiner
+# and joiner. Each is a character of `invisible_chars.INVISIBLE`.
+_WRITTEN_IN_A_WORD: Final = r"\U000000ad\U0000034f\U0000180b-\U0000180f\U0000200c\U0000200d"
 
 
 @functools.cache
 def inside_a_written_word() -> re.Pattern[str]:
-    """Matches at a place that is inside a word as written: a word character or a
-    combining mark stands on each side of it. The marks are read from the running
-    interpreter's Unicode data, in planes 0 and 1, which hold them all (a test checks
-    that against the whole range), and the pattern is compiled once a process, by the
-    first text that needs it."""
+    """Matches at a place that is inside a word as written: a word character, a
+    combining mark or a character drawn as nothing that is written between the letters
+    of a word (`_WRITTEN_IN_A_WORD`) stands on each side of it. The marks are read from
+    the running interpreter's Unicode data, in planes 0 and 1, which hold them all (a
+    test checks that against the whole range), and the pattern is compiled once a
+    process, by the first text that needs it."""
     runs: list[list[int]] = []
     for point in range(0x20000):
         char = chr(point)
@@ -66,5 +76,5 @@ def inside_a_written_word() -> re.Pattern[str]:
             else:
                 runs.append([point, point])
     marks = "".join(rf"\U{low:08x}-\U{high:08x}" for low, high in runs)
-    written = rf"(?:{WORD}|[{marks}])"
+    written = rf"(?:{WORD}|[{marks}{_WRITTEN_IN_A_WORD}])"
     return re.compile(rf"(?<={written})(?={written})")

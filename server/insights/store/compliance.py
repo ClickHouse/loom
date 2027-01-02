@@ -123,11 +123,13 @@ async def audit_estimate(
     `audit_label.served` makes), and a row that names one document of its namespace
     (`removals.ONE_DOCUMENT_EVENTS`), which the caller's scope of that namespace decides
     (`removal_audit.documents_served`), can be one the caller is not served, so the
-    estimate counts none of them; a row of `CUT_EVENTS` is served, but its subject can be
-    cut for the caller (an erasure's counts, a copy's source), so it counts and its stored
-    length adds nothing. The estimate thus depends on no row and no part of a subject a
-    caller can be refused; a section of such rows the caller reads, or of cut subjects
-    longer than the mean, is larger, and the stream's size cap stops it."""
+    estimate counts none of them, nor any row whose subject names
+    `audit_label.PER_ITEM_REVIEW`, which a per-item decision's review sets and which,
+    with no item entry, no caller is served; a row of `CUT_EVENTS` is served, but its
+    subject can be cut for the caller (an erasure's counts, a copy's source), so it counts
+    and its stored length adds nothing. The estimate thus depends on no row and no part of
+    a subject a caller can be refused; a section of such rows the caller reads, or of cut
+    subjects longer than the mean, is larger, and the stream's size cap stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
         "SELECT count() AS n,"
@@ -138,6 +140,7 @@ async def audit_estimate(
         f"{scope_where}"
         " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
         " AND position(subject, {label_field:String}) = 0"
+        " AND position(subject, {review_field:String}) = 0"
         " AND event_type NOT IN {one_document:Array(String)}",
         params={
             **scope_params,
@@ -145,6 +148,7 @@ async def audit_estimate(
             "since": window.since,
             "until": window.until,
             "label_field": audit_label.FIELD,
+            "review_field": audit_label.PER_ITEM_REVIEW,
             "one_document": sorted(ONE_DOCUMENT_EVENTS),
             "cut": sorted(CUT_EVENTS),
         },

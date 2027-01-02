@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import capacity_class, pg_registry
+from server.core import capacity_class, label_scope, pg_registry
 from server.core.ch_names import database
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
@@ -82,21 +82,20 @@ async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, An
 
 
 async def embedding_stub_count(
-    org: str, namespace: str | None = None, *, ch: _CHClient | None = None
+    org: str, scope: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> int:
-    """Live memory embedding rows still waiting for their vector (`embedding_dim = 0`)."""
+    """Live memory embedding rows still waiting for their vector (`embedding_dim = 0`) that
+    `scope`, the caller's label scope over the namespace counted or the whole org, admits:
+    a row its labels hide counts for none."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    ns_filter = ""
-    if namespace:
-        ns_filter = "AND namespace = {ns:String}"
-        params["ns"] = namespace
+    served = label_scope.namespaces_sql(scope, params, table="loom.memory_embeddings")
     row = await ch.query_one(
         f"""
             SELECT count() AS n
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              {ns_filter}
+              AND {served}
               AND embedding_dim = 0
               AND tombstoned_at IS NULL
             """,

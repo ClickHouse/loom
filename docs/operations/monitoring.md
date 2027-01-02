@@ -287,17 +287,23 @@ next round; the old org's namespaces stay, so run `--remove` before the change t
 them. The canary needs sign-in on and a `public_base_url` the server itself can reach. On
 a cell deployment, the cell that takes `security_canary_org`'s work runs the rounds and
 reads them for Health; another cell answers the `/v1/admin/security_canary.*` routes with
-409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`.
+409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`. With no router under the
+ClickHouse authority, no round starts while an absorb begun here brings
+`security_canary_org`: the worker skips it (`absorb_unlanded` on Health → Workers),
+`/v1/admin/security_canary.run` and `loom doctor --security` answer 409
+`PRECONDITION_FAILED`, reason `canary_org_absorbing`, and a round already running is not
+stopped ([security](../architecture/security.md#security-canary)).
 
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
-`security_canary_stale` warns when no round finished in two intervals, when the newest could
-not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
-deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
-canary is on without an org. Only a platform admin's `/v1/health` (and Health page) lists
-these three: `/v1/health` answers anonymous callers. The webhook probes of metadata,
-private and unlisted addresses are refused as anyone's but leave no host on the
-`egress_refused` problem; never add those hosts to `outbound_hosts_allowlist`.
+`security_canary_stale` warns when no round finished in two intervals (an absorb that
+brings the org keeps them from starting), when the newest could not be read, or when no
+server takes `security_canary_org`'s work (the org is suspended, deleted or on no cell,
+which the warning names), and `security_canary_org_unset` when the canary is on without an
+org. Only a platform admin's `/v1/health` (and Health page) lists these three:
+`/v1/health` answers anonymous callers. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
 `--remove` disables the principal and erases the two namespaces, then deletes them once
@@ -344,6 +350,16 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 `unread` and nothing counted. `overall` leaves a `not_permitted` check out, since the
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
+
+`embedding_stubs` and `procedure_plane` count only the rows the caller's labels let it
+read: a memory row or stub under a removal entry the caller does not hold counts for none.
+A named namespace's counts include the rows of its derived shadow under the label sets the
+caller reads; the org's include no derived shadow's rows. A procedure run counts where the
+caller reads a live `active` or `conflicted` procedural row of its key, so a run of a key
+whose rows are all hidden, deleted or superseded counts for none, and `procedures_run`
+counts each namespace's key once. Where the caller's label scope cannot be read, both
+checks answer `warn` with `data.read` `unread` and nothing counted
+([health counts](../architecture/labels.md#health-counts)).
 
 ### Capacity class
 
@@ -460,35 +476,34 @@ Request counts come from `loom_telemetry.sli_minute`, which trails the calls by 
 minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
 client polling it through an outage does not dilute the failures it asks about. They are
 read for the org the call acts in, and only by a caller that reads that org whole, as the
-org-wide rollups have it: a platform admin, or an org admin of the org on its own sign-in
-or with a `*` claim, reading whole namespaces, with no restricted namespace or repository
-of the org hidden from it. The counts include calls to collections the caller cannot read:
-they name no collection. A member's token, an admin narrowed to some namespaces or pinned
-to one user, a delegated token (never an org admin) and a `*` token that names no org read
-none. A `quota` incident is the org's own too, but any viewer of the org gets it, since it
-names only the unit and the share of the limit the org holds. The other kinds are
-deployment state, the same for every org: a readiness or provider incident names the check
-or provider and an error's kind, as `/v1/health` does, and a worker incident names a
-worker of any of the deployment's processes with its streak and error kind, where
-`/v1/health?include=workers` shows only the answering process's workers. In each process,
-each of its reads runs at most once every 5 seconds (the ping, the worker streaks, and per
-org the request counts and the usage of its limits, read only for a unit whose limit is
-above 0), and the failing sources once a minute per org and collection reach, since a
-source's sync state changes once a pass and each read parses every one of the org's. A
-person's own collection holds no source and is left out of the reach, so org admins with
-the same grants share a read. That holds however many clients poll during an outage, and
-each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that failed is named in the
-response's `degraded` while its failure is cached, as long as an answer would be, and the
-other reads still answer. The caller's collection reach, which the failing sources need,
-comes from the grant cache every call uses and is cut at the same bound. It is resolved
-before the sources' statement starts, so while both are slow an answer can wait for two
-bounds.
+org-wide rollups have it: an org admin of the org on its own sign-in or with a `*` claim,
+reading whole namespaces, with no restricted namespace or repository of the org hidden from
+it. The counts include calls to collections the caller cannot read: they name no collection.
+A member's token, an admin narrowed to some namespaces or pinned to one user, a delegated
+token (never an org admin) and a `*` token that names no org read none. A `quota` incident
+is the org's own too, but any viewer of the org gets it, since it names only the unit and
+the share of the limit the org holds. The other kinds are deployment state, the same for
+every org: a readiness or provider incident names the check or provider and an error's kind,
+as `/v1/health` does, and a worker incident names a worker of any of the deployment's
+processes with its streak and error kind, where `/v1/health?include=workers` shows only the
+answering process's workers. In each process, each of its reads runs at most once every 5
+seconds (the ping, the worker streaks, and per org the request counts and the usage of its
+limits, read only for a unit whose limit is above 0), and the failing sources once a minute
+per org and collection reach, since a source's sync state changes once a pass and each read
+parses every one of the org's. A person's own collection holds no source and is left out of
+the reach, so org admins with the same grants share a read. That holds however many clients
+poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`. A read that
+failed is named in the response's `degraded` while its failure is cached, as long as an
+answer would be, and the other reads still answer. The caller's collection reach, which the
+failing sources need, comes from the grant cache every call uses and is cut at the same
+bound. It is resolved before the sources' statement starts, so while both are slow an answer
+can wait for two bounds.
 
 Every answer says in `requests` whether the org's call counts were read, since `ok`
 covers the org's calls only when they were: `read`; `not_permitted` when the call names
 no single org or the caller does not read the org whole, a repository hidden from an org
 admin included; `unread` when the counts, the restricted set, a restricted namespace's
-grant or the repository registry could not be read, or a platform admin's tenancy check
+grant or the repository registry could not be read, or an org admin's tenancy check
 refused.
 
 `sources` lists the org's own
@@ -533,22 +548,20 @@ The counts take only the sources every reader of their namespace sees,
 never a mirrored or a person's connected one. They are read under the same rule as the
 request counts, and `sources.read` answers in the same words; it is also `unread` when
 the caller's collection grants could not be read within
-`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
-grant for, since an org admin reaches a collection only through a grant (a platform
-admin reads every one). A failing document source, a waiting channel or a held source
-partition is never an incident and never by itself makes `status` `degraded`: a revoked
-credential is its org's to rotate, a notice its org's to post, a partition's loss its
-org's to accept, and `status` stays Loom's own health. A source
-whose deletion clock is past its contract is: the
-`source_contract` incident above, read beside the failing sources and cached as long, under
-its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
-named in `degraded` on every answer that serves it, and the failing sources still answer.
-When the caller's collection grants, or whether it reads the org whole, could not be read,
-neither read runs and both are named there. The
-`knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
-row, like any worker. A pass fails when it fails outright (its source list or registry
-unread, or past its deadline), or when a leg of it fails for most of the orgs it
-serves, as
+`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no grant
+for, since an org admin reaches a collection only through a grant. A failing document
+source, a waiting channel or a held source partition is never an incident and never by
+itself makes `status` `degraded`: a revoked credential is its org's to rotate, a notice its
+org's to post, a partition's loss its org's to accept, and `status` stays Loom's own health.
+A source whose deletion clock is past its contract is: the `source_contract` incident above,
+read beside the failing sources and cached as long, under its own
+`LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is named in
+`degraded` on every answer that serves it, and the failing sources still answer. When the
+caller's collection grants, or whether it reads the org whole, could not be read, neither
+read runs and both are named there. The `knowledge_source_sync` worker becomes a `worker`
+incident after 3 failed passes in a row, like any worker. A pass fails when it fails
+outright (its source list or registry unread, or past its deadline), or when a leg of it
+fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 
@@ -1102,9 +1115,10 @@ they have not by `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started; a `me
 answers at its commit instead, unless a reader with no barrier needs its row in ClickHouse
 first, as that section lists. A search scores writes not yet there from Postgres. A read at
 the barrier, a revision's conflict check, a `memory.set` or `memory.bulk_set` to a namespace
-that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace with
-more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not
-parked. On
+that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace its
+caller's label scope reads whole with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`,
+waits for the publication of those not parked; a search of a namespace that scope narrows
+waits for those the caller reads. On
 self-managed replicas a search scores a sent write that no confirm has yet seen on every
 replica from Postgres too, and waits for its confirm only past that cap or when it cannot
 score it
@@ -1155,7 +1169,7 @@ Alerts:
 | `loom.pg.backlog{state="parked"}`                           | above 0 for 5 minutes ([`LoomDeliveryParked`](alerts.md#loomdeliveryparked))                                                                                              | a delivery or task event ClickHouse kept refusing, a knowledge delivery a restore reconcile holds or a publication withheld at an address with a purged privacy removal, or a delivery with nothing to send (its `last_error` says which) | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)), a task event's in `loom.task_outbox` |
 | `loom.pg.isolated_deliveries`                               | above 100 for 5 minutes ([`LoomDeliveriesIsolated`](alerts.md#loomdeliveriesisolated))                                                                                    | owed deliveries are sent alone: ClickHouse fails some rows while others land                                                                                                                                                              | the oldest isolated deliveries' `last_error`                                                                                           |
 | `loom.pg.publish_lane_unheld_s`                             | above 20 s, twice the slot TTL ([`LoomPublishLaneUnheld`](alerts.md#loompublishlaneunheld))                                                                               | a publication lane slot has no holder: fewer lanes than `LOOM_PG_PUBLISH_LANES` publish                                                                                                                                                   | the `slots not checked` warning in the logs, then the presence and slot rows in `loom.leases`                                          |
-| `loom.pg.unconfirmed_oldest_age_s`                          | above 60 s ([`LoomUnconfirmedMarkersOld`](alerts.md#loomunconfirmedmarkersold))                                                                                           | a replica has not shown a published row for a minute: searches in its namespace wait once its marked writes pass the overlay's cap, then answer 503                                                                                       | the oldest markers in `loom.memory_unconfirmed`, then the replicas' replication queues                                                 |
+| `loom.pg.unconfirmed_oldest_age_s`                          | above 60 s ([`LoomUnconfirmedMarkersOld`](alerts.md#loomunconfirmedmarkersold))                                                                                           | a replica has not shown a published row for a minute: searches in its namespace wait once its marked writes pass the overlay's cap, or at once where the caller's label scope narrows it, then answer 503                                 | the oldest markers in `loom.memory_unconfirmed`, then the replicas' replication queues                                                 |
 | `loom.pg.mirror_oldest_owed_age_s`, `loom.pg.mirror_parked` | above 30 s, or any parked ([`LoomMirrorBehind`](alerts.md#loommirrorbehind))                                                                                              | a security mirror in ClickHouse is behind its Postgres head: reads of the org answer 503 `MIRROR_BEHIND`                                                                                                                                  | the parked rows' `last_error` in `loom.mirror_deliveries`, then the sender's logs                                                      |
 | no `loom.pg.backlog` point from any process                 | for 3 export periods ([`LoomBacklogNotRead`](alerts.md#loombacklognotread))                                                                                               | the reading stopped: the backlog read fails, no delivery pass starts, or the time between two passes' starts (a pass and the interval after it) passes two export periods                                                                 | the `backlog not read` warning in the `pg_delivery`, `knowledge_pg_delivery` and `task_event_send` workers' logs                       |
 
@@ -1353,7 +1367,7 @@ with their count over the deployment.
 | `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                                                                                                     | `loom integrity-repair --apply`                                                 |
 | `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                                                                                                    | none: `loom integrity-repair` lists the rows                                    |
 | `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                                                                                               | none: `loom integrity-repair` lists the rows                                    |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`                                                |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`; the sweep's worker only where the census runs |
 | `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked, plus the row links it found without their memory's sort key, and keyed | none: the next pass reads 0                                                     |
 
 The repair commands are described in [maintenance](./maintenance.md#backfills-and-repairs).

@@ -827,9 +827,12 @@ Causes and remedies:
    `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
    count.
 2. A source that grew past what its budget meets for the bound, an integration shared
-   with more pages, or a sync interval or sync pass raised past it: set the bound to at
-   least that smallest one, or, when the rate budget sets it, raise the source's rate
-   budget. Set the bound with
+   with more pages, a sync interval or sync pass raised past it, or a bound set by an
+   admin whose labels may hide a document of the namespace: the pages are counted over
+   every copy, so such an update is held to the sync turns' floor alone and can set a
+   bound the pages cannot hold, which fires the alert from the first pass after it. Set
+   the bound to at least that smallest one, or, when the rate budget sets it, raise the
+   source's rate budget. Set the bound with
    `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
 3. Pages left to a later pass: the search missed more of the source's pages than one pass
    looks up (4% of its pages), unshared at once or left out of the search. The passes look
@@ -982,6 +985,11 @@ First steps:
   owner through `decision.record`, as the same agent, user and session, or once it is
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
+- A decision whose sensitivity is `high` counts in the gauge and in the log line, and has
+  no worklist entry and no row of the `owner_inactive` kind in the review queue: a
+  worklist entry and a review queue row serve such a decision without its people. Read
+  it by key (`memory.get`, an audited read) and review it with `decision.review`, as any
+  other.
 
 ## LoomDecisionMiningBudgetSpent
 
@@ -2251,7 +2259,10 @@ replica of the replicated ClickHouse has not shown a published row for a minute 
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
 namespace score its marked writes from Postgres until they outnumber
 `LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
-or read sequentially on SharedMergeTree.
+or read sequentially on SharedMergeTree. A search of a namespace its caller's label scope
+narrows has no overlay: it waits at once for the markers of the marked writes its caller
+reads, below the cap too, and answers 503 `PROJECTION_BEHIND` once the wait ends
+([waiting for publication](../architecture/labels.md#waiting-for-publication)).
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,

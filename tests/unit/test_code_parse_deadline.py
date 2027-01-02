@@ -232,6 +232,67 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
 
 
 @pytest.mark.usefixtures("fresh_child")
+def test_a_cold_start_is_shared_with_concurrent_callers_and_the_first_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from server.code.domain.extract import bounded_parse
+
+    entered, proceed = threading.Event(), threading.Event()
+    start = bounded_parse._start
+    launches = []
+
+    def launch() -> Any:
+        entered.set()
+        assert proceed.wait(5)
+        launches.append(start())
+        return launches[-1]
+
+    monkeypatch.setattr(bounded_parse, "_start", launch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(bounded_parse.start_if_cold)
+        try:
+            assert entered.wait(5)
+            assert not bounded_parse.cold()
+            assert not pool.submit(bounded_parse.start_if_cold).result(timeout=5)
+        finally:
+            proceed.set()
+        assert first.result()
+    assert not bounded_parse.cold() and not bounded_parse.start_if_cold()
+    pf, error = parse_for_ingest("ok.go", b"package x\nfunc f() {}\n")
+    assert error == "" and pf and len(pf.symbols) == 1
+    assert launches == [bounded_parse._idle]
+
+
+@pytest.mark.usefixtures("fresh_child")
+def test_a_cold_start_reaps_a_child_that_started_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain.extract import bounded_parse
+
+    wait = bounded_parse.LockWait(30)
+    start = bounded_parse._start
+    launched = []
+
+    def launch() -> Any:
+        launched.append(start())
+        wait.deadline = 0
+        return launched[-1]
+
+    monkeypatch.setattr(bounded_parse, "_start", launch)
+    token = bounded_parse.LOCK_WAIT.set(wait)
+    try:
+        assert not bounded_parse.start_if_cold()
+        assert not bounded_parse.start_if_cold()
+    finally:
+        bounded_parse.LOCK_WAIT.reset(token)
+    assert len(launched) == 1 and launched[0].returncode is not None
+    assert bounded_parse._idle is None and not wait.gave_up
+
+
+@pytest.mark.usefixtures("fresh_child")
 def test_two_threads_never_parse_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
@@ -934,6 +995,34 @@ def test_a_parse_whose_processes_ended_before_reading_could_not_run(
     pf, err, ran = parse_with_outcome("a.go", b"package x\nfunc f() {}\n")
     assert err == "parse: ParseTimeout" and not ran
     assert [c.returncode for c in started] == [-signal.SIGTERM] * 2
+
+
+def test_matching_a_loaded_grammar_does_not_import_unrelated_languages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tree_sitter
+    import tree_sitter_go
+
+    from server.code.domain.extract import bounded_parse, parse_child
+
+    language = tree_sitter.Language(tree_sitter_go.language())
+    loader = parse_child.language
+    tried: list[str] = []
+
+    def tracked(spec: str) -> Any:
+        tried.append(spec)
+        return loader(spec)
+
+    monkeypatch.setattr(parse_child, "language", tracked)
+    monkeypatch.setattr(
+        bounded_parse, "_LOADERS", ("absent_grammar:language", "tree_sitter_go:language")
+    )
+    bounded_parse._grammar.cache_clear()
+    try:
+        assert bounded_parse._grammar(language) == "tree_sitter_go:language"
+        assert tried == ["tree_sitter_go:language"]
+    finally:
+        bounded_parse._grammar.cache_clear()
 
 
 def test_a_grammar_loaded_from_outside_the_interpreters_site_packages_is_refused(

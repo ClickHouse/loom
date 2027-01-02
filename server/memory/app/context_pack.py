@@ -23,11 +23,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_labels, reach
+from server.auth.fail_closed import private_answer
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import stops_when_cut
 from server.core.datetimes import to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
 from server.core.ifc import UNKNOWN
@@ -72,7 +72,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app import private_notes
-from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
+from server.memory.app.decision_trust import TrustFields, apply_trust, trust_by_row
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
@@ -2029,10 +2029,10 @@ async def _pack_records(input: ContextPackInput, keys: list[str]) -> dict[str, d
 
 async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[TrustFields | None]:
     """Each decision hit's trust fields, with its cited document's links: one read for the
-    section."""
+    section (`trust_by_row`)."""
     rows = [hit_trust_row(h, input.namespace, i) for i, h in enumerate(hits)]
-    trust = await trust_fields(input.org, [r for r in rows if r], with_links=True)
-    return [trust.get(str(r["memory_id"])) if r else None for r in rows]
+    found = iter(await trust_by_row(input.org, [r for r in rows if r], with_links=True))
+    return [next(found) if r else None for r in rows]
 
 
 def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
@@ -3721,14 +3721,14 @@ class CheckedPack:
 
     async def ordinary(self) -> ContextPackOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> ContextPackOutput:
         from server.knowledge.app.source_corpus import LostCorpus
 
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self._ordinary_mode:
@@ -3807,7 +3807,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         if scopes
         else source_access.ReadPlan(input.org)
     )
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         _start_out_of_date(st)
         _start_vocabulary(st)
         # Under the Postgres authority the search sections' ClickHouse reads, and those of a

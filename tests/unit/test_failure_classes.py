@@ -12,7 +12,7 @@ import pytest
 
 from server.clients import _vendor, linear
 from server.core import errors, pg
-from server.embedding import embedder
+from server.embedding import _provider, embedder
 from server.knowledge.app import extractors
 from server.knowledge.domain import failures
 
@@ -98,6 +98,8 @@ def test_every_named_dependency_is_one_of_the_four() -> None:
         # so the pass holds as through an outage rather than give each item up.
         (embedder.EmbedderKeyMissing("m", "openai", "no key"), "embedder"),
         (embedder.EmbedderExtraMissing("local", "no fastembed"), "embedder"),
+        # The cl100k file did not load: nothing is sent, as with an outage.
+        (_provider.TokenEncoderUnavailable("the cl100k encoding did not load"), "embedder"),
         (errors.OverloadedError("claimed", reason="source_busy"), None),
         (_vendor.VendorError("bad gateway", status=502), "upstream"),
         (_vendor.Unreachable("no answer"), "upstream"),
@@ -149,6 +151,11 @@ def _object_store_error() -> BaseException:
         (extractors.ExtractorBusy("busy", 5.0), "write_failed:ExtractorBusy"),
         (extractors.FormatUnavailable("none declares it"), "write_failed:FormatUnavailable"),
         (errors.OverloadedError("the pool is full"), "write_failed:OverloadedError"),
+        # Build N-1 has no class of this name, so the wait records the ancestor it reads.
+        (
+            _provider.TokenEncoderUnavailable("the cl100k encoding did not load"),
+            "write_failed:ProviderUnavailableError",
+        ),
     ],
 )
 def test_a_failure_s_reason_names_the_class_its_dependency_is_read_back_from(

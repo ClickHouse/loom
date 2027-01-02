@@ -341,7 +341,7 @@ async def test_a_scope_whose_removals_are_unread_drops_no_mirror_purge(
     reads, answers fewer rows, or a check of one document none, under a label scope whose
     removals were not read (`summary_unread`, lasting for an org past
     `label_removals_max`): no label governs a mirror's copy, so no label scope of a mirror
-    decides its purge rows, and the check is never `withheld`."""
+    decides its purge rows, and the check never says rows were withheld."""
 
     async def unread(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, summary_unread=True)
@@ -358,7 +358,7 @@ async def test_a_scope_whose_removals_are_unread_drops_no_mirror_purge(
     assert _answered(out) == _by_hash(expected)
     checked = await _mirror_check(MIRRORED)
     assert _purged_hmacs(checked) == [address_hmac(ORG, MIRROR, MIRRORED)]
-    assert checked.withheld is False
+    assert checked.documents_withheld is None
 
 
 @needs_clickhouse

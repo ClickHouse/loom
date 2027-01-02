@@ -169,6 +169,7 @@ async def _rank_units(
         str(row.get("chunk_id") or ""): [str(s) for s in (row.get("symbol_ids") or [])]
         for row in (*(row for row, _ in fused), *st.definition_rows)
     }
+    st.ranked_symbols = symbol_ids_of
 
     kind_table = _kind_prior_table(kind_prior)
     stems = {}
@@ -244,7 +245,7 @@ async def _rank_units(
     if risk_prefetch is not None and not request:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
-        risk_prefetch.start(_diversify(head, top_k) + history_units)
+        risk_prefetch.start(_diversify(head, top_k)[0] + history_units)
 
     # ---- outcome-driven boost (automatic): units that
     # agents actually opened/used rank above units they grep past. Capped
@@ -310,7 +311,7 @@ async def _rank_units(
         )
         if risk_prefetch is not None and request:
             # A route can bring several new paths. Read the final head in one batch.
-            risk_prefetch.start(_diversify(ranked, top_k))
+            risk_prefetch.start(_diversify(ranked, top_k)[0])
     if entries.lead and not st.reranked:
         return lead_units(entries.lead, [*entries.extra, *ranked])
     return ranked

@@ -142,11 +142,13 @@ class AuditListRow(ProjectedRow):
     # every removal entry of it, and the subject then carries `source_counts:
     # "withheld"`. An erasure's `erasure.completed`, `erasure.failed` and
     # `erasure.abandoned` subjects leave its counts out for a caller with a principal, as
-    # its receipt does. The labels of the labelled rows a subject names (`row_labels`) are
-    # never returned, and a row whose labels the caller's label scope does not admit is
-    # not listed, nor the read of a per-item decision by a caller the item's current list
-    # does not admit. `row_hash` covers the stored row, not the returned one: the stored
-    # subject, and for a `mirror` row the mirror's own name, which no answer carries.
+    # its receipt does, and so does a `knowledge.source.copies_purged` subject, its copies
+    # removed, purged and deferred null and its `hold_ids` left out. The labels of the
+    # labelled rows a subject names (`row_labels`) are never returned, and a row whose
+    # labels the caller's label scope does not admit is not listed, nor the read of a
+    # per-item decision by a caller the item's current list does not admit. `row_hash`
+    # covers the stored row, not the returned one: the stored subject, and for a `mirror`
+    # row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
     # '' beside a subject that leaves a name, a count or an error's text out; a row
@@ -175,8 +177,9 @@ class AuditListOutput(BaseModel):
     # sha256 is known, that sha256, so a client pairs one document's rows of both forms
     # and tells the documents one check value names apart; null otherwise.
     document_sha256_of: dict[str, str] | None = None
-    # True for an `audit.list` document check whose caller's labels hide a row of the
-    # namespace: the rows that name one document by its keyed hash are not served to it,
-    # so the check cannot answer and no row does not mean no deletion; false otherwise,
-    # and always from `audit.mirror_purges`, whose rows no label scope cuts.
-    withheld: bool = False
+    # True when a document check of one namespace left out the delete rows that list their
+    # documents (a retirement page's, a released hold's), or the rows that each name one
+    # document by its keyed hash (`removals.ONE_DOCUMENT_EVENTS`), as the caller's labels
+    # may hide a document of the namespace or could not be read; a check by day then
+    # matches no document. Null otherwise.
+    documents_withheld: bool | None = None

@@ -69,6 +69,7 @@ _COLUMNS = [
     "verified_by",
     "verified_sha256",
     "label_set_id",
+    "run_id",
 ]
 _DATES = ("tombstoned_at", "temporal_anchor", "valid_at")
 # The content hash every row stores, which an attestation binds by naming it.
@@ -122,6 +123,7 @@ async def _write(
             "verified_by": "",
             "verified_sha256": "",
             "label_set_id": 0,
+            "run_id": "",
             **r,
         }
         for r in rows
@@ -157,17 +159,24 @@ _COPIES = [
     {"user_id": "u1", "session_id": "s3", "memory_key": "k1", "tombstoned_at": _DELETED},
     {"user_id": "u1", "session_id": "s1", "memory_key": "k2", "reinforcement_count": 3},
     {"user_id": "u1", "session_id": "s1", "memory_key": "k2", "namespace": "n2", "pinned": 1},
+    # another agent's copy of k1, and a copy written under a run
+    {"agent": "b", "user_id": "u1", "session_id": "s1", "memory_key": "k1"},
+    {"user_id": "u1", "session_id": "s4", "memory_key": "k1", "run_id": "r1"},
 ]
 
 
 @pytest.mark.parametrize(
     ("scope", "copies"),
     [
-        ({}, 3),
-        ({"user_id": "u1"}, 2),
-        ({"user_id": "u1", "session_id": "s1"}, 1),
-        ({"session_ids": ["s1", "s3"]}, 2),
+        ({}, 5),
+        ({"user_id": "u1"}, 4),
+        ({"user_id": "u1", "session_id": "s1"}, 2),
+        ({"session_ids": ["s1", "s3"]}, 3),
         ({"user_id": "u1", "session_ids": ["s2", "s3"]}, 1),
+        ({"agent": "a"}, 4),
+        ({"agent": "b"}, 1),
+        ({"run_id": "r1"}, 1),
+        ({"agent": "a", "user_id": "u1", "run_id": "r1"}, 1),
     ],
 )
 async def test_usage_rows_answer_as_the_clickhouse_statement(
@@ -176,7 +185,7 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.search.payload import _usage_rows_sql
-    from server.memory.domain.search_sql import user_session_bounds
+    from server.memory.domain.search_sql import run_bound, user_session_bounds
 
     conn, ch = stores
     org = unique_org("search-heads-usage")
@@ -187,6 +196,7 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
         return {
             (r["namespace"], r["memory_key"]): (
                 sorted(str(m) for m in r["mids"]),
+                sorted(tuple(str(v) for v in copy) for copy in r["copies"]),
                 int(r["pinned"]),
                 int(r["evidence_count"]),
                 int(r["reinforcement_base"]),
@@ -194,10 +204,16 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
             for r in rows
         }
 
+    # The bounds as `payload._usage_rows` builds them.
     params: dict[str, Any] = {"org": org, "keys": keys}
-    bounds = user_session_bounds(
+    bounds = []
+    if agent := scope.get("agent"):
+        bounds.append("agent = {agent:String}")
+        params["agent"] = agent
+    bounds += user_session_bounds(
         scope.get("user_id"), scope.get("session_id"), scope.get("session_ids", []), params, ""
     )
+    bounds += run_bound(scope.get("run_id"), params, alias="")
     names = label_scope.namespaces_sql(LabelScope(targets=tuple(nss)), params)
     on_clickhouse = await ch.query_all(_usage_rows_sql(bounds, names), params)
     on_postgres = await pg_memory.usage_rows(
@@ -207,6 +223,8 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
         user_id=scope.get("user_id"),
         session_id=scope.get("session_id"),
         session_ids=scope.get("session_ids", []),
+        agent=scope.get("agent"),
+        run_id=scope.get("run_id"),
     )
     assert by_key(on_postgres) == by_key(on_clickhouse)
     assert len(by_key(on_clickhouse)[("n", "k1")][0]) == copies  # k1's live copies in scope
@@ -218,7 +236,13 @@ async def test_a_counter_row_raises_the_usage_rows_evidence(
     conn, _ch = stores
     org = unique_org("search-heads-counter")
     await _write(ch_client, conn, org, _COPIES[:1])
-    everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    everyone: dict[str, Any] = {
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+        "run_id": None,
+    }
     (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     await conn.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
@@ -414,12 +438,15 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             "label_set_id",
         ],
     )
+    # The digest of `s5`, stored under the agent and the user of that session's chunks.
     ch_client.insert(
         "loom.session_summaries",
-        [[org, "n", "s5", "d", _vector(0.1), "m", 3072, datetime(2024, 6, 1)]],
+        [[org, "n", "bot", "u", "s5", "d", _vector(0.1), "m", 3072, datetime(2024, 6, 1)]],
         column_names=[
             "org",
             "namespace",
+            "agent",
+            "user_id",
             "session_id",
             "summary_text",
             "summary_embedding",

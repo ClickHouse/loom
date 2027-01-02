@@ -1,31 +1,33 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
-counts, a search's candidate legs, a count of a namespace's rows, a startup pack's count of
-the caller's ended session and branch rows, the profile sections, a pack's runs manifest,
-the worklist's citing read, ranking and served sum), prunes by the namespace names alone
-and applies the label condition after it reads, so the rows and bytes it reads grow with a
-row the caller is not served: another label set's row in the derived shadow, or a row of
-the namespace carrying a removal the caller does not hold. Those figures reach the caller
-in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a request
-whose label scope can leave such a row out holds its store figures back
+counts, a past-time list's naming and heads statements, a search's candidate legs, a count
+of a namespace's rows, the worklist's citing read, ranking and served sum, the review
+queue's key pages, the summaries' served sums, a startup pack's count of the caller's ended
+session and branch rows, the profile sections, a pack's runs manifest), prunes by the
+namespace names alone and applies the label condition after it reads, so the rows and bytes
+it reads grow with a row the caller is not served: another label set's row in the derived
+shadow, or a row of the namespace carrying a removal the caller does not hold. Those figures
+reach the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row.
+So a request whose label scope can leave such a row out holds its store figures back
 (`request_work.withhold_store_parts_under`), decided by the scope and the org before the
-read. The plain filter holds them back too where the org may hold a labelled row: once
-their parts merge, a namespace's last granule can hold its shadow's first rows, and a scan
-of the namespace then reads more rows with a hidden one there, though not while each part
-holds one namespace. In an org that holds none, a scan under the plain filter keeps them.
+read. The plain filter holds them back too where the org may hold a labelled row: once their
+parts merge, a namespace's last granule can hold its shadow's first rows, and a scan of the
+namespace then reads more rows with a hidden one there, though not while each part holds one
+namespace. In an org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
-with a hidden row and one without; a scan under the plain filter that holds its figures
-back in an org with no labelled row, or keeps them in one that may hold one; and the
-overlay's gap read under the Postgres authority or the read of an entity type's sets, each
-of which takes the search's namespaces by name with no label condition, that keeps its
-figures in an org that may hold a labelled row; the ended count, under either memory
-authority, that keeps its figures where such a scan holds them; and the profile render's
-read of the shadow's label sets, before its scope loads, that keeps its figures in an org
-that may hold a labelled row. A scan that holds its figures back only after its statement,
-and a worklist call that holds them only at its ranking, fail on a request that ends after
-a read: its ledger row is written all the same. One that holds them only after its citing
-read fails on a call cancelled during it.
+with a hidden row and one without; an audience's read of user rows whose figures differ so
+under a scope whose audience withholds a set of the shadow; a scan under the plain filter
+that holds its figures back in an org with no labelled row, or keeps them in one that may
+hold one; and the overlay's gap read under the Postgres authority or the read of an entity
+type's sets, each of which takes the search's namespaces by name with no label condition,
+that keeps its figures in an org that may hold a labelled row; the ended count, under
+either memory authority, that keeps its figures where such a scan holds them; and the
+profile render's read of the shadow's label sets, before its scope loads, that keeps its
+figures in an org that may hold a labelled row. A scan that holds its figures back only
+after its statement, and a worklist call that holds them only at its ranking, fail on a
+request that ends after a read: its ledger row is written all the same. One that holds
+them only after its citing read fails on a call cancelled during it.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -70,6 +72,7 @@ from server.memory.app import (
 )
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
+from server.memory.app.review_queue import default_view
 from server.memory.app.search import (
     audience_count,
     overlay,
@@ -83,10 +86,13 @@ from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.app.stack import handle_memory_stack
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.provenance import pipeline_session_owner_var
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.domain.worklist import EVIDENCE_CHANGED, Caller
+from server.memory.store import past_time as past_store
 from server.memory.store import pg_memory, reads, served
+from server.memory.store import review_queue as review_queue_store
 from server.memory.store import scope_ended as scoped_rows
 from server.memory.store import worklist as worklist_store
 from server.memory.store.entities import held_entity_spellings
@@ -106,9 +112,13 @@ SINCE = date(2025, 1, 1)
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: ("other",)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A caller whose audience withholds their set 3 of the shadow: the scope reads no shadow,
+# and the read of what the audience withheld takes the shadow by its name.
+WITHHOLDS_A_SET = LabelScope(targets=(NS,), withhold={SHADOW: (3,)}, org=ORG)
 SCOPES = {
     "reads a set": READS_A_SET,
     "leaves removed rows out": LEAVES_REMOVED_OUT,
+    "withholds a set": WITHHOLDS_A_SET,
     "plain": PLAIN,
 }
 
@@ -121,6 +131,7 @@ SERVED: list[Row] = [(NS, 0, ()), (NS, 0, ()), (SHADOW, 1, ())]
 HIDDEN: dict[str, Row] = {
     "reads a set": (SHADOW, 2, ()),
     "leaves removed rows out": (NS, 0, ("other",)),
+    "withholds a set": (SHADOW, 2, ()),
     "plain": (SHADOW, 2, ()),
 }
 
@@ -141,8 +152,8 @@ class WorldCH:
     version (0: none). Each statement's summary is folded into the request as the client
     folds it, once the statement returns, and whether the request held its figures back
     when the statement was sent is kept in `held`. With `fails`, each statement returns and
-    folds its summary, and the step after it fails. With `stall_at`, that statement
-    (counted from 1) never returns and folds nothing: `stalled` is set once it is sent."""
+    folds its summary, and the step after it fails. With `stall_at`, that statement (counted
+    from 1) never returns and folds nothing: `stalled` is set once it is sent."""
 
     def __init__(self, rows: list[Row], *, fails: bool = False, stall_at: int = 0) -> None:
         self.rows = rows
@@ -154,6 +165,7 @@ class WorldCH:
         self.stalled = asyncio.Event()
 
     async def _send(self) -> None:
+        self.held.append(request_work.store_parts_withheld())
         self.sent += 1
         if self.sent == self.stall_at:
             self.stalled.set()
@@ -163,7 +175,6 @@ class WorldCH:
         return {"v": self.version} if self.version and "max(version)" in sql else None
 
     def _read(self, params: dict[str, Any] | None) -> None:
-        self.held.append(request_work.store_parts_withheld())
         names = {t for v in (params or {}).values() for t in _bound(v)}
         n = sum(1 for ns, _set, _removed in self.rows if ns in names)
         request_work.note_ch_summary(
@@ -248,6 +259,51 @@ async def _past_shared_legs(ch: WorldCH) -> Any:
     return await past_time._shared_legs(input, search, shared, VECTOR, "m", 10)
 
 
+def _past_scope() -> past_store.ScopeQuery:
+    """A past-time list of the whole of NS about the record alone."""
+    return past_store.ScopeQuery(
+        ORG, NS, "*", "*", "*", head=past_store.HeadFilters(list_served_statuses())
+    )
+
+
+async def _past_named(ch: WorldCH) -> Any:
+    """A past-time list's statement that names its keys, which a page that names none
+    sends alone."""
+    return await past_store.keys_at(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        limit=10,
+        since_s=int(time.time()),
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
+
+
+async def _past_heads(ch: WorldCH, *, listed: bool) -> Any:
+    """The statement that reads the heads the history lacks, a list's (`listed`) or a
+    search's."""
+    served = list_served_statuses()
+    asked = (
+        past_store.Listed(None, None, datetime.now(UTC), served, stated_dates_only=False)
+        if listed
+        else None
+    )
+    return await past_store.heads_behind(
+        _past_scope(),
+        time.time_ns(),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+        up_to=None,
+        since_s=int(time.time()),
+        margin_s=60,
+        listed=asked,
+        ch=ch,
+    )
+
+
 async def _ended_count(ch: Any) -> Any:
     """A startup pack's count of the caller's session and branch rows that ended since a
     time (`scope_ended.scoped_ended`), whose rows are read by their writer
@@ -300,6 +356,8 @@ READERS: dict[str, Read] = {
         ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
+    # namespace.summary's and the sharing summary's served figures
+    "summaries' served sums": lambda ch: served.read_sums(ORG, [NS], SINCE, ch=ch),
     "namespace.worklist, count_only": lambda ch: _worklist_count(),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
@@ -352,6 +410,7 @@ READERS: dict[str, Read] = {
         query_vec=VECTOR,
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     ),
     "date difference operand": lambda ch: derived._resolve_operand_event_date(
         ch,
@@ -365,12 +424,24 @@ READERS: dict[str, Read] = {
         embedding_model="m",
     ),
     "derived aggregate": lambda ch: derived.fetch_derived_aggregate(
-        ch, org=ORG, namespace=NS, predicate="spent", session_id=None, session_ids=[]
+        ch,
+        org=ORG,
+        namespace=NS,
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     ),
     "recent graph seeds": lambda ch: recent_seeds.recent_seed_entities(
         org=ORG, namespace=NS, ch=ch
     ),
     "past-time legs": _past_legs,
+    # a past-time list's statements, of a page that names no key too
+    "past-time list naming": _past_named,
+    "past-time list heads": lambda ch: _past_heads(ch, listed=True),
+    "past-time search heads": lambda ch: _past_heads(ch, listed=False),
     "entity spellings": lambda ch: held_entity_spellings(
         ch, org=ORG, namespaces=[NS], spellings=["employer"]
     ),
@@ -386,6 +457,13 @@ READERS: dict[str, Read] = {
     ),
     "context.pack, profile without memories": lambda ch: _pack(only_sections=["profile"]),
     "context.pack, runs": lambda ch: _pack(only_sections=["runs"], include_runs=True),
+    # decision.review_queue's key pages; the worklist's decision kind reads the waiting one
+    "review queue waiting page": lambda ch: review_queue_store.queue_keys(
+        ORG, NS, default_view(since=None), aliases=(), after=None, limit=10, ch=ch
+    ),
+    "review queue marked page": lambda ch: review_queue_store.marked_keys(
+        ORG, NS, memory_key="", after=None, limit=10, ch=ch
+    ),
 }
 
 
@@ -400,7 +478,7 @@ async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
 
 async def _readable_shadow_version(ch: Any) -> int:
     label = await label_scope.scope(ORG, [NS])
-    return await memory_repo.readable_shadow_version(ORG, label, ch=ch)
+    return await memory_repo.readable_shadow_version(ORG, label, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _list_input(**extra: Any) -> MemoryListInput:
@@ -561,6 +639,21 @@ def _labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:
         return possible
 
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+
+
+async def test_an_audience_read_of_user_rows_holds_its_figures_under_a_withheld_set(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope that reads no shadow, whose audience withholds a set of it: the scope's own
+    condition reads no label column, but an audience's read of user rows reads the withheld
+    set's rows too, by the shadow's name, so a row of another set there grows what it
+    reads. With the org check answering no, the withheld scope alone holds the figures."""
+    scope_of(SCOPES["withholds a set"])
+    _labels(monkeypatch, False)
+    read = READERS["audience user rows, a namespace the legs never reached"]
+    alone = await _figures(read, SERVED, monkeypatch)
+    beside = await _figures(read, [*SERVED, HIDDEN["withholds a set"]], monkeypatch)
+    assert alone == beside
 
 
 @pytest.mark.parametrize("name", sorted(READERS))
@@ -750,7 +843,7 @@ async def test_the_overlay_gap_read_holds_its_figures_where_labels_may_be(
     async def listing() -> None:
         return None
 
-    async def gap(org: str, namespaces: Any, cap: int, listing: Any) -> pg_memory.Gap:
+    async def gap(org: str, namespaces: Any, cap: int, listing: Any, read: Any) -> pg_memory.Gap:
         gaps.append(list(namespaces))
         return pg_memory.Gap(rows={}, over={}, parked=[])
 
@@ -807,25 +900,10 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
     assert alone[1] == beside[1]
 
 
-async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_back(
-    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The newest version of the namespace's whole shadow, which a list's counts are kept
-    under (`query._shadow_version`), reads the versions of every set there."""
-    scope_of(READS_A_SET)
-
-    async def version(ch: Any) -> int:
-        label = await label_scope.scope(ORG, [NS])
-        return await query._shadow_version(_list_input(), label)
-
-    alone = await _figures(version, SERVED, monkeypatch)
-    assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
-
-
 def _insert(*rows: tuple[str, int, str, int]) -> str:
     """Rows of `(namespace, label set, key, version)` in one part, so in one granule,
-    written at a fixed time: session rows that `human:ana` wrote, which the ended count
-    reads too."""
+    written at a fixed time: each a session row that `human:ana` wrote, which the ended
+    count reads too."""
     values = []
     for namespace, label_set, key, version in rows:
         entries = "['team']" if label_set else "[]"

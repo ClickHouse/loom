@@ -65,6 +65,15 @@ keeps its row under `knowledge_source_store_check:<source name>`
 ([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
 sync state read finds them.
 
+`knowledge.source.list` and `knowledge.source.inspect` answer those counts, each pending
+change's count and types, each rule's tallies, what the rules kept out
+(`excluded_items`), the store check's counts and times, and inspect's
+`time_precision_counts` only to a caller whose labels hide no row of the namespace or of
+its derived shadow: they count every document, or move with how many there are. Any other
+caller, a namespace admin included, and one whose label scope cannot be read, reads them
+as 0, `{}`, `''` or null, with `counts_withheld: true`, decided once per request before
+any is read ([labels](labels.md#counts-over-every-document)).
+
 ## Retention and its scope
 
 A source's retention reaches its items by scope. On `recording` every item is a meeting
@@ -641,7 +650,8 @@ answers `returns_now`, the items it excluded that the store still lists inside r
 Adding a rule that deletes needs the name in `confirm` and the hash, as a retention change
 does; removing a rule needs the name. The confirm writes the rule under the sources lease,
 from a fresh read of the rules and changes, and opens one pending change per matching
-rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
+rule (cause `rule:<rule id>`), or in an org that may hold a labelled row per added rule
+but a `document` rule, which waits the hour; `cancel_pending` with its id removes
 that rule and deletes nothing. A rule's pending change is written before the rule's row,
 and a removed rule's row before its change is cancelled; the governance pass reads rules
 before changes, and reads both again with sequential consistency before it sweeps. A
@@ -674,13 +684,15 @@ person who sent it reads it as removed.
 
 A namespace source's `document` rule is judged under the caller's label scope, its store
 figures held back first (`request_work.scope_and_withhold`): a copy whose newest row
-carries a removal entry the caller does not hold is no document of the namespace, so its
-rule is refused as `unknown_document`, as one on an address that holds nothing, before
-any copy is read, counted, sampled or deleted (`sources.document_addresses_in` with
-`scope`, through `documents.label_hidden`). A form of a Drive or Slack link that names
-such a copy is passed over for the next form, as a form with no copy is. The same holds
-when a stored rule is sent again to finish its removal: the governance pass, which reads
-every copy, still sweeps it ([labels](labels.md#reading-a-shadow)).
+carries a removal entry the caller does not hold is no document of the namespace, and
+neither is the tombstone a labelled write left when it moved the copy into the derived
+shadow under a set the caller does not read. Its rule is refused as `unknown_document`,
+as one on an address that holds nothing, before any copy is read, counted, sampled or
+deleted (`sources.document_addresses_in` with `scope`, through `documents.label_hidden`
+with `deleted_heads`). A form of a Drive or Slack link that names such a copy is passed
+over for the next form, as a form with no copy is. The same holds when a stored rule is
+sent again to finish its removal: the governance pass, which reads every copy, still
+sweeps it ([labels](labels.md#reading-a-shadow)).
 
 From the moment a rule is saved the sync never fetches what it matches, and never writes
 what a length rule matches:
@@ -779,6 +791,32 @@ bucket. The confirm recomputes the plan for each bucket of the last hour and acc
 one that matches, so a confirm a few minutes after the preview is answered as the person
 saw it; one an hour later, or after documents changed, is refused with the new counts.
 The hash is never stored.
+
+A caller whose labels may hide a document of the namespace is answered no count: the dry
+run, the `CONFIRM_REQUIRED` refusal and a `preview_stale` one carry a `would_delete` with
+every count null and `counts_withheld: true`, and the hash covers the change's values
+alone, so it goes stale only when its bucket leaves the hour or the source's state moves
+under the lease. Whether such a caller's retention change may delete is told by its
+values alone (`source_controls.may_delete`): one that clears, lengthens or narrows
+retention is in force at once with no preview. One that may delete, and every rule such a
+caller adds but a `document` rule, takes the confirm, which is checked before any stored
+item is scanned or planned, and always opens a pending change, whatever it matches; the
+plan, read after the confirm, gives the change row its candidates. The answers and the
+`change_pending` refusal carry the pending changes, the rules' tallies and the store
+check without their counts, and a rule removal's preview with `returns_now` null. A
+confirm whose plan passes 200,000 rows still answers `SCOPE_TOO_LARGE`, the one refusal
+that depends on documents such a caller is not served. The rule is in
+[labels](labels.md#counts-over-every-document).
+
+Every reader of the namespace lists a pending change, so in an org that may hold a
+labelled row, or whose label state cannot be read, whether a change waits its hour is
+decided by its values for every caller, one who reads every document included
+(`served_counts.plan_decides`). A retention change that may delete (`may_delete`),
+turning follow-the-store on, and every added rule but a `document` rule open a pending
+change whatever they find; a change that finds nothing then waits its hour with no
+candidate, and records none. Such a caller who reads every document is still previewed
+the counts, and is asked for the confirm only when the preview counts something. Only in
+an org with no labelled row is a change that deletes nothing in force at once.
 
 While a retention change is pending, another change of that source answers
 `PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
@@ -1251,18 +1289,15 @@ leg's `knowledge.delete` row names its documents by their keyed hashes in
 `released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
 `erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
-address in `source_uri`, as a person's delete does. The `knowledge.delete` row of a
-retirement, or of a release, of the copies of a source assigned to a worker subject holds
-a null `documents` and no `address_hmacs` wherever the org may hold a labelled row
-(`removal_audit.copies_audited`): each copy is stored under its upload's label, and every
-reader of the namespace reads the row. To a reader whose scope of the namespace leaves a
-row out, `audit.list` and an erasure export answer any `knowledge.delete` row that lists
-its documents with neither, an earlier build's and a native source's too, a snapshot's
-audit tail answers every caller so, and the document check matches none of them
-([labels](labels.md#reading-labelled-rows)). To such a reader they serve none of the rows
-that name one document by its `address_hmac`, the `.removed`, `.deferred`, `.purged` and
-`.rewritten` rows and an `erasure.hold_wait.finished` row, which carry no label, whoever
-wrote them.
+address in `source_uri`, as a person's delete does. A copy of a source assigned to a
+worker subject is stored under its upload's label, and every reader of the namespace reads
+the row that retires it, which also names the namespace's lapsed removal entries
+(`label_hmacs`). So to a reader not served the counts over the namespace's documents, or
+that does not hold every entry the row names, or to every reader with a caller where that
+list is null, `audit.list` and an erasure export answer a `knowledge.delete` row that
+lists its documents without the count or the hashes, a snapshot's audit tail answers every
+caller so, and the document check matches none of them
+([labels](labels.md#counts-over-every-document)).
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
 `["<org>","<namespace>","<sha256>"]`, where `<sha256>` is the lowercase hex sha256 of the
@@ -1278,18 +1313,23 @@ guessed address without the secret. Other rows still name an address by its unke
 `erasure.suppressions_remove` row that names one document, the `decision.version` row of a
 write the extractor made to a decision's versions, the `decision.cascade` rows of a
 document that left every read or came back, and the `knowledge.ingest` row of a mail
-upload. A namespace admin's document check and whoever may change a source's exclusion
-list make the server hash an address they choose, so the value binds the org and the
-namespace: a guess hashed in one namespace matches no row of another. An exclusion keys
-only the addresses it adds and those it lets back in that the list held, so a remove of an
-address the list never held keys nothing. A rotated root secret gives every address
-another value: an address check matches no keyed row written before it, and a day's check,
-which reads the values the day's rows hold, misses the rows written after it about a
-document removed or deferred before it. An absorb from another installation copies the
-team's audit rows as stored, keyed under the team's root secret (and under the team's org
-name when `--as-org` renames it), so on this deployment a document check matches none of
-them: run the document checks the team needs on its own deployment before the absorb
-([absorb a whole
+upload. A put or batch row carries the label of each copy it stored, and a placement's
+`decision.version` row and a `decision.cascade` row the label of their decision, so each
+is listed only to a reader of what it names; a cascade row about a decision whose head its
+pass did not read names no document ([audit rows of labelled
+rows](labels.md#audit-rows-of-labelled-rows)). A mail upload's copy carries no label: its
+job runs with no caller, whose reads would label it. A namespace admin's document check
+and whoever may change a source's exclusion list make the server hash an address they
+choose, so the value binds the org and the namespace: a guess hashed in one namespace
+matches no row of another. An exclusion keys only the addresses it adds and those it lets
+back in that the list held, so a remove of an address the list never held keys nothing. A
+rotated root secret gives every address another value: an address check matches no keyed
+row written before it, and a day's check, which reads the values the day's rows hold,
+misses the rows written after it about a document removed or deferred before it. An absorb
+from another installation copies the team's audit rows as stored, keyed under the team's
+root secret (and under the team's org name when `--as-org` renames it), so on this
+deployment a document check matches none of them: run the document checks the team needs
+on its own deployment before the absorb ([absorb a whole
 installation](../operations/consolidation.md#absorb-a-whole-installation)). A row an
 earlier build wrote names the address by its sha256 (`address_sha256`, `address_sha256s`,
 `released_sha256s`), and the check and the dashboard still read it. A day's check computes
@@ -1311,8 +1351,7 @@ forms against these hashes and the clear addresses of person deletes, moves and 
 on the `(org, namespace, event_type)` prefix for ten event types; with `document_source`
 and `document_day` it first reads the hashes of that source's `.removed` and `.deferred`
 rows whose item time falls on the day, from the day's start less an hour, since no such
-row is older than its meeting, and for an admin whose label scope of the namespace leaves a
-row out it reads none and answers an empty page
+row is older than its meeting
 ([checking a document](../features/memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
 Both need a namespace admin.
 
@@ -1675,7 +1714,9 @@ sweeps. A row of another source id reads as `none`; a row that does not decode r
 `failed` ("Loom couldn't read this check; check again."), never `done`. Every write is a
 read, merge and write under the sources lease, so a start and a worker slice never write
 over each other. The answer's `stale` is computed at read: a `done` check whose
-`usable_until` (7 days after it finished) has passed.
+`usable_until` (7 days after it finished) has passed. To a caller whose labels may hide a
+document of the namespace, an answer gives the check's state and id alone: its counts,
+`started_at`, `finished_at` and `usable_until` are null and its `error` `''`.
 
 ### Turning it on
 
@@ -1684,10 +1725,11 @@ field) and needs a done check: otherwise a dry run answers `store_check` with no
 `would_delete`, and a confirm answers 409 `PRECONDITION_FAILED` (`store_check_required`).
 From a done check, the plan is the check's candidates whose documents are still live
 copies of the source, the same at every `as_of`, so the preview hash and its buckets work
-as for retention. With no item it is on at once, and when the check found transcripts
-whose copies are gone already, the check id goes into `unsettled` under the lease and
-its candidates are cancelled after it: no change settles them, and their open records
-would hide those addresses from the follow sweeps. Otherwise the confirm opens a pending
+as for retention. With no item, in an org with no labelled row, it is on at once, and
+when the check found transcripts whose copies are gone already, the check id goes into
+`unsettled` under the lease and its candidates are cancelled after it: no change settles
+them, and their open records would hide those addresses from the follow sweeps.
+Otherwise the confirm opens a pending
 change of cause `store_check`, `previous` `{"follow_store": false}` and `next`
 `{"follow_store": true, "check_id": …}`. The confirm also re-reads the check under the
 lease, so a check replaced or gone stale after the preview refuses. The check wrote the
@@ -1910,10 +1952,15 @@ change left by an earlier request that failed before it retired the source never
 a later removal that keeps the copies restorable into one for good, even within the
 same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
-what is left, then emails the source's admins (a mirrored source's count withheld). The
-sync worker's retirement of the removed source and the retirement queue's entry read the
-change first: with it, they remove the rest the same way, page by page, skip what is
-already deferred under the change, and clear the request once only held copies are left;
+what is left, then emails the source's admins (a mirrored source's count withheld, and
+every count in an org that may hold labelled rows). It answers the counts null with
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace.
+Its audit row records them whole, whoever the caller, and each reader of the audit is
+served them only where its labels hide no copy they count
+([labels](labels.md#counts-over-every-document)). The sync worker's retirement of the
+removed source and the retirement queue's entry read the change first: with it, they
+remove the rest the same way, page by page, skip what is already deferred under the
+change, and clear the request once only held copies are left;
 a held copy waits under cause `source_removed`, and the `("*", "source_removed")`
 evaluator removes it at the release. Once the live copies are gone, each removal also
 records the source's copies deleted restorably inside the restore window (by a removal
@@ -2121,20 +2168,20 @@ record was purged then has its vector purge window pulled in to close by the ent
 unfinished mutation held the leg back it can have purged some of the source's, its own
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
-(`learned_at`, `due_by`, whether it ran `late`), the holds that keep the deferrals it
-counted, and whether it walked a home other than the namespace (`mirrored`). That is
-decided from where a copy could be, never from whether one was, since every reader of the
-receipt reads the key: an assigned source's walk takes the namespace's live mirror whether
-or not a copy is there, so its receipt says `mirrored: true` wherever the namespace has
-one. The counts and the holds take every copy the walk reached, so a reader whose labels
-may hide a row of the namespace reads them null, with no holds, and so does anyone but an
-admin of the namespace when the receipt says `mirrored: true`, since a mirror's copies
-carry their own access lists, or does not say `mirrored: false` ([reading labelled
-rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done`
-under the sources lease, unless a home was added since the walk ended. A pass cut anywhere
-is run again whole: `privacy_remove` writes its records before its tombstones, the next
-pass reads them, and a pass that finds the entry's receipt filed already files no second
-one.
+(`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
+counted. The row is stored whole, the compliance record. The counts take the copies at
+every home, the mirror's among them, which each reader reads through its own access list,
+and a named hold says a copy was deferred; the copies are gone once the purge has counted
+them, so no reader with a principal, a namespace admin included, can be judged to read them
+all. So the counts and the holds go only to a caller with no principal whose read is not
+narrowed to an audience (`context.reads_every_copy`): `audit.list` and `erasure.export`
+serve any other caller the row with its counts `null` and no `hold_ids`
+(`removals.uncounted_receipt`), and with auth off, for the caller alone, as stored ([audit
+log](../features/observability/audit.md#the-row)). The receipt is filed and the entry
+written `done` under the sources lease, unless a home was added since the walk ended. A
+pass cut anywhere is run again whole: `privacy_remove` writes its records before its
+tombstones, the next pass reads them, and a pass that finds the entry's receipt filed
+already files no second one.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work it can go on
@@ -2148,24 +2195,21 @@ as it stays stuck. The pass outcome counts the first three (`mode_unread`, `hold
 `knowledge.source.list` and `knowledge.source.inspect` answer the entry of a listed source
 as `sync.revocation`: its state, times and, once done, counts. It is shown to whom the rest
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
-a caller shown the source's details) and to a namespace admin. The deferring holds go to
-the admin, and the counts to the admin and, for a source whose copies are not in a mirror,
-to anyone else. A purge counts every document of its source once, and a document of any
-source can carry a removal entry, so the counts and the holds go to no caller whose labels
-may hide a row of the namespace, an admin included
-([labels](labels.md#reading-labelled-rows)). A source the list no longer shows, such as a
-connected source whose account was disconnected, has its pending entry in the list's
-`revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
-to every reader of the namespace, any other's to a namespace admin alone, as a stopped
-source's details are shown to no one, with the counts and the holds to the admin only
-where the admin's labels hide no row of the namespace. A read narrowed to an audience is
-answered throughout as a reader who is no admin is, so it names no hold. Once such a
-source's purge is done it leaves the list, and its receipt in the audit log names its
-counts and holds to a reader whose labels hide no row of the namespace, and, when the purge
-could reach the namespace's mirror, only to such a reader who is an admin of the namespace
-([reading labelled rows](labels.md#reading-labelled-rows)). The gauge
-`loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
-once the leg has run
+a caller shown the source's details) and to a namespace admin, who manages the source. Its
+counts and deferring holds follow the receipt's rule: a caller with no principal whose read
+is not narrowed to an audience reads them, and every other caller, a namespace admin
+included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. The
+holds name legal holds, so they also go only to a namespace admin, as every hold field does
+([who sees a hold](legal-holds.md#who-sees-a-hold)): a caller with no principal whose admin
+grant is refused or could not be verified reads the counts with `hold_ids` `null`. A
+source the list no longer shows, such as a connected source whose account was disconnected,
+has its pending entry in the list's `revoked_sources` (its name and `revocation`, answered
+as a listed source's, the first 100 by name): an assigned source's to every reader of the
+namespace, any other's to a namespace admin alone, as a stopped source's details are shown
+to no one. Once such a
+source's purge is done it leaves the list, and its receipt is in the audit log, with its
+counts for a caller with no principal. The gauge `loom.knowledge.revocation_purge_overdue`
+counts the pending entries past their `due_by` once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and
 the worker's `revocations_done` and `revocations_pending` count each pass. A legal hold
 placed on a rolling source answers a warning that its revocation purge waits for the

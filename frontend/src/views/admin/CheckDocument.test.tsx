@@ -167,30 +167,31 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(NONE)).toBeInTheDocument();
   });
 
-  it("says it can't answer, never that nothing was recorded, when the caller's labels withhold rows", async () => {
-    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], withheld: true });
+  // Fails when a check whose answer left deletion rows out (`documents_withheld`) reads as
+  // no deletion recorded: a retirement's row, which the caller's labels may not admit, can
+  // be the one that answers.
+  it("says deletion rows were left out instead of no deletion", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
     open();
     await checkAddress("https://drive.google.com/file/d/1AbC/view");
     expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
     expect(screen.queryByText(NONE)).toBeNull();
   });
 
-  it("puts what the rows shown say under the withheld sentence", async () => {
-    const call = {
-      ...row("2026-12-03T14:12:00Z", "knowledge.source.exclude", {
-        name: "board-calls",
-        add: 1,
-        remove: 1,
-        address_hmacs: ["kX"],
-        released_hmacs: ["kY"],
-      }),
-      actor: "human:ana@acme.com",
-    };
-    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [call], document_hmacs: ["kY"], withheld: true });
+  it("notes the rows left out under a verdict other rows answer", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [
+        {
+          ...row("2026-12-03T14:12:00Z", "knowledge.delete", { namespace: "legal", source_uri: "docs://contract.pdf" }),
+          actor: "human:ana@acme.com",
+        },
+      ],
+      documents_withheld: true,
+    });
     open();
-    await checkAddress("https://drive.google.com/file/d/2QrS/view");
-    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
-    expect(screen.getByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
+    await checkAddress("docs://contract.pdf");
+    expect(await screen.findByText(/^Deleted on .* by ana@acme\.com/)).toBeInTheDocument();
+    expect(screen.getByText(WITHHELD)).toBeInTheDocument();
   });
 
   it("says the server can't check documents yet when it ignored the field", async () => {
@@ -216,6 +217,17 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(/Zoom links can't be matched to a stored transcript\./)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Check by meeting date" }));
     expect(screen.getByLabelText("Meeting date (UTC)")).toBeInTheDocument();
+  });
+
+  // Fails when rows left out take the place of the meeting-link hint: no row names such a
+  // link, so the rows left out could not have answered it.
+  it("keeps the meeting-link hint first when deletion rows were left out", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await checkAddress("https://acme.zoom.us/rec/share/abc");
+    const hint = await screen.findByText(/Zoom links can't be matched to a stored transcript\./);
+    const note = screen.getByText(WITHHELD);
+    expect(hint.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -275,8 +287,8 @@ describe("CheckDocument by meeting date", () => {
     expect(screen.getByText(/pass p_9f2c41d07a3e\./)).toBeInTheDocument();
   });
 
-  it("says it can't answer a day whose rows the caller's labels withhold", async () => {
-    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], withheld: true });
+  it("says deletion rows were left out instead of no deletion that day", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
     open();
     await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));
     await userEvent.type(screen.getByLabelText("Meeting date (UTC)"), "2026-11-04");

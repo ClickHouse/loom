@@ -91,9 +91,10 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
 async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> None:
     """The audit file's estimate counts only the rows whose subject carries no labels, each
     of which every reader of its namespace is served, so labelled rows the caller may not be
-    served, however many or large, move it by nothing. An estimate that counted them would
-    tell an org admin who polls it how many such rows a window holds and how large they
-    are."""
+    served, however many or large, move it by nothing, nor do the rows of reviews of
+    per-item decisions stored with no item entry, which no caller is served. An estimate
+    that counted them would tell an org admin who polls it how many such rows a window
+    holds and how large they are."""
     import json
 
     from server.insights.domain.compliance import Window
@@ -121,12 +122,17 @@ async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> 
     labelled = {"memory_key": "hidden", "pad": "x" * 900, "row_labels": [label]}
     await ch.insert("loom.audit_log", [row(m, labelled) for m in (2, 3, 7)])
     assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
+    # The review of a per-item decision stored with no item entry: served to nobody.
+    reviewed = {"memory_id": "m1", "review_rule": "participant", "pad": "x" * 900}
+    await ch.insert("loom.audit_log", [row(m, reviewed) for m in (4, 6)])
+    assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
 def _cut_subjects(removed: int, source: str) -> dict[str, dict]:
     """A subject of each event whose counts or source name a caller with a principal is
     served without: an erasure that removed `removed` rows, one that failed on as many
-    left, and a copy rule run that matched as many memories of `source`."""
+    left, a copy rule run that matched as many memories of `source`, and a legal hold's
+    release that let as many records run."""
     return {
         "erasure.completed": {
             "erasure_id": "e1",
@@ -146,6 +152,12 @@ def _cut_subjects(removed: int, source: str) -> dict[str, dict]:
             "matched": removed,
             "reasons": {"duplicate": removed},
         },
+        "knowledge.legal_hold.release": {
+            "hold_id": "H-7",
+            "released": True,
+            "would_run": {"documents": removed, "erasures": removed},
+            "dry_run": False,
+        },
     }
 
 
@@ -154,11 +166,11 @@ async def test_the_audit_estimate_depends_on_no_subject_a_caller_is_served_cut(
     tmp_path: Path,
 ) -> None:
     """A row whose subject `audit.list` may serve cut (an erasure's counts, a residue
-    failure's, a copy rule run's source name and counts) counts in the audit file's estimate
-    as a row and adds none of its stored length: two orgs whose rows a caller with a
-    principal is served alike estimate alike, however many rows an erasure removed and
-    however long a source's name. An estimate that summed the stored subjects would tell
-    the caller what its answers withhold."""
+    failure's, a copy rule run's source name and counts, a legal hold op's counts) counts
+    in the audit file's estimate as a row and adds none of its stored length: two orgs
+    whose rows a caller with a principal is served alike estimate alike, however many rows
+    an erasure removed and however long a source's name. An estimate that summed the
+    stored subjects would tell the caller what its answers withhold."""
     import json
 
     from server.erasure.domain.failure_reason import caller_audit_subject
@@ -180,7 +192,7 @@ async def test_the_audit_estimate_depends_on_no_subject_a_caller_is_served_cut(
     for org, subjects in worlds.items():
         rows = [(m, "memory.set", plain) for m in (1, 5, 9)] + [
             (m, event, json.dumps(s, sort_keys=True))
-            for m, (event, s) in zip((2, 3, 7), subjects.items(), strict=True)
+            for m, (event, s) in zip((2, 3, 7, 8), subjects.items(), strict=True)
         ]
         await ch.insert(
             "loom.audit_log",
@@ -205,7 +217,7 @@ async def test_the_audit_estimate_depends_on_no_subject_a_caller_is_served_cut(
     acme = await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch)
     assert await audit_estimate("bolt", "", {}, window, row_bytes=235, ch=ch) == acme
     # Every row counts, each at the mean of the subjects served as stored.
-    assert acme == 6 * (235 + len(plain))
+    assert acme == 7 * (235 + len(plain))
 
 
 class _Reader:

@@ -5,21 +5,30 @@ an erased or scrubbed version's newest with a patch part and no mutation, advanc
 watermark, and a second run deletes nothing; the compaction pass then leaves no masked row
 to a read that skips the patch parts. An erased withdrawn version keeps only the head row
 its erasure wrote. A superseded version keeps its heads and segments, a deleted one its
-vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
-version restored while a run deletes keeps the rows its restore wrote, one whose restore was
-between its rows and its head included, and one whose restore failed after its marker keeps
-them until its head could no longer land, then loses them; no TTL takes a restore's marker,
-as it does an abandoned run's keys. A headless version that no head insert can still land
-for loses its segments. A dropped namespace's old id loses its rows of every table but its
-`dropped` `placement` row, and its restore markers, batch logs, term statistics and lease
-rows. An erased head leaves only once the masking pass and the centre recompute have read
-it, and one whose version kept an earlier row stays. An access group a record a day old
-found unreferenced goes with its members, under the writer leases, which go back. The
-retired-version purge takes an `imported` document's superseded version past the retirement
-window, and its deleted one past the restore window, from every table, and keeps another
-class's. The space pass takes a partition's masked segments out of its parts, once within
-its days, and the compaction bound reads each org's stored bytes at the shard's newest
-metered hour."""
+vectors too, and both lose their code rows, chunk terms and queued chunks. Every ended
+version keeps its postings and pairs, a headless one's too, until the daily step that starts
+the compaction pass, whose rewrite then leaves no masked posting part, and that step leaves
+a deleted version restored since the run; a page of keys a statement, it deletes the rows one
+delete of every handed run's keys would, each page reading only its keys' granules and
+finding its end in reads of about a page of keys each, wherever it starts. A compaction
+run whose daily step failed keeps an erased head and names the error, and a step whose keys
+have waited the TTL less the interval and two days stages the erased version whose handed
+run the TTL took again, a restage cut short going on at the next step without staging a
+namespace again, and deletes its postings and pairs. A version restored while a run deletes
+keeps the rows its restore wrote, one whose restore was between its rows and its head
+included, and one whose restore failed after its marker keeps them until its head could no
+longer land, then loses them; no TTL takes a restore's marker, as it does an abandoned run's
+keys. A headless version that no head insert can still land for loses its segments. A
+dropped namespace's old id loses its rows of every table but its `dropped` `placement` row,
+and its restore markers, batch logs, term statistics and lease rows. An erased head leaves
+only once the masking pass and the centre recompute have read it, and one whose version kept
+an earlier row stays. An access group a record a day old found unreferenced goes with its
+members, under the writer leases, which go back. The retired-version purge takes an
+`imported` document's superseded version past the retirement window, and its deleted one
+past the restore window, from every table, and keeps another class's. The space pass takes a
+partition's masked segments out of its parts, once within its days; a writer replica that
+does not answer holds the rewrite until one interval past the shard's bound; and the
+compaction bound reads each org's stored bytes at the shard's newest metered hour."""
 
 from __future__ import annotations
 
@@ -33,7 +42,7 @@ from typing import Any
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import ch, content_directory, leases, pg
+from server.core import ch, ch_params, content_directory, leases, pg
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_compaction, content_masking, content_retired_purge
 from server.erasure.store import content_passes as store
@@ -52,14 +61,19 @@ from server.knowledge.domain.content_batch import (
     head_row,
 )
 from server.knowledge.domain.content_metering import STORED_BYTES
-from server.knowledge.domain.content_postings import doc_key8
+from server.knowledge.domain.content_postings import POSTING_TABLES, doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups, shard_writes
 from server.knowledge.store import content_metering as metering
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
-from tests.integration._resources import unique_org
+from tests.integration._resources import (
+    REPLICA_DOWN,
+    ch_client_from_env,
+    replica_down_since,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -185,6 +199,11 @@ async def _mask(shard_id: int) -> content_masking.Result:
     return result
 
 
+async def _daily_step(shard_id: int, c: ch.ContentShardClient) -> int:
+    """The masking pass's daily step on shard `shard_id` behind `c`, at the shard's clock."""
+    return await content_masking.mask_postings(c, shard_id, await store.now(c))
+
+
 async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts(
     shards: Shards,
 ) -> None:
@@ -293,12 +312,15 @@ async def test_a_superseded_and_a_deleted_version_keep_what_history_and_restore_
     assert all(before.values()), before
 
     await _mask(shard_id)
-    derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
-    # A superseded version keeps its heads and segments for history reads.
+    derived = {"vector_codes": 0, "chunk_terms": 0, "embed_queue": 0}
+    # A superseded version keeps its heads and segments for history reads, and its postings
+    # until the daily step.
     superseded = await _version_rows(c, entry, MINE, old.content_version)
+    assert superseded.pop("postings")
     assert superseded == {"heads": 2, "segments": 1, "vectors": 0, **derived}
     # A deleted one keeps its vectors too, which a restore codes again.
     deleted = await _version_rows(c, entry, THEIRS, gone.content_version)
+    assert deleted.pop("postings") == before["postings"]
     assert deleted == {"heads": 2, "segments": 1, "vectors": 1, **derived}
     live = await _version_rows(c, entry, MINE, new.content_version)
     assert live["heads"] == 1 and live["segments"] == 1 and live["embed_queue"] == 1
@@ -382,11 +404,11 @@ async def test_a_restore_between_its_rows_and_its_head_keeps_them_across_a_run(
     assert all(rows.values()), rows
 
 
-async def _fail_restore(
-    entry: content_directory.Entry, restore: Entry, monkeypatch: pytest.MonkeyPatch
+async def _fail_heads(
+    entry: content_directory.Entry, write: Entry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Submit `restore`, whose head insert fails once its marker and rows are in, then close
-    its batch."""
+    """Submit `write`, whose head insert fails once its rows (and a restore's marker) are
+    in, then close its batch."""
     real_heads = cw._insert_heads
     armed = [True]
 
@@ -397,7 +419,7 @@ async def _fail_restore(
 
     monkeypatch.setattr(cw, "_insert_heads", insert_heads)
     with pytest.raises(writer_client.OutcomeUnknown):
-        await cw.submit(entry, [restore])
+        await cw.submit(entry, [write])
     await cw.release(cw._writers.buckets[(entry.org, entry.namespace, 0)])
 
 
@@ -419,12 +441,13 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     shard_id, c = await _shard(entry)
     version, restore = await _deleted_version(entry, c)
     deleted = await _heads(c, entry, THEIRS)
-    await _fail_restore(entry, restore, monkeypatch)
+    await _fail_heads(entry, restore, monkeypatch)
     # Its close writes no head for a version that has one: the version stays deleted.
     assert await _heads(c, entry, THEIRS) == deleted
     # The run that stages the deleted head finds the marker, whose restore's head could
-    # still land: every row of the version stays.
+    # still land: every row of the version stays, through the daily step too.
     await _mask(shard_id)
+    assert await _daily_step(shard_id, c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
 
@@ -433,10 +456,374 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
     result = await _mask(shard_id)
     assert result.staged >= 1
+    assert await _daily_step(shard_id, c) == 1
     rows = await _version_rows(c, entry, THEIRS, version)
     derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
     assert {t: rows[t] for t in derived} == derived, rows
     assert rows["heads"] == len(deleted) and rows["segments"] and rows["vectors"]
+
+
+async def _postings(
+    c: ch.ContentShardClient, entry: content_directory.Entry, uri: str, version: int
+) -> tuple[int, int]:
+    """The version's postings and pairs."""
+    where = (
+        "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} AND doc_key8 = {k8:UInt64} "
+        "AND content_version = {v:UInt64}"
+    )
+    key = {"o": entry.org_id, "n": entry.ns_id, "v": version, "k8": doc_key8(doc_address(uri))}
+    return (
+        await _count(c, f"postings {where}", **key),
+        await _count(c, f"pair_postings {where}", **key),
+    )
+
+
+async def test_ended_versions_keep_their_postings_and_pairs_until_the_compaction_takes_them(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the hourly run deletes an ended version's postings or pairs, when the
+    compaction leaves any of them, a headless version's too, or a masked posting part, or
+    when the daily step takes a deleted version a restore made live since the hourly run."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-daily")
+    shard_id, c = await _shard(entry)
+    first = _write(entry, MINE, "first draft of the quarterly notes")
+    erased = _write(entry, "doc://ann/diary", "ann's private diary entry", user_id="ann")
+    deleted = _write(entry, KEPT, "a report that was deleted")
+    orphan = _write(entry, "doc://gone/orphan", "a batch that never reached its head")
+    assert await cw.submit(entry, [first, erased, deleted, orphan]) == [None] * 4
+    ended = {u: await _stored(c, entry, u) for u in (MINE, "doc://ann/diary", KEPT)}
+    old = ended[MINE]
+    over = Read(old.content_version, old.head_version)
+    again = _write(entry, MINE, "second draft of the quarterly notes", over)
+    gone = ended[KEPT]
+    delete = Entry(
+        KEPT, Op.DELETE, over=Read(gone.content_version, gone.head_version),
+        content_version=gone.content_version,
+    )  # fmt: skip
+    assert await cw.submit(entry, [again, delete]) == [None, None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    # A batch whose head insert failed, which its close withdrew, and one whose head rows
+    # are gone, as if it never reached them.
+    draft = _write(entry, "doc://bob/draft", "a draft that never landed")
+    await _fail_heads(entry, draft, monkeypatch)
+    ended["doc://bob/draft"] = await _stored(c, entry, "doc://bob/draft")
+    assert ended["doc://bob/draft"].state == "withdrawn"
+    ended["doc://gone/orphan"] = await _stored(c, entry, "doc://gone/orphan")
+    await c.execute(
+        "DELETE FROM heads WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} "
+        "AND doc_key = {k:FixedString(16)}",
+        {"o": entry.org_id, "n": entry.ns_id, "k": doc_address("doc://gone/orphan")},
+        settings=ch.SHARD_PATCH_DELETE,
+    )
+    # A deleted version that a restore brings back between the hourly run and the daily step.
+    version, restore = await _deleted_version(entry, c)
+    ended[THEIRS] = await _stored(c, entry, THEIRS)
+    before = {u: await _postings(c, entry, u, h.content_version) for u, h in ended.items()}
+    assert all(p and q for p, q in before.values()), before
+
+    # Past the orphan lag, so the run stages the headless version too.
+    _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
+    result = await _mask(shard_id)
+    assert result.staged >= len(ended)
+    for uri, head in ended.items():
+        assert await _postings(c, entry, uri, head.content_version) == before[uri], uri
+        rows = await _version_rows(c, entry, uri, head.content_version)
+        assert rows["chunk_terms"] == 0, uri
+    assert await cw.submit(entry, [restore]) == [None]
+    # The restore wrote its postings and pairs beside the version's own, which stay, as they
+    # do on a restore within the hourly run's settle time.
+    restored = await _postings(c, entry, THEIRS, version)
+    assert restored == tuple(2 * n for n in before[THEIRS])
+
+    compacted = content_compaction.Result()
+    await content_compaction.compact_shard(shard_id, compacted, 24)
+    assert compacted.daily_runs == 1
+    for uri, head in ended.items():
+        if uri != THEIRS:
+            assert await _postings(c, entry, uri, head.content_version) == (0, 0), uri
+    assert await _postings(c, entry, THEIRS, version) == restored
+    # The rewrite took the masked rows out of the posting tables' parts.
+    masked = {m.table for m in await store.masked_tables(c) if m.masked}
+    assert not masked & set(POSTING_TABLES), masked
+    # The step dropped the run's partition: the next step deletes nothing.
+    assert await _daily_step(shard_id, c) == 0
+
+
+async def test_the_daily_step_deletes_a_page_of_keys_a_statement_the_rows_one_delete_would(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a daily-step delete names more keys than a page's set holds, binds more
+    run numbers than one form field carries, or when the pages delete other rows than one
+    delete of every handed run's keys would: an ended version's postings or pairs left, or
+    a live version's taken."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-pages")
+    shard_id, c = await _shard(entry)
+    erased = [f"doc://ann/note-{i}" for i in range(3)]
+    kept = [f"doc://bob/report-{i}" for i in range(3)]
+    writes = [_write(entry, u, f"ann's note {u}", user_id="ann") for u in erased]
+    writes += [_write(entry, u, f"bob's first report {u}") for u in kept]
+    assert await cw.submit(entry, writes) == [None] * 6
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 3
+    await _mask(shard_id)
+    first = {u: await _stored(c, entry, u) for u in kept}
+    again = [
+        _write(entry, u, f"bob's second report {u}", Read(h.content_version, h.head_version))
+        for u, h in first.items()
+    ]
+    assert await cw.submit(entry, again) == [None] * 3
+    second = {u: await _stored(c, entry, u) for u in kept}
+    await _mask(shard_id)
+    handed = await store.handed_runs(c)
+    # Two runs of three keys: each more than a page, so each goes a key range at a time.
+    assert list(handed.values()) == [3, 3]
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 2)
+    settle = timedelta(seconds=settings.knowledge_content_recount_settle_s)
+    cutoff = store.marker_cutoff(await store.now(c) - settle, content_masking.orphan_lag_s())
+    every = store.page_params(store.HandedPage(tuple(handed)))
+    one, before = {}, {}
+    for table in POSTING_TABLES:
+        states = sorted(store.DAILY_MASKED[table])
+        where = store.named_sql(table, states, False, store.PAGE)
+        one[table] = await _count(
+            c, f"{table} WHERE {where}", **every, states=states, marker_cutoff=cutoff
+        )
+        before[table] = await _count(c, table)
+    real = store.mask_handed
+    named: list[tuple[store.HandedPage, int]] = []
+
+    async def counted(
+        shard: ch.ContentShardClient, table: str, page: store.HandedPage, **kw: Any
+    ) -> None:
+        keys = await _count(
+            shard,
+            f"pass_sets WHERE {store.PAGE} AND kind IN {{states:Array(String)}}",
+            **store.page_params(page),
+            states=sorted(store.DAILY_STATES),
+        )
+        named.append((page, keys))
+        await real(shard, table, page, **kw)
+
+    monkeypatch.setattr(store, "mask_handed", counted)
+    assert await _daily_step(shard_id, c) == 2
+    assert len(named) == 4 * len(POSTING_TABLES)
+    assert all(0 < n <= 2 and ch_params.fits(list(p.runs)) for p, n in named), named
+    for table in POSTING_TABLES:
+        assert before[table] - await _count(c, table) == one[table] > 0, table
+    for uri in erased:
+        version = (await _stored(c, entry, uri)).content_version
+        assert await _postings(c, entry, uri, version) == (0, 0), uri
+    for uri in kept:
+        assert await _postings(c, entry, uri, first[uri].content_version) == (0, 0), uri
+        assert all(await _postings(c, entry, uri, second[uri].content_version)), uri
+    assert await store.handed_runs(c) == {}
+
+
+async def test_a_page_of_a_handed_run_reads_only_the_granules_of_its_keys(
+    shards: Shards,
+) -> None:
+    """Fails when a page's key bounds are ones the primary key's index does not read, such
+    as a tuple comparison: each page's statement then reads its whole run, and deleting a
+    run of R keys a page at a time reads about R squared rows."""
+    entry = await _namespace("cp-page-index")
+    shard_id, c = await _shard(entry)
+    run = store.new_run()
+    # 100,000 keys of one namespace, about a dozen granules, in key order.
+    await c.execute(
+        "INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, "
+        "namespace) SELECT 7, 11, {run:UInt64}, 'erased', "
+        "toFixedString(unhex(leftPad(hex(number), 32, '0')), 16), 1, '', '' "
+        "FROM numbers(100000)",
+        {"run": run},
+        dedup=False,
+    )
+
+    def key(n: int) -> store.Key:
+        return (7, 11, n.to_bytes(16, "big"), 1)
+
+    page = store.HandedPage((run,), key(30_000), key(50_000))
+    params = {**store.page_params(page), "states": ["erased"]}
+    where = f"{store.PAGE} AND kind IN {{states:Array(String)}}"
+
+    async def granules(condition: str, values: dict[str, Any]) -> int:
+        """The granules a read of the rows of `condition` takes once the indexes have been
+        read: a count of a partition alone would read none."""
+        sql = f"EXPLAIN ESTIMATE SELECT max(doc_key) FROM pass_sets WHERE {condition}"
+        return sum(int(r["marks"]) for r in await c.query_all(sql, values))
+
+    try:
+        assert await _count(c, f"pass_sets WHERE {where}", **params) == 20_000
+        # The page's keys are a fifth of the run's: a few granules of its dozen.
+        whole = await granules(store.RUN, {"run": run})
+        assert 2 * await granules(where, params) < whole, whole
+    finally:
+        await store.drop_run(c, run)
+
+
+@pytest.mark.parametrize(
+    ("per_namespace", "parts"),
+    [
+        pytest.param(960_000, 2, id="one-namespace-in-two-parts"),
+        pytest.param(16_000, 60, id="a-namespace-a-part"),
+        pytest.param(480, 1, id="many-namespaces-in-one-part"),
+    ],
+)
+async def test_a_page_end_of_a_handed_run_reads_about_a_page_of_keys_a_state_wherever_it_starts(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, per_namespace: int, parts: int
+) -> None:
+    """Fails when finding a page's end reads more than about a page of keys for the page's
+    last namespace, a page for the keys before it and a page of each state's keys in it,
+    wherever the page starts: as a read of every state's keys sorted by key did in a
+    namespace of more keys than a page, which it read to its end, so paging a namespace of
+    R keys at M keys a page read about R squared over 2M rows; or as reading each state's
+    keys apart across namespaces does, where a granule holds several namespaces and so
+    every state. The runs hold one namespace, a namespace a part as a restage inserts
+    them, or many namespaces in one part as a run's stage inserts them."""
+    page, granule, total = 40_000, 8192, 960_000
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", page)
+    entry = await _namespace("cp-page-end")
+    _, c = await _shard(entry)
+    run = store.new_run()
+    states = sorted(store.DAILY_STATES)
+    # Twenty-four pages of keys, the states interleaved: the nth key is of namespace
+    # 11 + n // per_namespace, in part n // (total / parts).
+    for part in range(parts):
+        await c.execute(
+            "INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, "
+            "namespace) SELECT 7, 11 + intDiv(number, {per_namespace:UInt64}), {run:UInt64}, "
+            "{states:Array(String)}[number % length({states:Array(String)}) + 1], "
+            "toFixedString(unhex(leftPad(hex(number), 32, '0')), 16), 1, '', '' "
+            "FROM numbers({total:UInt64}) WHERE intDiv(number, {per_part:UInt64}) = {part:UInt64}",
+            {
+                "per_namespace": per_namespace,
+                "run": run,
+                "states": states,
+                "total": total,
+                "per_part": total // parts,
+                "part": part,
+            },
+            dedup=False,
+        )
+
+    def key(n: int) -> store.Key:
+        return (7, 11 + n // per_namespace, n.to_bytes(16, "big"), 1)
+
+    tag = f"it-page-end-{uuid.uuid4().hex[:12]}"
+    ends: list[store.Key] = []
+    try:
+        after = store.FIRST_KEY
+        while True:
+            with ch.query_tag(f"{tag}-{len(ends)}"):
+                end = await store.page_end(c, run, after)
+            if end is None:
+                break
+            ends.append(end)
+            after = end
+    finally:
+        await store.drop_run(c, run)
+    # The last page is a page of keys: no key past it.
+    assert ends == [key(page * n - 1) for n in range(1, total // page)]
+    client = ch_client_from_env()
+    try:
+        client.command("SYSTEM FLUSH LOGS query_log")
+        found = client.query(
+            "SELECT splitByChar(' ', log_comment)[1] AS page, sum(read_rows) FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String}) "
+            "AND event_date >= yesterday() GROUP BY page",
+            parameters={"tag": tag},
+        ).result_rows
+    finally:
+        client.close()
+    reads = dict(found)
+    pages = [f"{tag}-{n}" for n in range(total // page)]
+    assert sorted(reads) == sorted(pages), reads
+    read = [int(reads[p]) for p in pages]
+    # Those reads, each with a few granules past its page.
+    assert all(r <= (len(states) + 2) * (page + 4 * granule) for r in read), read
+
+
+async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run_the_ttl_took(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a compaction run whose daily step failed deletes an erased head whose
+    postings and pairs no step has deleted, loses the step's error, or leaves the shard out
+    of its `late` shards and `loom doctor`'s findings once its keys have waited a day past
+    the interval; or when a step whose keys have waited the TTL of `pass_sets` less the
+    interval and two days leaves the postings and pairs of an erased version whose handed
+    run that TTL took."""
+    entry = await _namespace("cp-restage")
+    shard_id, c = await _shard(entry)
+    # The shard's last step went through before the erasure.
+    assert await _daily_step(shard_id, c) == 0
+    assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    version = (await _stored(c, entry, MINE)).content_version
+    assert all(await _postings(c, entry, MINE, version))
+    await _mask(shard_id)
+    [handed] = await store.handed_runs(c)
+    erased_head = await _heads(c, entry, MINE)
+
+    async def recompute_slice(_c: Any, _e: content_directory.Entry, _shard: int) -> bool:
+        return True
+
+    async def fails(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("memory limit exceeded")
+
+    real_now = store.now
+
+    def clock(by: timedelta) -> None:
+        async def later(c: ch.ContentShardClient) -> Any:
+            return await real_now(c) + by
+
+        monkeypatch.setattr(store, "now", later)
+
+    monkeypatch.setattr(vector_training, "recompute_slice", recompute_slice)
+    interval = timedelta(hours=settings.content_compaction_interval_hours)
+    # A day and an hour past the interval, the erased head is past its evidence window.
+    clock(interval + timedelta(days=1, hours=1))
+    result = content_compaction.Result()
+    with monkeypatch.context() as m:
+        m.setattr(store, "mask_handed", fails)
+        with pytest.raises(RuntimeError, match="daily step failed: memory limit exceeded"):
+            await content_compaction.compact_shard(shard_id, result, 24)
+    assert result.late == [shard_id] and await _heads(c, entry, MINE) == erased_head
+    found = await content_masking.findings()
+    assert any(g == "FAIL" and t.startswith(f"content shard {shard_id}'s") for g, t in found)
+
+    # The TTL takes the handed run's keys, as it does 30 days after a step that never went
+    # through; before then the next step stages the erased version again by its head.
+    await store.drop_run(c, handed)
+    restage = content_masking.restage_after() + timedelta(hours=1)
+    clock(restage)
+    real_restage = store.restage
+    staged: list[tuple[int, int]] = []
+
+    async def counted(shard: ch.ContentShardClient, run: int, org_id: int, ns_id: int) -> None:
+        staged.append((org_id, ns_id))
+        await real_restage(shard, run, org_id, ns_id)
+
+    monkeypatch.setattr(store, "restage", counted)
+    # A restage cut short before its hand-over keeps what it staged, and the next step goes
+    # on from the namespaces it has not staged: none here.
+    with monkeypatch.context() as m:
+        m.setattr(store, "hand_over", fails)
+        with pytest.raises(RuntimeError, match="memory limit exceeded"):
+            await _daily_step(shard_id, c)
+    begun = await store.restaging(c)
+    assert begun is not None and (entry.org_id, entry.ns_id) in staged
+    assert await store.restaged_in(c, begun[0]) == set(staged)
+    staged.clear()
+    # The restage's run holds the shard's ended versions: a key range of each at a time.
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", 1)
+    assert await _daily_step(shard_id, c) == 1
+    assert staged == [] and await store.restaging(c) is None
+    assert await _postings(c, entry, MINE, version) == (0, 0)
+    assert (0, 0, store.RESTAGED) in await store.marks(c, [store.RESTAGED])
+    # The step went through: the compaction's next run deletes the erased head.
+    clock(restage + timedelta(hours=1))
+    await content_compaction.compact_shard(shard_id, content_compaction.Result(), 24)
+    assert await _heads(c, entry, MINE) == []
 
 
 async def test_the_restore_markers_outlive_the_ttl_that_takes_an_abandoned_runs_keys(
@@ -712,6 +1099,7 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
     assert await cw.submit(entry, [delete]) == [None]
     new = await _stored(c, entry, MINE)
     await _mask(shard_id)
+    await _daily_step(shard_id, c)
     none = {t: 0 for t in ("heads", "segments", "vectors", "vector_codes", "chunk_terms")}
     none |= {"embed_queue": 0, "postings": 0}
     ended = {**none, "heads": 2, "segments": 1}
@@ -788,6 +1176,60 @@ async def test_the_space_pass_takes_the_masked_segments_out_of_a_partition_past_
     again = content_compaction.Result()
     await content_compaction.compact_shard(shard_id, again, 24)
     assert again.partitions == 0
+
+
+async def _writer_replicas(shard_id: int, replicas: int) -> None:
+    """Record `replicas` for the writer service of shard `shard_id`'s warehouse, as `loom
+    content warehouse set` does, and drop this process's registry for the new count."""
+    warehouse = (await content_directory.get_shard(shard_id)).warehouse
+    async with content_directory.writing() as w:
+        await content_directory.set_writer_replicas(w, warehouse, replicas)
+    content_directory._registry.clear()
+
+
+async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_the_bound(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace("cp-replica")
+    shard_id, c = await _shard(entry)
+    await replica_down_since(c)
+    assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    # No merge folds the heads' patch part into their part before the checks below.
+    await c.execute("SYSTEM STOP MERGES heads")
+    try:
+        await _mask(shard_id)
+        kept = await _heads(c, entry, MINE)
+        assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
+        monkeypatch.setattr(settings, "ch_cluster", REPLICA_DOWN)
+        await _writer_replicas(shard_id, 2)
+        # The replica that does not answer is left out of the count, not a failed read.
+        assert await store.replicas_answering(c) == 1
+        now = await store.now(c)
+        due = store.shard_mark_row(store.REWRITE, now - timedelta(hours=30))
+        await store.write_marks(c, [due])
+        held = content_compaction.Result()
+        await content_compaction.compact_shard(shard_id, held, 24)
+        assert list(held.deferred) == [shard_id] and held.statements == 0
+        # A look that retries it runs its rewrite alone, and waits again.
+        retried = await content_compaction.retry({}, held.deferred, now)
+        assert retried.deferred == held.deferred and retried.statements == 0
+        assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
+    finally:
+        await c.execute("SYSTEM START MERGES heads")
+        await _writer_replicas(shard_id, 1)
+
+    # One interval past the bound the rewrite runs on the replica that answers.
+    await _writer_replicas(shard_id, 2)
+    try:
+        overdue = store.shard_mark_row(store.REWRITE, now - timedelta(hours=48))
+        await store.write_marks(c, [overdue])
+        done = content_compaction.Result()
+        await content_compaction.compact_shard(shard_id, done, 24)
+    finally:
+        await _writer_replicas(shard_id, 1)
+    assert done.deferred == {} and done.statements > 0
+    assert await _heads(c, entry, MINE, apply_patch_parts=0) == kept
 
 
 async def test_the_compaction_bound_reads_each_orgs_stored_bytes_at_the_newest_metered_hour(

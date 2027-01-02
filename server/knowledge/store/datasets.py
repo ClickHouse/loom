@@ -335,15 +335,33 @@ def _first_ids(catalog: dict[str, Any], limit: int) -> int:
     return bound
 
 
-async def _ids(org: str, namespace: str, source_uris: Sequence[str], ch: _CHClient) -> list[str]:
+_UPTO = "doc_version <= {through:Array(UInt64)}[indexOf({uris:Array(String)}, source_uri)]"
+
+
+async def _ids(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    ch: _CHClient,
+    *,
+    through: Sequence[int] = (),
+) -> list[str]:
     """The ids of the sources' datasets, read with sequential consistency: a delete of
     snapshots is sent for the ids this read answers, and a catalog row its caller
-    wrote a statement earlier is among them on a replica that lags."""
+    wrote a statement earlier is among them on a replica that lags. With `through`,
+    each source's bound in `source_uris` order, only the datasets of the versions up
+    to it: a later version's catalog row is not the delete's to read."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uris": list(source_uris)}
+    upto = ""
+    if through:
+        params["through"] = list(through)
+        upto = f" AND {_UPTO}"
     with own_write_reads():
         rows = await ch.query_all(
             f"SELECT DISTINCT dataset_id FROM {DATASETS} WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} LIMIT 100000",
-            params={"org": org, "ns": namespace, "uris": list(source_uris)},
+            f" AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{upto}"
+            " LIMIT 100000",
+            params=params,
         )
     return [str(r["dataset_id"]) for r in rows]
 
@@ -429,7 +447,8 @@ async def forget_published(
     )
     ch = ch or _default_client()
     uris = sorted(through)
-    ids = sorted(set(await _ids(org, namespace, uris, ch)) | named)
+    bounds = [through[u] for u in uris]
+    ids = sorted(set(await _ids(org, namespace, uris, ch, through=bounds)) | named)
     if not ids:
         return
     params: dict[str, Any] = {
@@ -437,18 +456,17 @@ async def forget_published(
         "ns": namespace,
         "ids": ids,
         "uris": uris,
-        "through": [through[u] for u in uris],
+        "through": bounds,
     }
     scope = "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
-    upto = "doc_version <= {through:Array(UInt64)}[indexOf({uris:Array(String)}, source_uri)]"
     kept = await ch.query_all(
-        f"SELECT DISTINCT snapshot_id FROM {DATASETS} WHERE {scope} AND NOT ({upto}) LIMIT 100000",
+        f"SELECT DISTINCT snapshot_id FROM {DATASETS} WHERE {scope} AND NOT ({_UPTO}) LIMIT 100000",
         params=params,
     )
     params["keep"] = sorted({int(r["snapshot_id"]) for r in kept} | set(held))
     await mutate_org(
         [params["org"]],
-        f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}} AND {upto}"
+        f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}} AND {_UPTO}"
         " AND snapshot_id NOT IN {keep:Array(UInt64)}",
         params=params,
         settings=_NO_WAIT,
@@ -456,7 +474,7 @@ async def forget_published(
     )
     await mutate_org(
         [params["org"]],
-        f"DELETE FROM {DATASETS} WHERE {scope} AND {upto}",
+        f"DELETE FROM {DATASETS} WHERE {scope} AND {_UPTO}",
         params=params,
         settings=_NO_WAIT,
         client=ch,

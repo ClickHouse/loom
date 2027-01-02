@@ -1532,13 +1532,24 @@ def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
         ({"waiting_on_holds": [], "status": "failed"}, None),
         # The hold read failed, or the server predates the hold fields.
         ({"waiting_on_holds": None}, None),
+        # The counts are withheld: what the holds keep is not counted, never nothing.
+        (
+            {"waiting_on_holds": None, "hold_counts_withheld": True},
+            "Left behind: nothing outside legal holds · any held documents not counted:"
+            " labels may hide some from you",
+        ),
+        (
+            {"waiting_on_holds": None, "hold_counts_withheld": True, "status": "failed"},
+            None,
+        ),
     ],
 )
 def test_status_says_nothing_is_left_only_once_it_knows(
     wired: Any, capsys: pytest.CaptureFixture[str], change: dict[str, Any], last: str | None
 ) -> None:
     """Fails when "Left behind: nothing" reads for an erasure still running or failed, an
-    answer without the hold fields, or holds the reader can read only some of."""
+    answer without the hold fields, holds the reader can read only some of, or held
+    documents whose count is withheld."""
     status = {**STATUS, "deleted_documents_purged": 0, **change}
     if status["waiting_on_holds"] is None:
         del status["waiting_on_holds"]
@@ -1659,6 +1670,26 @@ def test_status_and_request_say_the_counts_are_withheld(
     ]
     answer = {k: v for k, v in WITHHELD_STATUS.items() if k != "found"}
     assert [x for x in cli_erasure_saga.status_lines(answer) if x.startswith("Counts: withheld")]
+
+
+def test_status_counts_the_held_documents_a_receipt_tells_beside_withheld_counts(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom erasure status` drops the documents a hold keeps from a receipt
+    that tells them while it withholds other counts, as a namespace erasure's receipt does
+    to an org admin told its scope counts (`held_skipped` set): the wait reads as an
+    uncounted one."""
+    told = {
+        **WITHHELD_STATUS,
+        "failure_reason": "",
+        "held_skipped": 3,
+        "waiting_on_holds": [{"hold_id": "H-7", "namespace": "docs", "documents": 2, "turns": 0}],
+    }
+    wired((200, told))
+    assert cli.main(["erasure", "status", "7c2d"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("Counts: withheld")]
+    assert "Left behind: nothing outside legal holds · 2 documents wait on H-7" in lines
 
 
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(

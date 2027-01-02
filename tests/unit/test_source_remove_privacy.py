@@ -117,39 +117,12 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     [stamp] = stamps
     assert fake.changes[0]["changed_at"] == datetime.fromisoformat(stamp)
     assert datetime.fromisoformat(stamp).microsecond % 1000 == 0  # as the row keeps it
-    assert (out.documents_pending, out.documents_withheld) == (0, True)
+    assert (out.documents_pending, out.documents_on_hold, out.documents_withheld) == (
+        None,
+        None,
+        True,
+    )
     assert fake.mailed[0]["withheld"] is True
-
-
-def test_a_mirrored_removal_for_good_answers_and_records_no_held_count(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Fails when a mirrored source's removal for good, whose counts are withheld, answers
-    # the documents a legal hold keeps, or records them in its audit row, which every
-    # reader of the namespace reads: its administrators' mail withholds them too.
-    from server.knowledge.app import legal_holds, mirrors
-
-    asyncio.run(app.handle_knowledge_source_add(_add()))
-    key = (ORG, NS, NAME)
-    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def mirror(org: str, namespace: str) -> str:
-        return "acl-" + "b" * 24
-
-    async def queued(src: Any, *, queued_at: str) -> str:
-        return "queued"
-
-    async def held(org: str, namespace: str, name: str) -> int:
-        return 3
-
-    monkeypatch.setattr(mirrors, "live_mirror", mirror)
-    monkeypatch.setattr(app, "_queue_removal", queued)
-    monkeypatch.setattr(legal_holds, "held_count_of_source", held)
-    body = _remove(delete_documents=True)
-    out = asyncio.run(app.handle_knowledge_source_remove(body))
-    assert (out.documents_pending, out.documents_on_hold, out.documents_withheld) == (0, 0, True)
-    subject = app.source_remove_audit_subject(body, out.model_dump())
-    assert (subject["documents_pending"], subject["documents_on_hold"]) == (None, None)
 
 
 @pytest.mark.parametrize("given", [{"reason": "privacy"}, {"requester": "ada@example.com"}])
@@ -193,15 +166,19 @@ def test_a_removal_for_good_waits_for_the_fleet_and_writes_nothing(
 
 
 def test_the_audit_row_names_a_principal_and_only_the_keyed_hash_of_an_address() -> None:
+    asyncio.run(_audited())
+
+
+async def _audited() -> None:
+    from server.knowledge.app import served_counts
+
+    await served_counts.held_back(ORG)  # an org with no labelled row records the counts
     answer = {"name": NAME, "documents_pending": 3, "documents_on_hold": 1, "change_id": "pc_7"}
     kept = app.source_remove_audit_subject(_remove(), answer)
     assert kept == {"org": ORG, "namespace": NS, "name": NAME, "delete_documents": False}
-    body = _remove(delete_documents=True, requester="Ada@Example.com")
-    # The handler clears the mark where the row may count what is left; it records none
-    # until then.
-    assert app.source_remove_audit_subject(body, answer)["documents_pending"] is None
-    body._pending_withheld = False
-    by_mail = app.source_remove_audit_subject(body, answer)
+    by_mail = app.source_remove_audit_subject(
+        _remove(delete_documents=True, requester="Ada@Example.com"), answer
+    )
     assert by_mail["requester"] == {"hmac": requester_hmac(ORG, NS, "ada@example.com")}
     assert by_mail["reason"] == "privacy" and by_mail["change_id"] == "pc_7"
     assert by_mail["documents_pending"] == 3 and by_mail["documents_on_hold"] == 1

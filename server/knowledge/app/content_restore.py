@@ -53,21 +53,25 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    rows lack, then those orgs' org list rows on the restored shard and the restored
    namespaces' on their other shards, and each org trains again
    (`org_lists.after_shard_restore`).
-3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
-   before the backup started, or the flip (`_since`), are replayed a page at a time, every
-   bucket's in the order they were logged (`content_replay`), and a user erasure that may
-   have missed a batch of unknown outcome ends its versions again; each bucket gets an epoch
-   above every head replayed; a namespace with a legal hold record gets the hold rule's
-   `erased` heads again, which no batch log carries (`content_holds.rule_after_restore`);
-   its pass watermarks start at the epoch, so the first masking run looks at every head the
-   restore left; its listings are marked stale, and its permission feeds take a gap
+3. Each namespace, smallest first, several at once: its writer buckets' batch logs since an
+   hour before the backup started, or the flip (`_since`), are replayed a page at a time,
+   every bucket's in the order they were logged (`content_replay`), and a user erasure that
+   may have missed a batch of unknown outcome ends its versions again, or waits for the
+   legal holds that name their document; each bucket gets an epoch above every head
+   replayed; a namespace with a legal hold record gets the hold rule's `erased` heads again,
+   which no batch log carries (`content_holds.rule_after_restore`); its pass watermarks
+   start at the epoch, so the first masking run looks at every head the restore left; its
+   listings are marked stale, and its permission feeds take a gap
    (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
    every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
    is recounted from its postings; its queue rows the drain has nothing to send for are
    deleted and its counts of chunks without a vector recounted from its chunks; its count of
    live documents is recounted from its heads; its term statistics are written whole; then
    it is `active` two generations above the one it was restored at, on the new shard after a
-   whole shard's restore, and its leases go back.
+   whole shard's restore, and its leases go back. The namespaces' steps and the statements
+   of their recounts share one bound (`content_recount.now_concurrency`), no more namespaces
+   are under way than `pg_pool_max_size`, each namespace serves once its own steps end, and
+   one that fails before it serves stays `restoring` while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -93,9 +97,9 @@ from typing import Any, Final
 
 from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_backups, content_directory, content_placement, pg
+from server.core.background import bounded_gather
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import BackendUnavailableError
 from server.core.listed_names import quoted_name
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
@@ -112,6 +116,7 @@ from server.knowledge.app import (
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_replay
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.store import (
     access_groups,
     batch_logs,
@@ -120,6 +125,7 @@ from server.knowledge.store import (
     embed_queue,
     mirrors,
     permission_feeds,
+    shard_holds,
     shard_writes,
     vector_codes,
 )
@@ -277,11 +283,17 @@ async def plan(
 
 
 async def _pointed(onto: int, backup_started: datetime) -> list[str]:
-    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
-    whole restore whose backup started at `backup_started` points at the shard it restores
-    into: those that flipped by then. Each claimed move onto the lost shard did, or the
-    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
-    restores into before the transaction that sets the lost one `replaced` commits."""
+    """The `org/namespace` of each claimed move onto `onto` (`content_moves.claimed_onto`)
+    that flipped by `backup_started`: the moves a whole restore points at the shard it
+    restores into.
+
+    `content_moves.check_backup` refuses a backup older than the flip of a claimed move
+    onto the lost shard, so each such move flipped by then. It skips a move whose namespace
+    an older build's erasure renumbered after the claim and left open, as it matches a move
+    by its ns id: `claimed_onto` leaves that move out, and the transaction that sets the
+    lost shard `replaced` ends it `dropped` (`content_moves.retarget`). Nothing flips onto
+    the new shard before that transaction commits, so a move that flipped onto it after the
+    backup started is not one the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -433,17 +445,17 @@ async def _insert_missing(
     return inserted
 
 
-async def _erasures(org: str, since: datetime) -> content_replay.Erased:
-    """The user erasures of `org` that may have run after `since`: not failed, and not
-    completed before it. Each user's spellings as the erasure's step folds them."""
+async def _erasures(org: str, since: datetime) -> list[content_replay.Erasure]:
+    """The user erasures of `org` that may have run after `since`: not completed or failed
+    before it. Each with its user's spellings as the erasure's step folds them."""
     from server.erasure.app.saga_steps import folded_spellings
 
-    users: set[str] = set()
-    names: set[str] = set()
-    for user in await store.erasures_since(ch.get_client(), org, since):
-        users.add(user)
-        names |= {user.lower(), *await folded_spellings(org, user)}
-    return content_replay.Erased(frozenset(users), frozenset(names))
+    found = await store.erasures_since(ch.get_client(), org, since)
+    spellings = {user: await folded_spellings(org, user) for user in {u for _, u in found}}
+    return [
+        content_replay.Erasure(erasure, user, frozenset({user.lower(), *spellings[user]}))
+        for erasure, user in found
+    ]
 
 
 async def _logged(
@@ -548,8 +560,8 @@ async def _replay(
 
 @dataclass
 class Logged:
-    """What a move's replay of the postings found: the rows it inserted, and the versions
-    whose logged heads moved them to another group or made them live again
+    """What a move's replay of the postings and pairs found: the rows it inserted, and the
+    versions whose logged heads moved them to another group or made them live again
     (`content_replay.recoded`), judged against every head the shard then holds of their
     documents."""
 
@@ -566,11 +578,11 @@ async def replay_postings(
     *,
     recode: bool = False,
 ) -> Logged:
-    """Insert the `postings` rows of the documents in `entry`'s writer `buckets` that those
-    buckets logged since `since` and the shard behind `c` lacks, a page of
-    `content_restore_page_bytes` of logged payload at a time, `before_page` awaited ahead
-    of each page's inserts: a move's copy of the postings written after its whole copy of
-    them (`content_move`). With `recode`, the versions the logged heads `recoded` too,
+    """Insert the `postings` and `pair_postings` rows of the documents in `entry`'s writer
+    `buckets` that those buckets logged since `since` and the shard behind `c` lacks, a page
+    of `content_restore_page_bytes` of logged payload at a time, `before_page` awaited ahead
+    of each page's inserts: a move's copy of the rows written after its whole copy of them
+    (`content_move`). With `recode`, the versions the logged heads `recoded` too,
     which a split codes again on its target: a whole move copies its code rows."""
     cell = ch.get_client()
     cap = settings.content_restore_page_bytes
@@ -578,7 +590,7 @@ async def replay_postings(
 
     async def insert(page: Sequence[content_replay.Batch]) -> None:
         await before_page()
-        out.postings += await _insert_missing(c, entry, page, ("postings",))
+        out.postings += await _insert_missing(c, entry, page, POSTING_TABLES)
         if recode:
             out.recoded |= await _recoded(c, entry, page)
 
@@ -601,17 +613,16 @@ async def replay_postings(
 def _in_buckets(
     batch: content_replay.Batch, writer_buckets: int, buckets: Collection[int]
 ) -> content_replay.Batch:
-    """`batch`'s postings and heads of the documents in `buckets` of `writer_buckets`
-    alone. A bucket's log from before a change of bucket count holds documents of other
-    buckets now, which a move's target does not take."""
+    """`batch`'s postings, pairs and heads of the documents in `buckets` of
+    `writer_buckets` alone. A bucket's log from before a change of bucket count holds
+    documents of other buckets now, which a move's target does not take."""
 
     def kept(row: Mapping[str, Any]) -> bool:
         key = row["doc_key8"].to_bytes(8, "big") if "doc_key8" in row else bytes(row["doc_key"])
         return content_directory.doc_bucket(key, writer_buckets) in buckets
 
-    rows = {
-        name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in ("postings", "heads")
-    }
+    names = (*POSTING_TABLES, "heads")
+    rows = {name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in names}
     return dataclasses.replace(batch, rows=rows)
 
 
@@ -649,18 +660,36 @@ async def _end_erased(
 ) -> int:
     """The heads a user erasure would have written over the batches `unknown` of one
     bucket, whose outcome no record names, at the first head version of `epoch`. The
-    erasures read are those not completed before the earliest of them was logged, less the
-    margin of the writers' clocks against the service's, which `completed_at` is on. The
-    rows inserted."""
+    erasures read are those not completed or failed before the earliest of them was logged,
+    less the margin of the writers' clocks against the service's, which `completed_at` is
+    on. As the erasure's step, the run skips a document an active hold names and writes a
+    `hold_waits` row per hold and erasure, which the release leg runs; holds that cannot be
+    read fail the run, which runs again. The rows inserted."""
     logged = content_replay.unknown_since(unknown)
     if logged is None:
         return 0
-    erased = await _erasures(entry.org, logged - LOG_MARGIN)
+    erasures = await _erasures(entry.org, logged - LOG_MARGIN)
     version = cb.head_version(epoch, 0)
-    heads = content_replay.erasure_heads(unknown, erased, version)
-    if not heads:
+    ended = content_replay.erasure_heads(unknown, erasures, version)
+    if not ended:
         return 0
-    return await _insert_missing(c, entry, [content_replay.Batch(version, {"heads": heads})])
+    holds = await content_holds.read(entry)
+    docs = {bytes(head["doc_key"]) for head, _ in ended}
+    named = await shard_holds.named(c, entry.org_id, entry.ns_id, holds.shard, docs)
+    heads: list[dict[str, Any]] = []
+    waits: list[dict[str, Any]] = []
+    for head, by in ended:
+        doc = bytes(head["doc_key"])
+        if doc not in named:
+            heads.append(head)
+            continue
+        waits += [
+            content_holds.wait_row(entry, hold, e.id, doc, e.user, done=False)
+            for hold in named[doc]
+            for e in by
+        ]
+    batch = content_replay.Batch(version, {"hold_waits": waits, "heads": heads})
+    return await _insert_missing(c, entry, [batch])
 
 
 async def _next_epochs(c: ch.ContentShardClient, entry: Entry, replayed: _Replayed) -> None:
@@ -798,39 +827,45 @@ async def _bring_back(
     *,
     lost: int,
     into: int,
+    slots: asyncio.Semaphore,
     set_back: bool = False,
 ) -> None:
     """Replay `entry`'s buckets on shard `lost` onto shard `into` (behind `c`), make its
     derived rows whole, and set it `active` on `into`, two generations above the one it was
-    restored at: its fence took the one above. The recount comes after the bitmaps are
-    rebuilt, since it reads which chunks the namespace-wide bitmap holds. A `set_back`
-    places the namespace on its source copy only while the source serves and no whole
-    restore of it runs (`content_directory.check_set_back`)."""
+    restored at: its fence took the one above. Its steps hold a slot of `slots`, the bound
+    the run's namespaces share, but for its recount, whose plan and ranges take a slot each
+    (`content_recount.recount_now`). The recount comes after the bitmaps are rebuilt, since
+    it reads which chunks the namespace-wide bitmap holds. A `set_back` places the namespace
+    on its source copy only while the source serves and no whole restore of it runs
+    (`content_directory.check_set_back`)."""
     buckets = [b for r in entry.shards if r.shard == lost for b in range(r.first, r.last + 1)]
-    replayed = await _replay(c, entry, buckets, await _since(run, entry, lost))
-    await _next_epochs(c, entry, replayed)
-    replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
-    await content_masking.start_over(c, [entry])
-    await mirrors.stale_listings(entry.org, [entry.namespace])
-    await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
-    await spaces_whole(c, entry, replayed.recoded)
-    await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
-    await settle_queue(c, entry)
-    await count_unembedded(c, entry)
-    await _count_documents(c, run, entry)
-    await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
-    generation = entry.generation + 2
-    serving = content_placement.placed_row(entry, "active", generation)
-    for shard_id in sorted({into if r.shard == lost else r.shard for r in entry.shards}):
-        client = c if shard_id == into else await content_directory.writer_client(shard_id)
-        await content_placement.insert(client, [serving])
-    async with content_directory.writing() as w:
-        if set_back:
-            # The namespace's row before the source's registry row, the order `_set_back`
-            # and the drop's claim take them in.
-            await content_directory.lock_namespace(w.conn, entry.org, entry.namespace)
-            await content_directory.check_set_back(w.conn, into)
-        await content_directory.end_restore(w, entry, generation, lost=lost, into=into)
+    async with slots:
+        replayed = await _replay(c, entry, buckets, await _since(run, entry, lost))
+        await _next_epochs(c, entry, replayed)
+        replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
+        await content_masking.start_over(c, [entry])
+        await mirrors.stale_listings(entry.org, [entry.namespace])
+        await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
+        await spaces_whole(c, entry, replayed.recoded)
+    # Not under the namespace's slot: its ranges would wait for the slot it holds.
+    await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id), slots)
+    async with slots:
+        await settle_queue(c, entry)
+        await count_unembedded(c, entry)
+        await _count_documents(c, run, entry)
+        await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
+        generation = entry.generation + 2
+        serving = content_placement.placed_row(entry, "active", generation)
+        for shard_id in sorted({into if r.shard == lost else r.shard for r in entry.shards}):
+            client = c if shard_id == into else await content_directory.writer_client(shard_id)
+            await content_placement.insert(client, [serving])
+        async with content_directory.writing() as w:
+            if set_back:
+                # The namespace's row before the source's registry row, the order
+                # `_set_back` and the drop's claim take them in.
+                await content_directory.lock_namespace(w.conn, entry.org, entry.namespace)
+                await content_directory.check_set_back(w.conn, into)
+            await content_directory.end_restore(w, entry, generation, lost=lost, into=into)
     await leases.hand_back(entry)
     report.namespaces += 1
     report.batches += replayed.batches
@@ -848,10 +883,34 @@ async def _bring_back_all(
     lost: int,
     into: int,
 ) -> None:
-    """Each of `entries` brought back, smallest first."""
+    """Each of `entries` brought back, smallest first, several at once but no more than the
+    statement bound nor `pg_pool_max_size`: their steps and their recounts' statements share
+    one bound of `content_recount.now_concurrency()` at a time (`_bring_back`), and each
+    serves once its own steps end. One that fails is logged as it fails while the others go
+    on, and stays `restoring` if it failed before it was set `active`; the error of the
+    smallest one that failed is raised once every namespace has ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
-    for entry in sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id)):
-        await _bring_back(c, run, entry, leases, report, lost=lost, into=into)
+    ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
+    at_once = content_recount.now_concurrency()
+    slots = asyncio.Semaphore(at_once)
+
+    async def back(entry: Entry) -> None:
+        try:
+            await _bring_back(c, run, entry, leases, report, lost=lost, into=into, slots=slots)
+        except Exception as e:
+            # Logged as it fails: the run raises it only once the others have ended.
+            log.warning("content restore: %s failed: %s", entry.quoted(), e)
+            raise
+
+    # No more namespaces under way than slots, nor than the Postgres pool: each runs its
+    # Postgres statements one at a time, and past the pool one could wait out the statement
+    # timeout for a connection and fail its namespace. A freed slot goes to the longest
+    # waiter, so a namespace's next step can wait behind every range another has queued.
+    under_way = min(at_once, settings.pg_pool_max_size)
+    found = await bounded_gather(under_way, (back(e) for e in ordered), return_exceptions=True)
+    failed = [f for f in found if isinstance(f, BaseException)]
+    if failed:
+        raise failed[0]
 
 
 # -- a move's target ----------------------------------------------------------------------
@@ -899,12 +958,16 @@ async def _set_back(move: content_moves.Move) -> bool:
     [source] = move.source_shards()
     found = await content_directory.org_entries(move.org, [move.namespace])
     if not found or found[0].ns_id != move.ns_id:
-        # An erasure gave the name a fresh id after the flip, and dropped both copies.
-        await content_moves.finish(move, "dropped")
+        # An erasure gave the name a fresh id after the flip, and dropped both copies. It
+        # ended the move too, unless it ran on an older build
+        # (docs/architecture/rolling-upgrades.md, rule 1434); or an org deletion deleted the
+        # move, then the row.
+        await _end(move, "dropped")
         return False
     entry = found[0]
     if move.target not in entry.shard_ids():
-        await content_moves.finish(move, "reverted")
+        # Placed back by an earlier attempt.
+        await _end(move, "reverted")
         return True
     flipped = move.flipped_at
     if flipped is None:
@@ -924,10 +987,10 @@ async def _set_back(move: content_moves.Move) -> bool:
         c = await content_directory.writer_client(source)
         placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
     except Exception as e:
-        # Only a source that does not answer is refused: one that answered with an error
-        # is not lost, and the error fails the run as it is. A failed connect comes
-        # wrapped (`ch.ContentShardClient.connect_once`), its cause being what failed.
-        cause = e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+        # Only a source that does not answer is refused: any other failure, an error it
+        # answered or a registry endpoint that is not host:port, does not show it lost, and
+        # fails the run as it is.
+        cause = ch_errors.shard_cause(e)
         if not ch_errors.no_answer(cause):
             raise
         # A whole restore of a lost source ends the move once its run row is written. It
@@ -971,8 +1034,17 @@ async def _set_back(move: content_moves.Move) -> bool:
         if placed.state != "restoring":
             await _fence(c, [started])
         report = Report(str(move.move_id), move.target, source)
+        slots = asyncio.Semaphore(content_recount.now_concurrency())
         await _bring_back(
-            c, run, started, leases, report, lost=move.target, into=source, set_back=True
+            c,
+            run,
+            started,
+            leases,
+            report,
+            lost=move.target,
+            into=source,
+            slots=slots,
+            set_back=True,
         )
     finally:
         await leases.close()
@@ -982,8 +1054,17 @@ async def _set_back(move: content_moves.Move) -> bool:
         await content_placement.insert(target, [dropping])
     except Exception as e:  # noqa: BLE001 — a lost service serves nothing; a restore drops it
         log.warning("content restore: moved copy on shard %d not marked: %s", move.target, e)
-    await content_moves.finish(move, "reverted")
+    await _end(move, "reverted")
     return True
+
+
+async def _end(move: content_moves.Move, step: str) -> None:
+    """End `move` at `step`, `reverted` once the namespace serves from its source copy
+    again, or `dropped` once an erasure gave it a fresh id. The set-back holds no lock here,
+    so an erasure may have ended the move `dropped` already (`content_moves.end_renumbered`),
+    or an org deletion deleted it."""
+    with contextlib.suppress(content_moves.MoveEnded):
+        await content_moves.finish(move, step)
 
 
 # -- a whole shard ------------------------------------------------------------------------
@@ -1015,7 +1096,8 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace (`content_moves.retarget`)."""
+    names its namespace, but one whose namespace an older build's erasure renumbered since
+    the claim ends `dropped` (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

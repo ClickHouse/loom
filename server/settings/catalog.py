@@ -335,6 +335,18 @@ def _mail_server(raw: str) -> str:
     return raw
 
 
+def _self_signup_org(value: str) -> str:
+    """`value` as written, `dev` when blank; `-` and `*` (cell.ORG_FREE) are refused,
+    compared stripped. An annotation, not a field validator, so the settings file's value
+    is checked even where the environment shadows it."""
+    name = value.strip()
+    if not name:
+        return "dev"
+    if name in ("-", "*"):
+        raise ValueError("LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none")
+    return value
+
+
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -821,8 +833,9 @@ class AuthSettings(BaseModel):
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens, and the only org a sign-up without an org admin's
-    # invitation link makes accounts in.
-    self_signup_org: str = "dev"
+    # invitation link makes accounts in. A blank value takes the default; `*` and `-` are
+    # refused: neither names an org.
+    self_signup_org: Annotated[str, AfterValidator(_self_signup_org)] = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
     # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
@@ -1158,7 +1171,9 @@ class AuthSettings(BaseModel):
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-    # it every row that carries a removal is hidden from every reader (fails closed).
+    # it every row that carries a removal is hidden from every reader (fails closed), and
+    # every document write and delete of the org is refused 503 until it holds fewer
+    # entries or this is raised past them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
@@ -1257,10 +1272,11 @@ class ClickHouseSettings(BaseModel):
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
     # document vector index's graphs before a search reads them. A content search kills a
     # hedge's losing statement on every replica of its content warehouse's cluster of this
-    # name, and an org deletion reads every replica's cache of a dedicated warehouse it
-    # drops there, waiting on a service that does not know the name rather than read one
-    # replica. A server without it answers for itself; '' reads only the connected server.
-    # A ClickHouse of more than one replica sets it to the cluster that holds
+    # name, the compaction pass counts the writer replicas that answer there, and an org
+    # deletion reads every replica's cache of a dedicated warehouse it drops there, waiting
+    # on a service that does not know the name rather than read one replica. A server
+    # without it answers for itself; '' reads only the connected server. A ClickHouse of
+    # more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
     # every graph cold. A failed knowledge write waits for its unanswered sends on every
@@ -1314,8 +1330,8 @@ class ClickHouseSettings(BaseModel):
     # modes, facts.traverse and identity decisions read that way, and under Postgres so do
     # the conversation reads after a tombstone of its turns landed. Under Postgres a memory
     # search reads no window: its gap read decides, and it reads sequentially only when an
-    # unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns
-    # the window off; the empty-pool retry stays. See
+    # unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the
+    # window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -1351,9 +1367,9 @@ class ClickHouseSettings(BaseModel):
     # reconnect can land on the replica that just failed, so a single retry is not enough.
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
-    # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
-    # own value, so no request can widen it; 0 = none.
+    # pattern or globs, memory.aggregate, memory.record.query, run.reliance's read of
+    # document passages, run.revision_runs, run.compare_revisions). A ceiling only lowers
+    # the statement's own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -1362,7 +1378,10 @@ class ClickHouseSettings(BaseModel):
     # clamped to ch_timeout_read_s, which the profile's cap matches).
     # --- caller-shaped read ceilings ---
     # Seconds one caller-shaped read may run (the read class default); 0 = no
-    # ceiling, so the loom_reader profile's cap applies.
+    # ceiling, so a read run as the reader user takes the loom_reader profile's cap. It
+    # also bounds run.reliance's receipt read, which runs as ch_user under no other
+    # ceiling of this group and no profile cap: at 0 that read has only
+    # ch_timeout_read_s, and no bound when that is 0 too.
     ch_caller_shaped_max_execution_s: float = 30.0
     # Bytes of memory one caller-shaped read may use; 0 = no ceiling, so the
     # loom_reader profile's cap applies.
@@ -3161,15 +3180,18 @@ class ErasureSettings(BaseModel):
     erasure_recovery_interval_seconds: int = 60
     # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
     # its rows, and their bytes stay in the part until a rewrite. False = the masked
-    # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
+    # rows wait for merges, and no erasure receipt gets `storage_clear_at`; finished hold
+    # waits still leave 90 days after they finish.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
     # applies the deleted mask of every table with masked parts. Content shards take
     # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
-    # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation.
+    # mutations_sync=0, polled in system.mutations until every replica lists it
+    # done); past it the saga fails naming the mutation. A wait inside a worker pass
+    # ends a minute before the worker pass's deadline at the latest, without counting
+    # the attempt, so in the erasure recovery worker a value over about 840 has no effect.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.
@@ -4129,8 +4151,10 @@ class KnowledgeSettings(BaseModel):
     # a pass rewrites a shard's masked rows out of its parts
     # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
     # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-    # 720 hours. Read at each look.
-    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in
+    # the 30-day TTL of the masking runs' keys that the daily step reads once an interval:
+    # a shard whose step one pass missed loses none. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=336)
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
     content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
@@ -4175,15 +4199,17 @@ class KnowledgeSettings(BaseModel):
     # Batch log rows a content shard's restore reads at once while it replays a namespace
     # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
     # content_restore_page_bytes is: each bucket holds the rows it read until their batches
-    # are decided. One row is one batch, whose size no setting bounds. Read at each
-    # namespace; the default is an estimate.
+    # are decided. One row is one batch, whose size no setting bounds. Each namespace the
+    # restore brings back at once (knowledge_content_recount_now_concurrency) reads its own.
+    # Read at each namespace; the default is an estimate.
     content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
     # Logged payload bytes a content shard's restore reads at once while it replays a
     # namespace, shared by its writer buckets, and holds of the batches it decided before it
     # inserts what the shard lacks of them; a read or a page passes this by at most one
     # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and
     # the heads of the batches whose outcome no record names; a parsed batch takes several
-    # times its payload. Read at each namespace; the default is an estimate.
+    # times its payload. Each namespace the restore brings back at once holds its own. Read
+    # at each namespace; the default is an estimate.
     content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
     # Queue rows a content shard's restore reads at once, with their heads, vectors and
     # parked rows, while it deletes the rows of a namespace the drain has nothing to send
@@ -4194,10 +4220,10 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
     # default is an estimate.
     content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
-    # The `postings` rows of a content namespace a move copies in one statement, a range in
-    # the order of their key that ends at the key the source reads that many rows on: the
-    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
-    # Read at each range; the default is an estimate.
+    # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+    # statement, a range in the order of their key that ends at the key the source reads
+    # that many rows on: the copy holds the hash of each target row of its range in memory,
+    # about 16 bytes a row. Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
     # The `term_df` rows, one a (term, level), a split reads at once from its target at the
     # flip and inserts negated on its source, so the source's counts leave out the buckets
@@ -4549,6 +4575,10 @@ class KnowledgeSettings(BaseModel):
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
+    # Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer
+    # when its words leave less room under the parse limits; 0 reads none
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=6, ge=0, le=12)
     # Key ranges of reads cut at a level one shard's candidate statement holds, whose
     # planning time grows with them: past them, cut reads of one term on the shard share a
     # range, read to their deepest cut-off, with the same candidates and more rows read; a
@@ -4660,8 +4690,8 @@ class KnowledgeSettings(BaseModel):
     # 0: no limit.
     content_org_max_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-    # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own
-    # bytes pass it. 0: no limit.
+    # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+    # hour and the write's own bytes pass it. 0: no limit.
     content_org_max_written_bytes_per_hour: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write
@@ -4685,6 +4715,15 @@ class KnowledgeSettings(BaseModel):
     # range's statement also reads the namespace's live heads, so fewer, larger ranges read
     # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
+    # Statements a content restore runs at once across its namespaces, and term ranges a
+    # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
+    # one slot, and during its term_df recount each of its term ranges holds one instead. At
+    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore
+    # brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled
+    # Postgres connection at a time. The restore's times assume writer replicas of 2 × 32
+    # vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the
+    # shard's other writes (docs/architecture/content-shards.md#restore).
+    knowledge_content_recount_now_concurrency: int = Field(default=8, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
     # postings a second, the default's 1,650 s read the corpus postings of a namespace of
@@ -6327,14 +6366,17 @@ class MemorySettings(BaseModel):
     # Daily sweep: re-label live rows written `sensitivity = ''` by a path that
     # skipped the detector, as a new version per row; `high` rows' embeddings
     # are tombstoned, never ALTER UPDATE. Covers the trailing window; the
-    # backlog is `loom sensitivity-sweep --apply`.
+    # backlog is `loom sensitivity-sweep --apply`. A pass also retires the
+    # embedding rows and chunks under live `high` rows, whatever the window;
+    # off turns that off too.
     sensitivity_sweep_enabled: bool = True
     # Seconds between sensitivity sweep passes.
     sensitivity_sweep_interval_seconds: int = 86400
     # Days back the sensitivity sweep re-labels rows created in.
     sensitivity_sweep_window_days: int = 2
-    # Rows one sensitivity sweep pass re-labels, and the keys per page it reads
-    # (at least 1).
+    # Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys
+    # of live `high` rows one pass retires embedding rows and chunks for; also the page
+    # size of that retire in `loom sensitivity-sweep --apply` (at least 1).
     sensitivity_sweep_max_rows_per_pass: int = Field(default=500, ge=1)
     # Pages one sensitivity sweep pass reads at most, each of
     # `sensitivity_sweep_max_rows_per_pass` keys (1 to 1000).
@@ -6818,11 +6860,12 @@ class MemoryAskSettings(BaseModel):
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
-    # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
-    # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks or the request's recent turns neither reuses nor stores one, nor does an ask
-    # that shows source passages or one for an audience that narrows the read, and an ask
-    # that read a raw session turn stores none. A per-request precedents field overrides.
+    # when the synthesis window is byte-identical (same keys, same content_sha256 per key,
+    # and for a superseded row the same replacing row and day); otherwise synthesize and
+    # store. An ask whose prompt holds its run's working-memory blocks or the request's
+    # recent turns neither reuses nor stores one, nor does an ask that shows source passages
+    # or one for an audience that narrows the read, and an ask that read a raw session turn
+    # stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -9545,9 +9588,10 @@ class ProviderSettings(ModelSettings):
 class RateLimitSettings(BaseModel):
     """Rate limits: per-actor and per-traffic-class buckets, shared across web workers."""
 
-    # Per-actor rate-limit bucket, keyed (namespace, token subject), as a
-    # fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a
-    # second credential budget while one sweeps.
+    # Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of
+    # the namespace limit; the actor is a delegation token's bot, else the token's subject
+    # as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second
+    # credential budget while one sweeps.
     ratelimit_actor_fraction: float = 1.0
     # Per-credential rate-limit bucket, keyed (org, the token's own subject or its
     # end-user issuer), as a fraction of the org limit, drawn before any gate work with
@@ -10171,8 +10215,13 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
-    # from Postgres beside its legs; a search of a namespace with more waits for the
-    # publication of those not parked.
+    # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
+    # a search of such a namespace with more waits for the publication of those not parked.
+    # Under a read scope narrowed to a user or a session only that user's or session's
+    # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+    # markers on self-managed replicas, in the namespace, whoever's, the search waits until
+    # fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries
+    # it names writes_parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
@@ -12320,7 +12369,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
-    # namespace and the others the call names (up to 101). A call with `include_content`
+    # namespace and the others the call names (up to 101). The label judgment of the
+    # memory items and report keys it lists runs within what is left of it, at least
+    # 100 ms (`_judged_left`): a label scope a namespace, under the Postgres authority one
+    # wait for every namespace read, and a key read, a read of the shadow's live label
+    # sets and a read of its rows of other sets in each namespace with keys to judge, side
+    # by side; what does not end in time answers unread. A call with `include_content`
     # also reads the served text: this budget does not price it, and it can emit
     # `budget.violated`.
     "run.reliance": 300,
@@ -12734,8 +12788,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # sort key. Not measured.
     "knowledge.list": {"directory": 300, "deleted": 400},
     # "decisions": a restore that also restores up to 200 decisions, 8 at a time:
-    # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
-    # measured.
+    # memory.restore's 80 ms each plus the edge, head and writer-record reads, and per
+    # decision its review lease (an insert and a release, taken without waiting, so a busy
+    # one defers the decision) and the stamp on its edge (a conditional write and its read
+    # back), then one live write. Not measured.
     "knowledge.restore": {"decisions": 3000},
     # A search of content namespaces on content shards, by the class of its scope: one
     # namespace ("content_one"), more ("content_some") or the whole org ("content_org"),
@@ -12753,8 +12809,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
-    # threads six unmerged parts take 1,550 ms, past the budget.
-    "knowledge.source.list": {"unresolved": 1500},
+    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a namespace
+    # admin's list whose request holds its store figures back, which includes every list
+    # whose held_now count reads the labels of the documents at every listed source's held
+    # addresses (`held_items.held_counts`), one row a document in
+    # `loom.document_label_heads`; no other caller's list sends the count. On
+    # clickhouse-local with 8 threads, in a namespace of 10 million documents, that count
+    # measured 215 ms at 60,000 held values, 548 ms at 1 million and 2.1 s at 10 million,
+    # beside the list's own 300 ms: the budget holds to about 4 million held values,
+    # interpolated between the measured counts, and a larger hold answers late.
+    "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the
@@ -12964,6 +13028,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served": a call whose label scope is not plain, so its served figure is
+    # matched to the rows the caller may read (`served.read_sum`), a FINAL read of the
+    # namespace and its shadow over two scans of the window's ledger, where a plain scope's
+    # sum reads the ledger alone. The handler runs its reads side by side, so a call takes
+    # about as long as its slowest. On clickhouse-local (max_threads 8, three runs each)
+    # over 5M rows in the namespace, 1M in its shadow and 43.5M ledger rows, the matched
+    # sum took 0.95-1.41 s and the type count beside it 0.44-0.50 s under either scope; the
+    # plain sum took 77-125 ms. Priced at the base budget times the ratio of the slowest
+    # reads' medians (1.24 s against 0.46 s), so both hold to the same size of namespace.
+    "namespace.summary": {"matched_served": 800},
     # "matched_served_total": a call whose label scope is not plain, so its served total is
     # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
     # the namespace and its shadow over two scans of the window's ledger; its ranking also

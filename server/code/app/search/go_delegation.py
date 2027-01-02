@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
-from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.priors import _noise_path
-from server.code.app.search.state import _POOL_KEEP, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 from server.settings import settings
-
-# A cursor retry asks for the offset plus the page size. Always rank the
-# same prefix, including when a client changes page size between calls.
-_FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 # Only a single return on the declared receiver. Exclude nested calls, comments,
 # quoted literals and closures. A selector in an argument is common.
@@ -67,7 +63,9 @@ def _source(unit: CodeUnit) -> str:
     return "".join(lines or ())
 
 
-def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> list[CodeUnit]:
+def place_forwarded(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: Sequence[CodeUnit] = ()
+) -> list[CodeUnit]:
     """Give a helper a spare method slot before the page and its continuation split."""
     if (
         len(ranked) <= _FIRST_PAGE
@@ -98,6 +96,8 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
     body = _source(impl)
     if (
         impl.path != first.path
+        # A deeper retry can restore a second copy of either method.
+        or any(u.namespace or u.symbol in (first.symbol, impl.symbol) for u in duplicates)
         or (impl.start_line <= first.end_line and impl.end_line >= first.start_line)
         or not declares_method(impl.symbol, body)
         or named_function(symbols, query) != 0
@@ -120,6 +120,7 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
             out = ranked.copy()
             out[i] = impl.model_copy(update={"score": other.score})
             out[j] = other.model_copy(update={"score": impl.score})
+            st.body_group = (first.unit_id, impl.unit_id)
             prior = st.result.score_explanation_extra
             st.result.score_explanation_extra = f"{prior}, forwarded" if prior else "forwarded"
             return out

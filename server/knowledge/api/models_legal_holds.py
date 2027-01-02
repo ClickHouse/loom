@@ -28,7 +28,13 @@ _MAX_TARGET_ITEMS = 2 * MAX_TARGETS
 TargetKind = Literal["source", "document", "repository"]
 Placement = Literal["open", "not_in_release", "rolling_out"]
 # The hold fields a read answers only to a namespace admin, dropped when None.
-HOLD_FIELDS = ("on_hold", "hold_ids", "documents_on_hold", "deferred_deletions")
+HOLD_FIELDS = (
+    "on_hold",
+    "hold_ids",
+    "documents_on_hold",
+    "deferred_deletions",
+    "hold_counts_withheld",
+)
 
 
 def omit_none(data: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
@@ -74,7 +80,8 @@ class HoldTargetOut(BaseModel):
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
     # the address, `masked` for a titled one where a field class of the hold's namespace
-    # is hidden from the request); '' for a `source` or `repository` target.
+    # is hidden from the request); '' for a `source` or `repository` target. With
+    # `hold_titles_unread` in `degraded`, null also stands for a title that was not read.
     title: str | None = None
 
 
@@ -107,7 +114,8 @@ class HoldConflicts(BaseModel):
     # deferred until no hold covers them.
     rule_matched: int = 0
     # Documents the hold keeps whose purge a revoked credential asked for, in the
-    # namespace or its mirror, deferred until no hold covers them.
+    # namespace (and in its mirror, to a request that reads every copy), deferred until
+    # no hold covers them.
     revocation_purge: int = 0
 
 
@@ -226,8 +234,10 @@ class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     # The matter, 1-500 characters, shown to namespace admins only.
     reason: str = Field(..., min_length=1, max_length=MAX_REASON)
     # What to preserve: sources by name, documents by address, repositories' document
-    # sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most
-    # 1,000 entries sent). A mirrored source or a repository answers 503 OVERLOADED
+    # sets (1-500 once repeats are dropped, each address a link is held at counting as
+    # one; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). When your
+    # labels may hide a document of the namespace, a link is held at every address it may
+    # name a document by. A mirrored source or a repository answers 503 OVERLOADED
     # `rollout_incomplete` until every server runs this release.
     targets: list[HoldTargetInput] = Field(..., min_length=1, max_length=_MAX_TARGET_ITEMS)
     # Answer what the hold would cover; write nothing. Default false.
@@ -258,8 +268,10 @@ class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
     namespace: str
     # The hold, "H-7".
     hold_id: HoldId
-    # Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at
-    # most 1,000 entries sent).
+    # Targets to add (up to 500 on the hold once repeats are dropped, each address a link
+    # is held at counting as one; more answers BAD_CONFIG `target_limit`; at most 1,000
+    # entries sent). When your labels may hide a document of the namespace, a link is held
+    # at every address it may name a document by.
     add_targets: list[HoldTargetInput] = Field(default_factory=list, max_length=_MAX_TARGET_ITEMS)
     # Targets to remove, at most 1,000 entries; a hold keeps at least one.
     remove_targets: list[HoldTargetInput] = Field(

@@ -66,7 +66,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
-from server.knowledge.domain.content_postings import CORPUS_TERM
+from server.knowledge.domain.content_postings import CORPUS_TERM, Posting, term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.segments import Segment
@@ -141,6 +141,18 @@ async def _rows(entry: content_directory.Entry, table: str, version: int) -> int
     return int(rows[0]["n"])
 
 
+async def _pairs(entry: content_directory.Entry, version: int) -> list[Posting]:
+    """The `pair_postings` rows of a version, every column."""
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    rows = await shard.query_all(
+        f"SELECT {', '.join(Posting._fields)} FROM pair_postings "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND content_version = {version:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id, "version": version},
+    )
+    return [Posting(*(int(r[c]) for c in Posting._fields)) for r in rows]
+
+
 async def _logs(entry: content_directory.Entry) -> list[batch_logs.Log]:
     return await batch_logs.page(
         ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START, None, 10_000, 1 << 40
@@ -166,15 +178,20 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert (row["source_uri"], row["source_id"]) == (URI, DIRECT)
     assert first.group is not None and bytes(row["access_group"]) == first.group.id
     assert (row["revision"], row["content_sha256"]) == (1, first.content_sha256)
-    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == b""
+    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == ""
     assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
     version = head.content_version
     [log] = await _logs(entry)
     assert (log.kind, log.head_version, log.prev_landed) == ("batch", head.head_version, True)
     logged = cb.rows_of(log.payload)
     assert [bytes(h["doc_key"]) for h in logged["heads"]] == [KEY]
-    for table in ("segments", "postings", "chunk_terms"):
+    for table in ("segments", "postings", "pair_postings", "chunk_terms"):
         assert logged[table] and await _rows(entry, table, version) == len(logged[table])
+    # Its pair rows read back as the batch logged them, every column: "up" is no term, so
+    # "quarterly numbers went up" pairs its first three words.
+    pairs = await _pairs(entry, version)
+    assert sorted(pairs) == sorted(Posting(**r) for r in logged["pair_postings"])
+    assert {p.term for p in pairs} == {term_id("quarterly numbers"), term_id("numbers went")}
     # Each `term_df` delta is logged with the token a replay inserts it under.
     assert logged["term_df"] and all(
         r[cb.TERM_DF_TOKEN].startswith(f"term_df:{entry.org_id}:") for r in logged["term_df"]
@@ -483,8 +500,8 @@ async def test_a_retried_write_seals_a_version_of_its_own_past_the_one_it_withdr
     }
     # Each version's chunk holds one seal, and the live version reads whole.
     assert [await _rows(entry, "segments", v) for v in (failed, failed + 1)] == [1, 1]
-    read = await shard_segments.segments_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
-    assert segments.join(read[URI]) == "second"
+    read = await shard_segments.versions_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
+    assert segments.join(read[URI].segments) == "second"
 
 
 async def test_a_take_after_its_holders_died_closes_the_batch_they_left(
@@ -585,7 +602,7 @@ async def test_a_forward_lands_through_the_listener_and_a_handover_stops_the_hol
             await writer_client.forward(address, org, namespace, 0, [forwarded], sync=True)
         with pytest.raises(cw.WriterStarting):
             await cw.write(org, namespace, 0, [forwarded])
-        await cw.hand_back(org, namespace, 0)
+        await cw.hand_back(org, namespace, [0])
         released = await leases.writer_row(name)
         assert released is not None and released.released
         live = cb.current(await _heads(entry))
@@ -1395,7 +1412,7 @@ async def test_the_bitmap_rebuild_after_a_groups_deletion_leaves_no_row_holding_
     try:
         assert await code_store.rebuild_bitmaps(shard, entry.org_id, entry.ns_id, {index}) == 1
     finally:
-        await cw.hand_back(org, namespace, 0)
+        await cw.hand_back(org, namespace, [0])
     # The member's row is gone, and the source's `ALL` row holds group 0 alone, counting its
     # code row; principal 0's row never held the index and stays.
     assert await _bitmaps(entry) == {

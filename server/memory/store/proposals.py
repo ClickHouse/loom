@@ -28,6 +28,7 @@ from server.memory.domain.capture_review import (
     NOT_DECIDED_REASONS,
     VISIBLE_PROPOSAL_SQL,
 )
+from server.memory.domain.decision_filters import names_people, not_high_sql
 
 
 async def _pending(
@@ -48,11 +49,17 @@ async def _pending(
     only captures (session memories waiting for review): '' every capture, an actor the
     captures that actor wrote; None (the default) every proposal. `visible_to` hides the
     captures another actor wrote, which wait for their own writer's review: None (the
-    default) hides none."""
+    default) hides none. `tags` that name a people tag keep no `high` proposal: the
+    listing serves it without its people tags. The status is no part of the sort key, so
+    each read that takes the WHERE scans the namespace by its names: the request's store
+    figures are held back by its scope (`request_work.withhold_store_parts_under`) before
+    it is built."""
     params: dict[str, Any] = {"org": org}
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
@@ -62,6 +69,8 @@ async def _pending(
     if tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)
+        if names_people(tags):
+            where.append(not_high_sql())
     if keys:
         where.append("memory_key IN {keys:Array(String)}")
         params["keys"] = list(keys)
@@ -156,11 +165,15 @@ async def count_deleted_captures(
 ) -> int:
     """The captures a `mine` listing covers (`captures_of` as `_pending`, any status)
     that were deleted at or after the epoch second `since`. A tombstone keeps any status,
-    so no status index prunes: it reads the namespace's rows, or one actor's."""
+    so no status index prunes: it reads the namespace's rows, or one actor's, by its
+    names, and holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`), as `_pending` does."""
     params: dict[str, Any] = {"org": org, "since": int(since)}
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "tombstoned_at >= toDateTime({since:UInt32})",
         CAPTURE_SQL,
     ]
