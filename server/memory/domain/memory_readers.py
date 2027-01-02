@@ -58,6 +58,29 @@ def install_principal_resolver(fn: Callable[[str | None], frozenset[str]]) -> No
     _resolver = fn
 
 
+# Same split as the principal resolver: domain code does not read the token.
+_shared_caller: Callable[[str | None], bool] | None = None
+
+
+def install_shared_caller(fn: Callable[[str | None], bool]) -> None:
+    """How a write learns that the caller is the shared identity. The app installs it."""
+    global _shared_caller
+    _shared_caller = fn
+
+
+def caller_is_shared(declared_user_id: str | None) -> bool:
+    """Whether the caller is the shared identity.
+
+    With the app's resolver installed, the rule matches `caller_principals`:
+    Lite and a server that is not requiring a token use the declared user, and
+    a required token uses its pin. The shared identity is not itself a
+    principal (`declared_principals` drops it), so a grant asks this separately.
+    """
+    if _shared_caller is not None:
+        return _shared_caller(declared_user_id)
+    return (declared_user_id or "").strip() in {"", "-"}
+
+
 def caller_principals(declared_user_id: str | None) -> frozenset[str]:
     """The principals the caller reads as.
 
@@ -105,16 +128,20 @@ def can_change(
     readers: Iterable[str] | None,
     principals: Collection[str],
     row_user: str,
+    *,
+    shared_caller: bool = False,
 ) -> bool:
     """Whether the caller may change this row's readers.
 
-    A non-empty list admits only a principal it names. An empty list admits the
-    row's user, and any caller when that user is the shared one, which is who
-    can read the row today.
+    A non-empty list admits a principal it names, and the row's user. The
+    shared identity is not a principal, so `shared_caller` admits it on a row
+    filed under that identity. An empty list admits the row's user, and any
+    caller when that user is the shared one.
     """
     held = [r for r in (readers or ()) if r]
+    writer = row_user in principals or (row_user in _OPEN and shared_caller)
     if held:
-        return bool(set(held) & set(principals))
+        return bool(set(held) & set(principals)) or writer
     if row_user in _OPEN:
         return True
     return row_user in principals
@@ -188,6 +215,20 @@ def reach_sql(
     if user_term:
         return f"((empty({column}) AND ({user_term})) OR {shared})"
     return f"(empty({column}) OR {shared})"
+
+
+def shared_open_user(where: list[str], user_id: str | None) -> tuple[list[str], str]:
+    """The user term a search widens, and `where` with that term in its place.
+
+    A named user also reads open rows filed under the shared identity, so one
+    search returns both. The shared identity keeps the exact user test. A read
+    that bound no user leaves the term out of `where`.
+    """
+    user_term = "e.user_id = {user_id:String}"
+    if user_term in where and user_id and user_id not in _OPEN:
+        opened = f"({user_term} OR e.user_id = '-')"
+        return [opened if term == user_term else term for term in where], opened
+    return where, user_term
 
 
 def widen_user_term(
