@@ -1731,7 +1731,7 @@ break for content namespaces.
 ### Filters and orders
 
 A head keeps, plain beside its title and tags, the dates and kinds main's `loom.documents`
-derives from a version's row and metadata (content migration `021_head_dates.sql`,
+derives from a version's row and metadata (content migration `022_head_dates.sql`,
 `content_cutover.head_dates`): its write time to the second (`ingested_at`), its source's
 last change inside [1970, 2100), else its write time (`dated_at`), its creation at its
 source (`created_at`, NULL when the source records none), its source's kind and the format
