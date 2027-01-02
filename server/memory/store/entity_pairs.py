@@ -342,8 +342,8 @@ class Watermark(NamedTuple):
     last mention address and the `(version, kind, hash of the key)` of the last record it
     read, zeros before its first pass; and the `(kind, hash of the ends)` of the last open
     suggestion it checked again, empty before its first check and after a check reached
-    the last. A hash in place of each address or key: the row names no entity, so no
-    erasure has it to reach."""
+    the last. A hash stands in for each address or key, so the row names no entity an
+    erasure would have to reach."""
 
     links: tuple[int, int] = (0, 0)
     records: tuple[int, str, int] = (0, "", 0)
