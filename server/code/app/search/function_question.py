@@ -279,7 +279,7 @@ _SOURCE_SUBJECT = (
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
 _RUNTIME_CONDITION = re.compile(
-    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+"
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+(?:instead\s+)?"
     r"(?:call|invoke|disable|enable|restart|reload|reset|send|run)\b|\w+\s*\()|"
     r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
     re.I,
@@ -288,7 +288,8 @@ _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
 _EXTRA_REQUEST = re.compile(
-    r"^(?:(?:please|also|then) +)*(?:(?:I|we) (?:need|want|would like)|return) +"
+    r"^(?:(?:please|also|then) +)*"
+    r"(?:(?:I|we) (?:also )?(?:need|want|would (?:also )?like)|return) +"
     r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
     r"source|relative|absolute) +){0,5}"
     r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
@@ -367,6 +368,22 @@ def _runtime_request(prefix: str, text: str) -> str:
         text = re.sub(
             r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
         )
+    # A collection can have a method named find. A value at a key
+    # is also a result, even when the question uses the verb find.
+    text = re.sub(
+        r"\b((?:what|which) (?:\w+ ){0,3}(?:does|will|would)) find(?:\(\))? "
+        r"(?=return\b|yield\b|produce\b|emit\b)",
+        r"\1 it ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        r"\b((?:what|which) (?:exact )?(?:value|slice|list|entry|object|string) "
+        r"(?:do|will|would|can) (?:I|we)) find (?=(?:at|under|for) (?:the )?key \w+)",
+        r"\1 get ",
+        text,
+        flags=re.I,
+    )
     # A parameter named path or test supplies an input. Keep prose, argument
     # values and any second request for evidence available to the lookup checks.
     text = re.sub(
@@ -386,6 +403,12 @@ def _runtime_request(prefix: str, text: str) -> str:
     if not _ASSERTION.search(text) and not re.search(
         r"\b(?:check\w*|verif\w*|validat\w*|expect\w*|cover\w*)\b", text, re.I
     ):
+        text = re.sub(
+            r"\bcan (?:my|our) test (?=(?:read|observe|see|get) from \w+)",
+            "can I ",
+            text,
+            flags=re.I,
+        )
         text = re.sub(
             r"\b(holds?|gets?|sees?|receives?|returns?|prints?|emits?|happens?|contains?) "
             r"(?:in|for|after) (?:(?:each|either) test|both tests)\s*\?$",
