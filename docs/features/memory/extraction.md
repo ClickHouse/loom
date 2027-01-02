@@ -932,21 +932,21 @@ choice, so a route that does not serve with its fallback on is probed through th
 deployment's embedder. While a process's probe of it goes unanswered, or the route does not
 serve, a replay in that process that would embed with it goes back with no model call and no
 attempt spent, as its write's failure would send it: to `pending`, or `held` for the route's
-wait. Each pass probes it once before the first such replay, and, while the cl100k file does
-not load, which a routed call counts with too, every embedder before its first replay. A
-wait for a probe holds no namespace slot, so an outage of one embedder neither holds nor
-delays a namespace another one serves. A replay whose model call is held (the org's model
-calls switched off, or the enqueuer's identity refused or asked to wait by the gateway), or
-whose org is found with no room for a memory before the model call, becomes `held` with the
-reason until the hold ends, also with no attempt spent; meanwhile the worker claims other
-work, none of that enqueuer's requests in the namespace (under the Postgres authority, one
-queued during the hold is claimed once and held with it). A replay that extracts a fact its
-writer deleted skips that fact, writes the others and ends `done`. A request still waiting a
-day before the queue's 30-day TTL is dropped with a `loom.memory_drops` record.
-`memory.extraction_status` reports batches by `queue_id` or `status` (`pending`, `running`,
-`held`, `done`, `failed`); a token bounded to one user sees only that user's batches. Until
-a batch runs, `memory.search` and `memory.ask` report `pending_extraction`. With the worker
-off, deferred saves stay `pending`.
+wait. Each pass probes it once before the first such replay. While the cl100k file does not
+load, each pass probes every embedder before its first replay, since a routed call counts
+its texts with that file too. A wait for a probe holds no namespace slot, so an outage of
+one embedder neither holds nor delays a namespace another one serves. A replay whose model
+call is held (the org's model calls switched off, or the enqueuer's identity refused or
+asked to wait by the gateway), or whose org is found with no room for a memory before the
+model call, becomes `held` with the reason until the hold ends, also with no attempt spent;
+meanwhile the worker claims other work, none of that enqueuer's requests in the namespace
+(under the Postgres authority, one queued during the hold is claimed once and held with it).
+A replay that extracts a fact its writer deleted skips that fact, writes the others and ends
+`done`. A request still waiting a day before the queue's 30-day TTL is dropped with a
+`loom.memory_drops` record. `memory.extraction_status` reports batches by `queue_id` or
+`status` (`pending`, `running`, `held`, `done`, `failed`); a token bounded to one user sees
+only that user's batches. Until a batch runs, `memory.search` and `memory.ask` report
+`pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
 spent, under the request's namespace, agent, user, session and run, whether the replay

@@ -40,8 +40,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Final
@@ -186,11 +186,15 @@ Unanswered = ProviderUnavailableError | EmbeddingRouteHeld
 _down: dict[Lane, Unanswered] = {}
 
 
+def _scope(row: dict[str, Any]) -> tuple[str, str]:
+    """`row`'s org and namespace."""
+    return str(row.get("org") or ""), str(row.get("namespace") or "")
+
+
 async def _lane(row: dict[str, Any]) -> Lane:
     """The lane `row`'s replay embeds in: its org's route when that carries its namespace,
     else the deployment's."""
-    org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
-    route = await embedding_route.lane_of(org, namespace)
+    route = await embedding_route.lane_of(*_scope(row))
     return DEPLOYMENT if route is None else (route.org, route.role, route.generation)
 
 
@@ -222,13 +226,12 @@ async def _probe(lane: Lane, row: dict[str, Any]) -> Unanswered | None:
     choice `row`'s bulk write makes, so the probe raises what that write would:
     EmbeddingRouteHeld while the route does not serve with its fallback off, the deployment
     embedder's failure when its fallback sends the call there. A probe that raises anything
-    else (a refused key, a hold, an embedder this process cannot build) counts as answered:
-    the replays meet that refusal as they do with no probe."""
-    org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
+    else (a refused key, any other hold, an embedder this process cannot build) counts as
+    answered: the replays meet that refusal as they do with no probe."""
     embeds_in = (
         embedding_route.deployment_own()
         if lane == DEPLOYMENT
-        else embedding_route.storing(org, namespace)
+        else embedding_route.storing(*_scope(row))
     )
     try:
         with customer.system(), embeds_in, cost_accumulator.isolated_op():
@@ -248,6 +251,11 @@ async def _probe(lane: Lane, row: dict[str, Any]) -> Unanswered | None:
             _named(lane),
             type(e).__name__,
         )
+    else:
+        # Its text was counted with the count every lane's call takes, the deployment
+        # embedder's, and a cl100k encoding once loaded stays loaded: no lane is down on it.
+        for cl100k in [k for k, e in _down.items() if isinstance(e, TokenEncoderUnavailable)]:
+            del _down[cl100k]
     _down.pop(lane, None)
     return None
 
@@ -257,7 +265,7 @@ class _PassProbe:
     this process holds down, else once a replay in it found a provider unreachable or was
     held by its route. While any lane is down on cl100k, every lane is probed before its
     first replay: a route's call counts its texts with the deployment embedder's count too.
-    A replay in a lane whose probe runs waits for its answer."""
+    A replay in a lane whose probe runs waits for its answer, without a namespace slot."""
 
     def __init__(self) -> None:
         self._sent: dict[Lane, asyncio.Task[Unanswered | None]] = {}
@@ -267,30 +275,45 @@ class _PassProbe:
             self._sent[lane] = asyncio.create_task(_probe(lane, row))
         return self._sent[lane]
 
-    async def outcome(self, lane: Lane, row: dict[str, Any]) -> Unanswered | None:
-        """The failure `lane`'s probe ended on when it went unanswered, else None; sent now,
-        as `row`'s, if not yet."""
-        # Shielded: a group cancelled while it waits (its job lost) leaves it to the others.
-        return await asyncio.shield(self._send(lane, row))
-
-    async def hold_for(self, row: dict[str, Any]) -> Unanswered | None:
-        """The failure that sends `row` back with no model call, else None: its lane's
-        probe's, when the lane is down or probed in this pass and the probe went
-        unanswered."""
+    async def _waits_on(self, row: dict[str, Any]) -> asyncio.Task[Unanswered | None] | None:
+        """The probe whose answer decides `row`'s replay, sent now, as `row`'s, if not yet;
+        None when no probe does. That is its lane's probe when the lane is down or probed in
+        this pass, or while any lane is down on cl100k (see the class)."""
         # Nothing holds a row while no lane is down and the pass sent no probe.
         if not _down and not self._sent:
             return None
         lane = await _lane(row)
         cl100k = any(isinstance(e, TokenEncoderUnavailable) for e in _down.values())
         if lane in _down or lane in self._sent or cl100k:
-            return await self.outcome(lane, row)
+            return self._send(lane, row)
         return None
 
-    async def after_failure(self, row: dict[str, Any]) -> None:
+    @asynccontextmanager
+    async def slot(
+        self, row: dict[str, Any], sem: asyncio.Semaphore
+    ) -> AsyncIterator[Unanswered | None]:
+        """Holds one of `sem`'s namespace slots for `row`'s replay, and gives the failure
+        that sends the row back with no model call, else None. The probe is looked up once
+        the slot is taken, so a probe sent while the row queued for the slot holds it too; a
+        row whose probe still runs gives the slot back while it waits, so a namespace
+        waiting for its embedder holds none that another embedder's could take."""
+        while True:
+            async with sem:
+                sent = await self._waits_on(row)
+                if sent is None or sent.done():
+                    yield None if sent is None else sent.result()
+                    return
+            # Shielded: a group cancelled while it waits (its job lost) leaves it to the others.
+            await asyncio.shield(sent)
+
+    async def after_failure(self, row: dict[str, Any], error: BaseException) -> None:
         """Once `row`'s replay found a provider unreachable or was held by its route, sends
         its lane's probe if not sent yet, and does not wait: the lane's later replays wait
-        for the answer."""
-        self._send(await _lane(row), row)
+        for the answer. Not for a route's hold on a row in the deployment's lane (its
+        namespace unread, or its write mixed): that embedder's probe cannot tell of it."""
+        lane = await _lane(row)
+        if lane != DEPLOYMENT or not isinstance(error, EmbeddingRouteHeld):
+            self._send(lane, row)
 
     async def settled(self) -> None:
         """Waits for every probe the pass sent, so the next pass knows each answer."""
@@ -486,7 +509,7 @@ async def _mark_failed(
         )
         await q.mark_unreachable(row, error=caller_text(e), ch=ch)
         result.unreachable += 1
-        await probe.after_failure(row)
+        await probe.after_failure(row, e)
         return
     log.error(
         "extraction_queue replay failed for %s/%s queue_id=%s",
@@ -598,7 +621,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             await q.mark_held(row, reason=caller_text(e), seconds=hold_seconds(e), ch=ch)
             result.skipped += 1
             if isinstance(e, EmbeddingRouteHeld):
-                await probe.after_failure(row)
+                await probe.after_failure(row, e)
             return
         except Exception as e:  # noqa: BLE001 — a failed replay is recorded on its row, not raised
             await _mark_failed(
@@ -614,10 +637,9 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # Serial inside the namespace: the linking dependency runs this way. A refused row
         # stays running under its claim's lease: due again once the org is active.
         for row in org_registry.taken(group, refused, lambda r: str(r.get("org") or "")):
-            # Before the slot: a namespace waiting for its embedder's probe holds none that
-            # another embedder's namespace could take.
-            replay = partial(_replay_one, held=await probe.hold_for(row))
-            async with sem:
+            # Waits for the probe of the row's embedder, if one runs, without the slot.
+            async with probe.slot(row, sem) as held:
+                replay = partial(_replay_one, held=held)
                 # The next replay with the same system prompts can start more than five
                 # minutes later.
                 with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):

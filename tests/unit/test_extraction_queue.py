@@ -2034,6 +2034,56 @@ async def test_replays_at_once_send_one_probe_and_wait_for_its_answer(
     assert (replays.model_calls, replays.embedder.probes, res.unreachable) == (2, 1, 4)
 
 
+@pytest.mark.parametrize(
+    ("slots", "namespaces", "routed"),
+    [
+        pytest.param(1, ("a", "b", "c", "d"), False, id="one_slot"),
+        pytest.param(2, ("a", "b", "c", "d"), False, id="two_slots"),
+        pytest.param(4, tuple("abcdefgh"), False, id="default_slots"),
+        pytest.param(1, ("a", "b", "c"), True, id="route"),
+    ],
+)
+async def test_groups_queued_for_a_slot_wait_for_the_probe_a_failure_sent_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, slots: int, namespaces: tuple[str, ...], routed: bool
+) -> None:
+    """Fails when a group reads whether a probe holds it before it queues for a namespace
+    slot: each group queued behind the slots while the first replays fail spends a model
+    call, though the probe those failures sent runs."""
+    from server.core.errors import EmbeddingRouteHeld
+
+    if routed:
+        replays = _replays(monkeypatch, namespaces=namespaces, routed=frozenset(namespaces))
+        replays.route_embed = replays.route.failure = EmbeddingRouteHeld("failing", hold_s=30)
+    else:
+        down = _given_up(httpx.ConnectError("no route"), "the embedder")
+        replays = _replays(monkeypatch, embed=down, probe=down, namespaces=namespaces)
+    cfg = worker.ExtractionQueueConfig(max_attempts=8, namespace_concurrency=slots)
+
+    res = await worker.run_pass(cfg)
+
+    # One call a slot, spent by the replays that took the slots before anything failed.
+    assert replays.model_calls == slots
+    assert replays.embedder.probes + replays.route.probes == 1
+    assert res.unreachable + res.skipped == len(namespaces)
+
+
+async def test_a_routes_hold_on_a_row_in_the_deployments_lane_sends_no_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose classification is unread, or whose write is mixed, is in the
+    deployment's lane while its write's own route choice holds it. Fails when that hold
+    probes the deployment's embedder, which cannot tell of the route, and the pass's later
+    replays in the deployment's lane wait for its answer."""
+    from server.core.errors import EmbeddingRouteHeld
+
+    replays = _replays(monkeypatch, embed=EmbeddingRouteHeld("failing", hold_s=30))
+
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+
+    assert (replays.embedder.probes, replays.model_calls, res.skipped) == (0, 3, 3)
+    assert worker._down == {}
+
+
 async def test_a_route_that_does_not_serve_holds_its_namespaces_rows_with_no_model_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2200,6 +2250,23 @@ async def test_a_route_changed_since_its_probe_went_unanswered_holds_nothing(
     assert worker._down == {}
 
 
+async def test_a_probe_answered_past_its_count_ends_a_cl100k_outage_of_every_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cl100k encoding is one for the process, and every lane counts with it. Fails when
+    the deployment's entry waits for that embedder's own probe: with only routed rows
+    queued, every pass probes the route before its replays, with no end."""
+    replays = _replays(monkeypatch, namespaces=("r",), routed=frozenset({"r"}))
+    worker._down[worker.DEPLOYMENT] = _EMBEDDER_DOWN[0]  # left unanswered by an earlier pass
+    cfg = worker.ExtractionQueueConfig(max_attempts=8)
+
+    for _ in range(3):
+        await worker.run_pass(cfg)
+
+    assert (replays.route.probes, replays.model_calls, replays.embedder.probes) == (1, 3, 0)
+    assert worker._down == {}
+
+
 @pytest.mark.parametrize(
     ("failure", "route_failure", "calls", "route_probes"),
     [
@@ -2282,11 +2349,21 @@ async def test_a_wait_cancelled_on_the_probe_leaves_its_answer_to_the_others(
         await answer.wait()
         return down
 
+    async def _deployment(row: dict[str, Any]) -> tuple[str, str, int]:
+        return worker.DEPLOYMENT
+
+    async def _wait(probe: Any, sem: asyncio.Semaphore) -> Any:
+        async with probe.slot(_stored_row(), sem) as held:
+            return held
+
     monkeypatch.setattr(worker, "_probe", _probe)
-    probe = worker._PassProbe()
-    lost = asyncio.create_task(probe.outcome(worker.DEPLOYMENT, _stored_row()))
-    kept = asyncio.create_task(probe.outcome(worker.DEPLOYMENT, _stored_row()))
+    monkeypatch.setattr(worker, "_lane", _deployment)
+    worker._down[worker.DEPLOYMENT] = down  # each row waits for the pass's probe
+    probe, sem = worker._PassProbe(), asyncio.Semaphore(1)
+    lost = asyncio.create_task(_wait(probe, sem))
+    kept = asyncio.create_task(_wait(probe, sem))
     await started.wait()  # both wait on the one probe
+    assert not sem.locked()  # neither with the slot
     lost.cancel()
     answer.set()
 
@@ -2311,7 +2388,7 @@ async def test_the_probe_bills_no_rows_spend(
     monkeypatch.setattr(worker, "get_embedder", _Billed)
     row = cost_accumulator.begin_op()  # a replay's accumulator, as `_billed_to` binds it
 
-    assert await worker._PassProbe().outcome(lane, _stored_row()) is None
+    assert await worker._probe(lane, _stored_row()) is None
     assert row.embed_tokens == 0
 
 
