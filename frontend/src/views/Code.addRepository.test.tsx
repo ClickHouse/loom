@@ -1595,10 +1595,7 @@ describe("Add repository — a name for the index's namespace", () => {
   // sentence for a taken namespace ends with the way through.
   it.each([
     ["the branch is indexed", "'acme/app' @ 'master' is already indexed here"],
-    [
-      "the namespace is taken",
-      "the namespace 'code-app' is taken in this org; give the index another name",
-    ],
+    ["the namespace is taken", "the namespace 'code-app' is taken in this org; give the index another name"],
   ])("a refusal because %s reads Not added, then the server's words", async (_why, message) => {
     vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("REPO_EXISTS", message));
     const { onAdded } = mount();

@@ -41108,9 +41108,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       registration or under its claims. N-1 ends an add's first refusal with
       `; join it instead`, refuses a namespace in use, but for an external entry, as
       `the namespace <namespace> that <repo> @ <branch> would get is taken in this org`,
-      and under the account claim as `<repo> @ <branch> is <namespace>, already in use
-      here (join it if it is indexed)`, and skips an extra branch found before its
-      registration as `already indexed here` or `the namespace <namespace> is taken`. The
+      and under the account claim as
+      `<repo> @ <branch> is <namespace>, already in use here (join it if it is indexed)`,
+      and skips an extra branch found before its registration as `already indexed here`
+      or `the namespace <namespace> is taken`. The
       code and the status are the same in both builds; during the upgrade the words are
       those of the build of the replica that serves the add. Nothing is stored, so a
       rollback needs no step. `tests/unit/test_code_repo_self_service.py`,
