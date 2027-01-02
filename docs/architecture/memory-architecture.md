@@ -2439,21 +2439,22 @@ that drives them are in [entity identity](entity-identity.md).
 
 ## Background passes
 
-| Worker                    | Reads                                                        | Writes                                                                                                        | LLM |
-| ------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | --- |
-| `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                                            | No  |
-| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_folds`, and under the Postgres authority `memory_usage_counters`                                      | No  |
-| `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
-| `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
-| `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
-| `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows that skipped detection; `high` rows' leftovers   | A labelled version; `high` rows' embedding rows tombstoned, and the chunks a `high` row still has             | No  |
-| `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
-| `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
-| `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
-| `entity_communities`\*    | The co-occurrence graph                                      | `entity_communities`                                                                                          | No  |
-| `recalibration`           | The embedder's score distribution                            | Calibration thresholds                                                                                        | No  |
-| `memory_code_links`       | Memory writes, each repository's links and its indexed head  | `memory_code_links` and `memory_event_refs` rows; a revised version of a memory whose text names renamed code | Yes |
+| Worker                     | Reads                                                        | Writes                                                                                                        | LLM |
+| -------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | --- |
+| `embedding_worker`         | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                                            | No  |
+| `usage_fold`               | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_folds`, and under the Postgres authority `memory_usage_counters`                                      | No  |
+| `entity_extractor`         | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
+| `projection_repair`        | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
+| `orphan_vector_reconcile`  | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
+| `memory_expiry_sweep`      | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
+| `anonymized_history_scrub` | Keys an `anonymize` expiry wrote on (ClickHouse authority)   | The versions below the expiry's redacted in place; operands, records, chunks and change requests deleted      | No  |
+| `sensitivity_sweep`        | Recent rows that skipped detection; `high` rows' leftovers   | A labelled version; `high` rows' embedding rows tombstoned, and the chunks a `high` row still has             | No  |
+| `profile_consolidation`\*  | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
+| `structured_profile`       | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
+| `reflection_distill`\*     | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
+| `entity_communities`\*     | The co-occurrence graph                                      | `entity_communities`                                                                                          | No  |
+| `recalibration`            | The embedder's score distribution                            | Calibration thresholds                                                                                        | No  |
+| `memory_code_links`        | Memory writes, each repository's links and its indexed head  | `memory_code_links` and `memory_event_refs` rows; a revised version of a memory whose text names renamed code | Yes |
 
 \* Off by default (`LOOM_PROFILE_CONSOLIDATION_ENABLED`,
 `LOOM_REFLECTION_DISTILL_ENABLED`, `LOOM_ENTITY_COMMUNITIES_ENABLED`).
@@ -3322,6 +3323,121 @@ anonymize whose head is still the anonymized shell retires every vector through 
 above that head. A replayed demote copies the live head's expiry, confidence and tags. A
 pass cut off between its insert and that record records nothing, as with any fail-open
 projection.
+
+Under the ClickHouse authority the `anonymized_history_scrub` worker then removes what an
+`anonymize` shell leaves below it (`memory/app/anonymize_scrub.py`). A key's pin is its
+newest version, under either name the key is held under, that carries the shell's hash and
+a `redacted_at`, and whose previous version under that name carries the `anonymize` timer
+that ran out by that time. The stored reason is not read: a shell whose reason a redaction
+replaced is a pin, and a copy of a shell above later text is none, so a copy never widens
+what is removed. Every version of the key at or below the pin under the pin's name is
+below it, and so is every such version under the key's other name when the newest of them
+is the tombstone a move to the pin's name left (`labels.left_by_a_move`). When the other
+name stores a row of its own there instead, as a person's kept version and the shared row
+beside it are, no version under that name is below the pin: the worker leaves them as
+stored, counts the pin in `other_names_left`, and scrubs that name below a pin of its own
+when it holds one. For a page of pinned keys the worker first sends its deletes, each
+table's only when its count finds a row, under each name that stores such a version: the
+operands stated beside a text the live head stored under that name does not hold, the
+typed records of the versions at and below the pin, in one call a pin, the change
+requests, the key's `memory.set` chunks that no live head of the same agent, user and key
+still writes (with a purge request for the chunk index), and the cached `code.ask` answers
+that quote the key. A change, which is a memory and a fingerprint, is deleted whole, with
+every decision on it, when each of its asks was filed on a version below the pin, and
+stays whole when one was filed on the pin or on a later version; the changes filed under a
+name that stores a row of its own are that row's, and a pin reads those under its own name
+alone. The worker then redacts each version below the pin that no stamp names, in
+`loom.memory` and then in `loom.memory_versions`, with the reason `expired:history`. It
+does not read the profile versions built from the memory, the suggestion text of its code
+links, its definition candidates, the link and kind suggestions bound to a version or the
+cached `memory.ask` answers and precedents that list the key, which a `memory.redact` of
+the version removes. Of them a cached answer is dropped 7 days after it was written, a
+precedent after 30 days and a pending suggestion after 21 days, each by its table's TTL. A
+version the worker stamped is a redacted version to a decision move
+(`decision_moves.redacted_keys`): the removal of a moved copy of the key carries no change
+request back to the source, where the worker deleted the changes asked below the pin.
+
+A shell or a copy of one at or below the pin that still holds a column a redaction clears
+is cleared when its key is taken and keeps its time and reason, and so is a copy above the
+pin that holds in those columns what the pin row holds, as a touch, a lock, a pin or a
+move to the key's other name leaves it. A copy is told by what the pin row holds, so the
+pin row is the last of its key a stamp names: the statement that clears it clears every
+such copy above it that is left, and no earlier one does. A copy above the pin that holds
+anything else there was changed by its writer after the expiry, as `memory.reject` stores
+its reason: it is left as written, value and columns, and counted in
+`changed_copies_left`. The statement that reads the key's versions tells the two apart by
+one hash of those columns on the row and on the pin row, so no stored text is read or
+bound. The stamp on `loom.memory_versions` is written last and marks the scrub as made: a
+pass that stops before it leaves the key owed, and the next one repeats the deletes. A
+version written above the shell starts a new history, which the worker never reads as
+below the pin.
+
+A lock holds a scrub that has not been made, not the repeat of one that was. A key with a
+version to stamp whose live head, under either of its names, refuses `delete` is left
+whole and counted in `locked_skipped`; a key with nothing to stamp has its deletes
+repeated whatever lock it holds. The heads are read again before the stamp is sent: the
+versions of a key locked since its page was read are left out of the stamp, and the key is
+counted in `locked_skipped` too. The deletes run on the journal path
+`memory.expiry_sweep`, which records nothing: the shell and the stamps are the record
+([three classes of delete path](governance-journal.md#three-classes-of-delete-path)).
+
+The worker walks in laps. A lap takes, in every namespace, the keys that hold an
+anonymized version and a row stamped since the previous lap began, less the margin a write
+may land late by and the tolerance between two servers' clocks: a shell an expiry wrote
+since, and each key the previous lap stamped, whose deletes it repeats once. The first lap
+reads from the epoch. A full lap also takes every key that holds an anonymized version
+above a version no stamp names, which finds a key unlocked since, a row an import or a
+restore brought below a shell, and a key an earlier lap left unstamped, and every key
+whose anonymized version, or a copy of one, still holds a column a redaction clears, which
+finds such a row a lap went past. A key that holds a changed copy, or a row of its own
+under its other name, can so be taken again by each full lap, which repeats its deletes
+and stamps nothing. A lap starts an hour after the one before it began, and once a day it
+is full. A pass sends one stamp, one statement a table over as many versions as it
+carries; once a page has left it a version, it reads a further page only while it keeps
+room for that stamp. After a stamp no pass stamps or reads for nine times as long as the
+stamp took.
+
+A namespace gives a lap one stamp at most. When the versions a namespace's pages leave
+fill the statement and the stamp carries one of them, the lap stands past that namespace
+once the stamp is sent, and is behind. When the namespaces before it filled the statement,
+the lap stands before that page, which opens the next statement. So in one lap a namespace
+waits for at most one stamp of each namespace before it, and a namespace that owes more
+than a stamp carries is taken a stamp a lap. The lap after one that ended behind starts at
+the next pass and is full: while any namespace is behind, laps follow one another, and
+each reads every namespace that holds an anonymized version, at most once for each stamp
+sent. The cursor stores that the lap is behind as one flag, with no list of namespaces and
+no key.
+
+The read of a page's versions answers 20,000 rows at most (`redaction.HISTORY_ROWS`), in
+three statements whose memory does not grow with the versions of a key: the pins under
+each name, the other names a move left, then the versions at and below the pins, those
+that still owe a stamp first, lowest version first in key order. A key with a version left
+out is paid in part, which leaves the lap behind: the deletes and the stamp cover the
+versions read, less the pin's own row, which waits for the read that answers the key
+whole, and no delete is repeated for a version the read left out. The versions of a key a
+lock holds do not count against the bound: a page read in part that holds one is read
+again without it. Those reads and the read of a namespace's candidate keys run under a
+memory bound of their own (`redaction.SCRUB_READ_MEMORY`), and the candidate read spills
+its groups to disk inside it, so a refusal for a statement's size is that statement's own
+failure.
+
+A failure of the store, which is no answer or a state of its own such as the memory other
+queries share running out, ends the pass where the lap stands. Any other failure is a
+step's own, such as a statement ClickHouse refuses, one past its memory bound or one past
+its deadline twice. When the read of a namespace's candidate keys fails so, the pass notes
+the failure, counts the namespace in `namespaces_left` and goes on past it. When a page
+fails so, its keys are taken one at a time in the same pass: a key that fails alone is
+noted, counted in `keys_left` and stepped past, and the keys after it are paid. So one key
+holds neither its page nor its namespace, and one namespace holds no other. The next full
+lap takes again each key left that holds a version no stamp names or a shell that still
+holds a column a redaction clears.
+
+The cursor is the worker's `loom.worker_status` row and names the org, the namespace and
+the agent the lap reached, never a user, a session or a key. A status row restored from
+before a stamp holds an older lap, so the next lap reads from that lap's start and repeats
+the deletes of every key stamped since, which removes rows a restore brought back under
+stamped versions. Two passes at once read the same pages: a delete is sent only when its
+count finds a row, and a stamp names only versions that still owe it.
 
 `memory.touch` (which `memory.apply`'s expire runs) copies its new expiry onto the
 key's vectors itself, and the callers of `apply.mirror` copy the columns they change: the

@@ -39,7 +39,7 @@ from server.core.past_time import (
     record_bound_ns,
 )
 from server.core.read_envelope import Coverage
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_HISTORY_REASON
 from server.memory.domain.past_time import LadderVersion, overtaken, takes_over
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import (
@@ -205,7 +205,7 @@ def _served_version(
         value=row.value if answer.serves_value and not answer.high else None,
         withheld="high" if answer.high else "refused" if answer.refused else "",
         redacted_at=(row.redacted_at or anonymized_at) if redacted else None,
-        redaction_reason=str(row.redaction_reason or ANONYMIZED_REASON) if redacted else "",
+        redaction_reason=str(row.redaction_reason or ANONYMIZED_HISTORY_REASON) if redacted else "",
         version=str(row.version),
         recorded_at=bound_time(row.version),
         actor=row.actor,

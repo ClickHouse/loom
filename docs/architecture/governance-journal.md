@@ -216,8 +216,15 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 - **replace**: a newer row serves in the removed row's place, so a restore keeps the
   version the recovery point held (a re-ingest, a move's source key, a consolidation's
   members).
-- **housekeeping**: no reader is served the rows, or a recorded removal already reached
-  them (purges, settled queues, retention sweeps, a cascade of a recorded removal).
+- **housekeeping**: no reader is served the rows, a recorded removal already reached them
+  (purges, settled queues, retention sweeps, a cascade of a recorded removal), or the
+  memory tables record the removal themselves. The last is `memory.expiry_sweep` below
+  the shell an `anonymize` expiry wrote: the `anonymized_history_scrub` worker deletes
+  the operands, typed records, chunks, cached answers and change requests of the versions
+  it redacts in place, and the shell and the stamp on each of those versions are the
+  record. Where a restore brings such rows back, the worker's next lap scrubs again below
+  every shell stamped since the lap its restored status row names
+  ([lifecycle](memory-architecture.md#lifecycle)).
 
 A path has one class. Where a replace or housekeeping path holds a delete that stands on
 the other's ground, its reason names that delete and the ground: `store.derived` is a

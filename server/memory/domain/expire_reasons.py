@@ -21,6 +21,11 @@ SWEEP_REASON_PREFIX = "blacklist.sweep:"
 # The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize` expiry
 # leaves; a new value clears it, and a redaction of the shell keeps it (`redacted_reason`).
 ANONYMIZED_REASON = "expired:anonymize"
+# The `redaction_reason` stored, bare, on each version below such a shell once the
+# `anonymized_history_scrub` worker has removed its text. It is not the shell's prefix, so
+# a copy of such a version withholds nothing above it, and `memory.redact` never stores
+# it bare: it stores `reason|by`.
+ANONYMIZED_HISTORY_REASON = "expired:history"
 # The newest version of a key that an expiry anonymized, as an aggregate over the key's
 # stored versions with `ANONYMIZED_REASON` bound as `{anonymized:String}`; 0 for a key
 # with none. A read of the past serves no text of a version of the key at or below it.

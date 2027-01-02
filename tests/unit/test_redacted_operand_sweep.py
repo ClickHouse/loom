@@ -41,6 +41,7 @@ from server.core.naming import key_names
 from server.core.past_time import CLOCK_MARGIN_S
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+from server.memory.app import key_walk
 from server.memory.app.triple_projections import write_derived_facts
 from server.memory.domain import redaction_lineage
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
@@ -259,8 +260,8 @@ def store(
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(instances, "read_below", held.read_below)
     monkeypatch.setattr(redacted_operands, "get_client", lambda: ch)
-    monkeypatch.setattr(redacted_operands, "_clock_ms", held.clock_ms)
-    monkeypatch.setattr(redacted_operands, "_reached", None)
+    monkeypatch.setattr(key_walk, "clock_ms", held.clock_ms)
+    monkeypatch.setattr(redacted_operands._place, "reached", None)
     return held
 
 
@@ -631,7 +632,7 @@ async def test_a_pass_asks_for_the_owed_redacted_versions_only_where_a_walk_may_
 
     # Under the ClickHouse authority a walk with no cursor starts unasked.
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(redacted_operands, "_reached", None)
+    monkeypatch.setattr(redacted_operands._place, "reached", None)
     store.cursor = ""
     assert (await store.run_pass())["passed"] == 1
     assert authority.asked == asked
@@ -678,7 +679,7 @@ async def test_the_walk_goes_on_from_the_cursor_a_pass_left(
     assert store.pages() == [("o", "n", "a", "-", "-", "k2")]
     assert json.loads(store.cursor)["after"] == ["o", "n", "a"]
 
-    monkeypatch.setattr(redacted_operands, "_reached", None)
+    monkeypatch.setattr(redacted_operands._place, "reached", None)
     assert await left_after_a_pass() == (keys[5:], Cursor(10_000_000, ("o", "n")))
     assert store.pages() == [("o", "n", "a", "", "", "")]
     assert await left_after_a_pass() == ([], Cursor(10_000_000, ("o", "n2")))
@@ -1153,13 +1154,13 @@ async def test_the_walk_reads_the_clock_of_the_store_that_judges_the_beats(
     async def postgres_clock() -> datetime:
         return datetime.fromtimestamp(1_800_000_000.5, UTC)
 
-    monkeypatch.setattr(redacted_operands, "get_client", _Clock)
+    monkeypatch.setattr(key_walk, "get_client", _Clock)
     monkeypatch.setattr(records_copy, "clock", postgres_clock)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await redacted_operands._clock_ms() == 1_700_000_000_123
+    assert await key_walk.clock_ms() == 1_700_000_000_123
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert await redacted_operands._clock_ms() == 1_800_000_000_500
+    assert await key_walk.clock_ms() == 1_800_000_000_500
 
 
 async def test_a_keys_head_is_read_strong_and_is_the_unredacted_one_under_its_namespace(

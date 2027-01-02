@@ -21,7 +21,7 @@ from uuid import UUID
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import label_scope, naming
+from server.core import ch_params, label_scope, naming
 from server.core.ch import decision_reads, sequential_reads, statement_ceilings
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_writes import committed_insert_settings
@@ -791,6 +791,78 @@ async def texts(
     }
 
 
+# The requests and decisions on the memories at {keys} under each of {nss}.
+_AT_KEYS = (
+    "org = {org:String} AND namespace IN {nss:Array(String)}"
+    " AND (agent, user_id, session_id, memory_key)"
+    " IN {keys:Array(Tuple(String, String, String, String))}"
+)
+# The version {below} names for a row's key, the two lists in one order.
+_PIN: Final = (
+    "arrayElement({below:Array(UInt64)}, indexOf("
+    "{keys:Array(Tuple(String, String, String, String))},"
+    " (agent, user_id, session_id, memory_key)))"
+)
+# The changes on those memories, a change being a memory and a fingerprint, whose every
+# ask was filed on a version of its key lower than that one, each with how many rows it
+# holds under the names. A change of which no ask is left counts: its decision answers
+# asks that are gone.
+_ASKED_BELOW: Final = (
+    "SELECT toString(memory_id) AS memory_id, toString(fingerprint) AS fingerprint,"
+    f" count() AS n FROM loom.memory_change_requests WHERE {_AT_KEYS}"
+    " GROUP BY memory_id, fingerprint"
+    f" HAVING maxIf(base_version, {_ASKED}) < max({_PIN})"
+    " ORDER BY memory_id, fingerprint"
+)
+# Every row of {changes}, each a (memory id, fingerprint), under each of {nss}: the sort
+# key of the table after the org.
+_OF_CHANGES: Final = (
+    "org = {org:String} AND namespace IN {nss:Array(String)}"
+    " AND (memory_id, fingerprint) IN {changes:Array(Tuple(UUID, String))}"
+)
+
+
+async def purge_below(
+    org: str,
+    namespaces: tuple[str, ...],
+    below: Mapping[KeyInNamespace, int],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete, under each of `namespaces`, every change on a key of `below` whose asks
+    were all filed on a version of the key lower than the one `below` names for it
+    (`_ASKED_BELOW`): its asks and every decision on it, whenever the decision was
+    recorded, waited for on every replica. Returns how many rows the read found. A
+    change with an ask on that version or on a later one stays whole, with the asks
+    filed below it and its decisions: its asks carry one fingerprint, so one suggested
+    text, and it answers what the key holds from there on. An ask that lands on a
+    change between the read and its delete goes with it, as one that lands during
+    `purge_keys` does. What a background pass sends: one read of the changes, a
+    sequential decision read, for each run of keys that fits one bound parameter, which
+    a page of keys does as a rule, and a delete for each run of the changes it finds."""
+    ch = ch or _default_client()
+    names = sorted(namespaces)
+    found = 0
+    for some in ch_params.chunks_multi(sorted(below.items()), widths=ch_params.pair_widths):
+        params = {
+            "org": org,
+            "nss": names,
+            "keys": [key for key, _version in some],
+            "below": [version for _key, version in some],
+        }
+        with sequential_reads(), decision_reads():
+            gone = await ch.query_all(_ASKED_BELOW, params=params)
+        changes = [(str(r["memory_id"]), str(r["fingerprint"])) for r in gone]
+        for run in ch_params.chunks(changes):
+            await ch.execute(
+                f"DELETE FROM loom.memory_change_requests WHERE {_OF_CHANGES}"
+                " SETTINGS lightweight_deletes_sync = 2",
+                params={"org": org, "nss": names, "changes": run},
+            )
+        found += sum(int(r["n"]) for r in gone)
+    return found
+
+
 async def purge_keys(
     org: str,
     namespaces: tuple[str, ...],
@@ -802,10 +874,7 @@ async def purge_keys(
     `namespaces`, waited for on every replica: a request may quote the text that was
     removed. By key and not by id: a key written again after a delete takes a new id."""
     await (ch or _default_client()).execute(
-        "DELETE FROM loom.memory_change_requests"
-        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-        " AND (agent, user_id, session_id, memory_key)"
-        " IN {keys:Array(Tuple(String, String, String, String))}"
+        f"DELETE FROM loom.memory_change_requests WHERE {_AT_KEYS}"
         " SETTINGS lightweight_deletes_sync = 2",
         params={"org": org, "nss": sorted(namespaces), "keys": sorted(keys)},
     )

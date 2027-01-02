@@ -126,20 +126,25 @@ the same predicate, so a second run finds nothing.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 from uuid import UUID
 
-from server.core import ch_params, label_scope, pg
-from server.core.ch import decision_reads, mutate_org, sequential_reads
+from server.core import ch_params, label_scope, naming, pg
+from server.core.ch import decision_reads, mutate_org, sequential_reads, statement_ceilings
 from server.core.hashing import hash_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import (
+    ANONYMIZED_HISTORY_REASON,
+    ANONYMIZED_REASON,
+    ANONYMIZED_SHA,
+)
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -149,6 +154,7 @@ from server.memory.domain.redaction_lineage import (
     is_content_hash,
     later_copies,
 )
+from server.memory.domain.sealed_memory import SCRUBBED
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
@@ -184,6 +190,9 @@ _RECORD_VERSIONS_PURGE = "DELETE FROM loom.memory_record_versions"
 _RECORD_FIELDS_PURGE = "DELETE FROM loom.memory_record_fields"
 _RECORD_CONFLICTS_PURGE = "DELETE FROM loom.memory_record_conflicts"
 _PROPOSALS_PURGE = "DELETE FROM loom.decision_proposals"
+# A cached code.ask answer is deleted whole: the table carries a vector column a mutation
+# would rewrite.
+_CODE_ANSWERS_PURGE = "DELETE FROM loom.code_answers"
 # A key's records of the kind schemas named: the sort-key prefix of loom.memory_records,
 # loom.memory_record_versions and loom.memory_record_conflicts.
 _KIND_KEY = (
@@ -264,6 +273,75 @@ _REDACTED_ROWS = (
     " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
+# A version an `anonymize` expiry wrote, or a copy of one: stamped, with the hash of the
+# value the expiry writes.
+_SHELL = "redacted_at IS NOT NULL AND content_sha256 = {shell:String}"
+# The columns a redaction clears (`SCRUBBED`) that a shell can hold beside its marker. The
+# value is not one of them: the row's content hash tells it.
+_BESIDE_MARKER = {c: cleared for c, cleared in SCRUBBED.items() if c not in ("value", "value_json")}
+# A row that still holds one of those columns, or a set-aside note.
+_HOLDS_CLEARED = (
+    "("
+    + " OR ".join(
+        f"{column} != ''" if isinstance(cleared, str) else f"notEmpty({column})"
+        for column, cleared in _BESIDE_MARKER.items()
+    )
+    + f" OR arrayExists(t -> startsWith(t, '{SET_ASIDE_NOTE}'), tags))"
+)
+# One hash of what a row holds in those columns and in its set-aside notes: two rows of a
+# key with one hash hold the same in each of them.
+_BESIDE_MARKER_HASH = (
+    f"cityHash64({', '.join(_BESIDE_MARKER)}, "
+    f"arrayFilter(t -> startsWith(t, '{SET_ASIDE_NOTE}'), tags))"
+)
+# A shell or a copy of one that still holds such a column.
+_HOLDING_SHELL = f"{_EXPIRY_STAMPED} AND {_SHELL} AND {_HOLDS_CLEARED}"
+# What the scrub below an anonymized version still owes a row it names: its text, or the
+# columns a shell or a copy of one holds beside its marker.
+_HISTORY_OWED = f"(redacted_at IS NULL OR ({_HOLDING_SHELL}))"
+# The stamp of that scrub: a row an expiry stamped keeps its time and its reason, any
+# other takes the scrub's time and the history reason, bare.
+_MARK_HISTORY = (
+    f", redacted_at = if({_EXPIRY_STAMPED}, redacted_at, {{ts:DateTime}})"
+    f", redaction_reason = if({_EXPIRY_STAMPED}, redaction_reason, {{history:String}})"
+)
+# A version by its sort key in `loom.memory_versions`, and a list of them as one stamp
+# binds it.
+_VERSION_KEY = "(org, namespace, agent, user_id, session_id, memory_key, version)"
+_VERSION_KEYS = "Tuple(String, String, String, String, String, String, UInt64)"
+# The `memory.set` chunk rows of a list of (agent, user_id, memory key, chunk session).
+_SET_CHUNKS = (
+    "org = {org:String} AND namespace = {ns:String} AND session_id IN {sessions:Array(String)} "
+    "AND (agent, user_id, parent_memory_key, session_id) "
+    "IN {owned:Array(Tuple(String, String, String, String))}"
+)
+# The keys after {a}, {u}, {s}, {k} under the names {nss}, the two a namespace's keys are
+# held under: the primary key takes the agent bound, and the tuple leaves out the keys of
+# that agent already read.
+_KEYS_AFTER = (
+    "org = {org:String} AND namespace IN {nss:Array(String)} AND agent >= {a:String} "
+    "AND (agent, user_id, session_id, memory_key) "
+    "> ({a:String}, {u:String}, {s:String}, {k:String})"
+)
+# The versions of {keys} under the names {nss}, and a version's stored key.
+_OF_KEYS = (
+    "org = {org:String} AND namespace IN {nss:Array(String)} "
+    "AND (agent, user_id, session_id, memory_key) "
+    "IN {keys:Array(Tuple(String, String, String, String))}"
+)
+_STORED_KEY = "namespace, agent, user_id, session_id, memory_key"
+_STORED_KEYS = "Tuple(String, String, String, String, String)"
+# not a setting: the versions one statement of `history_of_keys` answers, a page of
+# `OPERAND_PAGE` keys of a hundred versions each; a page that holds more is taken in part
+HISTORY_ROWS = 20_000
+# not a setting: the memory one read of the scrub below an anonymized version may hold, a
+# page's history or a namespace's candidate keys. A read past it is refused as the
+# statement's own, which the scrub steps past, where the memory other queries share
+# running out is the store's failure (`ch_errors.store_wide`) and ends its pass.
+SCRUB_READ_MEMORY: Final = 1 << 30
+# not a setting: the group state past which the candidate read spills to disk, a quarter
+# of its bound, so a namespace of any number of keys is grouped inside the bound
+_CANDIDATES_SPILL: Final = SCRUB_READ_MEMORY // 4
 
 
 @dataclass(frozen=True)
@@ -290,7 +368,7 @@ class Scrub:
 
 
 async def run_scrubs(
-    scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
+    scrubs: list[Scrub], *, apply: bool, windowed: bool = False, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """Rows holding text per table, or those of them a scrub reports (`Scrub.reported`);
     with `apply`, rewrite them (a table whose count is 0 is not rewritten). A delete of
@@ -298,7 +376,9 @@ async def run_scrubs(
     namespace's index (`_PURGED`): the memory vector index and the memory chunk index hold
     copies of their vectors, which the index's next audit drops with a rebuild. Until then
     no search serves one, since a search takes its rows from `loom.memory_embeddings` and
-    `loom.memory_chunks`."""
+    `loom.memory_chunks`. With `windowed` the request joins the namespace's purge window
+    (`index_state.request_purge_within`), which answers every automatic purge of the
+    window with one rebuild: what a background pass asks for."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
@@ -310,9 +390,12 @@ async def run_scrubs(
             orgs = [s.params["org"]] if "org" in s.params else None
             await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
             if (spec := _PURGED.get(s.update)) is not None:
-                await index_state.request_purge(
-                    spec, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
-                )
+                # Each request is called by name: the delete-site census reads it here.
+                place = (s.params["org"], s.params["ns"])
+                if windowed:
+                    await index_state.request_purge_within(spec, *place, actor=_PURGE_ACTOR, ch=ch)
+                else:
+                    await index_state.request_purge(spec, *place, actor=_PURGE_ACTOR, ch=ch)
     return counts
 
 
@@ -364,7 +447,7 @@ async def delete_code_answers_by_key(
     where = "org = {org:String} AND has(memory_keys, {key:String})"
     scrub = Scrub(
         "loom.code_answers",
-        "DELETE FROM loom.code_answers",
+        _CODE_ANSWERS_PURGE,
         where,
         {"org": org, "key": memory_key, "ns": namespace},
         reported="memory_namespace = {ns:String}",
@@ -1038,7 +1121,8 @@ async def redacted_operand_keys(
     both a redacted version and an operand such a version names: one stored with no
     content hash, or with the hash of a redacted version of the key. Each comes with the
     hashes of its redacted versions. A version an `anonymize` expiry stamped is none of
-    them: the expiry's marker stamped it, not a redaction. Nor is a folded profile
+    them, nor is one the scrub below it stamped (`stamp_history`): the expiry's marker or
+    the history reason stamped it, not a redaction. Nor is a folded profile
     version (`_FOLDED_PROFILE`): a redaction of a memory it was built from stamps it and
     deletes no operand at its key. Both tables are read by (org, namespace), the prefix
     of their sort keys, in the columns named, the versions from the agent `after` names
@@ -1058,6 +1142,7 @@ async def redacted_operand_keys(
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND agent >= {{a:String}}
                   AND redacted_at IS NOT NULL AND NOT {_EXPIRY_STAMPED}
+                  AND redaction_reason != {{history:String}}
                   AND NOT ({_FOLDED_PROFILE})
                 GROUP BY agent, user_id, session_id, memory_key
             ) AS v ON f.agent = v.agent AND f.user_id = v.user_id
@@ -1078,6 +1163,7 @@ async def redacted_operand_keys(
                 "s": after[2],
                 "k": after[3],
                 "anonymized": ANONYMIZED_REASON,
+                "history": ANONYMIZED_HISTORY_REASON,
                 "lim": OPERAND_PAGE,
             },
         )
@@ -1129,6 +1215,656 @@ async def purge_operand_page(
     with sequential_reads(), decision_reads():
         counts = await run_scrubs(scrubs, apply=True, ch=ch)
     return counts.get("loom.derived_facts", 0)
+
+
+class Below(NamedTuple):
+    """A version at or below a key's pin, the pin apart: the name it is stored under, its
+    memory id, its content hash, a placeholder for a version stored with none, and
+    whether a redaction or the scrub has stamped it."""
+
+    namespace: str
+    version: int
+    memory_id: str
+    content_sha256: str
+    stamped: bool
+
+
+class Pin(NamedTuple):
+    """A pin of a key: a version an `anonymize` expiry wrote on it, the newest under the
+    name it is stored under, with that name and the row's memory id, type and tags; the
+    versions `below` it that were read, oldest first, under its own name and, where a
+    move left the key's other name, under that name too; `held`, the versions the scrub
+    clears beside their marker, each a (stored name, version): a shell or a copy of one
+    at or below the pin that holds a column a redaction clears (`_HOLDS_CLEARED`), and a
+    copy above the pin that holds in those columns what the pin row holds; `changed`, how
+    many copies above the pin hold something else there, which their writers stored
+    after the expiry and the scrub leaves as written; `cut`, whether the read left out a
+    version of the key that may owe a stamp (`HISTORY_ROWS`); and `apart`, whether the
+    key's other name stores a row of its own, so that no version under that name is
+    below this pin (`_governing`)."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    version: int
+    memory_id: str
+    memory_type: str
+    tags: tuple[str, ...]
+    below: tuple[Below, ...]
+    held: tuple[tuple[str, int], ...]
+    changed: int
+    cut: bool
+    apart: bool
+
+    @property
+    def key(self) -> OperandKey:
+        return (self.agent, self.user_id, self.session_id, self.memory_key)
+
+    def owed(self) -> list[tuple[str, int]]:
+        """The versions read that the scrub has yet to stamp, each a (stored name,
+        version), lowest version first: those below the pin that no stamp names, and the
+        `held` ones. The pin's own row, when it is held, comes last, and not at all while
+        the key is `cut`: a copy above the pin is held by what the pin row holds, so the
+        pin row is cleared only by a statement that names every held copy above it, which
+        any leading run of these rows that reaches the pin row does."""
+        pinned = (self.namespace, self.version)
+        unstamped = {(b.namespace, b.version) for b in self.below if not b.stamped}
+        rest = sorted((unstamped | set(self.held)) - {pinned}, key=lambda at: (at[1], at[0]))
+        return [*rest, pinned] if pinned in self.held and not self.cut else rest
+
+
+async def anonymized_namespace(
+    after: tuple[str, str], *, since: int, full: bool, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first (org, namespace) after `after`, in the table's order, that holds a row a
+    lap of the scrub below anonymized versions starts from: one stamped after `since`
+    (epoch seconds), or with `full` one an `anonymize` expiry wrote (`_SHELL`), whenever
+    it was stamped; None past the last. `loom.memory_versions` sorts by them, so the read
+    starts at the granule the bound is in, and tests the stamp before it reads any other
+    column of a row. A decision read: an answer of None ends the lap."""
+    # The stamp of `_SHELL` is the PREWHERE's own test.
+    rule = (
+        "content_sha256 = {shell:String}"
+        if full
+        else "redacted_at > fromUnixTimestamp({since:UInt32})"
+    )
+    with sequential_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT org, namespace FROM loom.memory_versions "
+            f"PREWHERE redacted_at IS NOT NULL AND {rule} "
+            "WHERE org > {org:String} OR (org = {org:String} AND namespace > {ns:String}) "
+            "ORDER BY org, namespace LIMIT 1",
+            params={"org": after[0], "ns": after[1], "since": since, "shell": ANONYMIZED_SHA},
+        )
+    return (str(row["org"]), str(row["namespace"])) if row else None
+
+
+async def anonymized_candidates(
+    org: str,
+    namespace: str,
+    after: OperandKey,
+    *,
+    since: int,
+    full: bool,
+    ch: _CHClient | None = None,
+) -> list[OperandKey]:
+    """The next `OPERAND_PAGE` keys of `namespace` after `after`, in key order, that a
+    lap of the scrub below anonymized versions takes. Each holds, under either of its
+    names (`naming.key_names`), a version an `anonymize` expiry wrote or a copy of one
+    (`_SHELL`) and a row stamped after `since` (epoch seconds): a shell written since,
+    or a version a redaction or the scrub stamped since. A key held under both names is
+    taken under the one that stores its newest stamp, the later name when both store it,
+    which is a name the lap stops at (`anonymized_namespace`). With `full`, a key is
+    taken under each name that holds such a shell, for a row stamped after `since` and
+    also for a version no stamp names below its newest shell, under either name,
+    whenever that shell was stamped, and for a shell under `namespace` that an expiry
+    stamped and that still holds a column a redaction clears (`_HOLDING_SHELL`), which
+    a lap that went past its key left. That last rule is a read of its own, joined to
+    the first: it tests the stamp and the hash of each row and reads the cleared columns
+    of the shells alone, where one read would read them of every row. Whether a key
+    holds a pin is read by `history_of_keys`. The versions are read by (org, namespace),
+    the prefix of the sort key, under both names and from the agent `after` names on:
+    without `full` the stamped rows alone past the stamp column, with it every row in
+    the columns named. No row bound: a full lap reads a whole namespace. The read runs
+    under `SCRUB_READ_MEMORY` and spills its groups to disk past `_CANDIDATES_SPILL`, so
+    a namespace of any number of keys is grouped inside the bound. In-order aggregation
+    is not asked for: its plan keeps the sort that follows the grouping, so the read
+    would still read every row. A decision read: a page shorter than `OPERAND_PAGE` ends
+    the namespace."""
+    key = "agent, user_id, session_id, memory_key"
+    newer = "max(redacted_at) > fromUnixTimestamp({since:UInt32})"
+    here = "namespace = {ns:String}"
+    page = f"ORDER BY {key} LIMIT {{lim:UInt32}}"
+    if full:
+        # The lowest version no stamp names, the highest number with none: an aggregate
+        # over no row would answer 0, below every version.
+        unstamped = "min(if(redacted_at IS NULL, version, 18446744073709551615))"
+        rows = f"WHERE {_KEYS_AFTER}"
+        taken = (
+            f"maxIf(version, {_SHELL} AND {here}) > 0 "
+            f"AND (ifNull({newer}, 0) OR {unstamped} < maxIf(version, {_SHELL}))"
+        )
+    else:
+        # The name that stores the key's newest stamp: the stamp of one key is one time
+        # under both names, and the later name then takes the key, once.
+        latest = "argMax(namespace, (assumeNotNull(redacted_at), namespace))"
+        rows = f"PREWHERE redacted_at IS NOT NULL WHERE {_KEYS_AFTER}"
+        taken = (
+            f"countIf(content_sha256 = {{shell:String}}) > 0 AND {newer} "
+            f"AND {latest} = {{ns:String}}"
+        )
+    bounds = statement_ceilings(
+        max_memory_usage=SCRUB_READ_MEMORY, max_bytes_before_external_group_by=_CANDIDATES_SPILL
+    )
+    select = f"SELECT {key} FROM loom.memory_versions {rows} GROUP BY {key} HAVING {taken} {page}"
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "nss": naming.key_names(namespace),
+        "a": after[0],
+        "u": after[1],
+        "s": after[2],
+        "k": after[3],
+        "since": since,
+        "shell": ANONYMIZED_SHA,
+        "lim": OPERAND_PAGE,
+    }
+    if full:
+        holding = (
+            f"SELECT {key} FROM loom.memory_versions PREWHERE {_SHELL} "
+            f"WHERE {_KEYS_AFTER} AND {here} AND {_EXPIRY_STAMPED} AND {_HOLDS_CLEARED} "
+            f"GROUP BY {key} {page}"
+        )
+        select = f"SELECT {key} FROM (({select}) UNION ALL ({holding})) GROUP BY {key} {page}"
+        params["anonymized"] = ANONYMIZED_REASON
+    with sequential_reads(), decision_reads(), bounds:
+        found = await (ch or _default_client()).query_all(select, params=params)
+    return [
+        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        for r in found
+    ]
+
+
+async def history_of_keys(
+    org: str, namespace: str, keys: Sequence[OperandKey], *, ch: _CHClient | None = None
+) -> list[Pin]:
+    """The pins of `keys`, in key order, each with what the scrub below it reads (`Pin`),
+    under both names the keys of `namespace` are held under (`naming.key_names`). Under
+    one stored name, the version an expiry wrote is one that holds the hash of the value
+    an `anonymize` expiry writes and a stamp, and whose previous version under that name
+    carries `on_expire = 'anonymize'` and an `expires_at` no later than that stamp,
+    whatever reason it stores now. A copy of such a version above other text is none,
+    since the version before it carries no such timer, and neither is a row that holds
+    the shell's hash with no expired timer below it. A key's pin is the newest such
+    version under either name. Every version of the key at or below it under the pin's
+    name is below it, and so is every such version under the key's other name when a
+    write moved the key from that name to the pin's (`_moved_names`). Where the other
+    name stores a row of its own instead, its versions are below that name's own pin
+    alone, a second pin of the key when it holds one (`_governing`). A copy of a shell
+    above the pin is read under the pin's name, and under the other name when that name
+    is the pin's to govern.
+
+    Three statements for each run of keys that fits one bound parameter, which a page of
+    keys does as a rule, none reading a value. The first finds the pins under each name
+    (`_stored_pins`) and holds a row for each shell of the keys, whatever versions lie
+    between them. The second says which other names a move left. The third reads the
+    versions (`_pinned_versions`) and answers `HISTORY_ROWS` of them at most: the pin
+    rows first, then the versions that still owe a stamp, lowest version first in key
+    order, then the stamped ones. A run that holds more is read in part: the key whose
+    version that owes a stamp is the first left out, and each key after it, is `cut`.
+    All run under `SCRUB_READ_MEMORY`. Decision reads: what they answer is scrubbed."""
+    ch = ch or _default_client()
+    names = naming.key_names(namespace)
+    found: list[Pin] = []
+    bounds = statement_ceilings(max_memory_usage=SCRUB_READ_MEMORY)
+    with sequential_reads(), decision_reads(), bounds:
+        for some in ch_params.chunks(sorted(set(keys))):
+            stored = await _stored_pins(ch, org, names, some)
+            moved: dict[_StoredKey, bool] = {}
+            for run in ch_params.chunks(stored):
+                moved |= await _moved_names(ch, org, run)
+            pins, taken, apart = _governing(stored, moved)
+            for run in ch_params.chunks(pins):
+                rows = await _pinned_versions(ch, org, names, run, taken)
+                left_out = rows[HISTORY_ROWS] if len(rows) > HISTORY_ROWS else None
+                cut = _key_of(left_out) if left_out is not None and left_out["owed"] else None
+                found += _pins(rows[:HISTORY_ROWS], cut, apart)
+    return sorted(found, key=lambda pin: (pin.key, pin.namespace))
+
+
+# A key under one of its stored names, and a version of one.
+_StoredKey = tuple[str, str, str, str, str]
+_StoredVersion = tuple[str, str, str, str, str, int]
+
+
+def _key_of(row: Mapping[str, Any]) -> OperandKey:
+    return (
+        str(row["agent"]),
+        str(row["user_id"]),
+        str(row["session_id"]),
+        str(row["memory_key"]),
+    )
+
+
+async def _stored_pins(
+    ch: _CHClient, org: str, names: Sequence[str], keys: Sequence[OperandKey]
+) -> list[_StoredVersion]:
+    """For each of `keys` under each of `names` that holds one, the newest version an
+    `anonymize` expiry wrote on the key under that name, in stored key order. Each row of
+    the keys is joined to the first shell above it under its stored name (`_SHELL`), and
+    the rows are grouped by that shell, which keeps the newest row below each: the version
+    an expiry wrote is one whose row below carries the timer that ran out. The join holds
+    the shells alone and the groups one row a shell, so neither grows with the versions
+    between two shells."""
+    joined = " AND ".join(f"v.{column} = s.{column}" for column in _STORED_KEY.split(", "))
+    rows = await ch.query_all(
+        f"""
+        SELECT {_STORED_KEY}, max(shell) AS pin
+        FROM (
+            SELECT {_STORED_KEY}, s.version AS shell, any(s.stamped) AS stamped,
+                   argMax((on_expire, expires_at), v.version) AS before
+            FROM loom.memory_versions AS v
+            ASOF INNER JOIN (
+                SELECT {_STORED_KEY}, version, assumeNotNull(redacted_at) AS stamped
+                FROM loom.memory_versions
+                PREWHERE {_SHELL}
+                WHERE {_OF_KEYS}
+            ) AS s ON {joined} AND v.version < s.version
+            WHERE {_OF_KEYS}
+            GROUP BY {_STORED_KEY}, shell
+        )
+        WHERE before.1 = 'anonymize' AND ifNull(before.2 <= stamped, 0)
+        GROUP BY {_STORED_KEY}
+        """,
+        params={"org": org, "nss": list(names), "keys": list(keys), "shell": ANONYMIZED_SHA},
+    )
+    return sorted((str(r["namespace"]), *_key_of(r), int(r["pin"])) for r in rows)
+
+
+async def _moved_names(
+    ch: _CHClient, org: str, pins: Sequence[_StoredVersion]
+) -> dict[_StoredKey, bool]:
+    """For each of `pins` whose key holds a version no higher than the pin under its
+    other name (`naming.other_key_name`), by the pin's stored key: whether the newest
+    such version is the tombstone a write that moved the key to the pin's name left
+    (`labels.left_by_a_move`), so the versions under the other name are the earlier ones
+    of the pinned memory. Any other newest version is a row of its own at the key, as a
+    person's kept version and the shared row beside it are, with a timer of its own or
+    none. One aggregate a stored key: the read does not grow with the versions of a
+    key."""
+    others = [(naming.other_key_name(name), *key) for name, *key, _pin in pins]
+    rows = await ch.query_all(
+        f"""
+        SELECT {_STORED_KEY},
+               argMax(tombstoned_at IS NOT NULL AND source_trace = {{moved:String}},
+                      version) AS moved
+        FROM loom.memory_versions
+        WHERE org = {{org:String}} AND ({_STORED_KEY}) IN {{others:Array({_STORED_KEYS})}}
+          AND version <= arrayElement({{below:Array(UInt64)}},
+                  indexOf({{others:Array({_STORED_KEYS})}}, ({_STORED_KEY})))
+        GROUP BY {_STORED_KEY}
+        """,
+        params={
+            "org": org,
+            "others": others,
+            "below": [pin[-1] for pin in pins],
+            "moved": SUPERSEDED_TRACE,
+        },
+    )
+    return {
+        (naming.other_key_name(str(r["namespace"])), *_key_of(r)): bool(r["moved"]) for r in rows
+    }
+
+
+def _governing(
+    stored: Sequence[_StoredVersion], moved: Mapping[_StoredKey, bool]
+) -> tuple[list[_StoredVersion], list[_StoredKey], set[_StoredKey]]:
+    """The pins that each govern a stored name of their key, among `stored`, the pins
+    under each name (`_stored_pins`), by what `moved` says of a pin's other name
+    (`_moved_names`). A key's newest pin governs its own name. It governs the other name
+    too when a move left that name, whose own pin, a lower one, then governs nothing,
+    and when that name holds no version at or below the pin, so that a copy of the shell
+    a later move wrote there is read with the pin: the other name's stored key is then
+    among the second answer. When the other name stores a row of its own at or below
+    the newest pin, that name is governed by its own pin, if it holds one, and the
+    stored key of each such pin is in the third answer: no version under its other name
+    is below it."""
+    held: dict[OperandKey, list[tuple[int, str]]] = {}
+    for name, agent, user_id, session_id, memory_key, pin in stored:
+        held.setdefault((agent, user_id, session_id, memory_key), []).append((pin, name))
+    pins: list[_StoredVersion] = []
+    taken: list[_StoredKey] = []
+    apart: set[_StoredKey] = set()
+    for key, under in sorted(held.items()):
+        pin, name = max(under)
+        pins.append((name, *key, pin))
+        if moved.get((name, *key)) is not False:
+            taken.append((naming.other_key_name(name), *key))
+            continue
+        apart.add((name, *key))
+        for lower, other in under:
+            if other != name:
+                pins.append((other, *key, lower))
+                apart.add((other, *key))
+    return pins, taken, apart
+
+
+async def _pinned_versions(
+    ch: _CHClient,
+    org: str,
+    names: Sequence[str],
+    pins: Sequence[_StoredVersion],
+    taken: Sequence[_StoredKey],
+) -> list[dict[str, Any]]:
+    """The versions at or below each of `pins`, and the copies of a shell above a pin
+    that still hold a column a redaction clears, under the stored name the pin governs:
+    its own, and for a stored key of `taken` the pin under the key's other name, the
+    two names being `names`. A version under a name no pin governs is not read. Each row
+    says whether it is `held`, a row the scrub clears beside its marker, or `changed`, a
+    copy above the pin that holds in those columns something the pin row does not: one
+    hash of the columns on the row is compared with the pin row's
+    (`_BESIDE_MARKER_HASH`), in the statement, so no stored text is bound or read. One
+    row more than `HISTORY_ROWS` at most, the pin rows first, then the rows that owe a
+    stamp (`owed`), lowest version first in key order, then the rest: the sort keeps
+    that many rows, whatever the keys hold."""
+    other = "arrayElement({nss:Array(String)}, 3 - indexOf({nss:Array(String)}, namespace))"
+    keys = {pin[1:5] for pin in pins}
+    return await ch.query_all(
+        f"""
+        SELECT namespace, agent, user_id, session_id, memory_key, version,
+               toString(memory_id) AS memory_id, toStringCutToZero(content_sha256) AS sha,
+               stamped, memory_type, tags, pin, pin_namespace,
+               holds AND (version <= pin OR beside = pin_beside) AS held,
+               holds AND version > pin AND beside != pin_beside AS changed,
+               NOT stamped OR held AS owed
+        FROM (
+            SELECT {_STORED_KEY}, version, memory_id, content_sha256, memory_type, tags,
+                   redacted_at IS NOT NULL AS stamped, {_HOLDING_SHELL} AS holds,
+                   {_BESIDE_MARKER_HASH} AS beside,
+                   if(({_STORED_KEY}) IN {{taken:Array({_STORED_KEYS})}}, {other}, namespace)
+                       AS pin_namespace
+            FROM loom.memory_versions
+            WHERE {_OF_KEYS}
+        ) AS v
+        INNER JOIN (
+            SELECT namespace AS pin_namespace, agent, user_id, session_id, memory_key,
+                   version AS pin, {_BESIDE_MARKER_HASH} AS pin_beside
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND ({_STORED_KEY}, version)
+                  IN {{pins:Array(Tuple(String, String, String, String, String, UInt64))}}
+            LIMIT 1 BY namespace, agent, user_id, session_id, memory_key
+        ) AS p USING (pin_namespace, agent, user_id, session_id, memory_key)
+        WHERE version <= pin OR holds
+        ORDER BY namespace = pin_namespace AND version = pin DESC, owed DESC,
+                 agent, user_id, session_id, memory_key, version, namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "nss": list(names),
+            "keys": sorted(keys),
+            "pins": list(pins),
+            "taken": [stored for stored in taken if stored[1:] in keys],
+            "anonymized": ANONYMIZED_REASON,
+            "shell": ANONYMIZED_SHA,
+            "lim": HISTORY_ROWS + 1,
+        },
+    )
+
+
+def _pins(
+    rows: Sequence[Mapping[str, Any]], cut: OperandKey | None, apart: Collection[_StoredKey] = ()
+) -> list[Pin]:
+    """The `Pin` of each pin in `rows`, the rows `_pinned_versions` reads, in the order of
+    their stored keys; `cut` is the key of the first version that owes a stamp and was
+    left out of them, which marks that key and each key after it, and `apart` holds the
+    stored keys of the pins that govern no version under their other name (`_governing`).
+    A version read twice, as two parts can hold it until they merge, counts once: stamped
+    only when each copy read is, and `held` or `changed` when one is, so a copy that
+    still holds its text or a cleared column leaves the version owed. A pin whose row is
+    not among the rows is left out."""
+    by_pin: dict[tuple[OperandKey, str], dict[tuple[str, int], Mapping[str, Any]]] = {}
+    for r in rows:
+        versions = by_pin.setdefault((_key_of(r), str(r["pin_namespace"])), {})
+        at = (str(r["namespace"]), int(r["version"]))
+        seen = versions.get(at)
+        versions[at] = (
+            r
+            if seen is None
+            else {
+                **seen,
+                "stamped": seen["stamped"] and r["stamped"],
+                "held": seen["held"] or r["held"],
+                "changed": seen["changed"] or r["changed"],
+            }
+        )
+    pins = []
+    for (key, home), versions in sorted(by_pin.items()):
+        pinned = (home, int(next(iter(versions.values()))["pin"]))
+        top = versions.get(pinned)
+        if top is None:
+            continue
+        ordered = sorted(versions.items(), key=lambda held: (held[0][1], held[0][0]))
+        pins.append(
+            Pin(
+                home,
+                *key,
+                version=pinned[1],
+                memory_id=str(top["memory_id"]),
+                memory_type=str(top["memory_type"]),
+                tags=tuple(str(tag) for tag in top["tags"]),
+                below=tuple(
+                    Below(name, v, str(r["memory_id"]), str(r["sha"]), bool(r["stamped"]))
+                    for (name, v), r in ordered
+                    if v <= pinned[1] and (name, v) != pinned
+                ),
+                held=tuple(at for at, r in ordered if r["held"]),
+                changed=sum(1 for _at, r in ordered if r["changed"]),
+                cut=cut is not None and key >= cut,
+                apart=(home, *key) in apart,
+            )
+        )
+    return pins
+
+
+async def set_chunk_reach(
+    org: str,
+    namespace: str,
+    owners: Collection[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str], int]:
+    """`set_chunk_count` for each of `owners`, an (agent, user_id, memory key) each, that
+    holds a `memory.set` chunk row, retired ones included; an owner with none is absent.
+    One statement for each run of owners that fits one bound parameter, which those of a
+    page of keys do as a rule, bound to the chunk sessions of the keys
+    (`set_chunk_session_id`), a prefix of the table's sort key after (org, namespace). A
+    decision read: an owner it leaves out keeps its chunks."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    with sequential_reads(), decision_reads():
+        for some in ch_params.chunks_multi(sorted(set(owners)), widths=_owned_width):
+            rows += await ch.query_all(
+                "SELECT agent, user_id, parent_memory_key AS memory_key, "
+                "max(chunk_index) + 1 AS n FROM loom.memory_chunks "
+                f"WHERE {_SET_CHUNKS} GROUP BY agent, user_id, parent_memory_key",
+                params=_set_chunk_params(org, namespace, some),
+            )
+    return {(str(r["agent"]), str(r["user_id"]), str(r["memory_key"])): int(r["n"]) for r in rows}
+
+
+def _owned_width(owner: tuple[str, str, str]) -> tuple[int]:
+    """What `owner` adds to the widest parameter of `_SET_CHUNKS`, `owned`."""
+    return (ch_params.rendered_width((*owner, set_chunk_session_id(owner[2]))),)
+
+
+def _set_chunk_params(
+    org: str, namespace: str, owners: Collection[tuple[str, str, str]]
+) -> dict[str, Any]:
+    owned = sorted({(a, u, k, set_chunk_session_id(k)) for a, u, k in owners})
+    sessions = sorted({session for _a, _u, _k, session in owned})
+    return {"org": org, "ns": namespace, "sessions": sessions, "owned": owned}
+
+
+async def live_key_sessions(
+    org: str,
+    namespaces: Sequence[str],
+    owners: Collection[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[IdentityKey]:
+    """The identity key of each live head that is not redacted and is stored under one of
+    `namespaces` at one of `owners`, an (agent, user_id, memory key) each, in any session:
+    the heads that write the owner's `memory.set` chunks, which one chunk session holds
+    for every session of the agent and user. The owners are bound a slice that fits one
+    parameter at a time (`query_all_sliced`). A decision read: the chunks of a head it
+    leaves out are deleted."""
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND (agent, user_id, memory_key) IN {owners:Array(Tuple(String, String, String))} "
+            "AND tombstoned_at IS NULL AND redacted_at IS NULL",
+            {"org": org, "nss": sorted(namespaces), "owners": sorted(set(owners))},
+            "owners",
+        )
+    return [
+        (
+            org,
+            str(r["namespace"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        )
+        for r in rows
+    ]
+
+
+def set_chunk_scrub(
+    org: str,
+    namespace: str,
+    owners: Collection[tuple[str, str, str]],
+    kept: Collection[tuple[str, str, str, str]],
+) -> Scrub:
+    """The purge of the `memory.set` chunk rows of `owners`, an (agent, user_id, memory
+    key) each, less those whose (agent, user_id, memory key, content hash) is in `kept`:
+    the chunks a live head of the owner still writes. Only the rows of the keys' chunk
+    sessions are named, so a chunk of a captured turn that lists the key as its parent
+    stays. `run_scrubs` follows the delete with a purge request for the chunk index."""
+    return Scrub(
+        "loom.memory_chunks",
+        CHUNKS_PURGE,
+        f"{_SET_CHUNKS} AND (agent, user_id, parent_memory_key, toString(content_sha256)) "
+        "NOT IN {kept:Array(Tuple(String, String, String, String))}",
+        {**_set_chunk_params(org, namespace, owners), "kept": sorted(set(kept))},
+    )
+
+
+def set_chunk_scrubs(
+    org: str, namespace: str, kept: Mapping[tuple[str, str, str], Collection[str]]
+) -> list[Scrub]:
+    """`set_chunk_scrub` for the owners `kept` names, each with the chunk hashes its live
+    heads still write: one purge for each run of owners whose kept hashes fit one bound
+    parameter (`ch_params.chunks_multi`), which those of a page of keys do as a rule."""
+
+    def widths(owner: tuple[str, str, str]) -> tuple[int, int]:
+        hashes = sum(ch_params.rendered_width((*owner, sha)) for sha in kept[owner])
+        return ch_params.rendered_width((*owner, set_chunk_session_id(owner[2]))), hashes
+
+    return [
+        set_chunk_scrub(
+            org, namespace, some, [(*owner, sha) for owner in some for sha in kept[owner]]
+        )
+        for some in ch_params.chunks_multi(sorted(kept), widths=widths)
+    ]
+
+
+def code_answer_scrubs(org: str, names: Sequence[str], keys: Collection[str]) -> list[Scrub]:
+    """The purges of every cached code.ask answer of the org whose memory excerpts held
+    one of `keys` of the namespace stored under `names` (`naming.key_names`), its
+    tombstone versions included: a lightweight delete for each run of keys that fits one
+    bound parameter, which those of a page do as a rule, each sent only when its count
+    finds an answer (`run_scrubs`). An answer reads its excerpts from one memory
+    namespace, which it names (`memory_namespace`), so an answer that quotes a key of
+    the same name in another namespace is left, which a `memory.redact` of the key
+    deletes too (`delete_code_answers_by_key`)."""
+    return [
+        Scrub(
+            "loom.code_answers",
+            _CODE_ANSWERS_PURGE,
+            "org = {org:String} AND memory_namespace IN {nss:Array(String)} "
+            "AND hasAny(memory_keys, {keys:Array(String)})",
+            {"org": org, "nss": list(names), "keys": some},
+        )
+        for some in ch_params.chunks(sorted(set(keys)))
+    ]
+
+
+# A version by (org, namespace, agent, user_id, session_id, memory_key, version).
+VersionKey = tuple[str, str, str, str, str, str, int]
+
+
+def one_stamp(rows: Sequence[VersionKey]) -> list[VersionKey]:
+    """The first of `rows`, in order, that one statement of `stamp_history` names: as
+    many as its URL carries (`ch_params.URL_PARAM_BYTES`)."""
+    cut = ch_params.chunks_multi(
+        rows, widths=lambda row: (ch_params.url_width(row),), limit=ch_params.URL_PARAM_BYTES
+    )
+    return next(cut, [])
+
+
+def history_stamps(rows: Collection[VersionKey], when: datetime) -> list[Scrub]:
+    """The statements of `stamp_history`, in the order it sends them: for `loom.memory`
+    and then for `loom.memory_versions`, one for each run of `rows` a statement's URL
+    carries. Each is the rewrite of a redaction (`_MEMORY_SCRUB`, `_VERSIONS_SCRUB`) over
+    the rows it names that the scrub still owes (`_HISTORY_OWED`), stamped with `when`
+    and the history reason, bare (`_MARK_HISTORY`). Only a row `rows` names is
+    rewritten: a copy of a shell that its writer changed (`Pin.changed`) is named by no
+    caller and stays as written."""
+    named = list(
+        ch_params.one_of_by_statement(_VERSION_KEY, sorted(set(rows)), "rows", of=_VERSION_KEYS)
+    )
+    stamp = {
+        "ts": when,
+        "history": ANONYMIZED_HISTORY_REASON,
+        "anonymized": ANONYMIZED_REASON,
+        "shell": ANONYMIZED_SHA,
+    }
+    return [
+        Scrub(table, update + _MARK_HISTORY, f"({these}) AND {_HISTORY_OWED}", {**bound, **stamp})
+        for table, update in (
+            ("loom.memory", _MEMORY_SCRUB),
+            ("loom.memory_versions", _VERSIONS_SCRUB),
+        )
+        for these, bound in named
+    ]
+
+
+async def stamp_history(
+    rows: Collection[VersionKey], when: datetime, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Scrub the versions `rows` names that the scrub below an anonymized version still
+    owes, in `loom.memory` and then in `loom.memory_versions`, whose stamp marks the
+    scrub as made (`history_stamps`). A row an `anonymize` expiry stamped that still
+    holds a column a redaction clears is cleared too and keeps its own time and reason.
+    Each version keeps its content hash. One mutation a table for each run of rows a
+    statement's URL carries (`one_stamp` cuts a list to one run), sent only when its
+    count, a sequential decision read, finds a row, so a second call for the same rows
+    sends none. Returns the rows each table's counts found."""
+    ch = ch or _default_client()
+    orgs = sorted({row[0] for row in rows})
+    counts = {"loom.memory": 0, "loom.memory_versions": 0}
+    for scrub in history_stamps(rows, when):
+        with sequential_reads(), decision_reads():
+            found = await ch.query_one(scrub.count_sql(), params=scrub.params) or {}
+        if n := int(found.get("n") or 0):
+            await mutate_org(orgs, scrub.update_sql(), params=scrub.params, client=ch)
+            counts[scrub.table] += n
+    return counts
 
 
 class SharedCopy(NamedTuple):
@@ -1273,17 +2009,29 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 __all__ = [
     "CHUNKS_PURGE",
+    "HISTORY_ROWS",
     "OPERAND_PAGE",
     "REDACTED_VALUE",
+    "SCRUB_READ_MEMORY",
+    "Below",
+    "Pin",
     "RedactedOperands",
     "Scrub",
     "SharedCopy",
+    "VersionKey",
+    "anonymized_candidates",
+    "anonymized_namespace",
+    "code_answer_scrubs",
     "derived_fact_scrub",
+    "history_of_keys",
+    "history_stamps",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
     "kind_records",
+    "live_key_sessions",
     "next_operand_namespace",
+    "one_stamp",
     "operand_page_scrubs",
     "purge_kind_records",
     "set_chunk_count",
@@ -1295,5 +2043,9 @@ __all__ = [
     "redacted_since",
     "run_scrubs",
     "scrub_shared_copies",
+    "set_chunk_reach",
+    "set_chunk_scrub",
+    "set_chunk_scrubs",
     "shared_copies",
+    "stamp_history",
 ]

@@ -355,9 +355,13 @@ window has removed that life. Every revision of a key at or below the newest rev
 expiry anonymized is listed as its redaction marker, with no text or hash, and a revision
 written after it is listed as any other. The anonymized revision's `redaction_reason`
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
-earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
-text copied from outside Loom, and only the anonymized revision names the class it was
-written under. A `memory.redact` of the anonymized revision leaves that reason as stored
+earlier revision it redacts names the reason it stores and, where it stores none,
+`expired:history`: the expiry reason may be text copied from outside Loom, and only the
+anonymized revision names the class it was written under. `expired:history` is also the
+reason the `anonymized_history_scrub` worker stores on each earlier revision whose text
+it removes ([writer-set expiry](retention-and-erasure.md#writer-set-expiry)), so such a
+revision names the same reason before the worker reaches it and after. A `memory.redact`
+of the anonymized revision leaves that reason as stored
 ([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
 deletion is listed with `withheld: "refused"` and no text. A revision listed without its
 text, a redacted one too, carries no `verified_sha256`, no `lock_reason` and no tag that
@@ -1283,11 +1287,12 @@ the journal's horizon after the call. After a restore of the Postgres memory aut
 point, with no reason and no actor ([restoring one
 store](../../operations/backup-and-recovery.md#restoring-one-store)), and the row then
 holds the time of the replay and neither. `memory.history` and `run.reliance` answer an
-earlier version the expiry's version redacts with the `redacted_at` of the key's newest
-version whose reason starts with the marker, so with the call's time once that version is
-scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
-version with its own `redacted_at`. A `reason` that starts with `expired:anonymize` is
-refused: the marker is the expiry's alone.
+earlier version the expiry's version redacts with its own `redacted_at` where it stores
+one, as it does once the `anonymized_history_scrub` worker has redacted it, and else with
+the `redacted_at` of the key's newest version whose reason starts with the marker, so
+with the call's time once that version is scrubbed; `memory.get`, `memory.bulk_get` and
+`memory.list` at another time answer each version with its own `redacted_at`. A `reason`
+that starts with `expired:anonymize` is refused: the marker is the expiry's alone.
 
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1359,14 +1364,16 @@ nothing else. No lock on the key holds it, as none holds a recorded redaction th
 replayed: each redaction was allowed when it was made, so a key whose live head a lock
 holds loses its operands stored with no hash with the rest. A version whose reason, the
 part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
-marker and counts as none, and so does a profile version a builder folded, which a
-redaction of a memory it was built from stamps while it deletes no operand at the
-profile's key. Under the Postgres memory authority the worker starts once ClickHouse holds
-the row of every version redacted while a server process that stored no hash could still
-write; a parked delivery of such a version holds the start until it is sent (`loom
-deliveries release`), and the worker's log names the org and namespace of one such
-delivery. The worker reads each key once; a `memory.redact` of a version deletes its
-operands whenever the version was redacted ([rolling
+marker and counts as none, and so does a version whose reason is `expired:history`, whose
+operands the `anonymized_history_scrub` worker deletes under a lock rule of its own
+([writer-set expiry](retention-and-erasure.md#writer-set-expiry)), and a profile version
+a builder folded, which a redaction of a memory it was built from stamps while it deletes
+no operand at the profile's key. Under the Postgres memory authority the worker starts
+once ClickHouse holds the row of every version redacted while a server process that
+stored no hash could still write; a parked delivery of such a version holds the start
+until it is sent (`loom deliveries release`), and the worker's log names the org and
+namespace of one such delivery. The worker reads each key once; a `memory.redact` of a
+version deletes its operands whenever the version was redacted ([rolling
 upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed

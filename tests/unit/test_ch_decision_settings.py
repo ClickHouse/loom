@@ -4480,6 +4480,81 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
     assert not ch.sequential_reads_active()
 
 
+async def _anonymized_scrub_reads(client: _SettingsRecorder) -> None:
+    """The reads the scrub below an anonymized version decides its lap, its deletes and
+    its stamp by. A lap's reads under each of its two rules: the next namespace that
+    holds a candidate, where none ends the lap, and a page of a namespace's keys, where a
+    short one ends the namespace. Then a page's payment, for a decision's key: the pins
+    of its keys, the other names a move left and the versions at and below the pins,
+    their heads, which judge the operands and the locks, the count each delete runs on,
+    the key's records and its versions, which say what the record purge takes, the
+    changes asked below the pin, the chunk rows a key's agent and user hold with the
+    heads that still write them, and the count each table's stamp runs on. The reads of
+    a namespace's candidate keys and of a page's versions run under a memory bound of
+    their own, and the first spills its groups inside it: a refusal for a statement's
+    size is then that statement's, not the store's."""
+    from server.memory.app import anonymize_scrub
+    from server.memory.domain.expire_reasons import ANONYMIZED_SHA
+    from server.memory.store import change_requests, reads, redaction
+
+    recorder: Any = client
+    for full in (False, True):
+        await redaction.anonymized_namespace(("", ""), since=0, full=full, ch=recorder)
+        await redaction.anonymized_candidates(
+            "acme", "ns", ("", "", "", ""), since=0, full=full, ch=recorder
+        )
+    lap = len(client.sent)
+    for _sql, sent in (client.sent[1], client.sent[3]):
+        assert sent["max_memory_usage"] == redaction.SCRUB_READ_MEMORY
+        assert sent["max_bytes_before_external_group_by"] == redaction._CANDIDATES_SPILL
+    assert "max_bytes_before_external_group_by" not in client.sent[0][1]
+    key = {"namespace": "ns", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k"}
+    mid = "00000000-0000-0000-0000-0000000000d1"
+    version = {
+        **key,
+        "memory_id": mid,
+        "memory_type": "decision",
+        "tags": [],
+        "pin": 2,
+        "pin_namespace": "ns",
+        "held": 0,
+        "changed": 0,
+    }
+    versions = [
+        {**version, "version": 2, "sha": ANONYMIZED_SHA, "stamped": 1, "owed": 0},
+        {**version, "version": 1, "sha": "0" * 64, "stamped": 0, "owed": 1},
+    ]
+    record = {
+        "rid": "00000000-0000-0000-0000-0000000000d2",
+        "schema": "decision",
+        "first_version": 1,
+        "last_version": 1,
+        "fields": "{}",
+        "removed": [],
+    }
+    chunks = [{"agent": "a", "user_id": "-", "memory_key": "k", "n": 1}]
+    with pytest.MonkeyPatch.context() as patch:
+        for store in (redaction, reads, change_requests):
+            patch.setattr(store, "_default_client", lambda: recorder)
+        # The pin, no version under the key's other name, the versions, no head, a
+        # record of the key's kind, none of the key's versions for it, no change asked
+        # below the pin, the chunk rows, no head that still writes them.
+        answers = ([{**key, "pin": 2}], [], versions, [], [record], [], [], chunks, [])
+        async with _reads_answer(client, *answers):
+            paid = await anonymize_scrub.pay("acme", "ns", [("a", "-", "-", "k")])
+            assert await anonymize_scrub.stamp(paid.rows) == 0
+    assert paid == anonymize_scrub.Paid(keys=1, rows=(("acme", "ns", "a", "-", "-", "k", 1),))
+    assert lap == 4
+    # The pins, the other names, the versions and the heads; the operands' count; the
+    # key's records and its versions; the changes asked below the pin; the chunk rows,
+    # the heads that write them and the chunks' count; the cached answers' count; the
+    # stamp's count in each table.
+    assert len(client.sent) - lap == 14
+    for _sql, sent in client.sent[lap : lap + 3]:
+        assert sent["max_memory_usage"] == redaction.SCRUB_READ_MEMORY
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     # Which live `high` heads have a live embedding row or a live chunk, whose rows the
@@ -4516,6 +4591,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "duplicate preview": _duplicate_preview,
     "redacted operand sweep reads": _operand_sweep_reads,
+    "anonymized history scrub reads": _anonymized_scrub_reads,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,

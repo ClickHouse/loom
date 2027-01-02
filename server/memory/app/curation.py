@@ -1520,7 +1520,7 @@ async def _scrub_version(
         head_now = None
     # The scrub writes no row under the other name, so its head is the one read before.
     live = heads._replace(stored=head_now).by_name()
-    records = await _purge_kind_records(
+    records = await purge_kind_records(
         org, target, [version, *copies], live, stated_only=stated_only
     )
     scrubs = await memory_repo.key_derivative_scrubs(
@@ -1618,7 +1618,7 @@ def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
 
 
-async def _purge_kind_records(
+async def purge_kind_records(
     org: str,
     target: HistoryTarget,
     redacted: list[int],

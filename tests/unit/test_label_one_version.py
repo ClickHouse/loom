@@ -1200,7 +1200,7 @@ async def test_a_requirement_recorded_over_a_served_shadow_version_is_refused(
     target = HistoryTarget.from_row({**named, "org": ORG})
     live = _live(store)[SHADOW]
     heads: dict[str, Any] = {SHADOW: _Head(str(live["memory_id"]), int(live["version"]))}
-    count = await curation._purge_kind_records(ORG, target, [int(named["version"])], heads)
+    count = await curation.purge_kind_records(ORG, target, [int(named["version"])], heads)
     assert (count, purged) == (0, [])
 
 

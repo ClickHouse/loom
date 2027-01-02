@@ -88,7 +88,7 @@ No memory table has a default TTL, and no sweep retires rows by age. [Retention]
 | `demote`              | Expiry cleared. Confidence is scaled down.                                                                                                                                     |
 | `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof. |
 
-[Writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
+After an `anonymize` expiry, under the ClickHouse memory authority, the `anonymized_history_scrub` worker redacts the key's earlier versions and deletes their operands, typed records, `memory.set` chunks, cached `code.ask` answers and change requests. The worker honours a lock that refuses deletion, as `memory.redact` does, and takes the key within a day of its unlock. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
 
 Configured retention is off until an owner or operator sets a window (`retention_days`, `LOOM_RETENTION_MEMORY_DAYS` and the other windows in [configured retention](./retention-and-erasure.md#configured-retention)). A window covers a key's version history with the key.
 

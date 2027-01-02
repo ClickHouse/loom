@@ -41412,6 +41412,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/integration/test_erasure_summary_derived_live_ch.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1512. **The `anonymized_history_scrub` worker redacts every version below the version an
+      `anonymize` expiry wrote** (no migration, no setting, no stored form, no wire field;
+      `server/memory/workers/anonymized_history.py`,
+      `server/memory/app/anonymize_scrub.py`). Under the ClickHouse memory authority N's
+      worker takes each key that holds a version an `anonymize` expiry wrote, deletes the
+      operands, `memory.set` chunks, typed records, cached `code.ask` answers and change
+      requests of the text below that version, and then redacts each version below it in
+      place, in `loom.memory` and in `loom.memory_versions`. A version is below it under
+      the name that stores it, and under the key's other name where a move of the key left
+      its earlier versions there; a row of its own that the key holds under the other name
+      stays as stored. A version it redacts stores `redaction_reason` `expired:history`
+      and keeps its content hash; N-1 reads it as any redacted version, and a
+      `memory.redact` of one, by either build, stores the call's reason in its place. N's
+      `redacted_operand_sweep` leaves a version with that reason out: its operands are the
+      scrub's to delete. N-1 runs no such worker; N's worker finds a key N-1's expiry
+      anonymized as any other once a process of N runs the workers. The worker honours a
+      lock that refuses deletion, as `memory.redact` does, and takes the key within a day
+      of its unlock. `memory.history` and `run.reliance` of N answer `expired:history` for
+      a version under an anonymized one that stores no reason, so the answer is the same
+      before the worker's stamp and after; N-1 answers `expired:anonymize` for one not yet
+      redacted and the stored `expired:history` for one that is. N's dashboard shows
+      either reason as one line, and N-1's shows `expired:history` as stored.
+      `memory.record.query` and `memory.chain` of either build serve no record of a
+      decision the worker has scrubbed, and `memory.get` of an anonymized row the worker
+      rewrote answers it as a redaction leaves a row, with the value `[REDACTED]` and its
+      evidence, rejection reason, entities, concepts and set-aside note cleared, under the
+      expiry's time and reason. The worker rewrites an anonymized row that still holds one
+      of those columns and a copy above it that holds them unchanged; a copy on which a
+      later write changed one of them stays as written. The deletes run on the journal
+      path `memory.expiry_sweep`, which records nothing, so the journal holds no kind N-1
+      does not know. The worker's cursor is its `loom.worker_status` row, which N-1 does
+      not read. Two passes at once are harmless: a delete is sent only when its count
+      finds a row, and a stamp names only the versions that still owe it. After a rollback
+      the versions N redacted stay redacted and the rest stay as N-1 left them; a rollback
+      needs no step. `tests/unit/test_anonymized_history_scrub.py`,
+      `tests/unit/test_redacted_operand_sweep.py` (the walk the two workers share) and
+      `tests/unit/test_past_time_read.py` (the reason a read answers) check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

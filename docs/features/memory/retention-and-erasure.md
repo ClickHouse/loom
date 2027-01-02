@@ -245,6 +245,47 @@ After an `anonymize` expiry, `memory.history` and the SQL surface's
 version of the key below it
 ([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
 
+Under the ClickHouse memory authority the `anonymized_history_scrub` worker then removes
+the text below the expiry's version, under the name that stores that version, which is
+the namespace or its derived shadow, and under the other of the two where a move of the
+key left its earlier versions. A row of its own that the key holds under the other name,
+as a person's kept version and the shared row beside it are, is another memory: the
+worker leaves it and its history as stored, and scrubs it only below an `anonymize`
+expiry of its own. The worker deletes the operands stated beside a text the key's live
+row does not hold, the typed records of the expiry's version and of the versions below
+it (a decision, requirement, hypothesis or experiment), the key's `memory.set` chunks
+that no live row of the same agent, user and key still writes, the cached `code.ask`
+answers that quote the key, and each change request whose every ask was filed on a
+version below the expiry's, with the decisions on it. Then it redacts each version below
+the expiry's in place, as
+[`memory.redact`](history-and-provenance.md#scrubbing-history-memoryredact) redacts one,
+with the `redaction_reason` `expired:history`. The worker does not reach the profile
+versions built from the memory, the suggestion text of its code links, its definition
+candidates, the [link and kind suggestions](link-suggestions.md) about a version or the
+cached `memory.ask` answers and precedents that list the key: a `memory.redact` of the
+version removes those. Of them a cached answer is dropped 7 days after it was written, a
+precedent after 30 days and a pending suggestion after 21 days. A version written after
+the expiry starts a new history and keeps its text. The operands, records and chunks of
+a text the key's live row holds again stay, and so does a change request with an ask
+filed on the expiry's version or on a later one, with every ask and decision on it.
+
+The worker also clears the evidence, rejection reason, entities, concepts and set-aside
+note that the expiry's row still holds, and those a copy of that row above it holds
+unchanged. A copy written over the expiry's row on which one of them was changed, as a
+`memory.reject` stores its reason, is left as written.
+
+The worker reads every namespace for such keys once an hour and sends one mutation a
+table in a pass, then none for nine times as long as that one took. In one lap a
+namespace waits for at most one such mutation of each namespace before it. A namespace
+that owes more versions than one mutation carries is taken one mutation a lap, and while
+any namespace is behind, the laps follow one another, each reading every namespace that
+holds an anonymized version. The worker honours a
+[lock](writing.md#changing-and-retiring-facts) that refuses deletion, as `memory.redact`
+does, reads it again before it sends a mutation, and takes the key within a day of its
+unlock. A namespace whose keys the worker could not read is passed by, a key it could
+not settle is stepped past, and each is taken again within a day. Under the Postgres
+memory authority the worker does not run.
+
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both

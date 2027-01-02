@@ -45,13 +45,14 @@ _NOT_A_VERSION = {
     # time. `_millis`: the span a declaration's audit row is looked up in, bound back
     # through `fromUnixTimestamp64Milli`. No table stores either.
     "server/knowledge/store/sources.py": 2,
+    # `clock_ms`: the present on the clock the processes' beats are judged on, compared
+    # with the age in milliseconds of an older build's newest beat
+    # (`instances.read_below`); a walk's cursor keeps it as the time the walk or its lap
+    # began, and no row takes it as a version.
+    "server/memory/app/key_walk.py": 1,
     # `decided_ms`: a decision's time in entity.history's page cursor by entity; no table
     # stores it.
     "server/memory/domain/entity_history_cursor.py": 1,
-    # `_clock_ms`: the present on Postgres's clock, compared with the age in milliseconds
-    # of an older build's newest beat (`instances.read_below`); the walk's cursor keeps
-    # it as the time the walk began, and no row takes it as a version.
-    "server/memory/workers/redacted_operands.py": 1,
 }
 
 

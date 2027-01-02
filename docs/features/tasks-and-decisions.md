@@ -465,9 +465,12 @@ superseded in the record plane and does not keep the record.
   holds no served row, it answers 404 `NOT_FOUND`: after `memory.clear` or `namespace.rollback`, after a `memory.move`
   with `keep_redirect=true` (its redirect row is a `duplicate`), after a supersession of the writer's row, once the
   writer's row expires with `on_expire` `tombstone`, and for a record written alone. A writer's row that expires with
-  `on_expire` `anonymize` answers 404 until the expiry sweep anonymizes it; the shell row the sweep leaves has no
-  expiry, so the record is served again. When the key holds only rows of another type, as after a `memory.set` that
-  rewrites the key with another `memory_type`, `seed_decision` is null.
+  `on_expire` `anonymize` answers 404 until the expiry sweep anonymizes it. Under the ClickHouse memory authority the
+  `anonymized_history_scrub` worker then deletes the decision's record with the text below the shell row the sweep
+  leaves, and neither `memory.chain` nor `memory.record.query` serves a record of the decision
+  ([writer-set expiry](memory/retention-and-erasure.md#writer-set-expiry)). Under the Postgres memory authority the
+  worker does not run. When the key holds only rows of another type, as after a `memory.set` that rewrites the key
+  with another `memory_type`, `seed_decision` is null.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
   when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse

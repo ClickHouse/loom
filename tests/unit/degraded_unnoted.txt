@@ -628,6 +628,7 @@ server/llm/fallback.py::FallbackLLMClient.complete::2                           
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_error_body::1                                                   noted_by_caller  # None sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
 server/memory/app/amend.py::_mirror_start::1                                           write
+server/memory/app/anonymize_scrub.py::Lap._try::1                                      logged_only_nonanswer  # the anonymized history scrub worker's lap: a step's failure that is the store's raises; its own comes back to the lap, which notes it on the pass, counts the namespace or the key as left and goes on
 server/memory/app/apply.py::apply_one::1                                               write
 server/memory/app/apply.py::mirror::1                                                  write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
@@ -903,6 +904,7 @@ server/memory/app/inline_records.py::_write_inline_record_projection::1         
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
+server/memory/app/key_walk.py::once_more::1                                            logged_only_nonanswer  # a worker's walk over the keys of every namespace: a step the store could not answer is sent once more; any other failure, and the second attempt's, raises to the walk
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
