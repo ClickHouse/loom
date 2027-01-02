@@ -83,7 +83,11 @@ flowchart LR
    the previous month, or whose insert committed more than 70 seconds after ClickHouse
    took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
    their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
-   and are unaffected. Any other dimension needs a ledger scan.
+   and are unaffected. Any other dimension needs a ledger scan. A summary that leaves a
+   per-item source's decision mining out (`source` below) reads every decision mining
+   row from the ledger beside the roll-up, which holds no source: where a retention
+   window is set for the ledger, it counts mining spend only for the days the ledger
+   keeps, and it counts a mining row the roll-up never folded.
 
 ## `cost.summary`
 
@@ -164,15 +168,34 @@ bench by label.
   (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
-  the row's `error_code`; one that raised, with the exception's name. Mining books
-  to the source too: one `worker.knowledge_source_sync` row for each document whose
-  mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
-  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the row's `error_code`; one that raised, with the exception's name. A call by a source
+  worker that proves a source's turn, and a push setup call, book to that source, as
+  does a `loom rechunk --source` run: one `cli.rechunk` row for each document whose
+  rewrite spent. `source_name` is the registry's name for
   the source, a removed source's included, or `''` when the registry no longer holds the
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+  The decision mining worker books each document's run to the source it mined, in the
+  source's namespace (`worker.decision_mining`). For a per-item source, mirrored or
+  observed, whose copies each item's list lets only some readers read, and for a row of
+  an id the registry does not hold as that namespace's source, or of no source, those
+  rows go where a marked request's spend goes: to an org admin of the org on a token it
+  uses itself, and into complete namespace-day totals, whose compute leaves them out as it
+  leaves out a marked request's. Any other summary leaves them out of its rows and its
+  totals. The worker writes a per-item source's run as a
+  [marked](../../architecture/live-broker.md#marked-requests) row, in
+  `agent_events_private`, which the roll-up folds as marked spend and every reader that
+  masks a marked row masks. A marked row's latency and errors count in no summary row,
+  for an org admin too. A run booked before the worker marked them is an ordinary
+  row, so a summary that may leave such rows out first reads which sources the window's
+  mining rows book to, then reads the operation's rows from the ledger in a statement
+  leg of their own, while the roll-up answers the rest, so its rows keep the roll-up's
+  fields. A summary that may leave such rows out, which its request alone decides, holds
+  its store figures out of `Server-Timing` and its ledger row whether or not it does, so
+  neither its answer nor its figures tell whether a per-item source mined. While the
+  source registry cannot be read, such a summary fails only when the window's mining
+  rows name a source: it reads the registry only then.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -209,7 +232,9 @@ breakdown counts whole when it made no model call), and `extraction_usd` the res
 model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
 well; no card counts those rows (its `includes_mirrors` is false), since they follow
-items a namespace admin may not be admitted to.
+items a namespace admin may not be admitted to. For the same reason the card of a
+per-item source counts none of its `worker.decision_mining` rows: the worker marks them,
+and one booked before it did sits in the namespace's `agent_events` unmarked.
 
 ### Storage, index memory and compute
 
@@ -343,7 +368,10 @@ What the measures leave out:
   org admin too, though the namespace-day totals fold its spend in for other callers: its
   statements' work goes to no other reader. Either is left out by its own row, which
   says so, and no other call's statements carry its tag, so no other call is left out
-  with it.
+  with it. A decision mining run of a per-item source counts only for an org admin as
+  well, left out by the source its row books to (see `source` above). A viewer's
+  `cost.summary` call that may leave such a run out is a held request too, so a viewer's
+  compute counts none of those calls, as it counts no summary that reads compute.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
@@ -535,8 +563,9 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
 recorded estimated cost even when the response withholds its amount. `partial` and
-`unpriced_ops` leave marked requests out except for an org admin of the org on a token
-it uses itself, since a marked request's model is shown to nobody else.
+`unpriced_ops` leave marked rows out, a per-item source's mining runs included, except
+for an org admin of the org on a token it uses itself, since a marked row's model is
+shown to nobody else. `spent_24h_usd` counts them.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task

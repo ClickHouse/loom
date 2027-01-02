@@ -40632,7 +40632,90 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_graph_expansion_hops.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1493. **`session.receipt` marks the cut past the first page of the namespaces a session's
+1493. **A per-item source's mining counts go to no caller, and a read's coverage lists a
+      source's queued count only where list and inspect would show it** (no migration,
+      no setting, no wire field; a per-item source's mining run is booked as a marked
+      row; `sources._mining_uncounted`, `coverage_sources._recount`,
+      `coverage_sources._queued_shown`, `served_counts.counted_namespaces`,
+      `cost._mining_cut`, `source_names.spend_withheld`, `source_names.spend_marked`,
+      `catalog_costs.cost_views`). Of a source whose copies are in its namespace's
+      mirror, mirrored or observed, whether it holds a shared credential or is assigned
+      to a worker subject, each copy is read by the people its own list admits, and the
+      mining worker counts its documents once, over every copy. N answers every caller,
+      a namespace admin included, its `sync` block's mining counts as 0 and `''` and its
+      `mining` view's `pending`, `queued`, `spent_today_usd` and `discovering` as 0 and
+      false, and reads none of them, as it shows no caller the source's turn counts; it
+      marks no `counts_withheld`, which says a caller's labels may hide a document. A
+      list or inspect on N reads the mining counts, the day's spend and the discovery
+      state for the other sources of the page alone, so a page whose only mining source
+      is a per-item one sends none of those three statements. A read's coverage on N
+      lists such a source with no `mining_queued`, and N's count of a namespace's queued
+      documents reads only the mining rows of the sources whose counts every reader may
+      see (a shared or namespace-assigned source), and sends no statement for a
+      namespace with none. N lists those counts only to a caller whose label scope keeps
+      every row of the namespace: a search whose namespaces hold such a source reads the
+      caller's label scope once over them, whether or not a count is held, which the
+      request's memo answers where the search read the same scope, and a scope that
+      cannot be read lists none and names `knowledge: label_scope_unread` in `degraded`.
+      N-1 answers a per-item source's figures to every caller shown the sync block,
+      lists its queued count to every request that reads its mirror, and lists every
+      source's queued count to every caller, reading no scope for it. While both builds
+      serve, the same caller can be shown these counts by N-1 and none by N. The
+      dashboard and CLI of N say, for a mirrored or observed source whose switch is on,
+      "Mining counts and today's spend are not shown: each item's list decides who reads
+      its documents." in place of the documents waiting, and leave out the day's spend
+      and the queue, whichever build answered. Those of N-1 read N's zeros as counts: no
+      documents waiting, no queue and `Spent today (UTC): $0`. The worker books what
+      mining such a source spent in the source's namespace (`worker.decision_mining`,
+      under `args['source_id']`): N as a marked row in `agent_events_private`
+      (`cost_event.write_marked_cost_event_for`), N-1 as an ordinary row in
+      `agent_events`. Both builds read a marked row as any other marked row: the roll-up
+      folds it as marked spend, the SQL surface's views and the event reads mask its
+      work, and the budget and the mining cap read both streams alike. N's
+      `cost.summary` gives those rows, marked or not, and those of an id the registry
+      does not hold as that namespace's source or of no source, only to a caller who
+      reads marked spend, an org admin of the org on a token it uses itself, and counts
+      them in complete namespace-day totals but not in their compute; any other summary
+      leaves them out of its rows and totals. The rows N-1 books, and every row booked
+      before N, are ordinary, and the roll-up holds no source, so such a summary reads
+      the sources the window's mining rows book to and reads that operation's rows from
+      the events in a leg of its own beside the roll-up, and holds its store parts back
+      whether or not it leaves a row out. Where the ledger's retention is set, it counts
+      mining spend only for the days the ledger keeps. N's catalogue card counts none of
+      them in `cost_30d`. N-1's summary counts the ordinary rows for every caller and
+      N's marked rows as marked spend, and its card counts the ordinary rows alone. The
+      SQL surface's views show the ordinary rows whole until they leave the 31 days. A
+      rollback needs no step: N-1 reads N's marked rows as marked spend, and its worker
+      books ordinary rows again. `tests/unit/test_per_item_mining_counts.py`,
+      `tests/unit/test_cost_summary_mining_withheld.py`,
+      `tests/unit/test_decision_mining_pass.py`,
+      `tests/unit/test_worker_ledger_rows.py`, `tests/unit/test_catalog_costs.py`,
+      `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_coverage_sources.py`, `tests/unit/test_mining_view_lines.py` and
+      `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1494. **`workers.status` serves the text of a worker's pass to no caller it would leave a
+      namespace out for, and the memory link and vocabulary ref passes count the
+      repositories they skip** (no migration, no setting, no stored column, no wire field;
+      `admin_routes._serves_pass_text`, `code_link_pass.PassResult.as_dict`,
+      `ontology_refs_pass.RefsResult.as_dict`). N's `/v1/admin/workers.status` serves
+      `last_error`, `namespace` and the strings of `last_outcome` and `detail` to a caller
+      every org admits only where `hidden_namespaces` leaves out none of those orgs'
+      namespaces, and cuts each row to its numbers and flags where it leaves one out or
+      where a restricted set or a label state cannot be read; N-1 serves the text to every
+      caller every org admits. So the same call can be answered a pass's text by N-1 and
+      its cut form by N. N's `memory_code_links` and `ontology_code_refs` passes store in
+      their outcome the number of repositories they skipped, where N-1's store up to five
+      of them by name with why; the newest pass's row is the one served, so a name an N-1
+      pass stored is served until a pass of N follows it, by N only to a caller that may
+      read every namespace. A call is answered by the build of the replica it reaches, so
+      each holds for every call once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_admin_listings_keep_to_admitted_orgs.py`,
+      `tests/unit/test_memory_code_links.py` and `tests/unit/test_ontology_refs_pass.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1495. **`session.receipt` marks the cut past the first page of the namespaces a session's
       calls were made in, or of those it was served from, only for a namespace the caller
       reads and is shown a call or served a memory in, and the judged reads of what a
       session was served wait for every memory row Postgres committed** (no migration, no

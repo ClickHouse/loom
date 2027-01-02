@@ -10,6 +10,7 @@ import math
 import shlex
 import socket
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -618,7 +619,7 @@ async def test_a_set_named_twice_is_refused_before_anything_is_read(monkeypatch,
 def _h1_argv(tmp_path: Path, *sets: str) -> list[str]:
     results = tmp_path / "h1.json"
     kept = {"writer": "w:9440", "search": "s:9440", "database": "ladder"}
-    results.write_text(json.dumps({"rung": "H1", "kept": kept}))
+    results.write_text(json.dumps({"rung": "H1", "kept": kept, "spend_cap": {"usd": 500.0}}))
     named = [a for name in sets for a in ("--set", f"{name}={tmp_path / name}.json")]
     return [
         *named,
@@ -662,6 +663,11 @@ async def test_an_h1_run_naming_a_set_but_arguana_or_scidocs_refuses_before_it_w
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
     (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1"}))
     with pytest.raises(SystemExit, match="names no rung H1 run whose services are still kept"):
+        await answers.run(answers.parser().parse_args(argv))
+    # The agents' tasks stop at the run's spend cap, so a run that recorded none is refused.
+    kept = {"writer": "w:9440", "search": "s:9440", "database": "ladder"}
+    (tmp_path / "h1.json").write_text(json.dumps({"rung": "H1", "kept": kept}))
+    with pytest.raises(SystemExit, match="records no spend cap"):
         await answers.run(answers.parser().parse_args(argv))
     monkeypatch.delenv(agents.TOKEN)
     argv = _h1_argv(tmp_path, "scidocs", "arguana")
@@ -953,7 +959,7 @@ print(json.dumps({
 """
 
 
-def _agent_args(**kw: Any) -> Any:
+def _agent_args(results: Path, **kw: Any) -> Any:
     return SimpleNamespace(
         org="bench",
         run="r1",
@@ -962,8 +968,24 @@ def _agent_args(**kw: Any) -> Any:
         agent_calls=2,
         agent_concurrency=2,
         seed=0,
+        results=str(results),
         **kw,
     )
+
+
+KEPT_PRICES = {"svc-w": 5.0, "svc-s": 4.0}
+
+
+def _kept_run(tmp_path: Path, spent: float = 0.0, cap: float = 1e9, at: float = 0.0) -> Path:
+    """Rung H1's results, its services kept since `at` at $9 an hour, `spent` dollars
+    spent and its cap."""
+    path = tmp_path / "h1.json"
+    kept = {"cloud_org": "o", "services": KEPT_PRICES, "at": at, "writer": "w:1", "search": "s:1"}
+    spend = [{"what": "rung H1", "hours": 1.0, "dollars": spent}]
+    path.write_text(
+        json.dumps({"rung": "H1", "spend": spend, "kept": kept, "spend_cap": {"usd": cap}})
+    )
+    return path
 
 
 async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
@@ -999,7 +1021,9 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     entry = _placed_entry(3, "ns6", 60)
     saved: list[dict[str, Any]] = []
-    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
+    args = _agent_args(
+        _kept_run(tmp_path, at=time.time()), agent_command=shlex.join([sys.executable, str(script)])
+    )
     earlier = {"what": "rung H1's answers, run r0: the agents' model calls", "hours": 0.0}
     earlier["dollars"] = 2.0
     results: dict[str, Any] = {"answers": {}, "spend": [earlier]}
@@ -1046,7 +1070,7 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
 
 
 async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
-    monkeypatch,
+    monkeypatch, tmp_path
 ) -> None:
     async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
         spent(0.25)
@@ -1061,11 +1085,138 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
 
     with pytest.raises(SystemExit, match="^no agent searched the shard path's tool"):
         await answers.h1_agents(
-            _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
+            _agent_args(_kept_run(tmp_path, at=time.time())),
+            _placed_entry(3, "ns6", 60),
+            placed,
+            today,
+            results,
+            saved.append,
         )
 
     assert gates.ANSWER_AGENTS not in results["answers"]
     assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
+
+
+def _one_reader_set(s: answers.BeirSet | None = None) -> dict[str, answers.H1Set]:
+    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
+    return {"arguana": answers.H1Set(s or _set(), [], ["beir:d0", "beir:d1"], {}, reader=reader)}
+
+
+async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reaches_its_cap(
+    monkeypatch, tmp_path
+) -> None:
+    replies: list[float] = []
+
+    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+        for _ in range(10):
+            replies.append(0.25)
+            spent(0.25)
+        return {"verdict": "pass", "detail": "every task"}
+
+    monkeypatch.setattr(agents, "paired_runs", ran)
+    monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 7200.0))
+    # The run's $80 and its services' two hours at $9, with an earlier answers run's $1.
+    earlier = {"what": "rung H1's answers, run r0: the agents' model calls", "hours": 0.0}
+    results: dict[str, Any] = {"answers": {}, "spend": [{**earlier, "dollars": 1.0}]}
+    saved: list[dict[str, Any]] = []
+    args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=100.0))
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    reached = r"stopped at the spend cap: its spend, \$100\.00, reached --spend-cap-usd 100\.00$"
+    with pytest.raises(SystemExit, match=f"^the agents' tasks wrote no row: {reached}"):
+        await answers.h1_agents(
+            args, _placed_entry(3, "ns6", 60), _one_reader_set(), today, results, saved.append
+        )
+
+    # The fourth reply's dollars reach the cap: no other is taken and no row is written, and
+    # the dollars are saved.
+    assert len(replies) == 4
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    assert [e["dollars"] for e in saved[-1]["spend"]] == [1.0, 1.0]
+
+
+async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_on(
+    monkeypatch, tmp_path
+) -> None:
+    script = tmp_path / "agent.py"
+    script.write_text(AGENT.replace("MODEL", repr(MODEL)))
+    run = _kept_run(tmp_path, at=time.time())
+    searched: list[str] = []
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        # `drop --service svc-s` while the first task's shard run searches.
+        searched.append(query)
+        found = json.loads(run.read_text())
+        found["kept"]["services"] = {"svc-w": 5.0}
+        run.write_text(json.dumps(found))
+        return SimpleNamespace(hits=[])
+
+    async def today(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
+        searched.append(f"today: {query}")
+        return []
+
+    monkeypatch.setattr(content_search, "search", search)
+    s = dataclasses.replace(
+        _set(),
+        name="arguana",
+        queries={"q1": "a", "q2": "b"},
+        qrels={"q1": {"d1": 1}, "q2": {"d1": 1}},
+    )
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    args = _agent_args(run, agent_command=shlex.join([sys.executable, str(script)]))
+    args.agent_concurrency = 1
+
+    async with agents.serving(agents.tool_app(today, "today-token", "bench")) as today_url:
+        served = agents.Served(f"{today_url}/0", "today-token")
+        with pytest.raises(SystemExit, match="^the agents' tasks wrote no row: a drop took a "):
+            await answers.h1_agents(
+                args, _placed_entry(3, "ns6", 60), _one_reader_set(s), served, results, saved.append
+            )
+
+    # The shard run's reply read the drop: its dollars are saved and nothing else ran.
+    assert searched == ["a"]
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
+    assert saved[-1]["spend"][0]["dollars"] == pytest.approx(one)
+
+
+@pytest.mark.parametrize("when", ["before", "no-reply"])
+async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
+    when, monkeypatch, tmp_path
+) -> None:
+    run = _kept_run(tmp_path, at=time.time())
+    started: list[str] = []
+
+    def drop_all() -> None:
+        found = json.loads(run.read_text())
+        del found["kept"]
+        run.write_text(json.dumps(found))
+
+    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+        # Its runs ended with no reply, so `spent` read no meter.
+        started.append("tasks")
+        drop_all()
+        return {"verdict": "fail", "detail": "every shard run failed"}
+
+    monkeypatch.setattr(agents, "paired_runs", ran)
+    if when == "before":
+        drop_all()
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    with pytest.raises(SystemExit, match="^the agents' tasks wrote no row: a drop took a "):
+        await answers.h1_agents(
+            _agent_args(run),
+            _placed_entry(3, "ns6", 60),
+            _one_reader_set(),
+            today,
+            results,
+            lambda r: None,
+        )
+
+    assert started == ([] if when == "before" else ["tasks"])
+    assert gates.ANSWER_AGENTS not in results["answers"]
 
 
 async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks(
@@ -1087,7 +1238,9 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
     reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
     placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     results: dict[str, Any] = {"answers": {}, "spend": []}
-    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
+    args = _agent_args(
+        _kept_run(tmp_path, at=time.time()), agent_command=shlex.join([sys.executable, str(script)])
+    )
     with socket.create_server(("127.0.0.1", 0)) as gone:
         today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
 
