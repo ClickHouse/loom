@@ -1219,11 +1219,27 @@ def _marked(row: store.MemoryRow) -> bool:
     return row.redaction_reason.startswith(ANONYMIZED_REASON)
 
 
-def _stamp(row: store.MemoryRow) -> int:
-    """The stamp of the expiry that wrote the marker `row` carries, as the history reads it
-    (`store.Anonymized`): `redacted_at` in epoch seconds, 0 for none."""
-    at = as_aware_utc(row.redacted_at)
-    return 0 if at is None else int(at.timestamp())
+def _by_an_expiry(row: store.MemoryRow) -> bool:
+    """Whether `row`, a live version that carries an `anonymize` expiry's marker above the
+    oldest such version of its key under its name, is one an expiry wrote, as the history
+    tells it (`store.Anonymized`): its stamp is not older than its last edit, both to the
+    second. A version this rollback put back is an edit made after the stamp it carries."""
+    stamped, edited = as_aware_utc(row.redacted_at), as_aware_utc(row.updated_at)
+    if stamped is None or edited is None:
+        return True
+    return int(stamped.timestamp()) >= int(edited.timestamp())
+
+
+def _wrote_under(there: store.Anonymized | None, head: store.MemoryRow | None) -> int | None:
+    """The newest version an `anonymize` expiry wrote of a key under one name, None for
+    none: what the history holds (`there`), or the name's `head` at the authority where
+    the history does not hold it yet, a live version that carries the marker above every
+    one the history holds: the key's first, or one an expiry wrote (`_by_an_expiry`)."""
+    if head is None or head.tombstoned_at is not None or not _marked(head):
+        return None if there is None else there.wrote
+    if there is None or (head.version > there.newest and _by_an_expiry(head)):
+        return head.version
+    return there.wrote
 
 
 def _anonymized_since(historical: store.MemoryRow, head: store.MemoryRow) -> bool:
@@ -1246,17 +1262,16 @@ async def _covered_since(
     read of the head: a key is covered by a live version that carries the marker above
     the historical row under its own name, and a live version without the marker by a
     version an expiry wrote at or above it under the key's other name
-    (`store.Anonymized`). A copy of such a version counts as the version it copies, so a
-    version this rollback put back under the other name covers nothing more.
-    Under Postgres that read is of ClickHouse's history, from a replica that has what was
-    published (`_history_reads`), so the head of the key's other name is read at the
+    (`store.Anonymized`). A version this rollback put back under the other name is a copy
+    of one and covers nothing more.
+    Under Postgres that read is of ClickHouse's history, from a replica that has what
+    was published (`_history_reads`), so the head of the key's other name is read at the
     authority too, as the key's own head is: an expiry's version committed there is that
-    name's head before it is published, and a head whose stamp the history holds no
-    version of is such a version. These reads run as private work (`_unseen`): one
-    of a key's two names is the shadow, whose versions they read whatever their label,
-    so no statement the request counts reads them. The answer does count a key left
-    here, whoever the caller is (`Applied.reinstate_moved`): a planned reinstate that does
-    not land falls in one of its counters.
+    name's head before it is published (`_wrote_under`). These reads run as private work
+    (`_unseen`): one of a key's two names is the shadow, whose versions they read
+    whatever their label, so no statement the request counts reads them. The answer does
+    count a key left here, whoever the caller is (`Applied.reinstate_moved`): a planned
+    reinstate that does not land falls in one of its counters.
 
     An expiry under the key's other name that lands after these reads is not seen, as no
     fence of the batch's write holds that name's head: the planned version is written."""
@@ -1278,17 +1293,13 @@ async def _covered_since(
     for h in historical:
         key = store.identity_key(h)
         own = marked.get(key[1:])
-        # The versions expiries wrote under the key's other name, by their stamp.
-        wrote: dict[int, int] = {}
+        # The newest version an expiry wrote under the key's other name.
+        wrote = None
         if key in texts:
-            there = marked.get(other_name(key)[1:])
-            wrote = dict(there.wrote) if there is not None else {}
-            head = heads.get(other_name(key))
-            if head is not None and head.tombstoned_at is None and _marked(head):
-                # A copy of a version the history holds counts as that version.
-                wrote.setdefault(_stamp(head), head.version)
-        if (own is not None and own.newest > h.version) or any(
-            version >= h.version for version in wrote.values()
+            other = other_name(key)
+            wrote = _wrote_under(marked.get(other[1:]), heads.get(other))
+        if (own is not None and own.newest > h.version) or (
+            wrote is not None and wrote >= h.version
         ):
             covered.add(key)
     return covered

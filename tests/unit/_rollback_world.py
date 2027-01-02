@@ -72,6 +72,8 @@ def memory_row(namespace: str, key: str, version: int, value: object, label: Any
         version=version,
         pinned=False,
         created_at=datetime(2026, 1, 1),
+        # As every writer stores it: an expiry's version keeps this time.
+        updated_at=datetime(2026, 1, 1),
         expires_at=None,
         **over,
     )
@@ -94,6 +96,14 @@ def _state(row: Any) -> tuple[Any, ...]:
 def _marked(row: Any) -> bool:
     """Whether `row` carries the marker of an `anonymize` expiry."""
     return bool(row.redaction_reason.startswith(ANONYMIZED_REASON))
+
+
+def _wrote(marked: Iterable[Any]) -> int:
+    """The newest version an expiry wrote, of one key's live versions that carry the
+    marker under one name, as the history tells it (`store.Anonymized`): the oldest of
+    them, and a later one whose stamp is not older than its last edit."""
+    rows = sorted(marked, key=lambda r: r.version)
+    return max(r.version for r in rows if r is rows[0] or memory_rollback._by_an_expiry(r))
 
 
 class World:
@@ -369,21 +379,19 @@ class World:
         ) -> dict[tuple[str, ...], store.Anonymized]:
             # The apply's history read: the live versions that carry the marker of an
             # `anonymize` expiry, of each key asked, under each of its two names: the
-            # newest, and the oldest of each stamp.
+            # newest, and the newest an expiry wrote.
             asked = {key[-1] for key in keys}
             found: dict[tuple[str, ...], store.Anonymized] = {}
             for name in naming.key_names(namespace):
                 note("expiries", name)
                 marked = self._marked_under(name, asked.__contains__)
                 summary(marked)
+                by_key: dict[tuple[str, ...], list[Any]] = {}
                 for r in marked:
                     at = (name, r.agent, r.user_id, r.session_id, r.memory_key)
-                    held = found.get(at, store.Anonymized(0, {}))
-                    stamp = memory_rollback._stamp(r)
-                    wrote = min(held.wrote.get(stamp, r.version), r.version)
-                    found[at] = store.Anonymized(
-                        max(held.newest, r.version), held.wrote | {stamp: wrote}
-                    )
+                    by_key.setdefault(at, []).append(r)
+                for at, rows in by_key.items():
+                    found[at] = store.Anonymized(max(r.version for r in rows), _wrote(rows))
             return found
 
         async def _cover(org: str, namespace: str, *, ch: object) -> suite_holds.Cover:
@@ -499,16 +507,11 @@ class World:
     def _withheld(self, namespace: str, key: str, was: Any) -> bool:
         """Whether `was`, a key's version as of the instant under `namespace`, is one no
         rollback puts back: live, without the marker of an `anonymize` expiry, and at or
-        below a live version that carries one under the key's other name."""
+        below a version an expiry wrote under the key's other name (`_wrote`)."""
         if was is None or was.tombstoned_at or _marked(was):
             return False
         covers = self._marked_under(naming.other_key_name(namespace), lambda k: k == key)
-        # The version each expiry wrote: the oldest that carries its stamp.
-        wrote: dict[int, int] = {}
-        for r in covers:
-            stamp = memory_rollback._stamp(r)
-            wrote[stamp] = min(wrote.get(stamp, r.version), r.version)
-        return any(version >= was.version for version in wrote.values())
+        return bool(covers) and _wrote(covers) >= was.version
 
     def _marked_under(self, namespace: str, asked: Callable[[str], bool]) -> list[Any]:
         """Each live version stored under `namespace`, of a key `asked` admits, that
@@ -720,7 +723,7 @@ class ApplyWorld:
     counts. `apply` applies a plan of the shadow, or of `name`. A head of `under` is held
     under the name it is keyed by, and every other read of a key of that name finds none;
     `marked` holds the version an `anonymize` expiry wrote of a key in the history of a
-    name, under the stamp `stamp`, and `copies` the newest live copy of it there."""
+    name, and `copies` the newest live copy of it there."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
@@ -733,7 +736,6 @@ class ApplyWorld:
         self.under: dict[tuple[str, str], Any] = {}
         self.marked: dict[tuple[str, str], int] = {}
         self.copies: dict[tuple[str, str], int] = {}
-        self.stamp = 0
         self.inserted: list[dict[str, Any]] = []
         self.hits = AsyncMock()
         test = self
@@ -760,7 +762,7 @@ class ApplyWorld:
         class _CH:
             async def query_all(self, sql: str, params: dict | None = None, **_: object) -> list:
                 if "ids" in (params or {}):
-                    # The history's marked versions of each key asked, by name and stamp.
+                    # The history's marked versions of each key asked, by name.
                     asked = {(name, i[-1]) for name in params["names"] for i in params["ids"]}
                     return [
                         {
@@ -769,7 +771,6 @@ class ApplyWorld:
                             "user_id": "-",
                             "session_id": "-",
                             "memory_key": key,
-                            "stamp": test.stamp,
                             "wrote": version,
                             "newest": test.copies.get((name, key), version),
                         }

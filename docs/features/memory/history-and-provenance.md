@@ -1531,21 +1531,21 @@ row names who rolled back ([who removed a memory](#who-removed-a-memory)).
   below that one as its redaction marker under either name, for a reader of both names. So
   a key's version at `as_of` is not put back under one name where it holds text and the
   key's other name holds the version such an expiry wrote at or above it, at any `as_of`.
-  A later copy of that version, a pin of it or that version put back by a rollback,
-  carries the expiry's `redaction_reason` too and counts as the version it copies, so it
-  covers nothing above that version, and a delete of it is not counted. Under that name
-  the key is set back as a key created after `as_of` is: its live row is tombstoned and
-  counts under `remove`, so no value written since `as_of` stays, nor a live row that
-  holds the version at `as_of` again, such as a copy an earlier rollback wrote; a live row
-  that is a delete already counts under `skipped_already_gone`, and the version at `as_of`
-  itself, a live row unchanged since, is no change and stays. The expiry covers by
-  version: a version stored above its own is not covered, whatever it holds. Under its
-  other name the key is set back by that name's own history, as any key is. Every such
-  version of the other name counts, whoever it is kept for, whatever its label and whoever
-  reads it: a read of the past counts those under the names whose live row its reader
-  reads, and the rollback counts every one, as the version put back would be read by every
-  reader of its name. A version at `as_of` that is an anonymized version or a delete is
-  written as any other, and a live row a person protected counts under
+  That version put back by a rollback carries the expiry's `redaction_reason` too: it is a
+  copy, edited after the time the expiry redacted at, and covers nothing above the version
+  it copies, unless `memory.redact` named the copy since. A delete of such a version is
+  not counted. Under that name the key is set back as a key created after `as_of` is: its
+  live row is tombstoned and counts under `remove`, so no value written since `as_of`
+  stays, nor a live row that holds the version at `as_of` again, such as a copy an earlier
+  rollback wrote; a live row that is a delete already counts under `skipped_already_gone`,
+  and the version at `as_of` itself, a live row unchanged since, is no change and stays.
+  The expiry covers by version: a version stored above its own is not covered, whatever it
+  holds. Under its other name the key is set back by that name's own history, as any key
+  is. Every such version of the other name counts, whoever it is kept for, whatever its
+  label and whoever reads it: a read of the past counts those under the names whose live
+  row its reader reads, and the rollback counts every one, as the version put back would
+  be read by every reader of its name. A version at `as_of` that is an anonymized version
+  or a delete is written as any other, and a live row a person protected counts under
   `skipped_protected`, or, where it holds the version at `as_of` again, is left and not
   counted. Where the caller reads one row of such a key (below), a key whose live row
   alone it reads is deleted as a key created after `as_of` is, and one whose version at

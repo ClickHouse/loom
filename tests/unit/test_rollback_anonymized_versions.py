@@ -7,11 +7,12 @@ the tables, with the statement the plan reads and the row the apply builds; the 
 leaves a key whose shell was written after the plan read it.
 
 A key is held under two names, the namespace and its derived shadow. A live version then
-under one name that carries no marker is not put back where the key's other name holds a
-live version that carries one at or above it: the key is planned as a key created since
-is, its head removed, or counted with the keys gone already where that head is a delete,
-and the apply leaves a key whose other name's shell was written after the plan read it. A
-delete that carries the marker, a copy of the shell it removed, covers nothing. A dry run
+under one name that carries no marker is not put back where an expiry wrote a version of
+the key at or above it under the key's other name: the key is planned as a key created
+since is, its head removed, or counted with the keys gone already where that head is a
+delete, and the apply leaves a key whose other name's shell was written after the plan
+read it. A shell a rollback put back is a copy of the version the expiry wrote and covers
+nothing above that version, and a delete that carries the marker covers nothing. A dry run
 of a caller who reads the namespace itself whole holds its store figures back, as its
 change read of the namespace reads the shadow's versions that carry the marker."""
 
@@ -61,6 +62,8 @@ KEY = "a/expired"
 AT = 200
 _EXPIRED_AT = datetime(2026, 1, 20)
 _APPLIED_AT = datetime(2026, 2, 1)
+# When a redaction, or a second sweep, stamped a version after the rollback wrote.
+_STAMPED_SINCE = datetime(2026, 2, 5)
 
 # The reason a write gave its timer, and the `redaction_reason` the expiry then stamps.
 _REASONS = pytest.mark.parametrize(
@@ -91,9 +94,10 @@ def _since(namespace: str = NS, key: str = KEY, label: Any = None) -> Any:
     return row.model_copy(update={"content_sha256": "since"})
 
 
-def _shell(source: Any, version: int) -> dict[str, Any]:
-    """The version an `anonymize` expiry writes over `source`, as the sweep builds it."""
-    over = expiry.plan(source, now=_EXPIRED_AT, cfg=expiry.ExpiryConfig())
+def _shell(source: Any, version: int, now: datetime = _EXPIRED_AT) -> dict[str, Any]:
+    """The version an `anonymize` expiry writes over `source` at `now`, as the sweep
+    builds it: stamped `now`, with the edit time of `source`."""
+    over = expiry.plan(source, now=now, cfg=expiry.ExpiryConfig())
     return stored(source, **store.build_memory_version_row(source, version=version, **over))
 
 
@@ -672,8 +676,7 @@ async def test_a_copy_of_a_covered_version_written_since_is_removed(
     other name the shell of an `anonymize` expiry above that version. Fails when the
     change read leaves the key out, when the plan does not remove the copy, or when a
     rollback sent again does not count the key gone already. The expiry covers by
-    version: a rollback to an instant after the copy was written has the copy, stored
-    above the shell, for the key's version then."""
+    version, so it covers no version stored above the shell."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     then = memory_row(name, KEY, 100, "then", _label(name))
     await _seed(ch, [stored(then), stored(_since(name, label=_label(name)))])
@@ -707,9 +710,10 @@ async def test_a_shell_a_rollback_put_back_covers_no_version_above_the_expirys(
     version then under the name planned is above the shell an `anonymize` expiry wrote
     under the other name, that name's version then. A rollback of both names, in either
     order, puts each version then back, the shell as a new version that carries the
-    marker and the expiry's stamp. Fails when that copy counts as a version the expiry
-    wrote: when the version then of the name planned is not put back after the other
-    name's, or when a rollback sent again plans a move under either name."""
+    marker and the expiry's stamp, edited when the rollback wrote it. Fails when that
+    copy counts as a version an expiry wrote: when the version then of the name planned
+    is not put back after the other name's, or when a rollback sent again plans a move
+    under either name, before or after a redaction stamps the expiry's own version anew."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     await _expire_under(ch, other, (120, 150))
     await _seed(ch, [stored(memory_row(other, KEY, 420, "over", _label(other)))])
@@ -724,10 +728,57 @@ async def test_a_shell_a_rollback_put_back_covers_no_version_above_the_expirys(
     (shell,) = await store.fetch_version_rows("o", other, [(KEY, copy)], ch=ch)
     assert (copy > 420, gone) == (True, None)
     assert (shell.redaction_reason, shell.redacted_at) == (ANONYMIZED_REASON, _EXPIRED_AT)
+    assert shell.updated_at == _APPLIED_AT
+    for n in (name, other):
+        assert await store.rollback_change_rows("o", n, AT, ch=ch) == []
+    (wrote,) = await store.fetch_version_rows("o", other, [(KEY, 150)], ch=ch)
+    await ch.insert("loom.memory_versions", [stored(wrote, redacted_at=_STAMPED_SINCE)])
     for n in (name, other):
         assert await store.rollback_change_rows("o", n, AT, ch=ch) == []
     version, value, gone = await _head(ch, name)
     assert (version > 400, value, gone) == (True, "then", None)
+
+
+@needs_clickhouse
+@_NAMES
+@pytest.mark.parametrize(
+    "stamps",
+    [
+        (_EXPIRED_AT, _DELETED_AT),
+        (_EXPIRED_AT, _EXPIRED_AT),
+        (_STAMPED_SINCE, _STAMPED_SINCE),
+    ],
+    ids=["stamped-apart", "swept-in-one-second", "stamped-anew-as-one"],
+)
+async def test_each_expiry_of_a_key_covers_by_the_version_it_wrote(
+    tmp_path: Path, name: str, other: str, stamps: tuple[datetime, datetime]
+) -> None:
+    """On the tables: under the key's other name two expiries, a shell by the instant
+    and, over a timed text written since, a second shell; the version then of the name
+    planned lies between the two. The shells carry stamps of their own, one stamp, as two
+    sweeps in one second leave them, or one later stamp, as a redaction that names both
+    does. Fails when the second shell does not count by its own version whatever the
+    stamps: when the change read does not mark the key, or the plan puts the version then
+    back."""
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    first = _timed(memory_row(other, KEY, 120, "timed", _label(other)))
+    again = _timed(memory_row(other, KEY, 250, "timed again", _label(other)))
+    await _seed(
+        ch,
+        [
+            stored(first),
+            _shell(first, 150, stamps[0]),
+            stored(again),
+            _shell(again, 300, stamps[1]),
+        ],
+    )
+    then = memory_row(name, KEY, 180, "then", _label(name))
+    await _seed(ch, [stored(then), stored(_since(name, label=_label(name)))])
+
+    rows = await store.rollback_change_rows("o", name, AT, ch=ch)
+    assert [(r["memory_key"], r["withheld_then"]) for r in rows] == [(KEY, 1)]
+    assert _moves(await _rolled_back(ch, name)) == ([], [KEY])
+    assert (await _head(ch, name))[1:] == ("since", _APPLIED_AT)
 
 
 @needs_clickhouse
@@ -849,37 +900,57 @@ async def test_the_callers_plan_of_the_shadow_puts_back_no_version_the_namespace
 
 
 @needs_clickhouse
-async def test_the_marked_versions_are_read_by_name_key_and_stamp(tmp_path: Path) -> None:
-    """On the tables: in the namespace a key with a shell, a copy of the shell above it, a
-    second expiry's shell above both and a value written over them; in its derived shadow
-    a newer shell under a delete of it; and the same `memory_key` with a shell for another
-    `user_id`. Fails when `anonymized_through` does not answer, for the keys asked and
-    under each of the key's two names, the newest live version that carries the marker
-    and the oldest of each expiry's stamp, when it counts the delete, or when it answers
-    for a key not asked or with no such version."""
+async def test_the_marked_versions_are_read_by_name_and_key(tmp_path: Path) -> None:
+    """On the tables: in the namespace a key with a shell, a copy of it a rollback put
+    back, a second expiry's shell above both, a copy of that one a rollback put back and
+    a value written over them; in its derived shadow a newer shell, a copy a rollback put
+    back and a delete of it; and the same `memory_key` with a shell for another `user_id`.
+    Three more keys of the namespace: one whose copy a redaction stamped after the
+    rollback wrote it, one whose only version that carries the marker was edited after
+    its stamp, and one whose shell an expiry wrote over a timed text a rollback put back.
+    Fails when `anonymized_through` does not answer, for the keys asked and under each of
+    the key's two names, the newest live version that carries the marker and the newest
+    an expiry wrote: the oldest of them whatever its times, and a later one stamped at or
+    after its last edit; when it counts the delete; or when it answers for a key not
+    asked or with no such version."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     (then,) = _texts(True, "")
     await _seed(ch, [stored(then), _shell(then, 300)])
     (shell,) = await store.fetch_version_rows("o", NS, [(KEY, 300)], ch=ch)
-    second = expiry.plan(_timed(memory_row(NS, KEY, 320, "timed")), now=_DELETED_AT, cfg=_CFG)
-    await _seed(
-        ch,
-        [
-            stored(shell, version=310),
-            stored(shell, **store.build_memory_version_row(shell, version=330, **second)),
-            stored(_since()),
-        ],
-    )
+    again = _timed(memory_row(NS, KEY, 320, "timed"))
+    await _seed(ch, [stored(shell, version=310, updated_at=_APPLIED_AT), stored(again)])
+    await _seed(ch, [_shell(again, 330, _DELETED_AT)])
+    (second,) = await store.fetch_version_rows("o", NS, [(KEY, 330)], ch=ch)
+    await _seed(ch, [stored(second, version=340, updated_at=_APPLIED_AT), stored(_since())])
     await _expire_under(ch, SHADOW, (320, 350))
+    (under,) = await store.fetch_version_rows("o", SHADOW, [(KEY, 350)], ch=ch)
+    await _seed(ch, [stored(under, version=360, updated_at=_APPLIED_AT)])
     await _delete_shell(ch, SHADOW, 350, 370)
     await _expire_under(ch, NS, (320, 360), user_id="u2")
     await _seed(ch, [stored(memory_row(NS, "b/plain", 100, "then"))])
-    asked = [("a", "-", "-", KEY), ("a", "-", "-", "b/plain")]
-    first, later = (int(at.replace(tzinfo=UTC).timestamp()) for at in (_EXPIRED_AT, _DELETED_AT))
+
+    stamped = _timed(memory_row(NS, "c/stamped", 100, "timed"))
+    await _seed(ch, [stored(stamped), _shell(stamped, 300)])
+    (copied,) = await store.fetch_version_rows("o", NS, [("c/stamped", 300)], ch=ch)
+    copy = stored(copied, version=330, updated_at=_APPLIED_AT, redacted_at=_STAMPED_SINCE)
+    await _seed(ch, [copy])
+    only = _shell(_timed(memory_row(NS, "d/only", 100, "timed")), 300)
+    await _seed(ch, [only | {"updated_at": _APPLIED_AT}])
+    back = _timed(memory_row(NS, "e/again", 340, "timed")).model_copy(
+        update={"updated_at": _APPLIED_AT}
+    )
+    first = _timed(memory_row(NS, "e/again", 100, "timed"))
+    await _seed(ch, [stored(first), _shell(first, 300), stored(back)])
+    await _seed(ch, [_shell(back, 350, _STAMPED_SINCE)])
+
+    asked = [("a", "-", "-", key) for key in (KEY, "b/plain", "c/stamped", "d/only", "e/again")]
     for name in (NS, SHADOW):
         assert await store.anonymized_through("o", name, asked, ch=ch) == {
-            (NS, "a", "-", "-", KEY): store.Anonymized(330, {first: 300, later: 330}),
-            (SHADOW, "a", "-", "-", KEY): store.Anonymized(350, {first: 350}),
+            (NS, "a", "-", "-", KEY): store.Anonymized(340, 330),
+            (SHADOW, "a", "-", "-", KEY): store.Anonymized(360, 350),
+            (NS, "a", "-", "-", "c/stamped"): store.Anonymized(330, 330),
+            (NS, "a", "-", "-", "d/only"): store.Anonymized(300, 300),
+            (NS, "a", "-", "-", "e/again"): store.Anonymized(350, 350),
         }
     assert await store.anonymized_through("o", NS, [], ch=ch) == {}
 
@@ -1132,15 +1203,17 @@ async def test_a_shell_under_a_value_written_under_the_other_name_is_left(
 
 
 @_NAMES
+@pytest.mark.parametrize("published", [True, False], ids=["in-the-history", "not-published-yet"])
 async def test_a_copy_of_a_shell_counts_in_the_apply_as_the_version_it_copies(
-    monkeypatch: pytest.MonkeyPatch, name: str, other: str
+    monkeypatch: pytest.MonkeyPatch, name: str, other: str, published: bool
 ) -> None:
     """The apply of two keys planned back to a version with text, each under the head the
     plan read. Under the key's other name the history holds the shell an expiry wrote at
-    150 and a copy of it, that name's live head, as a rollback of that name put it back:
-    the first key goes back to a version above the shell, the second to one below it.
-    Fails when the first is not written, the copy counting by its own version, or when
-    the second is, or is not counted as written since the plan."""
+    150, and that name's live head is a copy of it, as a rollback of that name put it
+    back, which the history holds too or does not hold yet: the first key goes back to a
+    version above the shell, the second to one below it. Fails when the first is not
+    written, the copy counting by its own version, or when the second is, or is not
+    counted as written since the plan."""
     world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     timed = _timed(memory_row(other, KEY, 120, "timed", _label(other)))
@@ -1150,12 +1223,39 @@ async def test_a_copy_of_a_shell_counts_in_the_apply_as_the_version_it_copies(
         world.heads[key] = memory_row(name, key, 250, "since", _label(name))
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 250, then))
         world.under[other, key] = timed.model_copy(
-            update={"memory_key": key, "version": 450, **over}
+            update={"memory_key": key, "version": 450, "updated_at": _APPLIED_AT, **over}
         )
         world.marked[other, key] = 150
-        world.copies[other, key] = 450
-    world.stamp = memory_rollback._stamp(world.under[other, KEY])
+        if published:
+            world.copies[other, key] = 450
 
     applied = await world.apply(plan, apart=False, name=name)
     assert [r["memory_key"] for r in world.inserted] == [KEY]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+
+
+@_NAMES
+async def test_an_expirys_version_the_history_does_not_hold_yet_counts_in_the_apply(
+    monkeypatch: pytest.MonkeyPatch, name: str, other: str
+) -> None:
+    """The apply of two keys planned back to a version with text, each under the head the
+    plan read. Under the key's other name the history holds the shell an expiry wrote at
+    150, and that name's live head is the shell a second expiry wrote over a timed text,
+    which the history does not hold yet: the first key goes back to a version between
+    the two shells, the second to one above both. Fails when the first is written, the
+    head not counting as a version an expiry wrote, or is not counted as written since
+    the plan, or when the second is not written."""
+    world = ApplyWorld(monkeypatch)
+    plan = svc.RollbackPlan()
+    for key, then in ((KEY, 180), ("b/above", 500)):
+        world.versions[key, then] = memory_row(name, key, then, "then", _label(name))
+        world.heads[key] = memory_row(name, key, 600, "since", _label(name))
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 600, then))
+        again = _timed(memory_row(other, key, 440, "timed again", _label(other)))
+        over = expiry.plan(again, now=_STAMPED_SINCE, cfg=_CFG)
+        world.under[other, key] = again.model_copy(update={"version": 450, **over})
+        world.marked[other, key] = 150
+
+    applied = await world.apply(plan, apart=False, name=name)
+    assert [r["memory_key"] for r in world.inserted] == ["b/above"]
     assert (applied.reinstated, applied.reinstate_moved) == (1, 1)

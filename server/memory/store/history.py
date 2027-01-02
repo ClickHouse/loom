@@ -751,12 +751,12 @@ _HAD_A_VERSION: Final = (
 # and whoever reads that name's head: a version put back is read by everyone its name
 # admits, so the plan counts every such version where a read counts those its reader
 # reads. It is read as the guard reads it, by the key's columns and with no retention
-# window. The version an expiry wrote is the oldest live version that carries the marker
-# and the expiry's stamp (`_WROTE`): a copy of it, a pin or a version put back, keeps the
-# stamp and counts as the version it copies, so it covers nothing above that version, and
-# a version a rollback puts back under one name changes nothing of what the other name's
-# plan puts back. A delete that carries the marker is such a copy and is not counted. The
-# read of the past counts both by their own versions.
+# window. Of the live versions that carry the marker, the versions expiries wrote are
+# told from the copies of them (`_WROTE`): a version a rollback puts back is a copy, so
+# it covers nothing above the version it copies, and a version a rollback puts back under
+# one name changes nothing of what the other name's plan puts back. A delete that
+# carries the marker is a copy too and is not counted. The read of the past counts both
+# by their own versions.
 # A key whose version then no rollback puts back under the name planned: a live version
 # without the marker at or below `marked_other`. The key is planned as one with no
 # version then, a key created since: its head is removed, a value written since the
@@ -770,9 +770,16 @@ _WITHHELD: Final = (
     "version_now != 0 AND version_at != 0 AND NOT tombstoned_then AND NOT marked_then"
     " AND version_at <= marked_other AND NOT protected_now"
 )
-# The stamp of the expiry that wrote a version that carries the marker, which every copy
-# of that version keeps: when it anonymized the row, to the second.
-_STAMP: Final = "ifNull(toUnixTimestamp(redacted_at), 0)"
+# The newest version an expiry wrote, over a key's live versions that carry the marker
+# under one name: the oldest of them, whatever its times, and a later one whose stamp is
+# not older than its last edit. The version an expiry writes keeps the edit time of the
+# row it anonymizes and is stamped when it is written (`expiry._anonymized`), and a
+# redaction only moves a stamp later, so such a version always counts. A version
+# `namespace.rollback` puts back is an edit made after the stamp it carries, and counts
+# by the version it copies; one it wrote in the second of the stamp, or one a redaction
+# stamped since, counts by its own, which covers more and never less. A copy that keeps
+# its edit time, a pin among them, sits over the version it copies and counts.
+_WROTE: Final = "greatest(min(version), maxIf(version, ifNull(redacted_at >= updated_at, 1)))"
 
 
 # The key columns a page of a rollback's pass is bounded on, in the tables' sort order.
@@ -929,8 +936,8 @@ def _change_statement(
     them, is that version's, the row a reinstatement writes. The `other` leg reads, for
     each key of the same filter and page, the newest version an expiry wrote under the
     key's other name (`marked_other`: of the live versions that carry the marker, the
-    oldest of each stamp, and of those the newest), which decides the keys no plan puts
-    back (`_WITHHELD`): marked, and planned as keys with no version then."""
+    newest an expiry wrote, `_WROTE`), which decides the keys no plan puts back
+    (`_WITHHELD`): marked, and planned as keys with no version then."""
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1018,15 +1025,10 @@ def _change_statement(
             HAVING {_HAD_A_VERSION}
         ) AS at USING (agent, user_id, session_id, memory_key)
         LEFT JOIN (
-            SELECT agent, user_id, session_id, memory_key, max(wrote) AS marked_other
-            FROM (
-                -- The version each expiry wrote: the oldest that carries its stamp.
-                SELECT agent, user_id, session_id, memory_key, min(version) AS wrote
-                FROM loom.memory_versions
-                WHERE org = {{org:String}} AND namespace = {{rb_other:String}}
-                  AND {_ANONYMIZED} AND tombstoned_at IS NULL{key_filter}
-                GROUP BY agent, user_id, session_id, memory_key, {_STAMP}
-            )
+            SELECT agent, user_id, session_id, memory_key, {_WROTE} AS marked_other
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{rb_other:String}}
+              AND {_ANONYMIZED} AND tombstoned_at IS NULL{key_filter}
             GROUP BY agent, user_id, session_id, memory_key
         ) AS other USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
@@ -1039,12 +1041,11 @@ def _change_statement(
 
 class Anonymized(NamedTuple):
     """Of one key under one name, the live versions that carry an `anonymize` expiry's
-    marker: the newest, and the version each expiry wrote, by its stamp (`redacted_at` as
-    epoch seconds): the oldest that carries the stamp, which a copy of that version, a
-    pin or a version put back, keeps."""
+    marker: the newest, and the newest an expiry wrote (`_WROTE`), which a version a
+    rollback put back above it is not."""
 
     newest: int
-    wrote: dict[int, int]
+    wrote: int
 
 
 async def anonymized_through(
@@ -1062,14 +1063,14 @@ async def anonymized_through(
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT namespace, agent, user_id, session_id, memory_key, {_STAMP} AS stamp,
-               min(version) AS wrote, max(version) AS newest
+        SELECT namespace, agent, user_id, session_id, memory_key,
+               max(version) AS newest, {_WROTE} AS wrote
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND (agent, user_id, session_id, memory_key)
               IN {{ids:Array(Tuple(String, String, String, String))}}
           AND {_ANONYMIZED} AND tombstoned_at IS NULL
-        GROUP BY namespace, agent, user_id, session_id, memory_key, stamp
+        GROUP BY namespace, agent, user_id, session_id, memory_key
         {settings}
         """,
         {
@@ -1080,20 +1081,16 @@ async def anonymized_through(
         },
         "ids",
     )
-    found: dict[tuple[str, str, str, str, str], Anonymized] = {}
-    for r in rows:
-        at = (
+    return {
+        (
             str(r["namespace"]),
             str(r["agent"]),
             str(r["user_id"]),
             str(r["session_id"]),
             str(r["memory_key"]),
-        )
-        held = found.get(at, Anonymized(0, {}))
-        found[at] = Anonymized(
-            max(held.newest, int(r["newest"])), held.wrote | {int(r["stamp"]): int(r["wrote"])}
-        )
-    return found
+        ): Anonymized(int(r["newest"]), int(r["wrote"]))
+        for r in rows
+    }
 
 
 async def fetch_version_rows(

@@ -891,7 +891,7 @@ async def _no_marks(*_a: Any, **_k: Any) -> dict[Any, Any]:
     return {}
 
 
-async def _no_expiries(*_a: Any, **_k: Any) -> dict[Any, int]:
+async def _no_expiries(*_a: Any, **_k: Any) -> dict[Any, Any]:
     """No key holds a version an `anonymize` expiry wrote, which a rollback reads for the
     keys it is about to put back."""
     return {}

@@ -3420,8 +3420,8 @@ A version at T that holds text is not put back under one name where the key's ot
 name, the namespace or its derived shadow, holds a version such an expiry wrote at or
 above it ([labels](labels.md#snapshots-restores-and-transfers)): the key is tombstoned
 as a key absent at T is, so a value written since T does not stay, nor does a head that
-holds that version again, while a head unchanged since T stays. A copy of an expiry's
-version, such as one a rollback put back, counts as the version it copies.
+holds that version again, while a head unchanged since T stays. A version a rollback put
+back is a copy of an expiry's version and covers nothing above the version it copies.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
 the window's start is refused: every version of a key leaves one window after the key's
 first write, so no version from before the start is retained. The plan and the check that
