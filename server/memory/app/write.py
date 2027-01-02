@@ -1532,6 +1532,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # '' for any other request (`idempotency.client_op_id`).
         "client_op_id": idempotency.client_op_id(),
     }
+    if "seq" in input.model_fields_set:
+        # Omitted keeps the stored position on a revision and stores none on a new row.
+        memory_row["seq"] = input.seq
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     memory_row |= _stored_support(w, source_trace, source_resource_id)

@@ -46,6 +46,7 @@ INVARIANT_GAUGES = {
     "loom.integrity.tombstone_status_drift": "tombstone_status_drift",
     "loom.integrity.active_past_valid_to": "active_past_valid_to",
     "loom.integrity.high_with_embedding": "high_with_embedding",
+    "loom.integrity.high_with_chunk": "high_with_chunk",
     # What the relink worker's last pass found unlinked.
     "loom.integrity.graph_facts_unlinked": "graph_facts_unlinked",
 }
