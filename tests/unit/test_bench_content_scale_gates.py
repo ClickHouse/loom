@@ -296,6 +296,7 @@ POOLED = {
 POOLED_SETUP_CHECK = "a pooled shard restored as the runbook says"
 POOLED_SERVING = "a full pooled shard serving again"
 SHARD_TARGET = "content_shard_target_bytes falls until the restore fits"
+LOST = "find why the restore lost an acknowledged write or brought an erased row back"
 CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured at
 
 
@@ -1592,6 +1593,29 @@ def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> 
     assert {c.name: c for c in found.checks}["a lost replica serving"].detail == "not measured"
 
 
+@pytest.mark.parametrize(
+    ("change", "then"),
+    [
+        ({"acknowledged_lost": 1}, LOST),
+        ({"erased_back": 2}, LOST),
+        ({"serving_s": 5 * 3600.0}, SHARD_TARGET),
+        ({"replica_serving_s": 900.0}, SHARD_TARGET),
+        ({"serving_s": 5 * 3600.0, "erased_back": 2}, f"{SHARD_TARGET}; {LOST}"),
+        # A count never measured fails as not measured and names no loss.
+        ({"acknowledged_lost": None}, ""),
+        ({"erased_back": None}, ""),
+    ],
+)
+def test_restore_names_the_remedy_of_the_check_that_failed(change, then) -> None:
+    """A smaller shard restores faster; it brings back no write the restore lost."""
+    results = passing_results()
+    results["restore"] |= change
+
+    found = _line("restore", results)
+
+    assert (found.verdict, found.then) == ("fail", then)
+
+
 def _pooled(results: dict[str, Any], recount_s: float, **figures: float) -> None:
     """The pooled shard's recount taking a `recount_s` share of its time (`recount_range_s`
     over `concurrency`), its other steps kept at 6,000 s."""
@@ -2818,12 +2842,12 @@ def test_spend_not_logged_fails_and_no_line_says_so() -> None:
     model = gates.Model.from_json({})
 
     assert gates.spend("H1", {}, model).checks[0].detail == "not measured"
-    kept = {"what": "services kept for the rung's suites", "hours": 0.5, "dollars": 6.0}
+    kept = {"what": "services kept until dropped: svc-w, svc-s", "hours": 0.5, "dollars": 6.0}
     found = gates.spend("H1", {"spend": [{"hours": 1.0, "dollars": 300.0}, kept]}, model)
     assert (found.verdict, found.checks[0].detail) == (
         "recorded",
-        "$306 over 1.5 h, no line in the model (a run: $300; services kept for the rung's "
-        "suites: $6)",
+        "$306 over 1.5 h, no line in the model (a run: $300; services kept until dropped: "
+        "svc-w, svc-s: $6)",
     )
 
 
@@ -2867,8 +2891,9 @@ MOVE_REMEDIES = (
         (
             {"split_pause_s": 3601.0},
             "a split's write pause",
-            "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
-            "its move run with knowledge_content_recount_now_concurrency at its default 8",
+            f"the split's target given writer replicas of {gates.RECOVERY_VCPU} vCPU in all "
+            "before its step 4, and its move run with knowledge_content_recount_now_concurrency "
+            f"at its default {gates.POOLED_RUN['concurrency']}",
         ),
         (
             {"split_erasures_unfinished": 1},
