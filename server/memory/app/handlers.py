@@ -903,10 +903,16 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     out when the scope counts (`per_item_scope.counting`), the per-item rows its label
     scopes leave out among it (`per_item_scope.counting_rows`), so a key whose row is left
     out answers as one no row holds."""
+    from server.core.read_envelope import coverage_withhold
+    from server.memory.app.memory_readers import reset_withheld, withheld_now
+
+    reset_withheld()
     with per_item_scope.counting_rows(), per_item_scope.counting():
         out = await _memory_get_op(input)
     if out.coverage is None:
         out.coverage = present_read_coverage(int(out.found))
+    if (held := withheld_now()) and out.coverage is not None:
+        coverage_withhold(out.coverage, "readers", held)
     return out
 
 
@@ -1086,6 +1092,27 @@ async def _handle_memory_get(
         return await _get_chunk_with_neighbors(input)
 
     identity, row = await _read_row(input, fallback_at_once)
+    from server.memory.app.memory_readers import note_withheld
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+    from server.memory.store.reads import get_shared_by_key
+
+    principals = caller_principals(input.user_id)
+    blocked = row is not None and blocks(readers_of(row), principals)
+    if blocked:
+        note_withheld(1)
+        row = None
+    if row is None:
+        shared = await get_shared_by_key(
+            input.org,
+            input.namespace,
+            input.memory_key,
+            principals,
+            agent=input.agent,
+        )
+        if shared is not None and not blocks(readers_of(shared), principals):
+            return await _row_get(input, identity, shared)
+    if blocked:
+        return MemoryGetOutput(found=False)
     if row is not None:
         return await _row_get(input, identity, row)
     if (per_item := await _per_item_get(input, fallback_at_once)) is not None:
@@ -3731,8 +3758,16 @@ async def handle_memory_get_by_id(
             fresh=True,
             scope=request_scope(),
         )
-    if row is None or (
-        in_namespace is None and not collection and await requested_only(input.org, namespace, row)
+    # A reader list that leaves the caller out is the same answer as an id the namespace
+    # does not hold: a count would confirm it.
+    if (
+        row is None
+        or _row_unreadable(row, getattr(input, "user_id", None))
+        or (
+            in_namespace is None
+            and not collection
+            and await requested_only(input.org, namespace, row)
+        )
     ):
         return _not_served()
     # The item a per-item decision governs from, whose list admits the caller; '' else.
@@ -3836,6 +3871,13 @@ async def handle_memory_get_by_id(
         _as_per_item(out, collection)
         _item_words(out, trust, namespace, item)
     return out
+
+
+def _row_unreadable(row: Any, user_id: str | None) -> bool:
+    """Whether `row`'s reader list leaves `user_id` out. An empty list admits the row."""
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+
+    return blocks(readers_of(row), caller_principals(user_id))
 
 
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
