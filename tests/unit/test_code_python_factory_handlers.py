@@ -2533,6 +2533,52 @@ def _factory_loop(worker: str) -> CodeUnit:
     )
 
 
+@pytest.mark.parametrize("copy", [True, False])
+@pytest.mark.parametrize("filtered", [True, False])
+@pytest.mark.parametrize(
+    "nested", ["{'unknown': 1, 'round': 2}", "{'round': 2, 'unknown': 1}", "{'round': 2}"]
+)
+async def test_a_nested_mapping_must_be_checked_before_dispatch(
+    copy: bool, filtered: bool, nested: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    if copy:
+        rows[3] = _factory_loop(
+            "        def copy(self, data): return self.__class__(data, self.meter)\n"
+            "        def execute(self): return list(self.apply_rules([]))"
+        )
+        if filtered:
+            rows[3].body = rows[3].body.replace(
+                "self.data.items()]", "self.data.items() if k in self.RULES]"
+            )
+        rows[9] = _unit(
+            "ops",
+            "bundle",
+            "def bundle(job, bundle):\n    nested = job.copy(data=bundle)\n    return nested.execute()",
+            6,
+        )
+        rows[9].via = "both"
+    else:
+        check = "                if key not in table: continue\n" if filtered else ""
+        rows[3] = _factory_loop(
+            "        def process(self, parts):\n"
+            "            table = self.RULES\n"
+            "            for key, child in parts.items():\n"
+            f"{check}"
+            "                transform = table[key]\n"
+            "                yield transform(self, child)"
+        )
+    order = await _order(state, rows, _CALLBACK.replace("{'round': 2}", nested))
+    if filtered or "unknown" not in nested:
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+        if copy:
+            assert order[4].unit_id == "Meter::add_fee"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("source", ["self.RULES", "other.RULES", "self.other"])
 @pytest.mark.parametrize("mapping", ["parts", "self.defaults"])
 async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str, mapping: str) -> None:

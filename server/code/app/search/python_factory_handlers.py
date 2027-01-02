@@ -32,7 +32,7 @@ from server.code.app.search.python_handler_registration import (
     _exports_match,
     _HandlerImport,
     _imported,
-    _items,
+    _InputKeys,
     _method_aliases,
     _registration,
     _result_proof,
@@ -749,7 +749,7 @@ def _callback_sources(
     module: str,
     factory: _Factory,
     targets: dict[str, _Dispatch],
-    outer_keys: set[str],
+    keys: _InputKeys,
     factory_module: str,
     imports: _CallImports,
     methods: set[str],
@@ -806,10 +806,10 @@ def _callback_sources(
                 factory,
                 sources.initializers,
                 action if current == root else None,
-                multiple=len(outer_keys) > 1,
-                all_registered=outer_keys <= targets.keys(),
+                multiple=len(keys.outer) > 1,
+                all_registered=keys.outer <= targets.keys(),
             ):
-                direct = [target for key, target in targets.items() if key in outer_keys]
+                direct = [target for key, target in targets.items() if key in keys.outer]
                 if (
                     method in factory.nodes
                     and len(direct) == 1
@@ -820,6 +820,7 @@ def _callback_sources(
                             root.name,
                             sources.definitions.get((module, direct[0].name), []),
                             methods,
+                            all_registered=keys.nested <= targets.keys(),
                         )
                     )
                     is not None
@@ -976,7 +977,7 @@ def _select(
     ):
         return None
     unit, table, factory, definition = registration
-    requested = _targets(setup.args[0], table)
+    requested, keys = _targets(setup.args[0], table)
     targets = dict.fromkeys(requested.values())
     aliases, names = {alias for alias, _ in targets}, {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory.nodes, names):
@@ -1032,7 +1033,7 @@ def _select(
         module,
         factory,
         {key: _Dispatch(module, name) for key, (_, name) in requested.items()},
-        set(_items(setup.args[0])) if isinstance(setup.args[0], ast.Dict) else set(),
+        keys,
         module_scope(unit.path),
         imports,
         methods,

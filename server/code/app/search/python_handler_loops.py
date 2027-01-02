@@ -344,7 +344,7 @@ def _iterates_handlers(
     action: ast.Call | None,
     *,
     multiple: bool,
-    all_registered: bool = True,
+    all_registered: bool,
 ) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
     if not any(isinstance(n, ast.For) for n in nodes) or not (
@@ -542,7 +542,9 @@ def _nested_writes(nodes: list[ast.AST], mappings: set[str]) -> bool:
     return any(_mutated(visible, name) for name in mappings)
 
 
-def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> bool:
+def _table_loop(
+    fn: ast.FunctionDef, factory: _Factory, inputs: set[str], *, all_registered: bool
+) -> bool:
     """Look for a second dispatch loop over the factory table."""
     nodes = list(ast.walk(fn))
     args = fn.args.posonlyargs + fn.args.args
@@ -571,12 +573,15 @@ def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> boo
             case _:
                 continue
         calls = set()
+        safe_lookup = all_registered
         for child in loop.body:
             match child:
                 case ast.Assign(
                     targets=[ast.Name(id=handler)],
                     value=ast.Subscript(value=ast.Name(id=alias), slice=ast.Name(id=index)),
                 ) if alias in aliases and index == key and counts[handler] == 1:
+                    if not safe_lookup:
+                        break
                     calls.add(handler)
                 case ast.If(
                     test=ast.Compare(
@@ -587,6 +592,7 @@ def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> boo
                     body=[ast.Continue()],
                     orelse=[],
                 ) if checked == key and guard in aliases:
+                    safe_lookup = True
                     continue
                 case ast.If(
                     test=ast.Compare(ops=[ast.Is()], comparators=[ast.Constant(value=None)]),
@@ -618,7 +624,9 @@ def _nested_values(nodes: list[ast.AST], value: str) -> set[str]:
     return parts
 
 
-def _calls_entry(fn: ast.FunctionDef, entry: str, mapping: str, factory: _Factory) -> bool:
+def _calls_entry(
+    fn: ast.FunctionDef, entry: str, mapping: str, factory: _Factory, *, all_registered: bool
+) -> bool:
     params = fn.args.posonlyargs + fn.args.args
     if not params or _nested_writes(list(ast.walk(fn)), {mapping}):
         return False
@@ -643,6 +651,7 @@ def _calls_entry(fn: ast.FunctionDef, entry: str, mapping: str, factory: _Factor
         [factory.constructor] if factory.constructor else [],
         call,
         multiple=False,
+        all_registered=all_registered,
     )
 
 
@@ -816,6 +825,8 @@ def _recursive_factory(
     entry: str,
     handlers: list[ast.FunctionDef | ast.AsyncFunctionDef | None],
     protected: set[str],
+    *,
+    all_registered: bool,
 ) -> bool | None:
     """None means no re-entry. A second table loop alone cannot establish a callback receiver."""
     if (
@@ -850,7 +861,7 @@ def _recursive_factory(
         if isinstance(owner, ast.Name) and owner.id == receiver:
             bound = _bound_fields(matches[0], node.args, node.keywords)
             nested = {name for name, arg in bound.items() if arg in parts}
-            if _table_loop(matches[0], factory, nested):
+            if _table_loop(matches[0], factory, nested, all_registered=all_registered):
                 protected.add(node.func.attr)
                 return False
         # The handler may copy the job with a nested input and invoke a
@@ -864,7 +875,7 @@ def _recursive_factory(
                 m.name == owner.func.attr and _constructs_copy(factory, m, owner, value)
                 for m in methods
             )
-            and _calls_entry(matches[0], entry, mapping, factory)
+            and _calls_entry(matches[0], entry, mapping, factory, all_registered=all_registered)
         ):
             protected.update((owner.func.attr, node.func.attr))
             return True

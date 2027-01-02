@@ -55,10 +55,17 @@ def _items(mapping: ast.Dict) -> dict[str, ast.expr]:
     return items if len(items) == len(mapping.keys) else {}
 
 
-def _targets(data: ast.expr, table: ast.Dict) -> dict[str, tuple[str, str]]:
+@dataclass(frozen=True, slots=True)
+class _InputKeys:
+    outer: set[str]
+    nested: set[str]
+
+
+def _targets(data: ast.expr, table: ast.Dict) -> tuple[dict[str, tuple[str, str]], _InputKeys]:
     # A dictionary under an unrelated option can contain keys that look like operations.
     handlers = _items(table)
     found: dict[str, tuple[str, str]] = {}
+    keys = _InputKeys(set(), set())
     pending = [data]
     while pending:
         value = pending.pop()
@@ -67,7 +74,8 @@ def _targets(data: ast.expr, table: ast.Dict) -> dict[str, tuple[str, str]]:
         elif isinstance(value, ast.Dict):
             items = _items(value)
             if not items and value.keys:
-                return {}
+                return {}, keys
+            (keys.outer if value is data else keys.nested).update(items)
             for key, child in items.items():
                 if key not in handlers:
                     continue
@@ -76,8 +84,8 @@ def _targets(data: ast.expr, table: ast.Dict) -> dict[str, tuple[str, str]]:
                         found[key] = module, fn
                         pending.append(child)
                     case _:
-                        return {}
-    return found
+                        return {}, keys
+    return found, keys
 
 
 def _handler_table(options: list[ast.keyword]) -> tuple[str, ast.Dict] | None:
