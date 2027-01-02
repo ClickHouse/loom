@@ -186,8 +186,9 @@ async def test_the_pages_are_the_listed_documents_then_those_the_keys_find(
 
 
 class Shard:
-    """The content_speaker calls of one namespace: documents by address, the held ones, and
-    what each call did."""
+    """The content_speaker calls of one namespace and its directory row
+    (`content_erasure.placed`): documents by address, the held ones, and what each call
+    did."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, docs: dict[str, ShardDocument]) -> None:
         self.docs = docs
@@ -199,7 +200,7 @@ class Shard:
         self.loads = 0
         self.placed_calls = 0
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: True)
-        monkeypatch.setattr(content_speaker, "placed", self.placed)
+        monkeypatch.setattr(content_erasure, "placed", self.placed)
         monkeypatch.setattr(content_speaker, "speaker_key", self.speaker_key)
         monkeypatch.setattr(content_speaker, "found", self.found)
         monkeypatch.setattr(content_speaker, "load", self.load)
@@ -398,7 +399,7 @@ async def test_a_scope_stored_without_shard_keys_is_refused_once_a_namespace_is_
     async def none_placed(org: str, namespaces: Sequence[str]) -> list[Any]:
         return []
 
-    monkeypatch.setattr(content_speaker, "placed", none_placed)
+    monkeypatch.setattr(content_erasure, "placed", none_placed)
     assert await speaker_saga._rewrite_shards(_run(shard_keys=None)) == 0
 
 
@@ -496,7 +497,7 @@ async def test_a_confirmation_stores_the_shard_keys_of_the_request_and_of_the_fo
     monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: True)
     monkeypatch.setattr(speaker_items, "read_shard_keys", read)
     monkeypatch.setattr(content_speaker, "shard_keys", _hmacs)
-    monkeypatch.setattr(content_speaker, "placed", placed)
+    monkeypatch.setattr(content_erasure, "placed", placed)
     request = sw.request(
         preview_id=sw.PREVIEW_ID,
         slack_ids=["U0123ABCD"],

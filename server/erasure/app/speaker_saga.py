@@ -803,7 +803,7 @@ async def _stored_shard_keys(org: str, scope: SpeakerScope) -> list[str] | None:
     scope (`_shard_keys`) after the earlier steps ran."""
     if not pg.enabled():
         return None
-    from server.knowledge.app import content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
 
     found = await speaker_items.read_shard_keys(org, scope.preview_id, scope.namespaces)
     keys = {
@@ -816,7 +816,7 @@ async def _stored_shard_keys(org: str, scope: SpeakerScope) -> list[str] | None:
         return sorted({*asked.values(), *(k for ns_keys in found.values() for k in ns_keys)})
     # The namespaces the saga's run covers; a placement after the confirmation is the
     # rewrite's to refuse.
-    if await content_speaker.placed(org, (*scope.namespaces, *scope.included_mirrors)):
+    if await content_erasure.placed(org, (*scope.namespaces, *scope.included_mirrors)):
         raise _stale_without_record(_PREVIEW_WITHOUT_SHARD_KEYS, scope)
     return None
 
@@ -2257,9 +2257,9 @@ async def _rewrite_shards(run: SpeakerRun) -> int:
     after its last step (`replay_steps`)."""
     if not pg.enabled():
         return 0
-    from server.knowledge.app import content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
 
-    entries = await content_speaker.placed(run.org, run.namespaces)
+    entries = await content_erasure.placed(run.org, run.namespaces)
     if not entries:
         return 0
     keys = _shard_keys(run)
@@ -3483,9 +3483,9 @@ async def _shard_residue(run: SpeakerRun, out: dict[str, int]) -> None:
     active legal hold names (`SHARD_HELD`)."""
     if not pg.enabled():
         return
-    from server.knowledge.app import content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
 
-    entries = await content_speaker.placed(run.org, run.namespaces)
+    entries = await content_erasure.placed(run.org, run.namespaces)
     if not entries:
         return
     keys = _shard_keys(run)

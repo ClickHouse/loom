@@ -37,13 +37,13 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   version stays. A document an active legal hold names is skipped, with a `hold_waits` row
   per hold of the scope `label_reached` that names those versions. Their originals stay, as
   the user step's do: a shard deletes an original only with its namespace's drop.
+- The speaker step (`content_speaker`) ends through the same writers the versions of a
+  document it rewrote or whose head is gone (`end_versions`).
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
   the scope its row names: the user step for a user's, and for a namespace's, a list's or a
   label reach's, whose waits the cutover carries from the cell or a label reach step
   writes, an `erased` head on each version the row names. A version written after those is
   no erasure's and stays.
-- The speaker step (`content_speaker`) ends the versions of the documents it rewrote through
-  the same writers (`end_versions`).
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
 saga runs it again without counting the attempt.
@@ -240,6 +240,20 @@ async def end_versions(entry: Entry, ends: Sequence[tuple[str, int]]) -> None:
         entry,
         [cb.Entry(uri, cb.Op.ERASE, content_version=v, erasure=True) for uri, v in ends],
     )
+
+
+async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
+    """The directory rows of those of `namespaces` of `org` on content shards, which a label
+    reach or speaker step runs on, a namespace being dropped left to its own erasure.
+    NamespaceRestoring while one is being restored: its leases would refuse the step's
+    writes, and the step runs again once the restore ends."""
+    if not namespaces:
+        return []
+    entries = await content_directory.org_entries(org, namespaces)
+    for e in entries:
+        if e.state == "restoring":
+            raise _restoring(f"content namespace {quoted_name(e.namespace)}")
+    return [e for e in entries if e.state != "dropping"]
 
 
 async def _check_still_placed(entry: Entry) -> None:
@@ -528,22 +542,6 @@ async def _end_named(
 
 
 # -- the label reach step ------------------------------------------------------------------
-
-
-async def label_reach_placed(org: str, namespaces: Sequence[str]) -> dict[str, Entry]:
-    """The directory rows of those of `namespaces` of `org` on content shards, by name, a
-    namespace being dropped left to its own erasure. NamespaceRestoring while one is being
-    restored: its leases would refuse the step's writes, and the step runs again once the
-    restore ends."""
-    if not namespaces:
-        return {}
-    placed: dict[str, Entry] = {}
-    for e in await content_directory.org_entries(org, namespaces):
-        if e.state == "restoring":
-            raise _restoring(f"content namespace {quoted_name(e.namespace)}")
-        if e.state != "dropping":
-            placed[e.namespace] = e
-    return placed
 
 
 async def end_label_reached_on_shards(

@@ -26,7 +26,7 @@ from typing import Any
 from server.core import content_directory, pg
 from server.core.content_directory import Entry
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
 from server.knowledge.app import (
     content_documents,
@@ -107,20 +107,6 @@ async def shard_keys(org: str, keys: Collection[str]) -> dict[str, str] | None:
         return None
     ordered = sorted(set(keys))
     return dict(zip(ordered, content_seal.speaker_hmacs(key, ordered), strict=True))
-
-
-async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
-    """The directory rows of `namespaces` on content shards, a namespace being dropped left
-    to its own erasure. NamespaceRestoring while one is being restored: its leases would
-    refuse the step's writes, and the step runs again once the restore ends."""
-    entries = await content_directory.org_entries(org, namespaces)
-    for e in entries:
-        if e.state == "restoring":
-            raise NamespaceRestoring(
-                f"content namespace {quoted_name(e.namespace)} is being restored: the "
-                "erasure runs again once the restore ends"
-            )
-    return [e for e in entries if e.state != "dropping"]
 
 
 async def found(
@@ -400,7 +386,6 @@ __all__ = [
     "found",
     "held",
     "load",
-    "placed",
     "rewrite",
     "shard_keys",
     "speaker_key",
