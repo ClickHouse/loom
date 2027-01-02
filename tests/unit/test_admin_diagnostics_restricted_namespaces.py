@@ -54,7 +54,14 @@ _PLACES = (
 _RESTRICTED = {"acme": frozenset({"vault"}), "globex": frozenset({"crypt"})}
 _HIDDEN = {("acme", "vault"), ("globex", "crypt")}
 _READABLE = sorted(set(_PLACES) - _HIDDEN)
-_TABLES = ("agent_events", "agent_events_private", "audit_log", "events", "code_search_outcome")
+_TABLES = (
+    "agent_events",
+    "agent_events_private",
+    "audit_log",
+    "events",
+    "code_search_outcome",
+    "code_repos",
+)
 _HOUR = {"since_seconds": 3600}
 # The classification readers, which the `state` fixture stands in for.
 _READERS = {"restricted_set": nc.restricted_set, "restricted_sets": nc.restricted_sets}
