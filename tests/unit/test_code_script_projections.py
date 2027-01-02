@@ -648,6 +648,70 @@ async def test_the_data_transformation_and_computed_fallback_stay_visible() -> N
     assert page[0][1].body.rstrip().endswith("return parsed;")
 
 
+async def test_a_write_through_an_alias_keeps_its_input_on_a_short_page() -> None:
+    rows = _rows()
+    _replace(rows[7], "check(options);", "check(options);\n    var out = data;")
+    _replace(rows[7], "var out = [];\n    ", "")
+    _replace(rows[7], "out.push(menu(data[i], i, mode));", "out[i] = menu(data[i], i, mode);")
+    rows.insert(1, rows.pop(7))
+    for rank, row in enumerate(rows, 1):
+        row.score = 1 / rank
+        row.vector_rank = rank
+    query = _QUERY.replace("When will it throw?", "Does it modify the input array?")
+    st = _state()
+    ranked = await _order(st, rows, query)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=451,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    check, worker, wrapper = st.result.units[:3]
+    assert check.body and worker.body
+    assert "var out = data;" in wrapper.body
+    assert "out[i] = menu(data[i], i, mode);" in wrapper.body
+    assert "return out;" in wrapper.body
+    assert st.result.tokens_returned <= 451
+
+
+async def test_the_returned_alias_can_precede_the_validator_call() -> None:
+    rows = _rows(large=True)
+    _replace(rows[7], "var settings = check(options);\n    ", "")
+    _replace(
+        rows[7],
+        "var mode",
+        "const original = data;\n    var settings = check(options);\n    var mode",
+    )
+    _replace(rows[7], "return out;", "return out.length ? out : original;")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 650)
+    assert page
+    wrapper = page[0][2]
+    assert "const original = data;" in wrapper.body
+    assert "return out.length ? out : original;" in wrapper.body
+
+
+async def test_a_read_before_assignment_needs_the_local_declaration() -> None:
+    rows = _rows(large=True)
+    _replace(rows[0], "var seed", "var limit;\n    if (!limit) throw RangeError();\n    var seed")
+    _replace(rows[7], "var mode", "var count;\n    if (!count) return [];\n    var mode")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 650)
+    assert page
+    check, _, wrapper = page[0][:3]
+    assert "var limit;" in check.body and "if (!limit) throw RangeError();" in check.body
+    assert "var count;" in wrapper.body and "if (!count) return [];" in wrapper.body
+
+
 @pytest.mark.parametrize(
     ("index", "name", "cap"),
     [

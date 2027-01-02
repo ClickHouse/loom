@@ -209,26 +209,30 @@ def _projected_keys(declaration: Any, source: list[Any], fields: set[bytes]) -> 
     return {key for key, field in mapped.items() if field in fields}
 
 
-def _first_effect(wrapper: _Procedure, binding: Any, projected: Any) -> int:
-    """Skip only empty declarations, direct aliases and the call shown separately."""
-    for step in wrapper.steps():
-        item = _only(step)
-        if (
-            step == projected.parent
-            or not item
-            or item.type != "variable_declarator"
-            or item.child_by_field_name("name").type != "identifier"
-        ):
-            return wrapper.start + int(step.start_point[0])
-        value = item.child_by_field_name("value")
-        if (
-            value
-            and item != binding
-            and not (
-                value.type == "identifier"
-                and wrapper.function.calls._binding(value) == wrapper.params[0]
+def _declared_for_assignment(fn: _Procedure, step: Any) -> bool:
+    """A bare declaration matters when the first use reads its initial value."""
+    if (
+        step.type not in {"variable_declaration", "lexical_declaration"}
+        or not (item := _only(step))
+        or item.type != "variable_declarator"
+        or item.child_by_field_name("value")
+        or (name := item.child_by_field_name("name")).type != "identifier"
+    ):
+        return False
+    for site in fn.function.calls._occurrences(name.text) or []:
+        if site != name and site.type in _LOCAL_NAMES:
+            parent = site.parent
+            return bool(
+                parent.type == "assignment_expression"
+                and parent.child_by_field_name("left") == site
             )
-        ):
+    return False
+
+
+def _first_effect(wrapper: _Procedure, binding: Any) -> int:
+    """Keep input aliases with any writes or returns that use them."""
+    for step in wrapper.steps():
+        if _only(step) != binding and not _declared_for_assignment(wrapper, step):
             return wrapper.start + int(step.start_point[0])
     return wrapper.start
 
@@ -270,7 +274,7 @@ def _argument(
             and (keys := _projected_keys(local, source, fields))
             and wrapper.uses(local) == [actual]
         ):
-            matches.append(_Argument(i, keys, _first_effect(wrapper, binding, local), normalized))
+            matches.append(_Argument(i, keys, _first_effect(wrapper, binding), normalized))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -521,7 +525,7 @@ def _validation_lines(
     shared = {fn.params[0].text, defaults}
     nodes = []
     for node in [*steps[:-1], *_children(result)]:
-        if _absent_guard(node, reads, mentioned):
+        if _absent_guard(node, reads, mentioned) or _declared_for_assignment(fn, node):
             continue
         # The caller supplies an object literal. The exported wrapper
         # passes it directly, so the missing-object case cannot run.
@@ -563,10 +567,13 @@ def _validation_lines(
     _dependencies(nodes, kept, shared)
     lines = set(range(fn.function.body.start_point[0] + 1))
     lines.update(range(steps[-1].start_point[0], result.start_point[0] + 1))
-    lines.update(range(result.end_point[0], fn.function.body.end_point[0] + 1))
 
     def numbered(selected: set[Any]) -> frozenset[int]:
         visible = lines.copy()
+        # Keep the closing braces with a complete return object. A partial
+        # list needs only the numbered fields and their assignments.
+        if all(pair in selected for pair in _children(result)):
+            visible.update(range(result.end_point[0], fn.function.body.end_point[0] + 1))
         for node in selected:
             visible.update(range(node.start_point[0], node.end_point[0] + 1))
         return frozenset(fn.start + n for n in visible)
