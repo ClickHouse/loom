@@ -64,7 +64,8 @@ def _ledger(monkeypatch, *run_ids: str) -> _Ledger:
 async def test_an_idle_run_is_completed_with_outcome_none(monkeypatch) -> None:
     ledger = _ledger(monkeypatch, "a")
     assert await run_handlers.close_idle_session_runs(1800) == 1
-    assert ledger.params == [{"idle": 1800, "lim": 500}]
+    # A worker serves no labelled call's row.
+    assert ledger.params == [{"idle": 1800, "lim": 500, "ledger_labels": []}]
     (c,) = ledger.completes
     assert (c.org, c.namespace, c.run_id) == ("o", "n", "a")
     assert (c.status, c.outcome, c.metadata) == ("completed", "none", {})

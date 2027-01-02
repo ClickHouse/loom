@@ -216,7 +216,9 @@ def _changes_receiver(node: ast.AST) -> bool:
     return False
 
 
-def callback_methods(text: str, chain: list[CodeUnit], *, direct: bool) -> bool:
+def callback_methods(
+    text: str, chain: list[CodeUnit], *, direct: bool, hooks: frozenset[str] = frozenset()
+) -> bool:
     """Check the enclosing class, including writes outside the callback's method."""
     parts = chain[0].symbol.split("::")
     if len(parts) != 3 or not (parsed := _module(text, chain[0].path)):
@@ -230,6 +232,11 @@ def callback_methods(text: str, chain: list[CodeUnit], *, direct: bool) -> bool:
     methods = {unit.symbol.rpartition("::")[2]: unit for unit in chain}
     body = _class_body(tree, module, owner, set(methods))
     if not body or any(_changes_receiver(n) for stmt in body for n in ast.walk(stmt)):
+        return False
+    # The ranked chunks can omit a local base or an alias to it.
+    if hooks and (
+        _changes_export(tree, set(hooks)) or hooks.intersection(binding_counts(ast.walk(tree)))
+    ):
         return False
     for node in body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -350,6 +357,10 @@ class _Plan:
     related: _Related | None = None
 
 
+def _module_paths(name: str) -> set[str]:
+    return {f"{base}{name}{ext}" for base in ("", "src/") for ext in (".py", "/__init__.py")}
+
+
 def _plan(
     spelling: tuple[str, str],
     rows: list[CodeUnit],
@@ -390,12 +401,7 @@ def _plan(
         directories.add(f"{owner}/{nested}")
     packages = {f"{root}{p}/__init__.py" for p in directories}
     # A second source root, module or package of the same name makes this ambiguous.
-    shadows = {
-        f"{base}{p}{ext}"
-        for p in directories
-        for base in ("", "src/")
-        for ext in (".py", "/__init__.py")
-    } - packages
+    shadows = {path for p in directories for path in _module_paths(p)} - packages
     shadows |= {p[:-3] + "/__init__.py" for p in modules}
     # Importing a submodule can replace a package attribute without an assignment.
     shadows |= {f"{root}{p}/{name}{ext}" for p in directories for ext in (".py", "/__init__.py")}

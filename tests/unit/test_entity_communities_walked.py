@@ -76,7 +76,7 @@ async def test_selection_is_the_union_of_opted_in_and_walked() -> None:
     assert "a.operation IN {ops:Array(String)}" in walked_sql
     assert "a.success = true" in walked_sql and "n.active = true" in walked_sql
     assert "INNER JOIN loom.namespaces AS n FINAL" in walked_sql
-    assert walked_params == {"days": 7, "ops": list(WALK_OPERATIONS)}
+    assert walked_params == {"days": 7, "ops": list(WALK_OPERATIONS), "ledger_labels": []}
     assert set(WALK_OPERATIONS) == {
         "facts.traverse",
         "facts.related",
