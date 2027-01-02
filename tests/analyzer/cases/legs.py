@@ -18,6 +18,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
@@ -917,7 +918,11 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             since_s=1_700_000_000,
             margin_s=60,
             listed=past_time.Listed(
-                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+                world,
+                30 if c["narrowed"] else None,
+                datetime(2023, 11, 14, tzinfo=UTC),
+                list_served_statuses(),
+                stated_dates_only=False,
             ),
             ch=ch,
         )
@@ -958,7 +963,13 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         up_to=None,
         since_s=1_700_000_000,
         margin_s=60,
-        listed=past_time.Listed(None, None, datetime(2023, 11, 14, tzinfo=UTC)),
+        listed=past_time.Listed(
+            None,
+            None,
+            datetime(2023, 11, 14, tzinfo=UTC),
+            list_served_statuses(),
+            stated_dates_only=False,
+        ),
         ch=ch,
     )
 

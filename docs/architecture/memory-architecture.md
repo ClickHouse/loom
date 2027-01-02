@@ -3398,8 +3398,11 @@ live through admission and insertion. A failed later batch leaves earlier insert
 place; retrying the restore writes the snapshot again.
 An Undo checks before recording its acceptance. Tombstone-only copies remain allowed.
 
-Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head
-at T is the largest version at or before T. The cutoff is computed with integer
+Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head at
+T is the largest version at or before T. Where a version of the key above T, stored under
+the same name, carries an `anonymize` expiry's `redaction_reason`, it is the newest such
+version, since a read of the past withholds every version at or below that one; a key
+that was a delete at T then has no version at T. The cutoff is computed with integer
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before

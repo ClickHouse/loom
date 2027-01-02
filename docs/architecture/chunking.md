@@ -47,12 +47,19 @@ it with no gap:
   transcript, the speakers line) then a blank line, then its text. A context longer than
   half the budget is cut, with the truncation mark, to half, so every window has room for
   text; the cut context is the one stored and embedded.
-- **The end.** The longest end that fits is found with a probe at the window's expected
-  length (from the characters per token of the window before), a gallop away from it and
-  a bisection. A count can drop as text grows (subword merges), so only an end a count
-  proved to fit is taken. The end then steps back, within 15% of the window's length, to
-  just past the last blank line there, else the last line end, sentence end, space or CJK
-  comma, in that order.
+- **The end.** Under a cl100k embedder (OpenAI, compatible, Gemini, Bedrock) the text is
+  encoded from the window's start through four windows' longest reach, and the end is
+  placed at the last token of that encoding the window has room for, its context, the
+  blank line and its first word counted on their own. The windows after it are placed by
+  the same encoding until one reaches past it, so a long text is never held encoded whole.
+  Under any other count the longest end that fits is found with a probe at the window's
+  expected length (from the characters per token of the window before), a gallop away from
+  it and a bisection, a count for each probe. The end then steps back, within 15% of the
+  window's length, to just past the last blank line there, else the last line end,
+  sentence end, space or CJK comma, in that order. The window is counted on its text as
+  embedded: a count can drop or grow as text is cut (subword merges), so only a count of
+  the window itself is kept, and a placed window past its budget by that count is cut
+  again, shorter by the excess.
 - **The next start.** The next window starts `knowledge_window_stride_share` of this
   window's length later (0.82 by default; 1.0 leaves no overlap), moved past the word it
   would split when a space is within reach.
@@ -205,11 +212,11 @@ one about every minute and its end. A run that raises ends its row as `failed`, 
   source (422 or a failed job, `too_large`), so a source that cannot be stored costs no
   more counting.
 - A window fits by Loom's count with the embedder's tokenizer, or by the count a hosted
-  embedder is sized with ([input limits](llm-architecture.md#input-limits)); the 10%
-  margin and that embedder's own margin cover the difference. Without the tokenizer
-  library a hosted embedder's count falls back to four characters a token, which counts
-  CJK text at about a quarter of its tokens, so a CJK window set near the bound can pass
-  the provider's limit and be refused.
+  embedder is sized with, cl100k ([input limits](llm-architecture.md#input-limits)); the
+  10% margin and that embedder's own margin cover the difference. The window settings and
+  the content classes' budgets are in those tokens exactly, so a 400-token window of
+  English prose holds at most 400 cl100k tokens, about 1,900 characters, a little less
+  where its end steps back to a boundary.
 - A word longer than the reach of a window's step, or text with no space or punctuation,
   can be split at a window's edge.
 

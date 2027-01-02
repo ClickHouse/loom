@@ -112,7 +112,8 @@ def _bound(value: Any) -> int:
 
 # The longest a page unshared from the integration may still be served, in seconds: an id
 # pass runs every half of it. Refused below the smallest bound the source can hold
-# (`unshare_min_bound`).
+# (`unshare_min_bound`), or, for a caller its page counts are withheld from, below the sync
+# turns' floor alone (`unshare_turn_floor_s`), so such a caller can set one its pages miss.
 UNSHARE_BOUND = OptionSpec(
     key="unshare_bound_s",
     default=21_600,

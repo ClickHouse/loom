@@ -17485,6 +17485,10 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "counts_misassigned")]
+    CountsMisassigned,
+    #[serde(rename = "partial_values")]
+    PartialValues,
     #[serde(rename = "screened")]
     Screened,
     #[serde(other)]
@@ -61564,6 +61568,8 @@ pub struct AnalysisColumn {
     pub name: String,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(default = "default_analysis_column_counts")]
+    pub counts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61604,6 +61610,8 @@ pub struct DocSetReport {
     pub truncated: bool,
     #[serde(default = "default_doc_set_report_cut")]
     pub cut: Option<DocSetCut>,
+    #[serde(default = "default_doc_set_report_tested")]
+    pub tested: bool,
     #[serde(default = "default_doc_set_report_resolve_ms")]
     pub resolve_ms: Integer,
 }
@@ -64050,6 +64058,8 @@ pub struct CatalogCard {
     pub date_kind: String,
     #[serde(default = "default_catalog_card_documents")]
     pub documents: Option<Integer>,
+    #[serde(default = "default_catalog_card_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_catalog_card_facet_prefixes")]
     pub facet_prefixes: Vec<String>,
     #[serde(default = "default_catalog_card_mode")]
@@ -82557,6 +82567,8 @@ pub struct KnowledgeSourceBotThreads {
     pub keep_channels: Vec<String>,
     #[serde(default = "default_knowledge_source_bot_threads_keep_authors")]
     pub keep_authors: Vec<String>,
+    #[serde(default = "default_knowledge_source_bot_threads_keep_channel_prefixes")]
+    pub keep_channel_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87905,6 +87917,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
         deserialize_with = "present_value"
     )]
     pub keep_authors: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_channel_prefixes: Option<Vec<String>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
     fn default() -> Self {
@@ -87917,6 +87935,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
             exclude: None,
             keep_channels: None,
             keep_authors: None,
+            keep_channel_prefixes: None,
         }
     }
     pub fn exclude(mut self, exclude: bool) -> Self {
@@ -87935,6 +87954,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceBotThreads {
         keep_authors: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.keep_authors = Some(keep_authors.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn keep_channel_prefixes(
+        mut self,
+        keep_channel_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.keep_channel_prefixes =
+            Some(keep_channel_prefixes.into_iter().map(Into::into).collect());
         self
     }
 }

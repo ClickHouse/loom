@@ -2146,7 +2146,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "For source set `query` (full behavior question), "
         "`bodies: 'auto'` and `token_budget: 2400`. "
         "`coding` may default to source. "
-        "Omit `bodies` for matching lines on lookups. `paths` lists files in one index. "
+        "Omit `bodies` for matching lines. `paths` lists file names only (one index). "
         "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Pass `next_cursor` as `cursor` to continue. "

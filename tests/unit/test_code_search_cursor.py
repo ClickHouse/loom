@@ -352,6 +352,74 @@ def test_last_page_has_no_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not out.has_more and out.next_cursor == "" and "page_stale" not in out.as_of
 
 
+@pytest.mark.parametrize("length", [6, 8])
+async def test_a_budget_cut_resumes_at_the_first_unserved_live_card(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    inp = _inp(top_k=3, bodies="none", token_budget=100, exclude_unit_ids=["c2"])
+    row = {"payload": _payload(length), "indexed_commit": ""}
+    repo, _ = _drive(monkeypatch, inp, row)
+    read = repo.chunks_by_keys
+
+    async def live(*args):
+        return [r for r in await read(*args) if r["chunk_id"] != "c4"]
+
+    monkeypatch.setattr(repo, "chunks_by_keys", live)
+    page = await h.handle_code_search(
+        inp.model_copy(update={"cursor": _fixture_search_cursor(inp, offset=2)})
+    )
+    assert [u.unit_id for u in page.results] == ["c3"]
+    assert page._pool.at == [3] and page.retrieval_work["excluded_units"] == 1
+    assert page.has_more and paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 5
+    last = await h.handle_code_search(
+        inp.model_copy(update={"cursor": page.next_cursor, "token_budget": 0})
+    )
+    assert [u.unit_id for u in last.results] == [f"c{i}" for i in range(5, length)]
+    assert not last.has_more
+
+
+@pytest.mark.parametrize("offset", [2, 3])
+async def test_an_optional_declaration_does_not_displace_a_card(
+    monkeypatch: pytest.MonkeyPatch, offset: int
+) -> None:
+    from server.code.app.search.ranked_calls import place_ranked_calls
+    from server.code.domain.units import estimate_unit_tokens
+    from tests.unit.test_code_python_configuration import _QUERY, _cursor_pool, _example
+
+    source, st, rows, hidden = _example()
+    order = await place_ranked_calls(source, "acme", "code-packets", st, rows, _QUERY, hidden)
+    pool = _cursor_pool(st, order, monkeypatch, served=offset)
+    inp = _inp(query=_QUERY, top_k=4 - offset, bodies="none", token_budget=0)
+    cursor = _fixture_search_cursor(inp, offset=offset)
+    repo, _ = _drive(
+        monkeypatch, inp, {"payload": dict(_payload(5), pool=pool), "indexed_commit": ""}
+    )
+    chunks = [
+        dict(
+            chunk_id=u.unit_id,
+            path=u.path,
+            scope=u.symbol,
+            kind=u.kind,
+            content=u.body,
+            start_line=u.start_line,
+            end_line=u.end_line,
+        )
+        for u in [*order[offset:4], *hidden]
+    ]
+    monkeypatch.setattr(repo, "chunks_by_keys", AsyncMock(return_value=chunks))
+    full = await h.handle_code_search(inp.model_copy(update={"cursor": cursor}))
+    assert "strict=False" in full.results[-1].signature
+    plain = [u.model_copy(update={"signature": ""}) for u in full.results]
+    budget = sum(map(estimate_unit_tokens, plain))
+    page = await h.handle_code_search(
+        inp.model_copy(update={"cursor": cursor, "token_budget": budget})
+    )
+    assert page.results == plain and page.tokens_returned == budget
+    assert paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 4
+    empty = await h.handle_code_search(inp.model_copy(update={"cursor": cursor, "token_budget": 1}))
+    assert not empty.results and empty.next_cursor == page.next_cursor
+
+
 @pytest.mark.parametrize("budget,top_k", [(300, 5), (500, 10)])
 @pytest.mark.parametrize("use_default", [False, True])
 def test_small_page_budget_keeps_results_before_optional_annotations(

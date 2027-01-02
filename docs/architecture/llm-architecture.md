@@ -84,7 +84,9 @@ without `fastembed` the same way (`local_embedder_extra_missing` in `/v1/health`
 `loom doctor` prints (`embedder.applied_saved_embedder`), as the environment's key does
 not replace a key it saves empty.
 
-Where the environment's embedder cannot embed, the server reads the configurations before
+Where the environment's embedder cannot embed, or counts with cl100k where that encoding
+does not load ([input limits](#input-limits)), or does not count with cl100k while the
+encoding's file is not cached on this replica, the server reads the configurations before
 it enrolls as a provider participant and refuses there with what
 `boot.load_model_configuration` would raise once they load
 (`boot.require_embedder_before_enrolling`): a boot refused once enrolled cannot certify
@@ -98,20 +100,24 @@ envelope in memory with the process's sealing roots, as `load_active_configurati
 first asking the key manager to unwrap a root set as `LOOM_SEALING_KMS_KEY`
 (`sealing.unwrap_once`), and refuses, naming that configuration, where its embedder cannot
 embed with the keys it holds and then the environment's
-(`provider_runtime.setup_embedder`); an envelope no root opens refuses with the load's own
-message, one sealed under a sealing root this process does not hold leaves the
-decision to the load, and a configuration the gateway check refuses goes on, as its load
-lets the process start. `boot.require_embedder` stays the authority: rows the check cannot
-read, and a configuration committed after its read, are decided once the configuration
-loads. The check reads nothing where the environment's embedder can embed, so a saved
-configuration whose embedder cannot embed beside an environment embedder that can is
-refused only once it loads, after the process enrolled. The check reads the configurations
-where the migration fence does, and `loom doctor` does the same
-(`boot.held_configurations`): under the Postgres authority, ClickHouse's rows until the
-upgrade's one-time copy into Postgres has passed. Before that read the boot checks that
-`LOOM_PG_DSN` names the deployment ClickHouse records
-(`pg_profile.check_recorded_deployment`), so another deployment's configurations never
-decide the refusal; under the ClickHouse authority a ClickHouse that records another
+(`provider_runtime.setup_embedder`), or counts with cl100k where that encoding does not
+load; an envelope no root opens refuses with the load's own message, one sealed under a
+sealing root this process does not hold leaves the decision to the load, and a
+configuration the gateway check refuses goes on, as its load lets the process start.
+`boot.require_embedder` stays the authority: rows the check cannot read, and a
+configuration committed after its read, are decided once the configuration loads. The
+check reads nothing where the environment's embedder can embed and either counts with
+cl100k or the cl100k file is cached, so a saved configuration whose embedder cannot embed
+beside an environment embedder that can is refused only once it loads, after the process
+enrolled. A saved embedder's key travels in its envelope, but the cl100k file is the
+replica's: where a saved one may count with it and the file is not here, the check reads
+the configurations, so the default fake or local embedder costs that read only on a
+replica without the file. The check reads the configurations where the migration fence
+does, and `loom doctor` does the same (`boot.held_configurations`): under the Postgres
+authority, ClickHouse's rows until the upgrade's one-time copy into Postgres has passed.
+Before that read the boot checks that `LOOM_PG_DSN` names the deployment ClickHouse
+records (`pg_profile.check_recorded_deployment`), so another deployment's configurations
+never decide the refusal; under the ClickHouse authority a ClickHouse that records another
 authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
 no server reads, and the doctor reports them unread. Where a saved configuration is
 committed, the doctor opens its envelope with its own roots and grades its embedder the
@@ -294,8 +300,8 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
-  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
-  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
+  with cl100k; a Gemini request carries up to 100 inputs. `memory.set` embeds value and
+  key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
@@ -312,11 +318,11 @@ one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
 | Embedder   | Counts with                                                                  | Limit                                                                                                                                         |
 | ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | local      | the model's own tokenizer, special tokens counted; a query counts its prefix | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small`, `bge-base` and `arctic-m-v2`, 256 for `minilm`, 2048 for `qwen3-0.6b` |
-| openai     | cl100k (tiktoken), else about 4 characters a token                           | 8191, the stated limit: cl100k is the model's own tokenizer                                                                                   |
+| openai     | cl100k (tiktoken)                                                            | 8191, the stated limit: cl100k is the model's own tokenizer                                                                                   |
 | gemini     | the same                                                                     | 0.8 of the stated 2048                                                                                                                        |
 | bedrock    | the same                                                                     | 0.8 of the stated 128,000                                                                                                                     |
 | compatible | the same                                                                     | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                                                                   |
-| fake       | the same                                                                     | 8191                                                                                                                                          |
+| fake       | four characters a token, with no tokenizer file                              | 8191                                                                                                                                          |
 
 The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
 count more tokens than Loom does for the same text, and every reader of the limit keeps
@@ -326,6 +332,30 @@ files state; a pin may sit below it. `qwen3-0.6b`'s files state 32,768, and its 
 2048: attention memory grows with the square of the input, about 0.9 GB of activations
 for one 2048-token text on a CPU and about 11 GB for one of 8192. The limit is known
 without the files, which only a count reads.
+
+cl100k reads one BPE file, which tiktoken keeps in the directory `TIKTOKEN_CACHE_DIR`
+names: the server image carries it in `/app/tiktoken`, checked against the sha256 the
+Dockerfile pins, and a source install fetches it at its first use. A process whose served
+embedder counts with cl100k loads it as it starts and refuses to start when it cannot,
+before it enrolls where the environment's embedder or the committed saved configuration's
+is such a one ([selection](#selection)), as `loom doctor`'s `token_encoder` line fails
+then, grading a saved configuration's embedder by that configuration's provider: no other
+count stands in for it. Where a count runs without that load, as under a configuration
+saved later, a failed load is answered from memory for a minute before the next one tries
+(`_provider.RELOAD_AFTER_S`). It is answered as an embedder that does not answer
+(`TokenEncoderUnavailable` is a `ProviderUnavailableError`): an op gets
+`PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
+so a knowledge pass, an ingest job and the memory embedding drain hold their items with no
+attempt spent. A deferred `memory.set_from_messages` replay, which embeds inline, goes
+back to `pending`, also with no attempt spent. `loom knowledge sync` refuses before its
+pass with the boot's answer (`embedder.start_refusal`), where the pass would hold every
+item, and `loom code backfill --embed` before it indexes, where it would store every chunk
+as a stub. They and any other `loom` command that meets the refusal, such as
+`loom reembed`, print its message, which names `TIKTOKEN_CACHE_DIR`, and exit with code 2.
+A save of such an embedder in Settings → Models & keys where the file does not load
+answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no
+file. A batch's counts are taken on a worker thread, and a span estimates a cache hit's
+tokens at four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

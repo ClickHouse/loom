@@ -24,6 +24,7 @@ from server.core.provider_keys import (
     saved_key_presence,
 )
 from server.core.token_counter import TokenCounter
+from server.embedding._provider import TokenEncoderUnavailable, encoder_refusal
 from server.embedding.alias import PREFIX as ALIAS_PREFIX
 from server.llm import customer, gateway
 from server.settings import catalog, settings
@@ -198,12 +199,13 @@ def cannot_embed(
 @dataclass(frozen=True)
 class SavedEmbedder:
     """The embedder a committed configuration saved in Settings → Models & keys serves, as
-    `loom doctor` reads it from the configuration's envelope or a server applied it, and
-    the `reason` it cannot embed in that process's environment (`saved_embedder`); None
-    when it can. `saved_empty`: that configuration saves the key empty, which the
-    environment's does not replace."""
+    `loom doctor` reads it from the configuration's envelope or a server applied it: its
+    model, its provider, and the `reason` it cannot embed in that process's environment
+    (`saved_embedder`); None when it can. `saved_empty`: that configuration saves the key
+    empty, which the environment's does not replace."""
 
     model: str
+    provider: str
     reason: KeysMissing | LocalExtraMissing | None
     saved_empty: bool = False
 
@@ -216,7 +218,7 @@ def saved_embedder(model: str, provider: str, held: Mapping[str, bool]) -> Saved
     the presence of the keys it installed (`applied_saved_embedder`)."""
     reason = cannot_embed(provider, lambda p: held.get(p, bool(environment_provider_key(p))))
     empty = isinstance(reason, KeysMissing) and held.get(provider) is False
-    return SavedEmbedder(model, reason, saved_empty=empty)
+    return SavedEmbedder(model, provider, reason, saved_empty=empty)
 
 
 def applied_saved_embedder() -> SavedEmbedder | None:
@@ -397,16 +399,40 @@ def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
     extra (`EmbedderExtraMissing`). Where a saved configuration is applied
     (`applied_saved_embedder`, which grades the same setting), either names it. None when
     it can, and for a model name no provider serves, which its build refuses on each use.
-    The build (`_served`), the boot and `loom knowledge sync` refuse with this one answer,
-    so none admits an embedder another refuses."""
-    model = settings.embedding_model
+    The build (`_served`) refuses with this alone: building reads no file, and the first
+    count raises `TokenEncoderUnavailable`. The boot and `loom knowledge sync` refuse with
+    `start_refusal`, so neither admits an embedder the other refuses."""
+    if (provider := served_provider()) is None or (reason := cannot_embed(provider)) is None:
+        return None
+    return embedder_refused(settings.embedding_model, provider, reason, applied_saved_embedder())
+
+
+def served_provider() -> str | None:
+    """The provider of the served embedder (`LOOM_EMBEDDING_MODEL`); None for a model name
+    no provider serves."""
     try:
-        provider = provider_for(served_model_label(model))
+        return provider_for(served_model_label(settings.embedding_model))
     except ValueError:
         return None
-    if (reason := cannot_embed(provider)) is None:
-        return None
-    return embedder_refused(model, provider, reason, applied_saved_embedder())
+
+
+# The providers whose embedders count their inputs with cl100k: their classes are
+# `_provider.Cl100kCount`s, as a unit test holds.
+CL100K_PROVIDERS = frozenset({"openai", "compatible", "gemini", "bedrock"})
+
+
+def cl100k_refusal(provider: str | None) -> TokenEncoderUnavailable | None:
+    """Why an embedder from `provider` cannot count its inputs: it counts with cl100k and
+    that encoding does not load (`_provider.encoder_refusal`). None otherwise, and the
+    encoding is then neither loaded nor fetched for another provider."""
+    return encoder_refusal() if provider in CL100K_PROVIDERS else None
+
+
+def start_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | TokenEncoderUnavailable | None:
+    """What the boot (`boot.require_embedder`) and `loom knowledge sync` refuse the served
+    embedder with: it cannot embed (`served_refusal`), or it counts with cl100k where that
+    encoding does not load (`cl100k_refusal`). None where it can do both."""
+    return served_refusal() or cl100k_refusal(served_provider())
 
 
 def served_space() -> str:

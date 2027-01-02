@@ -12,11 +12,12 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
-from server.code.app.search.called_helpers import place_called
+from server.code.app.search.called_helpers import _SCRIPT, place_called
 from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.go_effect import place_go_effect
+from server.code.app.search.go_registrations import place_go_registrations
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
@@ -169,6 +170,15 @@ async def _order_window(
         distinct=distinct,
         duplicates=duplicates,
     )
+
+    if (
+        allow_forwarded
+        and not refillable
+        and not path_prefix
+        and ranked
+        and ranked[0].path.endswith(_SCRIPT)
+    ):
+        st.script_parts = duplicates
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
@@ -332,6 +342,10 @@ async def _focus_window(
             ),
         )
         if related is ranked:
+            if ranked and ranked[0].path.endswith(".go"):
+                choices = await place_go_registrations(repo, org, ns, st, ranked, query, duplicates)
+                if choices is not ranked:
+                    return choices
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
             return place_command_reference(st, calls, query) if calls is original else calls
         if related[0].path.endswith(".go"):

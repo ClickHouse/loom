@@ -10,10 +10,11 @@ serves an ask returns its label with it. The erasure statements are
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -52,6 +53,22 @@ _LABEL: Final = ", ".join(_LABEL_FIELDS)
 # An ask whose label names a namespace, a removal or an item, which a reader of the memory
 # may not be served; every reader of it is served any other.
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
+# The memory ids of `ids` with a row in {ns} newer than the stamp {sinces} holds for its
+# memory id, one a memory id, change and requester as the table keeps them, whose newest
+# version is newer than any {to} holds of it, unless that row is a `closed` decision: one
+# store's verdict on a change against its own head, which the other store reaches from its
+# own.
+_NOT_HELD: Final = """
+SELECT DISTINCT toString(memory_id) AS mid FROM (
+  SELECT memory_id FROM loom.memory_change_requests
+  WHERE org = {org:String} AND namespace IN ({ns:String}, {to:String})
+    AND memory_id IN {ids:Array(UUID)}
+    AND (namespace = {to:String}
+      OR version > arrayElement({sinces:Array(UInt64)}, indexOf({ids:Array(UUID)}, memory_id)))
+  GROUP BY memory_id, fingerprint, requester
+  HAVING maxIf(version, namespace = {ns:String}) > maxIf(version, namespace = {to:String})
+    AND argMaxIf(state, version, namespace = {ns:String}) != 'closed')
+LIMIT {lim:UInt32}"""
 
 
 def _newest(column: str, name: str = "") -> str:
@@ -104,8 +121,9 @@ def ask_row(
     now: datetime,
     label: LabelSet,
 ) -> dict[str, Any]:
-    """One session's request for `change`: every column set. `identity` is the memory's own
-    (agent, user_id, session_id), and `label` the label of what the asker read."""
+    """One session's request for `change`: every column set but its version, which `put`
+    draws. `identity` is the memory's own (agent, user_id, session_id), and `label` the
+    label of what the asker read."""
     return {
         "org": change.org,
         "namespace": change.namespace,
@@ -129,7 +147,6 @@ def ask_row(
         "state": "open",
         "decided_by": "",
         "decided_at": None,
-        "version": next_version(),
         **label_columns(label),
     }
 
@@ -146,7 +163,7 @@ def decision_row(
     """The decision on a change, with none of its text. A `closed` one, which a read of a
     settled change writes, is dated and versioned as the last ask: two readers write the
     same row, a person's decision made meanwhile stands over it, and a later ask opens the
-    change again."""
+    change again. Any other is versioned by `put`."""
     closed = state == "closed"
     return {
         "org": org,
@@ -170,7 +187,7 @@ def decision_row(
         "state": state,
         "decided_by": decided_by,
         "decided_at": group.last_asked if closed else decided_at,
-        "version": group.last_version if closed else next_version(),
+        **({"version": group.last_version} if closed else {}),
         # A decision is no ask: it carries no label.
         "input_namespaces": [],
         "label_set_id": 0,
@@ -179,15 +196,34 @@ def decision_row(
     }
 
 
-async def put(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+async def put(
+    rows: Sequence[dict[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+    admit: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """The table's one write path. 422 `forgotten` when a row holds a text that was deleted
     or erased for the memory's user, and 503 while an erasure that may reach a row is
-    unfinished."""
-    if rows:
-        ch = ch or _default_client()
-        policy = [p for row in rows for p in _policy_rows(row)]
-        async with refusals.publication(ch, policy, content=True):
-            await ch.insert(TABLE, list(rows), settings=committed_insert_settings())
+    unfinished. `admit` runs once the write holds its place (`refusals.publication`), before
+    the rows are read for the insert; what it raises refuses them. Each row but a `closed`
+    one is versioned then, after `admit`: a decision move draws its stamp once no write
+    holding its place is left (`decision_purge.request_stamp`), so its copy, bounded by the
+    stamp, reads every row versioned at or below it."""
+    if not rows:
+        return
+    ch = ch or _default_client()
+    sent = [dict(row) for row in rows]
+    policy = [p for row in sent for p in _policy_rows(row)]
+
+    async def placed() -> None:
+        if admit is not None:
+            await admit()
+        for row in sent:
+            if row["state"] != "closed":
+                row["version"] = next_version()
+
+    async with refusals.publication(ch, policy, content=True, admit=placed):
+        await ch.insert(TABLE, sent, settings=committed_insert_settings())
 
 
 def _policy_rows(row: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -233,6 +269,34 @@ async def labelled_asks(
         params={"org": org, "ns": namespace, "ids": sorted(memory_ids)},
     )
     return [AskLabel.of(r) for r in rows]
+
+
+async def not_held_in(
+    org: str,
+    namespace: str,
+    held_in: str,
+    memory_ids: Collection[str],
+    *,
+    since: Mapping[str, int],
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The memory ids of `memory_ids` with an ask or a decision in `namespace`, at a version
+    newer than the id's stamp in `since` (0, every row, for one it leaves out), that
+    `held_in` holds at no version as new: what a decision purge of `namespace`, which takes
+    every row of the ids, would delete that `held_in` lacks, of the rows written since the
+    move's stamp. `held_in` is the store the decision moves to, or, for the removal of a
+    move's copy, the one it stays in. A row `held_in` holds newer stands over it there.
+    Read with sequential consistency, as the purge's deletes follow it."""
+    if not memory_ids:
+        return set()
+    ids = sorted(set(memory_ids))
+    sinces = [since.get(i, 0) for i in ids]
+    params = {"org": org, "ns": namespace, "to": held_in, "ids": ids, "sinces": sinces}
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            _NOT_HELD, params={**params, "lim": len(ids)}
+        )
+    return {str(r["mid"]) for r in rows}
 
 
 def _group(r: Mapping[str, Any]) -> Group:
