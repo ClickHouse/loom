@@ -47,7 +47,7 @@ from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.document_formats import serves_documents
-from server.core.errors import BACKEND_NOT_NOW, ValidationError
+from server.core.errors import BACKEND_NOT_NOW, CursorInvalidError, ValidationError
 from server.core.past_time import bound_time
 from server.core.read_envelope import current_budget
 from server.embedding import get_embedder
@@ -1020,7 +1020,7 @@ class _Inspect:
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
-                budgets=check_rules.Budgets(i.document_budget_bytes, i.section_budget_bytes),
+                budgets=_budgets(i),
                 full=full,
             ),
             None,
@@ -1816,7 +1816,8 @@ def _effects_valid(input: KnowledgeInspectInput) -> None:
 
 def _check_combination(input: KnowledgeInspectInput) -> Key | None:
     """The key `sample_cursor` resumes `finding`'s places after; a 422 for a `finding` or
-    `sample_cursor` the document check cannot answer, for `check_texts` it cannot, or for
+    `sample_cursor` the document check cannot answer (CURSOR_INVALID for a cursor sealed
+    for another caller, report or finding), for `check_texts` it cannot, or for
     `decisions_of` with another mode's field."""
     if input.decisions_of:
         _effects_valid(input)
@@ -1838,13 +1839,26 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
         )
     if input.sample_cursor is None:
         return None
+    scope = document_checks.cursor_scope(
+        input.org,
+        input.namespace,
+        input.finding,
+        source_uri=input.source_uri,
+        budgets=_budgets(input),
+    )
     try:
-        return document_checks.after_key(input.finding, input.sample_cursor)
+        return document_checks.after_key(input.finding, input.sample_cursor, scope)
     except check_rules.CursorError:
-        raise ValidationError(
-            "sample_cursor is not one this finding answered; start again without it",
+        raise CursorInvalidError(
+            "sample_cursor is not one this finding answered for this caller and these "
+            "arguments; start again without it",
             reason="bad_cursor",
         ) from None
+
+
+def _budgets(input: KnowledgeInspectInput) -> check_rules.Budgets:
+    """The size budgets the request sets."""
+    return check_rules.Budgets(input.document_budget_bytes, input.section_budget_bytes)
 
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:

@@ -29,6 +29,7 @@ from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, link_targets, marks_read
 from server.knowledge.app import document_checks as dc
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.check_rules import DEFAULT_BUDGETS
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
 from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import (
@@ -401,7 +402,8 @@ async def test_a_kept_pairs_places_page_one_at_a_time_to_the_end(
         listed += [s.section for s in found.sections]
         if found.next_sample_cursor is None:
             break
-        after = dc.after_key(code, found.next_sample_cursor)
+        scope = dc.cursor_scope(ORG, NS, code, source_uri="", budgets=DEFAULT_BUDGETS)
+        after = dc.after_key(code, found.next_sample_cursor, scope)
     each = 2 if code == "document_link_broken" else 1
     assert listed == ["Own"] * each + ["Kept"] * each
 

@@ -59,7 +59,7 @@ async def test_a_page_asks_once_whatever_the_number_of_places(world: World) -> N
     named = Named("d2.md")
     (f,) = (await _run(named, ["anchor_broken"])).findings
     assert named.asked == [[f"d{n}.md" for n in range(6)]]
-    assert f.count == 6 and "d2.md" not in [s.source_uri for s in f.sections]
+    assert f.count == 5 and "d2.md" not in [s.source_uri for s in f.sections]
 
 
 async def test_the_near_duplicate_rule_asks_once_and_skips_a_left_out_partner(

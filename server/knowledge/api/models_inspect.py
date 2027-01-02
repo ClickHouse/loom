@@ -114,7 +114,9 @@ class KnowledgeInspectInput(ReplyResume, PerItemInput, AudienceInput):
     # full report 5,000.
     finding: str = Field(default="", max_length=64)
     # Where the places of `finding` resume: a finding's `next_sample_cursor`. The finding's
-    # count then covers the places from there on.
+    # count then covers the places from there on. It holds only for the caller it was
+    # served to, with the same namespace, source_uri, budgets and audience: any other
+    # cursor is refused, 422 CURSOR_INVALID.
     sample_cursor: str | None = Field(default=None, max_length=4096)
     # document_over_budget: a document written as text or a repository's document larger
     # than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768).
@@ -553,7 +555,8 @@ class DocumentFinding(FindingContract):
     code: str
     severity: InspectSeverity
     # Live documents that match; for `lexical_ranks_from_text`, the namespace's rankable
-    # chunks, which is its population too.
+    # chunks, which is its population too. A document-check finding counts only the
+    # documents the report names, never a withheld copy.
     count: int
     # count / population (live documents).
     share: float = Field(ge=0.0, le=1.0)
@@ -571,8 +574,9 @@ class DocumentFinding(FindingContract):
     # order (`samples` holds their documents).
     sections: list[FindingSection] = Field(default_factory=list)
     # Pass it as `sample_cursor` with `finding: <code>` for the next places; null when the
-    # places listed are all of them, when `sample_limit` is 0, or when the last one's
-    # document address is too long for a cursor (`skipped` says so).
+    # places listed are all of them, when `sample_limit` is 0, or when the address the
+    # page ends at is too long for a cursor (`skipped` says so). Opaque: sealed, and bound
+    # to the caller, the namespace, source_uri, the budgets and the audience.
     next_sample_cursor: str | None = None
     # anchor_precision_low: each repository and kind below one half, with its remedy.
     repositories: list[LowPrecision] = Field(default_factory=list)

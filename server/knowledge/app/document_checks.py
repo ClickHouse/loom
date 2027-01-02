@@ -24,6 +24,12 @@ a built-from source is judged the same way, so one hidden from the caller or in 
 namespace it cannot read is no longer available whatever its state, and one it is served
 deleted was deleted.
 
+A finding counts and lists only the places of the documents the report names (`Named`):
+a copy of an assigned source nobody verified within the bound, or a document of a native
+source withheld past its deletion bound, gives no count or place. Its cursor resumes after
+the last place it listed, and is sealed and bound to the caller and to what decides the
+places (`cursor_scope`), so a client reads nothing of the position.
+
 `check_texts` checks a checkout's Markdown instead: it parses each text it is sent as the
 repository mirror would (`anchoring.dry_run`), over the document stored at its address
 (whose text it reads), against the trunk's code index and the documents stored now, and
@@ -38,14 +44,17 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from server.auth import reach
 from server.code.app import memory_links
 from server.code.app.repo_scope import Repository, repositories_by_id
 from server.code.domain.index.repo_documents import KIND_TAG, repo_document_of, selector
 from server.code.domain.index.repo_documents import address as repo_address
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import utc_now
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.identity.app.report_rules import RuleContract
+from server.insights.app import audit_pages
 from server.knowledge.api.models_inspect import (
     CheckTextAnchor,
     CheckTextIn,
@@ -95,6 +104,8 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 SOURCE_OP = "knowledge.inspect"
+# The purpose a sample cursor is sealed for (`cursors.seal_bound`).
+_CURSOR_PURPOSE = "inspect-sample-cursor"
 _ONE_DOCUMENT = "a report of one document does not judge a repository"
 _REPOS_MAX = parses.REPOS_OF_NAMESPACES_MAX
 
@@ -279,10 +290,7 @@ _EDGES_READ = "built-from edges"
 # all but flag precision, which counts repositories.
 _COVERED = frozenset(CHECKS) - {"anchor_precision_low"}
 _CROSS_CUT = "links into other namespaces past the first {n} were not checked; the count is a floor"
-_UNPAGED = (
-    "no cursor goes past the last place listed: its document's address is too long for a "
-    "sample cursor"
-)
+_UNPAGED = "no cursor goes past this page: the address it ends at is too long for a sample cursor"
 
 
 @dataclass
@@ -305,7 +313,8 @@ class _Result:
     population: int | None
     places: list[Place] = field(default_factory=list)
     cut: int = 0  # the bound a read stopped at: the count is a floor
-    resume: Key | None = None  # the last key a cut read kept: the next page goes on after it
+    # the last key a cut read kept: a page that listed no place goes on after it (`_page`)
+    resume: Key | None = None
     unchecked: int = 0  # documents whose record is too old or behind their text
     cut_rows: str = "problems"  # what a cut read's rows are
     cross_cut: int = 0  # the bound the read of links into other namespaces stopped at
@@ -337,10 +346,44 @@ _KEY_TYPES: dict[str, tuple[type, ...]] = {
 }
 
 
-def after_key(code: str, cursor: str) -> Key:
-    """The key `cursor` resumes `code`'s places after. CursorError for a cursor another
-    finding, rule version or page key answered."""
-    key = rules.decode_cursor(cursor, code=code, version=CHECKS[code].contract.version)
+def cursor_scope(
+    org: str, namespace: str, code: str, *, source_uri: str, budgets: Budgets
+) -> list[str]:
+    """What a sample cursor of `code` is bound to (`audit_pages.scope`): the op, the caller
+    as it is in `org`, the org and the digest of what decides the code's places, the
+    namespace, the one document, the budgets, the audience the request named, the code
+    and its rule version. So it pages no other caller's report, no other report and no
+    other finding."""
+    filters = {
+        "namespace": namespace,
+        "source_uri": source_uri,
+        "document_bytes": budgets.document_bytes,
+        "section_bytes": budgets.section_bytes,
+        "audience": reach.sent_argument().get("audience", ""),
+        "code": code,
+        "version": CHECKS[code].contract.version,
+    }
+    return audit_pages.scope(SOURCE_OP, org, filters)
+
+
+def cursor_for(scope: Sequence[str], key: Key) -> str | None:
+    """The cursor that resumes after `key`, sealed under `scope` (`cursor_scope`); None
+    when it would pass CURSOR_CHARS_MAX characters. Only a document address makes a key
+    that long: a cut key would resume at or before the page it ends and repeat it."""
+    cursor = seal_bound(_CURSOR_PURPOSE, scope, list(key))
+    return cursor if len(cursor) <= rules.CURSOR_CHARS_MAX else None
+
+
+def after_key(code: str, cursor: str, scope: Sequence[str]) -> Key:
+    """The key `cursor` resumes `code`'s places after, sealed under `scope`
+    (`cursor_scope`). CursorError for a cursor sealed for another caller, report, finding
+    or rule version, an edited one, one holding a key of another shape, and one this build
+    did not seal."""
+    try:
+        position, _ = open_bound(_CURSOR_PURPOSE, scope, cursor)
+    except ValidationError:
+        raise rules.CursorError("not a sample cursor of this report") from None
+    key = rules.cursor_key(position)
     if tuple(type(k) for k in key) != _KEY_TYPES[code] or not key:
         raise rules.CursorError("a cursor of another finding")
     return key
@@ -348,8 +391,9 @@ def after_key(code: str, cursor: str) -> Key:
 
 # The addresses, of those given and in their order, a report names: none of a copy of
 # an assigned source nobody verified within the bound, or of a document of a native
-# source withheld past its deletion bound. The namespace's counts still count them. One
-# call judges a whole list (`copy_freshness.kept`).
+# source withheld past its deletion bound. A finding neither counts nor lists their
+# places; the namespace's totals (a finding's population, the documents not checked)
+# still count them. One call judges a whole list (`copy_freshness.kept`).
 Named = Callable[[Sequence[str]], Awaitable[list[str]]]
 
 
@@ -379,6 +423,12 @@ class _Run:
         self._repo_ids: asyncio.Future[list[str]] | None = None
         self.repos_cut = 0  # set by `repo_ids` when the namespace's scope holds more
         self._over: asyncio.Future[list[parses.OverBudgetRow]] | None = None
+
+    def cursor_scope(self, code: str) -> list[str]:
+        """What this report's cursor of `code` is bound to (`cursor_scope`)."""
+        return cursor_scope(
+            self.org, self.namespace, code, source_uri=self.source_uri, budgets=self.budgets
+        )
 
     async def anchor_broken(self, after: Key | None) -> _Result:
         # one document's rows are read by its address, whatever their repository
@@ -717,8 +767,8 @@ def _measured(row: parses.OverBudgetRow) -> bool:
 
 
 def _cut(read: int, last: Sequence[Place]) -> tuple[int, Key | None]:
-    """A read of more than ROWS_MAX rows keeps ROWS_MAX: the count is a floor, and the next
-    page goes on after the `last` place it kept."""
+    """A read of more than ROWS_MAX rows keeps ROWS_MAX: the count is a floor, and the key
+    of the `last` row it kept is where a page that listed no place goes on (`_page`)."""
     if read <= rules.ROWS_MAX:
         return 0, None
     return rules.ROWS_MAX, last[-1].key if last else None
@@ -935,10 +985,11 @@ async def run_checks(
 @dataclass(frozen=True)
 class _Page:
     result: _Result
-    ahead: list[Place]  # the places after the cursor: what the finding counts
+    # the places after the cursor in the documents the report names: what the finding counts
+    ahead: list[Place]
     listed: list[Place]
     cursor: str | None  # resumes after the last place listed
-    unpaged: bool  # more remain, and the last place's key is too long for a cursor
+    unpaged: bool  # more remain, and the key the page ends at is too long for a cursor
 
 
 async def _page(
@@ -946,21 +997,23 @@ async def _page(
 ) -> _Page:
     """The places of one rule a report counts and lists. A read may hold a few at or
     before the cursor (a document's warnings, the links into other namespaces): only those
-    after it count. Those of a document a read withholds are counted and never named,
+    after it count. Those of a document a read withholds are neither counted nor listed,
     judged in one `named` call for the places after the cursor. A page of near duplicates
-    never splits a group. A report that asks for no samples serves no cursor: the next
+    never splits a group. The cursor resumes after the last place listed, also past a cut
+    read whose places it listed all; past a cut read that held none it resumes after the
+    read's last row, so the paging goes on past rows that hold no place the report names.
+    Either key is sealed. A report that asks for no samples serves no cursor: the next
     page starts where it did."""
-    ahead = [p for p in result.places if after is None or p.key > after]
-    listable: list[Place] = []
-    if sample_limit and ahead:
-        shown = set(await run.named(list(dict.fromkeys(p.source_uri for p in ahead))))
-        listable = [p for p in ahead if p.source_uri in shown]
+    after_cursor = [p for p in result.places if after is None or p.key > after]
+    ahead: list[Place] = []
+    if after_cursor:
+        shown = set(await run.named(list(dict.fromkeys(p.source_uri for p in after_cursor))))
+        ahead = [p for p in after_cursor if p.source_uri in shown]
     whole_groups = code == "near_duplicate_sections"
-    listed, next_key = rules.page(listable, limit=sample_limit, whole_groups=whole_groups)
-    if sample_limit and next_key is None and len(listed) == len(listable):
-        next_key = result.resume
-    version = CHECKS[code].contract.version
-    cursor = None if next_key is None else rules.encode_cursor(code, version, next_key)
+    listed, next_key = rules.page(ahead, limit=sample_limit, whole_groups=whole_groups)
+    if sample_limit and next_key is None and result.resume is not None:
+        next_key = listed[-1].key if listed else result.resume
+    cursor = None if next_key is None else cursor_for(run.cursor_scope(code), next_key)
     return _Page(result, ahead, listed, cursor, unpaged=next_key is not None and cursor is None)
 
 
@@ -1084,7 +1137,7 @@ def _finding(
         )
         for p in page.listed
     ]
-    # a place withheld or past the page leaves `listed` short of `ahead`
+    # a place past the page leaves `listed` short of `ahead`
     partial = (
         result.cut
         or result.cross_cut

@@ -1799,24 +1799,37 @@ is `samples_complete: false`. It also counts the current records with `md_links_
 `skipped` says their links past the 500th were not checked, and the count is a floor. A
 document is never read as clean for want of a record.
 
-**Paging.** Every rule's places sort by their key. A finding lists the first
-`sample_limit` places, and `next_sample_cursor` resumes after the last one listed:
-`finding: <code>` with `sample_cursor` answers that code alone, its count covering the
-places from the cursor on. The cursor is the code, its rule version and the key, base64;
-one of another code or version is refused. A key takes at most 4,096 characters, which
-holds any address of up to about 3,000 UTF-8 bytes: past the last place of a longer
-address no cursor is served and `skipped` says so, since a cut key would resume at or
-before the page it ends and repeat it. A report with `sample_limit: 0` lists nothing and
-serves no cursor. A read stops at 10,000 rows: the count is then a floor, `skipped` says
-so, and the cursor resumes after the last row read. For links the line counts links, not
-problems: the check for repository files held at the head runs after the cut. For
-built-from sources it counts edges, as each source is judged after the cut. The links
-into other namespaces stop at 5,000, which `skipped` names on a line of its own; no
-cursor goes past them. `anchor_broken` and flag precision read the repositories of the
-namespace's scope by id, the first 200 (`repos_of_namespaces`): past them `skipped` says
-the rest were not checked, and the count is a floor. A copy the bound withholds is
-counted and never named, and a report of one withheld copy answers as an address that
-holds nothing.
+**Paging.** Every rule's places sort by their key. A finding counts and lists only the
+places of the documents the report names (`named`, one `copy_freshness.kept` call for the
+places after the cursor): a copy of an assigned source nobody verified within the bound,
+or a document of a native source withheld past its deletion bound, is neither counted nor
+listed, and a report of one such document answers as an address that holds nothing. The
+finding's `population` and the documents `skipped` names as not checked are the
+namespace's totals and still count them. A finding lists the first `sample_limit` places,
+and `next_sample_cursor` resumes after the last one listed: `finding: <code>` with
+`sample_cursor` answers that code alone, its count covering the places from the cursor
+on. The cursor is the key sealed under the signing root (`cursors.seal_bound`, purpose
+`inspect-sample-cursor`), bound to the op, the caller as it is in the org, the org and
+the digest of the namespace, `source_uri`, both budgets, the `audience` the request
+named, the code and its rule version (`document_checks.cursor_scope`, built by
+`audit_pages.scope`). A client reads nothing of the position, and a cursor sealed for
+another caller, report, code or rule version, an edited one, or one not sealed by this
+build is refused with 422 `CURSOR_INVALID` and `reason` `bad_cursor`; rotating the
+signing root retires every cursor the same way. The sealed key is padded to a multiple of
+1,024 bytes, so a cursor holds a key of up to 2,048 UTF-8 bytes (an address of about
+1,900 bytes) within the wire's 4,096 characters: past a longer key no cursor is served
+and `skipped` says so, since a cut key would resume at or before the page it ends and
+repeat it. A report with `sample_limit: 0` lists nothing and serves no cursor. A read
+stops at 10,000 rows, whatever documents they are of: the count is then a floor,
+`skipped` says so, and the cursor resumes after the last place listed, so the next page
+reads again the rows after it that hold no place the report names. A page whose cut read
+holds no such place resumes after the last row read, so the paging goes on past them. For
+links the line counts links, not problems: the check for repository files held at the
+head runs after the cut. For built-from sources it counts edges, as each source is judged
+after the cut. The links into other namespaces stop at 5,000, which `skipped` names on a
+line of its own; no cursor goes past them. `anchor_broken` and flag precision read the
+repositories of the namespace's scope by id, the first 200 (`repos_of_namespaces`): past
+them `skipped` says the rest were not checked, and the count is a floor.
 
 **Flag precision.** For each repository of the namespace's scope the caller reads,
 `check_rules.precision` folds the closed parts by channel, state, change kind,
@@ -3092,8 +3105,9 @@ not be read.
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 - `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
   rules in its parser module.
-- `server/knowledge/app/document_checks.py`: `run_checks`, `CHECKS`, `after_key`;
-  `server/knowledge/domain/check_rules.py`: `CODES`, `encode_cursor`, `page`, `precision`;
+- `server/knowledge/app/document_checks.py`: `run_checks`, `CHECKS`, `cursor_scope`,
+  `after_key`; `server/knowledge/domain/check_rules.py`: `CODES`, `cursor_key`, `page`,
+  `precision`;
   `server/knowledge/domain/md_links.py`: `links`, `target`.
 - `server/knowledge/domain/document_links.py`: `observe`, `plan_derived`, `target_key`;
   `server/knowledge/store/document_links.py`; `server/knowledge/app/link_targets.py`:

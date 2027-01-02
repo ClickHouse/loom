@@ -7,9 +7,6 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -68,8 +65,9 @@ DOCUMENT_BUDGET_BYTES = 32_768  # not a setting: the default; a call sets its ow
 SECTION_BUDGET_BYTES = 8_192  # not a setting: the default; a call sets its own
 ROWS_MAX = 10_000  # not a setting: problem rows one rule reads per call
 CROSS_LINKS_MAX = 5_000  # not a setting: knowledge: links to other namespaces read per call
-# A key's address may take about 3,000 UTF-8 bytes of a cursor; the rest of a key is a
-# number, an anchor key or an edge id.
+# A sealed cursor pads its key to a multiple of 1,024 bytes (`cursors.seal_bound`), so a
+# key of up to 2,048 UTF-8 bytes fits: an address of about 1,900 bytes beside the rest of
+# a key, a number, an anchor key or an edge id.
 # not a setting: the wire's bound on `sample_cursor`
 CURSOR_CHARS_MAX = 4_096
 PRECISION_WINDOW_DAYS = 30  # not a setting: the 30 days anchor_precision_low's wording states
@@ -126,33 +124,14 @@ class CursorError(ValueError):
 KEY_INT_MAX = 2**32 - 1
 
 
-def _b64(text: str) -> str:
-    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
-
-
-def encode_cursor(code: str, version: int, key: Key) -> str | None:
-    """The cursor that resumes `code`'s places after `key`; None when it would pass
-    CURSOR_CHARS_MAX characters. Only a document address can make it that long: a cut key
-    would resume at or before the page it ends and repeat it forever."""
-    text = _b64(json.dumps([code, version, list(key)], separators=(",", ":"), ensure_ascii=False))
-    return text if len(text) <= CURSOR_CHARS_MAX else None
-
-
-def decode_cursor(cursor: str, *, code: str, version: int) -> Key:
-    """The key `cursor` resumes after; CursorError for another code, another rule version
-    or text that is not a cursor, an integer key outside 0..2**32-1 included."""
-    try:
-        found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-    except (binascii.Error, UnicodeDecodeError, ValueError) as e:
-        raise CursorError("not a sample cursor") from e
-    if not (isinstance(found, list) and len(found) == 3 and isinstance(found[2], list)):
+def cursor_key(position: object) -> Key:
+    """The page key a sample cursor's position holds; CursorError for anything but a list
+    of strings and integers in 0..2**32-1."""
+    if not isinstance(position, list) or not all(
+        isinstance(k, str) or (type(k) is int and 0 <= k <= KEY_INT_MAX) for k in position
+    ):
         raise CursorError("not a sample cursor")
-    if found[0] != code or found[1] != version:
-        raise CursorError("a cursor of another finding")
-    key = found[2]
-    if not all(isinstance(k, str) or (type(k) is int and 0 <= k <= KEY_INT_MAX) for k in key):
-        raise CursorError("not a sample cursor")
-    return tuple(key)
+    return tuple(position)
 
 
 def page(

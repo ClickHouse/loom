@@ -1315,16 +1315,20 @@ derived shadow: a document hidden from you gives no finding, count or place. A l
 one, in this namespace or another, counts as missing, and a source a document was built
 from that is hidden from you or in a namespace you cannot read counts as no longer
 available, whether it is live or deleted. A source you are served deleted counts as
-deleted.
+deleted. A copy of a connected source nobody verified within the bound, or a document of
+a source withheld past its deletion bound, is neither counted nor listed in a finding;
+the namespace's totals, such as a finding's `population`, still count it.
 
 `finding: <code>` reports that one check alone, with `sample_limit` places a page;
 `next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a
 document whose address is too long for a cursor, which `skipped` names), and passing it
-as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
-with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
-code that is not one of the eight, `field_combination` for a cursor without `finding`).
-With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
-judged.
+as `sample_cursor` with the same `finding` returns the next ones. The cursor is opaque
+and holds for the caller it was served to, with the same `namespace`, `source_uri`,
+budgets and `audience`: any other cursor is refused with 422 `CURSOR_INVALID` and
+`reason` `bad_cursor`, and the client starts again without it. A `finding` that is not
+one of the eight is refused with 422 `VALIDATION_FAILED` and `reason` `unknown_finding`,
+and a cursor without `finding` with `field_combination`. With `source_uri` the checks
+cover that one document, and `anchor_precision_low` is not judged.
 
 Each repository in `repositories` carries `precision`: the closed code marks of the last
 30 days by channel, state, change kind, definition kind and who closed them (a

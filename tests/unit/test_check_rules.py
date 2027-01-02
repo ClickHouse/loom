@@ -1,11 +1,8 @@
-"""`check_rules`: the document check's codes, its sample cursor and paging, how a
+"""`check_rules`: the document check's codes, its sample cursor's key and paging, how a
 repository's closed marks fold into its flag precision, and how sizes are measured.
 CH-free."""
 
 from __future__ import annotations
-
-import base64
-import json
 
 import pytest
 
@@ -17,8 +14,7 @@ from server.knowledge.domain.check_rules import (
     PartCount,
     Place,
     PrecisionFold,
-    decode_cursor,
-    encode_cursor,
+    cursor_key,
     low_buckets,
     page,
     precision,
@@ -42,45 +38,18 @@ def _part(
     return PartCount(channel, state, change_kind, def_kind, how, closer, format_only, closed)
 
 
-def test_a_cursor_round_trips() -> None:
-    key = ("guide/ä.md", 12)
-    cursor = encode_cursor("document_link_broken", 1, key)
-    assert cursor is not None and "=" not in cursor and len(cursor) <= CURSOR_CHARS_MAX
-    assert decode_cursor(cursor, code="document_link_broken", version=1) == key
-
-
-def test_a_cursor_of_another_code_or_rule_version_is_refused() -> None:
-    cursor = encode_cursor("anchor_broken", 1, ("a.md", "k")) or ""
-    with pytest.raises(CursorError):
-        decode_cursor(cursor, code="derived_from_gone", version=1)
-    with pytest.raises(CursorError):
-        decode_cursor(cursor, code="anchor_broken", version=2)
+def test_a_cursor_key_is_a_list_of_strings_and_unsigned_32_bit_integers() -> None:
+    assert cursor_key(["guide/ä.md", "docs", 12]) == ("guide/ä.md", "docs", 12)
+    assert cursor_key(["a", 2**32 - 1]) == ("a", 2**32 - 1)
 
 
 @pytest.mark.parametrize(
-    "body",
-    [
-        "not base64 at all!",
-        base64.urlsafe_b64encode(b"\xff\xfe").decode(),
-        base64.urlsafe_b64encode(b'{"code": 1}').decode(),
-        base64.urlsafe_b64encode(json.dumps(["anchor_broken", 1, [True]]).encode()).decode(),
-        base64.urlsafe_b64encode(json.dumps(["anchor_broken", 1, [[1]]]).encode()).decode(),
-        base64.urlsafe_b64encode(json.dumps(["anchor_broken", 1, ["a", -1]]).encode()).decode(),
-        base64.urlsafe_b64encode(json.dumps(["anchor_broken", 1, ["a", 2**32]]).encode()).decode(),
-    ],
+    "position",
+    [None, "a.md", {"k": 1}, [True], [[1]], ["a", -1], ["a", 2**32], ["a", 1.5]],
 )
-def test_a_tampered_cursor_is_refused(body: str) -> None:
+def test_a_position_that_is_no_page_key_is_refused(position: object) -> None:
     with pytest.raises(CursorError):
-        decode_cursor(body, code="anchor_broken", version=1)
-
-
-def test_a_key_too_long_for_the_bound_has_no_cursor() -> None:
-    """A cut key would resume at or before the page it ends, so none is served; an
-    address of 3,000 UTF-8 bytes beside the longest rest of a key still has a cursor."""
-    edge = "00000000-0000-4000-8000-000000000001"
-    assert encode_cursor("derived_from_gone", 1, ("ä" * 1_500, edge)) is not None
-    assert encode_cursor("derived_from_gone", 1, ("ä" * 1_600, edge)) is None
-    assert encode_cursor("document_link_broken", 1, ("d" * 4_000, 1)) is None
+        cursor_key(position)
 
 
 def test_page_lists_in_key_order_and_says_more_remain() -> None:

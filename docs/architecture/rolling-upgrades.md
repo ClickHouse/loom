@@ -40942,6 +40942,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A `knowledge.inspect` sample cursor is sealed and bound to its caller and report,
+      and a document-check finding neither counts nor lists a withheld copy** (no
+      migration, no setting, no stored form, no wire field; `document_checks.cursor_scope`,
+      `document_checks.after_key`). N seals `next_sample_cursor` under the signing root,
+      bound to the caller, the org, the namespace, `source_uri`, both budgets, the
+      `audience`, the code and its rule version, and resumes it after the last place the page listed, or after the
+      last row read only past a cut read that held no place the report names. N-1 served
+      the code, its rule version and the key as readable base64, and past a cut read the
+      key of the last row it kept, which could be a copy of an assigned source nobody
+      verified within the bound or a document of a withheld native source. Neither build
+      reads the other's cursor: N refuses N-1's with 422 `CURSOR_INVALID` and `reason`
+      `bad_cursor`, N-1 refuses N's with 422 `VALIDATION_FAILED` and `reason`
+      `bad_cursor`, and a client paging across builds starts again from the first page.
+      Rotating the signing root retires N's cursors the same way. A sealed key is padded
+      to a multiple of 1,024 bytes, so N serves no cursor past a key of more than 2,048
+      UTF-8 bytes, where N-1's held about 3,000, and `skipped` says so. N counts in a
+      finding's `count`, `share` and `severity`, and judges `samples_complete`, over the
+      places of the documents the report names alone, where N-1 counted a withheld
+      document's places too: while both builds serve, one report can count fewer places,
+      or read `info` and `samples_complete: true`, on N where N-1 read `warning` or
+      `false`, and the curator's stored document-check counts follow the build that ran
+      the pass. `population` and the documents not checked count what is stored on both.
+      N reads each rule's rows with the statements N-1 sends; with `sample_limit: 0` it
+      also calls the withhold check once for each rule's places, a tags read where a
+      native withhold applies. It stores nothing, so a rollback needs no step.
+      `tests/unit/test_document_checks.py` and `tests/unit/test_knowledge_inspect.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

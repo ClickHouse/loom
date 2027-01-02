@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +28,7 @@ import pydantic
 import pytest
 
 from server.code.domain.index.repo_documents import KIND_TAG
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, CursorInvalidError, ValidationError
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import (
@@ -49,6 +50,7 @@ from server.knowledge.api.models_inspect import (
     RepoPrecision,
 )
 from server.knowledge.app import anchor_views, document_rules
+from server.knowledge.app import document_checks as dc
 from server.knowledge.app import inspect as ki
 from server.knowledge.app.document_checks import DocumentChecks, TextChecks
 from server.knowledge.app.inspect_living import document_living
@@ -2839,7 +2841,11 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
         findings=[_document_finding("document_link_broken")], rules_run=["document_link_broken"]
     )
     key = ("docs/b.md", "docs", 7)
-    cursor = check_rules.encode_cursor("document_link_broken", 1, key)
+    budgets = check_rules.Budgets(4096, 1024)
+    scope = dc.cursor_scope(
+        "o", "ns", "document_link_broken", source_uri="docs/b.md", budgets=budgets
+    )
+    cursor = dc.cursor_for(scope, key)
     out = await ki.handle_knowledge_inspect(
         _inp(
             finding="document_link_broken",
@@ -2882,6 +2888,12 @@ async def test_under_postgres_a_report_of_one_finding_says_what_clickhouse_lacks
     assert [s for s in out.skipped if s.startswith("documents.projection: 1 document commit")]
 
 
+def _sealed(code: str, key: tuple[str | int, ...]) -> str:
+    """A cursor of `code` sealed for the namespace report `_inp` asks for."""
+    scope = dc.cursor_scope("o", "ns", code, source_uri="", budgets=check_rules.Budgets())
+    return dc.cursor_for(scope, key) or ""
+
+
 @pytest.mark.parametrize(
     ("fields", "reason", "extra"),
     [
@@ -2891,34 +2903,43 @@ async def test_under_postgres_a_report_of_one_finding_says_what_clickhouse_lacks
             {"fields": ["sample_cursor", "finding"]},
         ),
         ({"finding": "near_miss"}, "unknown_finding", {"codes": list(CODES)}),
-        ({"finding": "anchor_broken", "sample_cursor": "not a cursor"}, "bad_cursor", {}),
-        # a cursor of another finding, and one whose key is not that finding's
-        (
-            {
-                "finding": "anchor_broken",
-                "sample_cursor": check_rules.encode_cursor("derived_from_gone", 1, ("a", "1")),
-            },
-            "bad_cursor",
-            {},
-        ),
-        (
-            {
-                "finding": "anchor_invalid",
-                "sample_cursor": check_rules.encode_cursor("anchor_invalid", 1, ("a", "1")),
-            },
-            "bad_cursor",
-            {},
-        ),
     ],
 )
 @pytest.mark.asyncio
-async def test_a_finding_or_cursor_the_check_cannot_answer_is_a_422(
+async def test_a_finding_the_check_cannot_answer_is_a_422(
     stubs: Stubs, fields: dict[str, Any], reason: str, extra: dict[str, Any]
 ) -> None:
     with pytest.raises(ValidationError) as caught:
         await ki.handle_knowledge_inspect(_inp(**fields))
     assert caught.value.status_code == 422
     assert caught.value.extra == {"reason": reason, **extra}
+    assert stubs.calls == {}
+
+
+# The readable form a build before the sealed cursor served, which any client can write.
+_WRITTEN = "WyJhbmNob3JfYnJva2VuIiwxLFsiYSIsImRvY3MiLCJrIl1d"
+
+
+@pytest.mark.parametrize(
+    ("finding", "cursor"),
+    [
+        ("anchor_broken", lambda: "not a cursor"),
+        ("anchor_broken", lambda: _WRITTEN),
+        # a cursor of another finding, and one whose key is not that finding's
+        ("anchor_broken", lambda: _sealed("derived_from_gone", ("a", "1"))),
+        ("anchor_invalid", lambda: _sealed("anchor_invalid", ("a", "1"))),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_cursor_the_check_did_not_seal_for_the_request_is_a_422(
+    stubs: Stubs, finding: str, cursor: Callable[[], str]
+) -> None:
+    """Fails when a cursor another build, finding or key shape answered is read, or is
+    refused with another code, or after a read."""
+    with pytest.raises(CursorInvalidError) as caught:
+        await ki.handle_knowledge_inspect(_inp(finding=finding, sample_cursor=cursor()))
+    assert (caught.value.status_code, caught.value.code) == (422, "CURSOR_INVALID")
+    assert caught.value.extra == {"reason": "bad_cursor"}
     assert stubs.calls == {}
 
 

@@ -5,6 +5,8 @@ samples page. The statements themselves run in test_document_checks_sql.py."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import dataclasses
 import json
 import uuid
 from collections.abc import Callable, Sequence
@@ -12,13 +14,16 @@ from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.domain.index.repos import RegistryUnread
 from server.core import naming
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, CursorInvalidError
+from server.knowledge.api.models_inspect import KnowledgeInspectInput
 from server.knowledge.app import copy_freshness, marks_read
 from server.knowledge.app import document_checks as dc
+from server.knowledge.app import inspect as ki
 from server.knowledge.app.near_duplicates import INLINE_SKIPPED, NearDuplicates, Skipped
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
@@ -30,6 +35,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store.document_links import DerivedSource
 from server.knowledge.store.document_parses import MdLinkRow, OverBudgetRow, ParseCoverage
+from server.operations.base import Role
 from tests.unit.withheld_copies import withhold
 
 ORG, NS = "o", "docs"
@@ -324,6 +330,23 @@ def _by_code(out: dc.DocumentChecks) -> dict[str, Any]:
     return {f.code: f for f in out.findings}
 
 
+def _scope(code: str) -> list[str]:
+    """What a cursor of `code` of the namespace's report, at the default budgets, is bound to."""
+    return dc.cursor_scope(ORG, NS, code, source_uri="", budgets=check_rules.DEFAULT_BUDGETS)
+
+
+def _resume(code: str, cursor: str | None) -> check_rules.Key:
+    """The key `cursor` resumes `code`'s places after, read back as the report that
+    served it reads it: the same caller, namespace, document and budgets."""
+    return dc.after_key(code, cursor or "", _scope(code))
+
+
+def _reader(subject: str) -> AuthInfo:
+    return AuthInfo(
+        subject=subject, org=ORG, namespaces=(NS,), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+
 @pytest.mark.asyncio
 async def test_each_code_is_a_finding_with_its_kind_severity_and_refs(world: World) -> None:
     world.repo_ids = [REPO.repo_id]
@@ -564,12 +587,20 @@ async def test_documents_holding_more_links_than_their_record_keeps_say_so(world
 
 
 @pytest.mark.asyncio
-async def test_withheld_copies_are_counted_and_not_named(world: World) -> None:
+async def test_withheld_copies_are_neither_counted_nor_named(world: World) -> None:
+    """Fails when a withheld copy's place is counted, leaves the samples incomplete or
+    makes the finding a warning, with samples or without: a finding counts and lists the
+    places of the documents the report names."""
     copy = withhold(ORG, NS)
     world.gone = [("a.md", "1", "gone"), (copy, "2", "gone")]
     (f,) = (await _run(["derived_from_gone"])).findings
-    assert f.count == 2 and [s.source_uri for s in f.sections] == ["a.md"]
-    assert not f.samples_complete
+    assert (f.count, f.share, [s.source_uri for s in f.sections]) == (1, 0.25, ["a.md"])
+    assert f.samples_complete and f.next_sample_cursor is None
+    (unlisted,) = (await _run(["derived_from_gone"], sample_limit=0)).findings
+    assert (unlisted.count, unlisted.samples_complete) == (1, False)
+    world.gone = [(copy, "2", "gone")]
+    (f,) = (await _run(["derived_from_gone"])).findings
+    assert (f.count, f.severity, f.sections, f.samples_complete) == (0, "info", [], True)
 
 
 @pytest.mark.asyncio
@@ -628,7 +659,7 @@ async def test_samples_page_by_cursor_until_none_remain(world: World) -> None:
             assert f.samples_complete
             break
         assert not f.samples_complete
-        after = dc.after_key("anchor_broken", f.next_sample_cursor)
+        after = _resume("anchor_broken", f.next_sample_cursor)
     assert pages == 2 and len(seen) == 6
 
 
@@ -649,7 +680,7 @@ async def test_links_page_one_at_a_time_to_the_end_whatever_their_targets(world:
         lines += [s.line for s in f.sections]
         if f.next_sample_cursor is None:
             break
-        after = dc.after_key("document_link_broken", f.next_sample_cursor)
+        after = _resume("document_link_broken", f.next_sample_cursor)
     assert lines == [1, 1, 2] and f.next_sample_cursor is None
 
 
@@ -693,8 +724,110 @@ async def test_a_kept_pairs_places_page_apart_one_at_a_time(world: World, code: 
         assert f.count == 1
         if f.next_sample_cursor is None:
             break
-        after = dc.after_key(code, f.next_sample_cursor)
+        after = _resume(code, f.next_sample_cursor)
     assert names == ["k.md", "k.md"] and f.next_sample_cursor is None
+
+
+# One row at each address for each rule that pages on after the last row a cut read kept.
+ONE_ROW: dict[str, Callable[[World, list[str]], None]] = {
+    "anchor_broken": lambda w, uris: setattr(w, "anchors", [_anchor(u, "k1") for u in uris]),
+    "anchor_invalid": lambda w, uris: setattr(
+        w, "warned", [(NS, u, json.dumps([BAD])) for u in uris]
+    ),
+    "document_link_broken": lambda w, uris: setattr(
+        w, "own", [_link(u, 1, "gone.md") for u in uris]
+    ),
+    "derived_from_gone": lambda w, uris: setattr(w, "gone", [(u, "1", "gone") for u in uris]),
+    "document_over_budget": lambda w, uris: setattr(w, "over", [_over(u, 90_000) for u in uris]),
+    "section_over_budget": lambda w, uris: setattr(
+        w, "over", [_over(u, 100, [("k1", ["S"], 9_000, 0)]) for u in uris]
+    ),
+}
+
+
+def _copies() -> list[str]:
+    """Three copies of a source nobody verified within the bound, in address order: they
+    sort between "a.md" and "z.md"."""
+    return sorted(withhold(ORG, NS, f"doc-{n}") for n in range(3))
+
+
+def _plain(cursor: str) -> str:
+    """What a client reads of `cursor` by decoding it as URL-safe base64."""
+    raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+    return raw.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("code", ONE_ROW)
+@pytest.mark.asyncio
+async def test_a_cut_read_ending_in_withheld_copies_pages_on_after_the_last_place_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """Fails when a cursor names a withheld copy in a form its client can read, or the
+    paging stops short: a read cut among the copies goes on after the last place it
+    listed, a page whose read holds nothing but copies goes on past them, and the place
+    after them is listed."""
+    monkeypatch.setattr(check_rules, "ROWS_MAX", 3)
+    copies = _copies()
+    assert "a.md" < copies[0] and copies[-1] < "z.md"
+    ONE_ROW[code](world, ["a.md", *copies, "z.md"])
+    listed: list[str] = []
+    after = None
+    for page in range(4):
+        (f,) = (await _run([code], after=after)).findings
+        listed += [s.source_uri for s in f.sections]
+        text = f.next_sample_cursor
+        assert not [c for c in copies if text and (c in text or c in _plain(text))]
+        assert f.count == len(f.sections)
+        if text is None:
+            break
+        after = _resume(code, text)
+        if page == 0:
+            assert listed == ["a.md"] and after[0] == "a.md"
+    assert listed == ["a.md", "z.md"] and f.next_sample_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_a_sample_cursor_pages_only_the_caller_report_and_finding_it_was_served_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sample cursor reads back for another caller, namespace, document,
+    budget, audience or finding, or when a cursor in the readable form a client can write
+    is read: each is refused 422 CURSOR_INVALID with reason bad_cursor, before any read."""
+    import server.auth.context as ctx
+
+    caller = {"auth": _reader("ada")}
+    monkeypatch.setattr(ctx, "current_auth", lambda: caller["auth"])
+    world.gone = [("a.md", "1", "gone"), ("b.md", "2", "gone")]
+    (f,) = (await _run(["derived_from_gone"], sample_limit=1)).findings
+    base = {
+        "org": ORG,
+        "namespace": NS,
+        "finding": "derived_from_gone",
+        "sample_cursor": f.next_sample_cursor,
+    }
+    assert ki._check_combination(KnowledgeInspectInput(**base)) == ("a.md", "1")
+    written = base64.urlsafe_b64encode(
+        json.dumps(["derived_from_gone", 1, ["a.md", "1"]]).encode()
+    ).decode()
+    others = [
+        {"namespace": "team"},
+        {"source_uri": "a.md"},
+        {"document_budget_bytes": 4_096},
+        {"section_budget_bytes": 1_024},
+        {"finding": "anchor_broken"},
+        {"sample_cursor": written},
+    ]
+    for other in others:
+        with pytest.raises(CursorInvalidError) as refused:
+            ki._check_combination(KnowledgeInspectInput(**{**base, **other}))
+        assert refused.value.extra == {"reason": "bad_cursor"}, other
+    monkeypatch.setattr(dc.reach, "sent_argument", lambda: {"audience": "group:g1"})
+    with pytest.raises(CursorInvalidError):
+        ki._check_combination(KnowledgeInspectInput(**base))
+    monkeypatch.setattr(dc.reach, "sent_argument", dict)
+    caller["auth"] = _reader("bob")
+    with pytest.raises(CursorInvalidError):
+        ki._check_combination(KnowledgeInspectInput(**base))
 
 
 @pytest.mark.asyncio
@@ -709,8 +842,8 @@ async def test_a_place_whose_address_is_too_long_for_a_cursor_ends_the_paging(
     (f,) = out.findings
     assert len(f.sections) == 1 and f.next_sample_cursor is None and not f.samples_complete
     assert out.skipped == [
-        "derived_from_gone: no cursor goes past the last place listed: its document's "
-        "address is too long for a sample cursor"
+        "derived_from_gone: no cursor goes past this page: the address it ends at is too "
+        "long for a sample cursor"
     ]
 
 
@@ -724,19 +857,19 @@ async def test_a_cut_read_pages_on_after_the_last_row_it_kept(
     (f,) = out.findings
     assert len(f.sections) == 3 and not f.samples_complete
     assert out.skipped == ["derived_from_gone: more than 3 built-from edges; the count is a floor"]
-    after = dc.after_key("derived_from_gone", f.next_sample_cursor or "")
+    after = _resume("derived_from_gone", f.next_sample_cursor or "")
     (rest,) = (await _run(["derived_from_gone"], after=after)).findings
     assert [s.source_uri for s in rest.sections] == ["d3.md", "d4.md"]
     assert rest.next_sample_cursor is None
 
 
 @pytest.mark.asyncio
-async def test_a_cut_edge_read_counts_edges_and_resumes_after_a_served_source(
+async def test_a_cut_edge_read_counts_edges_and_resumes_after_the_last_place_listed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The listing reads every built-from edge and judges the sources after the cut, so the
-    floor counts edges, and the next page goes on after the last edge read, a source the
-    caller is served live included."""
+    floor counts edges, and the next page goes on after the last place listed, reading
+    again the edges of sources the caller is served live that followed it."""
     monkeypatch.setattr(check_rules, "ROWS_MAX", 3)
     world.gone = [(f"d{i}.md", str(i), "live") for i in range(5)]
     world.live = {_source("0"), _source("2")}
@@ -744,8 +877,8 @@ async def test_a_cut_edge_read_counts_edges_and_resumes_after_a_served_source(
     (f,) = out.findings
     assert [s.source_uri for s in f.sections] == ["d1.md"] and f.count == 1
     assert out.skipped == ["derived_from_gone: more than 3 built-from edges; the count is a floor"]
-    after = dc.after_key("derived_from_gone", f.next_sample_cursor or "")
-    assert after == ("d2.md", "2")
+    after = _resume("derived_from_gone", f.next_sample_cursor or "")
+    assert after == ("d1.md", "1")
     (rest,) = (await _run(["derived_from_gone"], after=after)).findings
     assert [s.source_uri for s in rest.sections] == ["d3.md", "d4.md"]
 
@@ -898,18 +1031,44 @@ async def test_the_mark_namespaces_are_read_once_for_a_report(world: World) -> N
     assert len(world.calls["repo_namespaces"]) == len(world.calls["event_namespaces"]) == 1
 
 
-def test_a_cursor_of_another_rule_or_key_shape_is_refused() -> None:
-    """A key without the name that stores its record, as a build before served, is
-    refused as a cursor of another finding."""
+def test_a_cursor_of_another_finding_rule_version_or_key_shape_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cursor reads back only under the scope it was sealed for, holding its finding's
+    key shape: one sealed for another finding or rule version, a key without the name that
+    stores its record, and an edited cursor are refused."""
+    scope = _scope("anchor_invalid")
+    cursor = dc.cursor_for(scope, ("a", NS, 2)) or ""
+    assert dc.after_key("anchor_invalid", cursor, scope) == ("a", NS, 2)
     for key in (("a", "b"), ("a", 2), ("a", 2, NS)):
         with pytest.raises(check_rules.CursorError):
-            dc.after_key("anchor_invalid", check_rules.encode_cursor("anchor_invalid", 1, key))
+            dc.after_key("anchor_invalid", dc.cursor_for(scope, key) or "", scope)
+    low = _scope("anchor_precision_low")
     with pytest.raises(check_rules.CursorError):
-        dc.after_key(
-            "anchor_precision_low", check_rules.encode_cursor("anchor_precision_low", 1, ())
-        )
-    cursor = check_rules.encode_cursor("anchor_invalid", 1, ("a", NS, 2))
-    assert dc.after_key("anchor_invalid", cursor) == ("a", NS, 2)
+        dc.after_key("anchor_precision_low", dc.cursor_for(low, ()) or "", low)
+    with pytest.raises(check_rules.CursorError):
+        dc.after_key("anchor_broken", cursor, _scope("anchor_broken"))
+    with pytest.raises(check_rules.CursorError):
+        dc.after_key("anchor_invalid", cursor[:-4] + "AAAA", scope)
+    check = dc.CHECKS["anchor_invalid"]
+    contract = check.contract._replace(version=check.contract.version + 1)
+    monkeypatch.setitem(dc.CHECKS, "anchor_invalid", dataclasses.replace(check, contract=contract))
+    with pytest.raises(check_rules.CursorError):
+        dc.after_key("anchor_invalid", cursor, _scope("anchor_invalid"))
+
+
+def test_a_key_too_long_for_the_bound_has_no_cursor() -> None:
+    """A sealed cursor pads its key to a multiple of 1,024 bytes: a key of 2,048 UTF-8
+    bytes still has a cursor within the wire's bound, a longer one none, since a cut key
+    would resume at or before the page it ends and repeat it."""
+    scope = _scope("derived_from_gone")
+    edge = "00000000-0000-4000-8000-000000000001"
+    # 2,048 bytes of JSON: 1,002 two-byte characters, the edge id and the brackets
+    fits = dc.cursor_for(scope, ("ä" * 1_002, edge))
+    assert fits is not None and len(fits) <= check_rules.CURSOR_CHARS_MAX
+    assert dc.after_key("derived_from_gone", fits, scope) == ("ä" * 1_002, edge)
+    assert dc.cursor_for(scope, ("ä" * 1_003, edge)) is None
+    assert dc.cursor_for(scope, ("d" * 4_000, edge)) is None
 
 
 @pytest.mark.asyncio
@@ -1050,7 +1209,7 @@ async def test_a_cut_budget_read_pages_on_after_the_last_document(
     (f,) = out.findings
     assert len(f.sections) == 4 and not f.samples_complete
     assert out.skipped == ["section_over_budget: more than 2 problems; the count is a floor"]
-    after = dc.after_key("section_over_budget", f.next_sample_cursor or "")
+    after = _resume("section_over_budget", f.next_sample_cursor or "")
     (rest,) = (await _run(["section_over_budget"], after=after)).findings
     assert [(s.source_uri, s.section) for s in rest.sections] == [("d2.md", "S0"), ("d2.md", "S1")]
     assert rest.next_sample_cursor is None
@@ -1095,7 +1254,7 @@ async def test_a_page_of_near_duplicates_holds_whole_groups(world: World) -> Non
     (first,) = (await _run(["near_duplicate_sections"], sample_limit=2)).findings
     assert [s.group for s in first.sections] == [1, 1, 1] and first.next_sample_cursor
     assert first.count == 5 and not first.samples_complete
-    after = dc.after_key("near_duplicate_sections", first.next_sample_cursor)
+    after = _resume("near_duplicate_sections", first.next_sample_cursor)
     (rest,) = (await _run(["near_duplicate_sections"], sample_limit=2, after=after)).findings
     assert [s.source_uri for s in rest.sections] == ["d.md", "e.md"]
     assert rest.next_sample_cursor is None and rest.count == 2
@@ -1137,9 +1296,9 @@ async def test_a_withheld_copy_is_never_named_as_a_partner(world: World) -> None
     copy = withhold(ORG, NS)
     world.near = NearDuplicates(groups=[_group(1, A, (copy, "k"))])
     (f,) = (await _run(["near_duplicate_sections"])).findings
-    assert [s.source_uri for s in f.sections] == ["a.md"] and f.count == 2
+    assert [s.source_uri for s in f.sections] == ["a.md"] and f.count == 1
     assert f.sections[0].detail == "near-identical to a section of a document not named here"
-    assert copy not in f.sections[0].detail and not f.samples_complete
+    assert copy not in f.sections[0].detail and f.samples_complete
 
 
 @pytest.mark.asyncio
