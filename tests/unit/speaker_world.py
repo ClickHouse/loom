@@ -43,7 +43,7 @@ from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
-    content_speaker,
+    content_erasure,
     discussion_reads,
     document_removals,
     legal_holds,
@@ -579,7 +579,7 @@ class World:
         async def no_content_namespaces(org: str, namespaces: Sequence[str]) -> list[Any]:
             return []  # tests/unit/test_speaker_shards.py stands in for content shards
 
-        monkeypatch.setattr(content_speaker, "placed", no_content_namespaces)
+        monkeypatch.setattr(content_erasure, "placed", no_content_namespaces)
 
         async def insert_items(org: str, erasure_id: str, at: Any, rows: Any, **kw: Any) -> None:
             w.calls.append("record")
