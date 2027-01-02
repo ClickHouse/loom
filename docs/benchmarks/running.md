@@ -2924,10 +2924,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   each bucket's documents) and the loaders' CPU seconds a document they wrote afresh
   (`cpu_s_a_document`), and for each loader its writes in flight, the longest its second
   batch held its loop at a time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and
-  its peak RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved
-  whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
-  A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
-  another; a deal that fails removes the files it wrote.
+  its peak RSS (`peak_rss_mb`), read from `/proc`, so a loader runs on Linux only. Once
+  every loader is done, the load's figures are saved whole in the deal folder
+  (`loaded.json`), with the load's window from its deal to its end. A fresh run refuses a
+  `--deal-dir` that holds an earlier run's files: remove it or name another; a deal that
+  fails removes the files it wrote.
 - A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
   process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
