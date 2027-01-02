@@ -9,15 +9,16 @@ vectors too, and both lose their code rows, chunk terms and queued chunks. Every
 version keeps its postings and pairs, a headless one's too, until the daily step that starts
 the compaction pass, whose rewrite then leaves no masked posting part, and that step leaves
 a deleted version restored since the run; a page of keys a statement, it deletes the rows one
-delete of every handed run's keys would, each page reading only its keys' granules. A
-compaction run whose daily step failed keeps an erased head and names the error, and a step
-whose keys have waited the TTL less the interval and two days stages the erased version
-whose handed run the TTL took again, a restage cut short going on at the next step without
-staging a namespace again, and deletes its postings and pairs. A version restored while a
-run deletes keeps the rows its restore wrote, one whose restore was between its rows and its
-head included, and one whose restore failed after its marker keeps them until its head could
-no longer land, then loses them; no TTL takes a restore's marker, as it does an abandoned
-run's keys. A headless version that no head insert can still land for loses its segments. A
+delete of every handed run's keys would, each page reading only its keys' granules and
+finding its end in reads of about a page of keys each, wherever it starts. A compaction
+run whose daily step failed keeps an erased head and names the error, and a step whose keys
+have waited the TTL less the interval and two days stages the erased version whose handed
+run the TTL took again, a restage cut short going on at the next step without staging a
+namespace again, and deletes its postings and pairs. A version restored while a run deletes
+keeps the rows its restore wrote, one whose restore was between its rows and its head
+included, and one whose restore failed after its marker keeps them until its head could no
+longer land, then loses them; no TTL takes a restore's marker, as it does an abandoned run's
+keys. A headless version that no head insert can still land for loses its segments. A
 dropped namespace's old id loses its rows of every table but its `dropped` `placement` row,
 and its restore markers, batch logs, term statistics and lease rows. An erased head leaves
 only once the masking pass and the centre recompute have read it, and one whose version kept
@@ -67,7 +68,12 @@ from server.knowledge.store import access_groups, shard_writes
 from server.knowledge.store import content_metering as metering
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
-from tests.integration._resources import REPLICA_DOWN, replica_down_since, unique_org
+from tests.integration._resources import (
+    REPLICA_DOWN,
+    ch_client_from_env,
+    replica_down_since,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -653,6 +659,88 @@ async def test_a_page_of_a_handed_run_reads_only_the_granules_of_its_keys(
         assert 2 * await granules(where, params) < whole, whole
     finally:
         await store.drop_run(c, run)
+
+
+@pytest.mark.parametrize(
+    ("per_namespace", "parts"),
+    [
+        pytest.param(960_000, 2, id="one-namespace-in-two-parts"),
+        pytest.param(16_000, 60, id="a-namespace-a-part"),
+        pytest.param(480, 1, id="many-namespaces-in-one-part"),
+    ],
+)
+async def test_a_page_end_of_a_handed_run_reads_about_a_page_of_keys_a_state_wherever_it_starts(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, per_namespace: int, parts: int
+) -> None:
+    """Fails when finding a page's end reads more than about a page of keys for the page's
+    last namespace, a page for the keys before it and a page of each state's keys in it,
+    wherever the page starts: as a read of every state's keys sorted by key did in a
+    namespace of more keys than a page, which it read to its end, so paging a namespace of
+    R keys at M keys a page read about R squared over 2M rows; or as reading each state's
+    keys apart across namespaces does, where a granule holds several namespaces and so
+    every state. The runs hold one namespace, a namespace a part as a restage inserts
+    them, or many namespaces in one part as a run's stage inserts them."""
+    page, granule, total = 40_000, 8192, 960_000
+    monkeypatch.setattr(store, "HANDED_PAGE_ROWS", page)
+    entry = await _namespace("cp-page-end")
+    _, c = await _shard(entry)
+    run = store.new_run()
+    states = sorted(store.DAILY_STATES)
+    # Twenty-four pages of keys, the states interleaved: the nth key is of namespace
+    # 11 + n // per_namespace, in part n // (total / parts).
+    for part in range(parts):
+        await c.execute(
+            "INSERT INTO pass_sets (org_id, ns_id, run, kind, doc_key, content_version, org, "
+            "namespace) SELECT 7, 11 + intDiv(number, {per_namespace:UInt64}), {run:UInt64}, "
+            "{states:Array(String)}[number % length({states:Array(String)}) + 1], "
+            "toFixedString(unhex(leftPad(hex(number), 32, '0')), 16), 1, '', '' "
+            "FROM numbers({total:UInt64}) WHERE intDiv(number, {per_part:UInt64}) = {part:UInt64}",
+            {
+                "per_namespace": per_namespace,
+                "run": run,
+                "states": states,
+                "total": total,
+                "per_part": total // parts,
+                "part": part,
+            },
+            dedup=False,
+        )
+
+    def key(n: int) -> store.Key:
+        return (7, 11 + n // per_namespace, n.to_bytes(16, "big"), 1)
+
+    tag = f"it-page-end-{uuid.uuid4().hex[:12]}"
+    ends: list[store.Key] = []
+    try:
+        after = store.FIRST_KEY
+        while True:
+            with ch.query_tag(f"{tag}-{len(ends)}"):
+                end = await store.page_end(c, run, after)
+            if end is None:
+                break
+            ends.append(end)
+            after = end
+    finally:
+        await store.drop_run(c, run)
+    # The last page is a page of keys: no key past it.
+    assert ends == [key(page * n - 1) for n in range(1, total // page)]
+    client = ch_client_from_env()
+    try:
+        client.command("SYSTEM FLUSH LOGS query_log")
+        found = client.query(
+            "SELECT splitByChar(' ', log_comment)[1] AS page, sum(read_rows) FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String}) "
+            "AND event_date >= yesterday() GROUP BY page",
+            parameters={"tag": tag},
+        ).result_rows
+    finally:
+        client.close()
+    reads = dict(found)
+    pages = [f"{tag}-{n}" for n in range(total // page)]
+    assert sorted(reads) == sorted(pages), reads
+    read = [int(reads[p]) for p in pages]
+    # Those reads, each with a few granules past its page.
+    assert all(r <= (len(states) + 2) * (page + 4 * granule) for r in read), read
 
 
 async def test_a_late_daily_step_stages_again_an_erased_version_whose_handed_run_the_ttl_took(

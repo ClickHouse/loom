@@ -38,6 +38,11 @@ or the embedder.
   `dev/clickhouse_release.sh` resolves, as CI does; another release can have different
   codecs or query behavior. Server, replica and transport behavior belongs in the
   integration suite.
+- **No network.** The hosted embedders count with the cl100k file, which a unit test
+  cannot fetch: `make cl100k` puts it in tiktoken's cache, and `make test-unit` and CI
+  fetch it first. A session started on a path under `tests/unit` without the file stops
+  before any test and says how to get it. A wider run, such as `pytest tests`, loads the
+  unit conftest after its start and fails case by case.
 - **Random order, in parallel.** CI runs the suite with `-n auto -p randomly` on one
   worker process per core and prints the seed first, so a test must pass after any other
   and beside any other. [`tests/README.md`](../../tests/README.md#rules-every-test-keeps)

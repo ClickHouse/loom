@@ -23,11 +23,14 @@ _AUDIT = [
 
 
 class _CH:
-    """ann and the service account `sa:ci-bot` own a namespace each; the audit read answers
-    the rows whose actor the statement names, one per actor."""
+    """ann and the service account `sa:ci-bot` own a namespace each; the audit rows carry no
+    label, and the read of the last events answers the rows whose actor the statement
+    names, one per actor."""
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
         params = params or {}
+        if "loom.audit_log" in sql and "SELECT DISTINCT" in sql:
+            return [{"labels": ""}]
         if "loom.audit_log" in sql:
             named = {v for p in params.values() if isinstance(p, list) for v in p}
             # A read that names no actor reads every actor of the org.
@@ -83,13 +86,13 @@ async def test_last_active_reads_the_actor_a_memory_write_records(
     }
 
 
-async def test_every_subjects_last_activity_is_the_listings_in_one_read(
+async def test_every_subjects_last_activity_is_the_listings_read_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`last_active_by_subject` answers each subject's last activity as the listing does,
     under either form its actor takes, for every subject of the org in one read of the
-    statement the listing sends, without its actor filter; a pipeline's own actor answers
-    for no subject."""
+    statements the listing sends, without their actor filter; a pipeline's own actor
+    answers for no subject."""
     from server.identity.app import admin_users as h
 
     sent: list[str] = []
@@ -101,7 +104,7 @@ async def test_every_subjects_last_activity_is_the_listings_in_one_read(
 
     monkeypatch.setattr(h, "get_client", lambda: _Counting())
     found = await h.last_active_by_subject("o")
-    assert len(sent) == 1
-    assert "actor IN" not in sent[0]
+    assert found is not None and len(sent) == 2
+    assert not any("actor IN" in sql for sql in sent)
     assert (found["ann"], found["sa:ci-bot"]) == (datetime(2026, 9, 3), datetime(2026, 9, 2))
     assert "curator" not in found

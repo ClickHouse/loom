@@ -8,8 +8,10 @@ import type { AuditEntry, Identity, RequestOpts } from "../api";
  *  (`document_source` with `document_day`, YYYY-MM-DD), newest first; namespace admins.
  *  `document_hmacs`: the keyed address hashes the rows were matched on, and
  *  `document_sha256s` the sha256s, which rows an earlier server wrote hold;
- *  `document_sha256_of` the sha256 of the address each keyed hash names. A server a
- *  release behind names the fields in `ignored_args` and answers every row. */
+ *  `document_sha256_of` the sha256 of the address each keyed hash names;
+ *  `documents_withheld` true when deletion rows that name the namespace's documents were
+ *  left out for the caller, whose labels may hide a document they name. A server a release behind
+ *  names the fields in `ignored_args` and answers every row. */
 export async function listDocumentAudit(
   id: Pick<Identity, "org" | "namespace">,
   opts: {
@@ -25,6 +27,7 @@ export async function listDocumentAudit(
   document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
   document_sha256_of?: Record<string, string> | null;
+  documents_withheld?: boolean | null;
   ignored_args?: string[];
 }> {
   const { signal, ...fields } = opts;

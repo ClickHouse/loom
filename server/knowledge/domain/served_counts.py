@@ -10,8 +10,11 @@ copies in their home alone, never in a derived shadow, so a counted copy carries
 set, and one is hidden from a reader only by a removal entry whose rule lapsed. Its row
 records a keyed hash of each removal entry of the namespace whose rule had lapsed when its
 counts were decided (`LABELS_FIELD`), and a reader is served them only where it holds
-every entry the row names. An entry the namespace no longer lists as lapsed serves the
-counts to no reader with a caller.
+every entry the row names. An entry the namespace no longer lists as lapsed, and a null
+list, which names an unknown set of entries, serve the counts to no reader with a caller.
+The `knowledge.delete` row of a retirement page and of a released hold names the lapsed
+entries of its namespace when it was written the same way, and is judged so
+(`listed_served`).
 
 Pure and I/O-free.
 """
@@ -53,7 +56,7 @@ COUNT_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
 AUDIT_EVENTS: Final = frozenset(COUNT_FIELDS)
 # The subject key that holds, sorted, the keyed hash of each lapsed removal entry of the
 # namespace the op's counts were decided under; null where the label state could not vouch
-# for them, which is served as a row that holds no such key.
+# for them, which serves the row's counts to no reader with a caller (`served`).
 LABELS_FIELD: Final = "label_hmacs"
 
 
@@ -77,19 +80,33 @@ def audit_subject(
 def served(subject: Mapping[str, Any], shown: AuditCounts) -> bool:
     """Whether a reader `shown` its counts is served those of `subject`: where it is served
     the counts over the namespace's documents and `labels`, the lapsed entries it holds,
-    holds every one the row names; a request with no caller holds every one. A row whose
-    `LABELS_FIELD` is missing (written by a build that did not record it) or null (written
-    where the label state could not vouch for it) goes where a count over the shadow's
-    documents goes (`AuditCounts.erasures`): to no reader with a caller in an org that may
-    hold a labelled row. A field that is neither null nor a list of strings, which no
-    builder writes, names nothing a reader with a caller can be judged on."""
+    holds every one the row names; a request with no caller holds every one. A row with no
+    `LABELS_FIELD`, which a build that did not record it wrote, goes where a count over the
+    shadow's documents goes (`AuditCounts.erasures`): to no reader with a caller in an org
+    that may hold a labelled row. A null field, written where the label state could not
+    vouch for the entries (unread or past `LABELS_RECORDED_MAX`, and by an earlier build
+    for a request with no caller), names an unknown set of them, and a field that is not a
+    list of strings, which no builder writes, names nothing to judge: neither serves a
+    reader with a caller, whatever the label state holds now."""
     if not shown.documents:
         return False
-    recorded = subject.get(LABELS_FIELD)
-    if recorded is None:
+    if LABELS_FIELD not in subject:
         return shown.erasures
     if shown.labels is None:
         return True
+    recorded = subject[LABELS_FIELD]
     if not (isinstance(recorded, list) and all(isinstance(h, str) for h in recorded)):
         return False
     return shown.labels.issuperset(recorded)
+
+
+def listed_served(subject: Mapping[str, Any], shown: AuditCounts) -> bool:
+    """Whether a reader `shown` its counts is served the count and keyed hashes of a
+    `knowledge.delete` subject that lists its addresses, a retirement page's or a released
+    hold's: one that holds `LABELS_FIELD` as `served` judges a source op's row, so a reader
+    with a caller must hold every entry named and is served no null list, and one an
+    earlier build wrote, which holds no such key, where the reader is served the counts
+    over the namespace's documents now."""
+    if LABELS_FIELD not in subject:
+        return shown.documents
+    return served(subject, shown)
