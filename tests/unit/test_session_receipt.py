@@ -654,30 +654,58 @@ def test_the_cut_of_the_namespaces_served_counts_only_receipts_the_caller_sees(
     assert truncated() is True
 
 
-def test_a_cut_that_cannot_be_counted_leaves_the_receipt_degraded(session: Session) -> None:
+def test_a_cut_that_cannot_be_counted_leaves_the_receipt_degraded(
+    session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
     """Fails when a failed count of the cut past the namespaces found fails the receipt, or
     runs outside the halves' latency budget: the count is read beside the halves, under
     the same statement timeout, and when it fails the receipt answers with no cut marked
-    and notes `cut_unread`."""
+    and notes `cut_unread`. A program's own error there is logged with its traceback, a
+    store's is not. Where the calls are already cut, the count is not sent."""
     found = [f"n{i:03d}" for i in range(513)]
-    bounds: list[float] = []
+    bounds: dict[str, float] = {}
+    failure: list[Exception] = [BackendTimeoutError("late")]
 
     def names(sql: str, params: Any) -> list[dict[str, Any]]:
         if "count() AS n" in sql:
-            bounds.append(statement_timeout_var.get())
-            raise BackendTimeoutError("late")
+            bounds["count"] = statement_timeout_var.get()
+            raise failure[0]
         return [{"ns": ns} for ns in found]
 
+    def cost(sql: str, params: Any) -> list[dict[str, Any]]:
+        bounds["cost"] = statement_timeout_var.get()
+        return session.ledger
+
     session.answers(RECEIPT_NAMES, names)
+    session.answers(LEDGER_COST, cost)
     session.ledger = [ledger_row("team", "request", "1")]
     session.served = [served_row("team", "k", 1)]
     session.readable, session.admin = {"team", *found}, {"team", *found[:-1]}
-    out, noted = ask()
+    with caplog.at_level("ERROR", logger=app.__name__):
+        out, noted = ask()
     assert out.empty_reason == "" and out.cost is not None and out.reads is not None
     assert out.coverage is not None and out.coverage.truncated is False
     assert any(note.startswith("session: cut_unread") for note in noted)
-    [bound] = bounds
-    assert bound > 0  # the halves' statement timeout, where none is 0
+    assert not caplog.records
+    # The count and the cost half ran under one statement timeout; none is 0.
+    assert bounds["count"] == bounds["cost"] > 0
+
+    failure[0] = TypeError("a program's own error")
+    app._RECEIPTS.clear()
+    with caplog.at_level("ERROR", logger=app.__name__):
+        out, noted = ask()
+    assert out.coverage is not None and out.coverage.truncated is False
+    assert any(note.startswith("session: cut_unread") for note in noted)
+    [logged] = caplog.records
+    assert logged.exc_info is not None and logged.exc_info[0] is TypeError
+
+    # More calls' namespaces than one read lists: cut, and the count is not sent.
+    session.answers(LEDGER_NAMES, [{"ns": ns, "conn_of": []} for ns in found])
+    app._RECEIPTS.clear()
+    session.ch.calls.clear()
+    out, noted = ask()
+    assert out.coverage is not None and out.coverage.truncated is True
+    assert session.ch.statements("count() AS n") == [] and not noted
 
 
 def test_servings_a_failed_wait_withheld_answer_its_error_where_nothing_else_shows(

@@ -54,10 +54,7 @@ async def test_a_row_of_another_shadows_live_set_is_another_set_in_clickhouse(
 
 
 # The statement for the shadows b (sets 8), a (7 and 9) and c (none), judging loom.memory
-# and loom.memory_chunks. The shadows and their sets are bound side by side, each shadow's
-# sets as one array literal. The multi-argument unnest pairs each shadow with its own
-# literal, and the materialized CTE casts each literal once, so a correlated read takes the
-# cast array as a value and tests a delivery row against its own shadow's sets alone.
+# and loom.memory_chunks.
 _PINNED = (
     "WITH s AS MATERIALIZED (SELECT t.namespace, t.sets::numeric[] AS sets "
     "FROM unnest($5::text[], $6::text[]) AS t(namespace, sets)) "

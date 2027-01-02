@@ -1276,9 +1276,7 @@ async def shadows_with_other_sets_unpublished(
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
     shadows = bind(sorted(held))
-    # Each shadow's own sets beside it, as an array literal. The materialized CTE casts
-    # each literal once a shadow, and a correlated read takes the cast array as a value, so
-    # a row is tested against its own shadow's sets alone and parses no literal.
+    # One array literal of each shadow's own sets, beside it.
     sets = bind(["{" + ",".join(map(str, held[shadow])) + "}" for shadow in sorted(held)])
     # A marker names its table without the schema; entity summaries leave none.
     named = {t.removeprefix("loom.") for t in tables}

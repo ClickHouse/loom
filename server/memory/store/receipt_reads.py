@@ -1043,8 +1043,8 @@ async def receipt_namespaces(
 
 class Judged(NamedTuple):
     """The namespaces of a read of one session, or of a page of sessions, where `scope`,
-    the caller's label scope over the namespaces it reads (those of the session, or every
-    namespace it reads for a page), may hide a row: there a receipt counts only where the
+    the caller's label scope over the namespaces it reads (those of the session, or those
+    of the page's sessions it reads), may hide a row: there a receipt counts only where the
     caller is served every row of its key (`_EVERY_ROW_SERVED`)."""
 
     scope: LabelScope

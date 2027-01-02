@@ -1782,10 +1782,11 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. So is the count of the cut past 512
-  namespaces served (`session_memory.served_past_cap`), under the same statement timeout; when it
-  fails, it marks no cut and `degraded` notes `session: cut_unread`. The whole receipt is cached for
-  30 seconds per caller, reach, label scope, session and window; a later page checks the reach again.
+  `branch` are empty and `client` is the one the turns name. The count of the cut past 512
+  namespaces served (`session_memory.served_past_cap`) is read beside them too, under the same
+  statement timeout; when it fails, it marks no cut and `degraded` notes `session: cut_unread`. The
+  whole receipt is cached for 30 seconds per caller, reach, label scope, session and window; a later
+  page checks the reach again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone, and
 counts again, as private work, each namespace where the caller's labels may hide a row, a

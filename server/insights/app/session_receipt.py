@@ -15,6 +15,7 @@ and is cut from it."""
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from collections.abc import Awaitable, Mapping, Sequence
@@ -34,7 +35,7 @@ from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import LoomServerError, ValidationError
 from server.core.naming import ANONYMOUS_IDS
 from server.core.session_sql import SessionRows
 from server.core.ttl_cache import TtlCache
@@ -59,6 +60,7 @@ from server.tasks.domain.repo_ref import run_repo_name
 from server.tasks.domain.session_runs import SessionRun
 
 OP = "session.receipt"
+log = logging.getLogger(__name__)
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
 # The furthest back a session is read, as `since_hours` bounds it.
@@ -199,6 +201,7 @@ async def _whole(
         for run, subject in c.connections
         if c.namespace in reach.admin or subject in own.subjects
     }
+    cut = runs_cut or len(called) > store.NAMESPACES_MAX
     whole = await _receipt(
         input,
         rows,
@@ -207,8 +210,9 @@ async def _whole(
         named=named,
         own_actors=own.actors,
         widened=since < asked,
-        cut=runs_cut or len(called) > store.NAMESPACES_MAX,
-        found=served,
+        cut=cut,
+        # Runs or calls already cut: no count of the namespaces served changes the answer.
+        found=() if cut else served,
         unverified=reach.unverified,
     )
     if degradations.keepable():
@@ -367,7 +371,10 @@ async def _halves(
 async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — the other reads still answer
+    except Exception as e:  # the other reads still answer
+        if not isinstance(e, LoomServerError):
+            # A program's own error: the answer degrades and the traceback is kept.
+            log.error("%s: %s failed", OP, effect, exc_info=e)
         degradations.partial("session", effect, e)
         return e
 
