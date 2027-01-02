@@ -40966,7 +40966,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1501. **A `user_id` erasure deletes a verbatim chunk stamped with an empty `user_id` under
+1501. **`inbox.register` refuses another namespace's question inbox name with one 422,
+      registered or not** (no migration, no setting, no stored form, no wire field;
+      `inboxes.handle_inbox_register`). N answers a name that starts with `questions-`,
+      is not the caller's namespace's own question inbox and is not held by the caller's
+      namespace with 422 `VALIDATION_FAILED`, whether or not another namespace registered
+      it. N-1 answers such a name another namespace registered with 409
+      `INBOX_OWNED_ELSEWHERE`, which names the owner to a caller who may read it, and a
+      free one with the same 422. During the upgrade the answer is that of the build of
+      the replica that serves the call; neither build writes an inbox for such a name, and
+      both let a namespace edit a `questions-` inbox it holds. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_task_inbox.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1502. **A `user_id` erasure deletes a verbatim chunk stamped with an empty `user_id` under
       one of the user's `(namespace, key)` pairs, or at the key of a summary built from
       the user's memories, as it deletes one stamped `-`** (no migration, no wire field,
       no stored form; the statements of `memory_chunks.tombstone`, `memory.retire`,
