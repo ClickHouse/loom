@@ -530,6 +530,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
     "server/core/ch_names.py::table_pattern": "none: database names and schema table names",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
+    "server/core/ch_names.py::table_pattern": "none: tables the code names and configured databases",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
     "server/core/field_classes.py::_with_custom": "none: a setting's value",
