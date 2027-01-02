@@ -141,7 +141,10 @@ Under the Postgres authority a view of `server/core/schema/mode_views.py` gets i
 after a file that redefines it and at the end of every run
 ([conversation state](../architecture/storage-layout.md#conversation-state)): a migration
 that changes such a view's columns changes the variant too, which
-`tests/unit/test_mode_views.py` checks.
+`tests/unit/test_mode_views.py` checks. A variant that reads a column a later file than its
+table's own adds names that column in `ModeView.columns`: a fresh run reaches a file that
+redefines the view before the column exists, and the runner then leaves the variant to a
+later file that redefines the view or to the run's end.
 
 Under the Postgres authority a run that is not dry, with files pending or not, ends by
 dropping `memory_code_link_queue_mv` once the code-link worker's first pass has run. The
