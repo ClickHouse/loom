@@ -536,6 +536,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
     "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
+    "server/core/schema/status.py::_scan": "none: migration filenames and baseline numbers",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/secrets_at_rest.py::_mac_key": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
