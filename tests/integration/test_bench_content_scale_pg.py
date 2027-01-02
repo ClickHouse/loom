@@ -58,11 +58,12 @@ code rows, postings and chunk terms, a pass cut short included, and the load wri
 documents again, the search reading by key what it read before in as many rescoring rounds.
 Rung H1's own legs on one pooled shard, each writing the section its gate line reads with
 every check measured but the cache's. And one loader over long text at the hosted defaults:
-its peak RSS after 2,000 documents within 20% of that after 400, both counted past its first
-batch."""
+its peak RSS while its documents 1,801 to 2,000 land within 20% of that while 201 to 400
+land, each from the RSS at its span's start."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import json
@@ -434,11 +435,11 @@ async def _no_mark(n: int) -> None:
 
 
 def _h1_args(
-    shards: Shards, out: Path, documents: int, corpus: str, **changes: Any
-) -> SimpleNamespace:
+    shards: Shards, out: Path, *, documents: int, corpus: str, **changes: Any
+) -> argparse.Namespace:
     """A rung H1 run's arguments for one loader of `documents` from `corpus` at the hosted
     defaults (`--batch` 200, writes in flight from the second batch, 8 embedding calls at
-    once) on the test's services, with `changes` over them."""
+    once) on the test's services, with `changes` over them: each names one of them."""
     args = {
         "rung": "H1",
         "leg": None,
@@ -461,7 +462,8 @@ def _h1_args(
         "training_wait": 120.0,
         "embed_concurrency": 8,
     }
-    return SimpleNamespace(**(args | changes))
+    assert changes.keys() <= args.keys(), changes.keys() - args.keys()
+    return argparse.Namespace(**(args | changes))
 
 
 @pytest.mark.parametrize("generated", [True, False], ids=["generator", "real"])
@@ -508,8 +510,8 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
     args = _h1_args(
         shards,
         tmp_path / "h1.json",
-        total,
-        "generator" if generated else "real",
+        documents=total,
+        corpus="generator" if generated else "real",
         rig=str(rig_out),
         texts=str(texts),
         queries=queries,
@@ -518,7 +520,7 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
         embed_concurrency=2,
     )
     marked: list[tuple[int, int, int]] = []
-    alone = SimpleNamespace(**{**vars(args), "loaders": 1, "out": str(tmp_path / "one.json")})
+    alone = argparse.Namespace(**{**vars(args), "loaders": 1, "out": str(tmp_path / "one.json")})
 
     async with load.writing():
         single = hosted.Run(alone, one, hosted.layouts(total), await source(), exhaustive_rows=0)
@@ -654,8 +656,8 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
         args = _h1_args(
             shards,
             tmp_path / f"h1-{total}.json",
-            total,
-            "generator",
+            documents=total,
+            corpus="generator",
             rig=str(rig_out),
             in_flight=2,
             embed_concurrency=2,
@@ -671,17 +673,16 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
     assert many <= 1.2 * few, peaks
 
 
-def _peaks_past_warm_up(
-    run: hosted.Run, warm_up: int, counts: Sequence[int], stop: threading.Event
+def _peaks_while_landing(
+    run: hosted.Run, spans: Sequence[tuple[int, int]], stop: threading.Event
 ) -> dict[int, int]:
-    """The peak RSS in MB of the one loader process the load starts once each of `counts`
-    documents landed, as its buckets' records say, read every 0.2 s from outside until
-    `stop` is set. Its high-water mark is set back to its RSS once `warm_up` documents
-    landed, so what the warm-up held at once is not counted."""
+    """The peak RSS in MB of the one loader process the load starts while each span of
+    documents lands, as its buckets' records say, by the span's last count. For a span
+    `(first, last)` its high-water mark is set back to its RSS once `first` documents landed
+    and read once `last` did, every 0.2 s from outside until `stop` is set."""
     earlier = {p.pid for p in multiprocessing.active_children()}
     # The load deals the documents, then starts exactly one child process: the loader.
-    # Listing the children also reaps one that exited, and the load's join of it still
-    # returns its exit code.
+    # Listing the children reaps one that already exited; the load still reads its exitcode.
     started: list[int] = []
     while not started:
         if stop.wait(0.2):
@@ -692,19 +693,20 @@ def _peaks_past_warm_up(
     folder = loaders.deal_folder(run.args)
     buckets = [(ns, b) for ns, b, _ in run.results["deal"]["sizes"]]
 
-    def landed() -> int:
-        return sum(loaders.read_record(folder, key).written for key in buckets)
+    def waited(n: int) -> bool:
+        while sum(loaders.read_record(folder, key).written for key in buckets) < n:
+            if stop.wait(0.2):
+                return False
+        return True
 
-    while landed() < warm_up:
-        if stop.wait(0.2):
-            return {}
-    Path(f"/proc/{pid}/clear_refs").write_text("5")
     peaks: dict[int, int] = {}
-    while len(peaks) < len(counts) and not stop.wait(0.2):
-        now = landed()
-        for n in counts:
-            if now >= n and n not in peaks:
-                peaks[n] = loaders.high_water_mb(pid)
+    for first, last in spans:
+        if not waited(first):
+            break
+        Path(f"/proc/{pid}/clear_refs").write_text("5")
+        if not waited(last):
+            break
+        peaks[last] = loaders.high_water_mb(pid)
     return peaks
 
 
@@ -712,13 +714,15 @@ def _peaks_past_warm_up(
 async def test_a_loaders_peak_rss_on_long_text_after_2000_documents_is_within_a_fifth_of_400(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """One loader over documents of about 10 windows at the hosted defaults: `--batch`
-    200, writes in flight from its second batch and 8 embedding calls at once. Past its
-    first batch, which opens its connections and starts its threads, its peak RSS after
-    2,000 documents is within 20% of its peak after 400. A glibc malloc arena keeps what
-    was freed in it, so without the loader's cap on arenas (`fewer_arenas`) each thread's
-    arena holds what its batches built and the peak grows with the documents written. The
-    load writes a batch past 2,000, so its process still runs when that peak is read."""
+    """One loader over documents of about 10 windows at the hosted defaults: `--batch` 200,
+    writes in flight from its second batch and 8 embedding calls at once. Its peak RSS while
+    documents 1,801 to 2,000 land is within 20% of its peak while documents 201 to 400 land.
+    Each peak counts from the RSS at its span's start, so each covers one batch, and the
+    first batch, which opens its connections and starts its threads, is not counted. A glibc
+    malloc arena keeps what was freed in it, so without the loader's cap on arenas
+    (`fewer_arenas`) each thread's arena holds what its batches built and the RSS grows with
+    the documents written. The load writes a batch past 2,000, so its process still runs
+    when the later peak is read."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rss-long"))
     monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
     batch, few, many = 200, 400, 2000
@@ -726,13 +730,14 @@ async def test_a_loaders_peak_rss_on_long_text_after_2000_documents_is_within_a_
     entries = await load.place(shards.pooled[0])
     texts = tmp_path / "corpus.jsonl"
     _real_corpus(texts, total + 10)
-    args = _h1_args(shards, tmp_path / "h1.json", total, "real", texts=str(texts), batch=batch)
+    args = _h1_args(
+        shards, tmp_path / "h1.json", documents=total, corpus="real", texts=str(texts), batch=batch
+    )
     source = await hosted.real_source(texts, entries[hosted.FIXED].models[0], 2)
     run = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=0)
     stop = threading.Event()
-    watch = asyncio.create_task(
-        asyncio.to_thread(_peaks_past_warm_up, run, batch, [few, many], stop)
-    )
+    spans = [(few - batch, few), (many - batch, many)]
+    watch = asyncio.create_task(asyncio.to_thread(_peaks_while_landing, run, spans, stop))
     try:
         async with load.writing():
             loaded = await loaders.load_over_processes(run, total, [], _no_mark)

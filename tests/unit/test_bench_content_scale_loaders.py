@@ -831,6 +831,7 @@ def test_the_lags_p99_is_the_wake_a_hundredth_of_them_are_later_than() -> None:
     assert loaders.lag_p99_s({12: 1}) == 0.012
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the process's status under /proc")
 async def test_a_loader_records_its_loops_lag_and_peak_rss_and_stops_past_the_bound(
     monkeypatch,
 ) -> None:
