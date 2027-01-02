@@ -2763,9 +2763,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
     `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
     user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
-    the services and their backups, with which the gate finds the writer's service and the
-    servers read its backup configuration. It is not the ladder's key, which stops and
-    deletes the services, and no server gets that one.
+    the services and their backups, with which the gate finds the writer's service, matched
+    by the host's first DNS label as the run matches it, and the servers read its backup
+    configuration. It is not the ladder's key, which stops and deletes the services, and no
+    server gets that one.
 - The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
   under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
   `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
@@ -2809,10 +2810,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     tasks stay within a tenth of those asked; past that no task starts and the verdict stays
     unresolved. No row is written when no agent searched the shard path's tool. The verdict
     passes when the paired bootstrap's lower bound of the shard path's success minus today's
-    stays above -3 points over 300 tasks or more. Each reply's model dollars, priced from
-    its usage, are saved in the results' spend as they arrive, beside the spend an earlier
-    run saved in `--out`; a reply whose usage has no price, or whose usage by model holds
-    fewer tokens than its totals, stops the run.
+    stays above -3 points over 300 tasks or more. Each run's model dollars are saved in the
+    results' spend as it ends, beside the spend an earlier run saved in `--out`: priced from
+    its reply's usage or, for a run that ended with no reply, from the usage file its
+    request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
+    no reply and no usage file, usage with no price, or usage by model that holds fewer
+    tokens than its totals stops the run. The usage files are in a temporary directory,
+    removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
@@ -2865,6 +2869,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   about 42 hours, with the loaders' peak RSS about 81 GB in all. Below 54 the busiest holds
   more: 2 million documents at 50 to 53 loaders, about 51 hours of real text, and 2.5
   million at 40 to 46, about 64 hours.
+- Each loader keeps at most two glibc malloc arenas. Without that cap glibc gives a thread
+  an arena of its own, up to eight a core, and an arena keeps what was freed in it: on
+  documents of about 10 windows, one loader's peak RSS while a batch landed grew from about
+  1.5 GB at 400 documents to 2.1 GB at 2,000. With the cap it stayed about 1.3 to 1.4 GB at
+  both.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
@@ -2915,8 +2924,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services, at their prices, or, when it was killed before it
-  logged its spend, the hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it logged
+  its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the
+  resumed run's when it recorded none.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -3029,26 +3039,43 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   of `heads` and `postings` are rows read a thread-second over every merge the part log
   holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
-  run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them one at a time in the reverse
-  of the order `--service` names them, each gone before the next, since Cloud deletes a
-  service after the call answers and a warehouse's first service only once its others are
-  gone; a delete it refuses is tried again once another is gone. The insert service, the
-  warehouse's first, is named first: the delete order and `drop --service`'s refusal below
-  take the first service named to be the warehouse's first. A drop counts a service the API
-  no longer finds as gone, as when Cloud finished its delete after the drop stopped waiting:
-  the run read each service before it started. A service left standing is named and recorded
-  as kept, with no endpoints, so `drop` and `guard` find it. With `--keep-services` it keeps
-  them instead, so the leakage suite, the fault gate's cases that act on the ClickHouse
-  service and the other gates that need the loaded rung run on them; `drop` then stops and
-  deletes them, and adds the hours since the run kept them to the results' spend at their
-  prices. `drop --service <id>` drops that service alone and leaves the others kept with
-  their endpoints, so the search service goes before the migration suite, which needs the
-  writer alone; it refuses the first service the run recorded while another stays kept. A
-  drop that takes a service adds the hours since the last one to the spend at the prices of
-  every service kept over them, so no two entries hold the same hour. A service a drop
-  leaves standing stays kept for the next `drop`. A drop acts only on the service ids the
-  run recorded, never on a name or a prefix, and refuses an id they do not hold.
+  run that fails keeps what it measured, and the results once before the run spends, with
+  its start and what it runs on (`running`: `--cloud-org`, each `--service` at its price and
+  `--hourly-usd`). On the way out, whether the run ended or failed, it logs its spend,
+  records its services as kept from then, with no endpoints, until its drop takes them, and
+  stops them, then deletes them one at a time in the reverse of the order `--service` names
+  them, each gone before the next, since Cloud deletes a service after the call answers and
+  a warehouse's first service only once its others are gone; a delete it refuses is tried
+  again once another is gone. The insert service, the warehouse's first, is named first: the
+  delete order and `drop --service`'s refusal below take the first service named to be the
+  warehouse's first. A drop counts a service the API no longer finds as gone, as when Cloud
+  finished its delete after the drop stopped waiting: the run read each service before it
+  started. A service left standing is named and stays kept, as do all of them when the run
+  is killed in its drop's waits, so `drop` and `guard` find them. Every id, `--cloud-org`'s
+  too, reaches the Cloud API quoted as one path segment, so an id such as `abc/backups` or
+  `..` addresses no other resource. With `--keep-services` it keeps them instead, so the
+  leakage suite, the fault gate's cases that act on the ClickHouse service and the other
+  gates that need the loaded rung run on them; `drop` then stops and deletes them, and adds
+  the hours since the run kept them to the results' spend at their prices.
+  `drop --service <id>` drops that service alone and leaves the others kept with their
+  endpoints, so the search service goes before the migration suite, which needs the writer
+  alone; it refuses the first service the run recorded while another stays kept. A drop that
+  takes a service adds the hours since the last one to the spend at the prices of every
+  service kept over them, so no two entries hold the same hour. A service a drop leaves
+  standing stays kept for the next `drop`. A drop acts only on the service ids the run
+  recorded, never on a name or a prefix, and refuses an id they do not hold.
+- A run killed before it logged its spend (with `SIGKILL`, by the out-of-memory killer or
+  with its host) leaves its start and `running` in the results. `drop` and `guard` take
+  those services: they add the hours since the run started to the spend at its
+  `--hourly-usd` (`services of a run killed before its spend, until dropped`, which counts
+  the embedder and the hours past the kill, as a resumed run counts them) and keep the
+  services from then, at their prices, then drop or meter them as kept ones. A run holds a
+  lock on its results (`<out>.run`) while it lives, which the kernel lets go of however it
+  dies. `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
+  `run` on the same `--out`. `drop`, and each reading of a guard, hold the lock too, over
+  the drop, so no run resumes on services being deleted. A guard's reading skips while a
+  resumed run holds the lock, as that run meters itself, and takes the services of a run
+  killed since.
 - The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
   results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
   reaching the cap it stops its work, saves its results, drops its services even with
@@ -3057,16 +3084,27 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   are kept, `guard --results F` reads the same meter every minute: the results' spend, the
   spend of each `--spend-file` (the answers', whose model dollars are not hourly), and
   each kept service's hours at its price; a spend file not written yet counts as none, and
-  the guard and the suites name it when they start. At the cap the guard drops every kept
-  service, drops one left standing again at the next reading, and exits 1 once they are
-  gone; it exits 0 once a `drop` took them all before the cap. A suite takes the hours it
-  will keep the services (`--hours`, an estimate) and refuses to start when those hours at
-  the kept services' prices pass what the cap leaves of the same meter. The fault gate and
-  the answers take no estimate, as the answers' model dollars are not known before they
-  run, and the guard drops the services under them at the cap. The answers' agents read
-  the meter too, the run's results (`--results`) with their own spend, before their tasks
-  start, as each reply arrives and once they end, and stop without writing their row at
-  the cap or once a drop took a service they run on.
+  the guard and the suites name it when they start. At the cap the guard saves the dollars
+  it reached (`reached`) in the results, then drops every kept service, drops one left
+  standing again at the next reading, and exits 1 once they are gone; it exits 0 once a
+  `drop` took them all before the cap. A suite takes the hours it will keep the services
+  (`--hours`, an estimate) and refuses to start when those hours at the kept services'
+  prices pass what the cap leaves of the same meter. The fault gate and the answers take no
+  estimate, as the answers' model dollars are not known before they run, and the guard drops
+  the services under them at the cap. The answers' agents read the meter too, the run's
+  results (`--results`) with their own spend, before their tasks start, as each run ends and
+  once they end. They stop without writing their row at the cap, as soon as the guard has
+  saved `reached` (whatever spend files either meter reads), or once a drop took a service
+  they run on. The meter reads a run's model dollars only once the run ends, so the agents'
+  spend can pass the cap by up to `--agent-concurrency` whole runs' model dollars, each up
+  to `--agent-seconds` of calls: the run whose dollars reached it and the runs in flight
+  beside it, whose completed calls are added after the stop. When the guard reads other
+  spend files, the answers also run on until its next reading saves `reached`, up to a
+  minute of the agents' spend. Set `--spend-cap-usd` below the hard limit by at least that
+  much. Apart from that, a run killed in flight, at the stop or at `--agent-seconds`, is
+  priced from its usage file, which misses the model call it was in: the results' spend
+  misses one call for each such run, and those killed at `--agent-seconds` before the stop
+  widen the margin by that call.
 
 #### Rung H2
 
@@ -5197,15 +5235,16 @@ both can be the agent under test: the contract names no agent product and no pro
 
 ### The request
 
-`build_request(task, endpoint, budget)` builds it and raises `ValueError` for a missing
-required key or a budget out of range.
+`build_request(task, endpoint, budget, usage_file=None)` builds it and raises `ValueError`
+for a missing required key or a budget out of range.
 
-| Field      | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `contract` | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `task`     | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
-| `endpoint` | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
-| `budget`   | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| Field        | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contract`   | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `task`       | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
+| `endpoint`   | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
+| `budget`     | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+| `usage_file` | Optional: a path on the harness's host. Every command given one writes its usage there first, before anything else, with no call yet, and a command that calls a model writes it again after each call; each write replaces the file whole (a sibling file, then a rename) with `{"models", "usage"}` as the reply's fields. A run that ends with no reply and no file leaves a spend the harness cannot count.                |
 
 ### The reply
 
@@ -5220,6 +5259,12 @@ output is this one document, surrounding whitespace aside.
 | `models`        | Required: the names of the models the command used; empty for a scripted command.                                                                                                                                                               |
 | `configuration` | A flat map whose values are numbers, booleans or strings of at most 200 characters, at most 4 KiB as JSON. A harness prints it in its report. Empty when absent.                                                                                |
 | `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
+
+A reply's `usage` is its run's usage of record, and a usage file prices a run that ended
+without a reply. `read_usage(path, secrets)` reads the file as the reply's fields are read,
+and reads no more of it than of standard output: `None` when the command wrote none, and
+`ReplyError` naming the file for anything else. The error quotes the first 200 characters
+of a file outside the reply's shape, with every token of `secrets` replaced by `***`.
 
 `bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
 document, with made-up names. An implementation of the contract tests against these two
@@ -5261,8 +5306,10 @@ the process group is killed before the call returns, so no process of the group 
 it; a process that left the group is not ended. The result names the program (the base
 name of the first argument, never the arguments), the seconds the run took and, for the
 two failures, why: the detail ends with the last 2,000 characters of standard error, with
-every token replaced by `***`. Process groups and signals are POSIX: the module runs on
-Linux and macOS.
+every token replaced by `***`. A harness prices a run that ends with no reply, a failure or
+a run it cancelled, from its usage file (`usage_file`), which holds the model calls that
+completed: a call the command was in when it was killed is not counted. Process groups and
+signals are POSIX: the module runs on Linux and macOS.
 
 ### The run label
 
@@ -5281,9 +5328,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
   < bench/fixtures/agent_command/request.json
 ```
 
+The sample request names the usage file `/tmp/usage-run-0001.json`, which the agent writes
+before its first call. On a host where another user already holds that file, run it on a
+copy of the request with another `usage_file`.
+
 As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
 `run_agent(request, post, token)` is the same agent in process.
 
+- When the request names a `usage_file`, it writes its usage there first, with no call yet,
+  as the contract asks of every command. It calls no model, so it never writes it again.
 - It makes one call of each operation in `endpoint.ops`, in order, with the task's
   `request` as `query`: `memory.search` on `endpoint.namespace` for `endpoint.agent` (else
   every agent), and `knowledge.search` on the first of `endpoint.namespaces` (else

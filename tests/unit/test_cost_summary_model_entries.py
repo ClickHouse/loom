@@ -18,6 +18,7 @@ from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.observability.cost_accumulator import _Accumulator
+from server.observability.store.event_reads import hold_serving_none
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -170,6 +171,7 @@ def test_marked_spend_needs_include_marked() -> None:
     where, params = cost_store.summary_where(
         "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
 
     def rows(include_marked: bool) -> list[Any]:
         return asyncio.run(
@@ -320,6 +322,7 @@ def _scan(ch: LocalCH, *, dims: list[str]) -> list[dict[str, Any]]:
     where, params = cost_store.summary_where(
         "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
+    params.update(hold_serving_none())  # the summary binds the ledger labels it serves
     return asyncio.run(
         cost_store.summary_rows(
             where,

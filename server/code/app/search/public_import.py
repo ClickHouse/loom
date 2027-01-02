@@ -14,10 +14,9 @@ from symtable import SymbolTable, symtable
 from starlette.exceptions import HTTPException
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
-from server.code.app.index import gitrepo
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
-from server.code.app.read import _verified_blob
+from server.code.app.read import PreviewReader, _preview_batch, _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
 from server.code.app.search.python_bindings import (
     binding_counts,
@@ -35,7 +34,7 @@ from server.code.domain.extract.lang_python import (
     join_spec,
     module_scope,
 )
-from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
 from server.code.domain.units import CodeUnit, _without_repeated_context
 from server.code.store.index import CodeRepo
 from server.core import ch, request_work
@@ -454,16 +453,23 @@ class RankedSources:
     match: Callable[[dict[str, str]], str | None]
 
 
-async def _verify(
-    repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan | RankedSources
-) -> str | None:
+def module_repository(org: str, ns: str) -> RepoConfig | None:
+    """Only a locally indexed, whole repository can establish a package export."""
     cfg = repo_for_namespace(org, ns)
-    if (
-        not cfg
-        or not under_prefixes(cfg.path_prefixes, "")
-        or externally_indexed(cfg)
-        or not (directory := await present_dir(cfg))
-    ):
+    if not cfg or not under_prefixes(cfg.path_prefixes, "") or externally_indexed(cfg):
+        return None
+    return cfg
+
+
+async def _verify(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    head: str,
+    plan: _Plan | RankedSources,
+    reader: PreviewReader | None,
+) -> str | None:
+    if not (cfg := module_repository(org, ns)) or not (directory := await present_dir(cfg)):
         return None
     paths = plan.packages | set(plan.modules)
     if isinstance(plan, _Plan) and plan.related:
@@ -474,7 +480,7 @@ async def _verify(
         for row in files.values()
     ):
         return None
-    async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
+    async with aclosing(await _preview_batch(directory, reader)) as batch:
         texts = {}
         for path in sorted(paths if isinstance(plan, RankedSources) else plan.packages):
             data, _ = await _verified_blob(
@@ -586,6 +592,7 @@ async def _verified_symbol(
     *,
     commit: str = "",
     deadline: Budget | None = None,
+    reader: PreviewReader | None = None,
 ) -> str | None:
     if seconds <= 0:
         return None
@@ -593,7 +600,7 @@ async def _verified_symbol(
     async def build(head: str) -> str | None:
         if (commit and head != commit) or not re.fullmatch("[0-9a-f]{40}", head):
             return None
-        return await _verify(repo, org, ns, head, plan)
+        return await _verify(repo, org, ns, head, plan, reader)
 
     started = time.monotonic()
     try:
@@ -647,7 +654,10 @@ async def _ranked_export(
         # An unverified order must not answer a later call with more time.
         degradations.unkeepable()
         return None
-    return await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
+    # A timed-out check can cancel the pending reader. No later check
+    # should wait on that task or share a partially read reply.
+    reader, st.result.preview_reader = st.result.preview_reader, None
+    return await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline, reader=reader)
 
 
 async def binds_helper(

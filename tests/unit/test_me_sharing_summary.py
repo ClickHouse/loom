@@ -267,6 +267,8 @@ class _EventsCH:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         from server.core import request_work
 
+        if "SELECT DISTINCT row_labels" in sql:
+            return []  # the ledger's labels, read as private work: none here
         self.sql.append(sql)
         params = params or {}
         if "SELECT namespace, role, granted_at" in sql:
@@ -409,6 +411,8 @@ class _WorldCH:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         from server.core import request_work
 
+        if "SELECT DISTINCT row_labels" in sql:
+            return []  # the ledger's labels, read as private work: none here
         params = dict(params or {})
         self.sent.append((" ".join(sql.split()), params))
         if "SELECT namespace, role, granted_at" in sql:

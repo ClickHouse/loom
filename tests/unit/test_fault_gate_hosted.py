@@ -117,16 +117,18 @@ def test_the_gate_job_service_and_sidecars_agree() -> None:
 def test_the_gate_imports_without_pytest() -> None:
     """The gate image holds no pytest: every module the gate imports, at the top of a file
     or in a function, loads with it blocked, as the image build checks. Of `scripts/` the
-    image copies the gate and its package alone (deploy/fault-proxy/Dockerfile)."""
+    image copies the gate and its package alone, and of `bench/` one module
+    (deploy/fault-proxy/Dockerfile)."""
     code = (
         "import sys\n"
         "sys.modules['pytest'] = None\n"
         "from scripts.gates.testsupport.fault_gate import image\n"
         "image.imports()\n"
         "copied = {'scripts', 'scripts.gates', 'scripts.gates.fault_gate',"
-        " 'scripts.gates.testsupport', 'scripts.gates.testsupport.fault_gate'}\n"
-        "print(*sorted(m for m in sys.modules if m.split('.')[0] == 'scripts' and m not in copied"
-        " and not m.startswith('scripts.gates.testsupport.fault_gate.')))\n"
+        " 'scripts.gates.testsupport', 'scripts.gates.testsupport.fault_gate',"
+        " 'bench', 'bench.content_scale_cloud'}\n"
+        "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('scripts', 'bench')"
+        " and m not in copied and not m.startswith('scripts.gates.testsupport.fault_gate.')))\n"
     )
     # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
     path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])

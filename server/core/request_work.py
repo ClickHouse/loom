@@ -158,6 +158,10 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # `row_namespace` when the row's id is held in that namespace's derived shadow alone
+    # (`note_row_in_shadow`), so the row the call acts on carries a label before the read
+    # that serves it notes which.
+    row_in_shadow: tuple[str, str] | None = None
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
@@ -606,6 +610,26 @@ def note_row_namespace(org: str, namespace: str) -> None:
         bag.row_namespace = (org, namespace)
 
 
+def note_row_in_shadow(org: str, namespace: str) -> None:
+    """Note that the row of (org, namespace), the pair `note_row_namespace` keeps, is held in
+    the namespace's derived shadow alone, or by the namespace with a removal entry
+    (`id_namespace.namespace_for_id`): until the read that serves the row notes its label
+    (`audit_label.note`), the rows the call leaves there carry an entry no reader is
+    served (`audit_label.held_fields`), so a call that fails in between leaves none to
+    every reader."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_in_shadow = (org, namespace)
+
+
+def row_in_shadow() -> tuple[str, str] | None:
+    """The pair `note_row_in_shadow` kept, while it is still `row_namespace`; None else."""
+    bag = _current.get()
+    if bag is None or bag.row_in_shadow != bag.row_namespace:
+        return None
+    return bag.row_in_shadow
+
+
 def note_lookup_by_id() -> None:
     """Keep the `mirrored` marks as they are now (`RequestWork.marks_at_lookup`): called
     before a lookup of the namespace that holds a row's org-wide id reads anything
@@ -833,7 +857,7 @@ def drop_row_namespace() -> None:
     if bag is None:
         return
     withhold_store_parts()
-    bag.row_namespace = None
+    bag.row_namespace = bag.row_in_shadow = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
         return

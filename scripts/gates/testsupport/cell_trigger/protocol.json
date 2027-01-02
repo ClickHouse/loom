@@ -18,6 +18,7 @@
     "created_at",
     "expires_at",
     "capture_demote_days",
+    "seq",
     "pinned",
     "pinned_by",
     "run_id",
@@ -75,7 +76,8 @@
     "input_namespaces",
     "label_set_id",
     "reach_removed",
-    "derived_from_run"
+    "derived_from_run",
+    "readers"
   ],
   "memory_types": {
     "org": "string",
@@ -149,9 +151,11 @@
     "pinned": "uint8_0_or_1_not_bool",
     "char_limit": "nullable_uint32_not_bool",
     "capture_demote_days": "nullable_uint32_not_bool",
+    "seq": "nullable_positive_int63_not_bool",
     "content_sha256": "hex64_fixedstring",
     "requires_review": "uint8_0_or_1_not_bool",
-    "evidence_class": "string"
+    "evidence_class": "string",
+    "readers": "array_string"
   },
   "sparse_defaults": {
     "status": "active",
@@ -183,6 +187,7 @@
     "tombstoned_at": null,
     "expires_at": null,
     "capture_demote_days": null,
+    "seq": null,
     "pinned": 0,
     "pinned_by": "",
     "run_id": "-",
@@ -207,7 +212,8 @@
     "reach_removed": [],
     "derived_from_run": "",
     "requires_review": 0,
-    "evidence_class": ""
+    "evidence_class": "",
+    "readers": []
   },
   "audit_fields": [
     "ts",

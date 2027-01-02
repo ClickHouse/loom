@@ -12,6 +12,7 @@ from server.core.read_envelope import LegCoverage
 from server.embedding.bound import fit_search_query
 from server.embedding.embedder import Embedder
 from server.knowledge.app import (
+    content_hit_documents,
     content_search,
     field_masking,
     hit_documents,
@@ -168,6 +169,57 @@ async def content_ranked(
         vector_only=True,
     )
     return content_chunk_hits(answer), answer.coverage
+
+
+async def content_collect(
+    org: str,
+    namespace: str,
+    agent: str,
+    seed: str,
+    top_k: int,
+    plan: ReadPlan,
+    principals: frozenset[bytes],
+    *,
+    labels: LabelScope | None = None,
+) -> tuple[StackKnowledge, list[LegCoverage]]:
+    """`collect` of a content namespace, with the search's coverage: the passages of the
+    namespace and, under a marked plan, of the mirrors its sources' copies are in
+    (`ReadPlan.sources`), each ranked by `content_ranked`'s vector leg alone and chosen as
+    `collect` chooses them, widening to the rule hits' width when the first page is short
+    of them. The search judges each mirrored copy by the plan as it reads it
+    (`access_scope.shown_sources`), so no proof is kept to check again, and, as a content
+    search counts none, nothing counts the copies of the sources the plan leaves out. Each
+    copy's source state is read off its head
+    (`content_hit_documents.content_source_states`). No path calls it until the content
+    tier's cutover routes the stack's read here."""
+    if plan.org != org:
+        raise ValueError("document read scope changed")
+    mirrors = sorted({mirror for mirror, _ in plan.sources}) if plan.marked else []
+    agent = request_rule_agent(agent)
+    coverage: list[LegCoverage] = []
+
+    async def ordinary(width: int) -> list[ChunkHit]:
+        answer = await content_search.search(
+            org,
+            [namespace, *mirrors],
+            seed,
+            principals,
+            limit=width,
+            lexical_weight=0.0,
+            labels=labels,
+            mirrors=dict.fromkeys(mirrors, plan),
+            vector_only=True,
+        )
+        coverage[:] = answer.coverage
+        return content_chunk_hits(answer)
+
+    first = await ordinary(top_k)
+    selected = await _masked(
+        org,
+        await served_hits(first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()),
+    )
+    states = await content_hit_documents.content_source_states(org, selected)
+    return StackKnowledge(selected, selected, None, source_states=states), coverage
 
 
 async def collect(

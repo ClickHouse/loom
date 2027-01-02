@@ -4,6 +4,7 @@ exemptions, the ledger row and the 403 shape."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -449,6 +450,83 @@ async def test_a_session_rule_counts_the_declared_session(monkeypatch, rules, se
 def test_write_shaped_is_role_based():
     assert G.is_write_shaped(WRITE_OP) and G.is_write_shaped(POLICY_OP)
     assert not G.is_write_shaped(READ_OP)
+
+
+class _LeafCH:
+    """A ClickHouse client whose every leaf read answers `row`."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        return [dict(self.row)]
+
+
+# A labelled call's time, the only one the leaf's window holds.
+_AT = datetime(2026, 5, 17, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("condition", "row", "shown"),
+    [
+        (
+            {"op": "count_within", "within": "1h", "operation": ["memory.get"], "cmp": "gte"}
+            | {"value": 2},
+            {"protected_history": 0, "n": 2, "n_shown": 1},
+            1,
+        ),
+        (
+            {"op": "formerly", "within": "1h", "operation": ["memory.get"]},
+            {"protected_history": 0, "n": 1, "n_shown": 0},
+            0,
+        ),
+        (
+            {"op": "not_since", "within": "1h", "operation": ["memory.delete"]}
+            | {"anchor": ["memory.get"]},
+            {"protected_history": 0, "anchor_ts": _AT, "left_ts": None}
+            | {"anchor_shown": None, "left_shown": None},
+            {"anchor_ts": None, "left_ts": None},
+        ),
+    ],
+    ids=["count_within", "formerly", "not_since"],
+)
+async def test_a_403_shows_the_values_of_the_calls_that_carry_no_labels(
+    monkeypatch, condition: dict[str, Any], row: dict[str, Any], shown: Any
+) -> None:
+    """Fails when the gate's 403, or the detail of its decision row, shows a value read
+    over every call (`n`, `anchor_ts`, `left_ts`) in place of the one over the calls that
+    carry no labels (`n_shown`, `anchor_shown`, `left_shown`): the verdict counts every
+    call, here a labelled one it denies on, and the value it shows judges no caller."""
+    rows: list[dict[str, Any]] = []
+
+    async def fake_list(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
+        return [
+            {
+                "policy_id": "no-labelled-reads",
+                "effect": "forbid",
+                "actions": ["memory.set"],
+                "condition": json.dumps(condition),
+                "description": "",
+                "enabled": True,
+            }
+        ]
+
+    async def fake_insert(row: dict[str, Any], *, ch: Any = None) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(policy_repo, "list_rules", fake_list)
+    monkeypatch.setattr(policy_repo, "insert_decision", fake_insert)
+    _mode(monkeypatch, "enforce")
+    P.invalidate()
+    try:
+        with pytest.raises(G.PolicyForbiddenError) as ei:
+            await G.gate(WRITE_OP, IDENTITY, {"memory_key": "k"}, ch=_LeafCH(row))
+    finally:
+        P.invalidate()
+    assert ei.value.to_detail()["rules"][0]["leaves"][0]["value"] == shown
+    await _drain()
+    assert json.loads(rows[0]["detail"])["rules"][0]["leaves"][0]["value"] == shown
 
 
 async def _drain() -> None:
