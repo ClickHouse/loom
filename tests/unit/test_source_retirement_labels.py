@@ -476,7 +476,7 @@ async def test_a_document_check_leaves_out_listed_deletes_for_a_reader_whose_sco
     # Every listed row left out, or, for a reader served the counts, those that name an
     # entry it does not hold, judged in the same one statement: it holds none here.
     assert "JSONHas(subject, 'address_hmacs')" in page.sql
-    assert ("JSONHas(subject, 'label_hmacs')" in page.sql) is not hides
+    assert ("{listed_held:Array(String)}" in page.sql) is not hides
     assert page.params.get("listed_held") == (None if hides else [])
     assert out.documents_withheld is (True if hides else None)
 
@@ -519,7 +519,23 @@ async def test_a_document_check_whose_label_state_cannot_be_read_leaves_out_list
 async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A check filtered to another event admits no delete row, so it left none out."""
+    """A check filtered to another event admits no delete row and no row of one document,
+    so it left none out."""
+    _scoped(monkeypatch, hides=True)
+    RecordingCH().on("FROM loom.audit_log", []).install(monkeypatch, "server.insights.app.audit")
+    with acting_as(READER):
+        out = await audit_list.handle_audit_list(
+            AuditListInput(org=ORG, namespace=HOME, document=GUESS, event_type="knowledge.move")
+        )
+    assert out.documents_withheld is None
+
+
+async def test_a_document_check_of_a_removal_says_its_rows_were_left_out(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check filtered to a removal admits no delete row, but for a reader whose scope
+    hides a row of the namespace it leaves out the rows of one document, so it says rows
+    were left out."""
     _scoped(monkeypatch, hides=True)
     RecordingCH().on("FROM loom.audit_log", []).install(monkeypatch, "server.insights.app.audit")
     with acting_as(READER):
@@ -528,7 +544,7 @@ async def test_a_document_check_of_another_event_says_no_delete_row_was_left_out
                 org=ORG, namespace=HOME, document=GUESS, event_type="knowledge.document.removed"
             )
         )
-    assert out.documents_withheld is None
+    assert out.documents_withheld is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

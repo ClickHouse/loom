@@ -2,8 +2,8 @@
 the record a write stores (no contact in clear, only declared attributes, match values
 as keyed hashes with lookup aliases), a record fitting only the spec and kind it was
 built for and only in the form and bounds `record_input` builds, the digest that decides
-whether a record changed, the tie rule, and the refusal of an entity address where only
-names are decided."""
+whether a record changed, the tie rule and the leads it keeps when it picks none, and the
+refusal of an entity address where only names are decided."""
 
 from __future__ import annotations
 
@@ -331,6 +331,86 @@ def test_a_tie_is_broken_by_context_then_by_recency() -> None:
     assert ek.tie_break([old, new], SERVICE, {}).chosen == new
     close = _record("c", seen=600)
     assert ek.tie_break([old, close], SERVICE, {}).chosen is None
+
+
+def _tie(
+    records: list[EntityRecord], context: dict[str, str], spec: EntitySpec = SERVICE
+) -> tuple[str | None, str | None, list[str]]:
+    """The key a tie rule picks, its rule and the keys it keeps as leads."""
+    got = ek.tie_break(records, spec, context)
+    return (
+        got.chosen.key if got.chosen else None,
+        got.rule,
+        sorted(r.key for r in got.leads),
+    )
+
+
+def test_a_two_way_tie_no_rule_settles_keeps_both_leads_and_names_no_rule() -> None:
+    a, b = _record("a", team="search", seen=0), _record("b", team="search", seen=100)
+    assert _tie([a, b], {"team": "search"}) == (None, None, ["a", "b"])
+    assert _tie([a, b], {"team": "payments"}) == (None, None, ["a", "b"])
+    assert _tie([a, b], {}) == (None, None, ["a", "b"])
+    c = _record("c", team="payments", seen=0)
+    assert _tie([c, b], {"team": "search"}) == ("b", "context:team", [])
+    assert _tie([a, _record("d", seen=601)], {}) == ("d", "recency:600", [])
+
+
+def test_one_context_match_among_three_is_still_the_pick() -> None:
+    tied = [
+        _record("a", team="payments", seen=0),
+        _record("b", team="search", seen=10),
+        _record("c", team="infra", seen=5_000),
+    ]
+    assert _tie(tied, {"team": "search"}) == ("b", "context:team", [])
+
+
+def test_two_context_matches_among_three_are_the_leads() -> None:
+    tied = [
+        _record("a", team="payments", seen=5_000),
+        _record("b", team="search", seen=0),
+        _record("c", team="search", seen=300),
+    ]
+    assert _tie(tied, {"team": "search"}) == (None, "context:team", ["b", "c"])
+
+
+def test_the_window_drops_the_records_far_older_than_the_newest() -> None:
+    tied = [
+        _record("a", seen=0),
+        _record("b", seen=100),
+        _record("c", seen=2_000),
+        _record("d", seen=2_600),
+    ]
+    assert _tie(tied, {}) == (None, "recency:600", ["c", "d"])
+    # No context match: the window narrows every tied record.
+    assert _tie(tied, {"team": "search"}) == (None, "recency:600", ["c", "d"])
+
+
+def test_an_item_without_a_context_value_is_narrowed_by_the_window_alone() -> None:
+    tied = [
+        _record("a", team="search", seen=0),
+        _record("b", team="search", seen=1_000),
+        _record("c", team="payments", seen=1_200),
+    ]
+    assert _tie(tied, {}) == (None, "recency:600", ["b", "c"])
+    # With the value, the context keeps a and b, and b is newer than a by more than
+    # the window.
+    assert _tie(tied, {"team": "search"}) == ("b", "recency:600", [])
+
+
+def test_context_then_window_narrow_the_leads_and_both_are_named() -> None:
+    tied = [
+        _record("a", team="payments", seen=3_000),
+        _record("b", team="search", seen=0),
+        _record("c", team="search", seen=1_500),
+        _record("d", team="search", seen=1_800),
+    ]
+    assert _tie(tied, {"team": "search"}) == (None, "context:team,recency:600", ["c", "d"])
+
+
+def test_a_rule_without_a_window_narrows_by_no_recency() -> None:
+    spec = SERVICE.model_copy(update={"tie_rule": ek.TieRule(context="team")})
+    tied = [_record("a", seen=0), _record("b", seen=10_000), _record("c", seen=20_000)]
+    assert _tie(tied, {}, spec) == (None, None, ["a", "b", "c"])
 
 
 def test_an_address_round_trips_and_a_foreign_one_is_none() -> None:

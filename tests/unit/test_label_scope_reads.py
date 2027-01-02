@@ -173,8 +173,8 @@ _ORPHANED = (
     "and its keys read again before the mark, for an admin of the collection, never a value"
 )
 _MOVE = (
-    "a decision's move between the stores of its collection, which copies every version, "
-    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "a decision's move between the stores of its collection, which copies a version, "
+    "record, search document or chunk of its key with its labels, whoever may read them, "
     "and serves none"
 )
 _CUTOVER = (
@@ -547,11 +547,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_authority_heads_taken",
             "server.memory.store.past_time:_heads_taken",
             "server.memory.store.past_time:_newest_per_asked",
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.past_time_search:_heads_today",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
@@ -754,9 +756,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
-            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
+            "server.memory.store.sensitivity_sweep_sql:under_high_keys_sql",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
@@ -954,6 +956,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
+            "server.memory.store.integrity:high_with_chunk_sql",
             "server.memory.store.integrity:integrity_counts_sql",
             "server.memory.store.key_slices:agent_key_at",
             "server.memory.store.key_slices:agent_keys_through_sql",
@@ -1265,13 +1268,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
-            "server.knowledge.store.item_links:mention_forms_since",
+            "server.knowledge.store.item_links:_co_mentions",
+            "server.knowledge.store.item_links:_mention_forms",
         ),
-        "the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "build the entity suggestion pass's reads, whose one row per pair every admin of the "
         "namespace is served: each reads only the namespace's own links that carry no label "
         "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
-        "reads whatever grants or settings change later",
+        "reads whatever grants or settings change later, less the copies a read of the "
+        "namespace withholds now",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
@@ -1283,6 +1287,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "parked flag, never row content"
     ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
+    "server.memory.store.pg_memory:heads_with_undelivered": (
+        "the label set of a past-time read's shadow heads under the Postgres authority, with "
+        "the label columns of the revisions their history lacks, which tell another person's "
+        "kept head from any other (`past_time._authority_kept`): none is served, the history's "
+        "head taken in its place is judged under the label condition, and a revision the "
+        "history lacks is judged by `label_scope.admits` before it stands as the head"
+    ),
+    "server.memory.store.pg_memory:kept_heads_at_keys": (
+        "the ladder's shadow heads at the asked keys under the kept sets a request does not "
+        "read, under the Postgres authority, with the label columns of the revisions their "
+        "history lacks (`upstream_reads.pg_kept_heads`): no head is served or counted, each "
+        "only tells another person's kept head from any other, and a revision stands in its "
+        "place only once `label_scope.admits` judged it"
+    ),
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
         "(`_WRITER_LABEL`) gives the run's record the label each head is judged by"
@@ -1304,7 +1322,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.document_drafts:_served",
-            "server.memory.store.graph_support:support_sql",
+            "server.memory.store.graph_support:_marked_sql",
+            "server.memory.store.graph_support:_redacted_sql",
+            "server.memory.store.lookups:_high_writers",
+            "server.memory.store.pg_memory:high_writers",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.reads:evidence_marks",
@@ -1532,11 +1553,26 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "answer only leaves more of a trace's hits that name no row out "
         "(`key_holders.trace_hits_read`)"
     ),
+    "server.memory.store.reads:memory_shadows_holding_other_sets": (
+        "which derived shadows hold a memory row of a label set outside each one's live sets, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only makes a coding session's receipts in more namespaces judged "
+        "(`key_holders.reads_every_memory_set_in`)"
+    ),
+    "server.memory.store.receipt_reads:_every_row_served": (
+        "the memory keys a coding session's receipts name that the caller is served every row "
+        "of: it reads the rows of both names of each namespace where the caller's label "
+        "condition may hide one, at the keys the receipts name, those the condition leaves out "
+        "too, and tests the condition on each, since a receipt names a key and not the row that "
+        "served it; a key with a row the condition leaves out, or with none, keeps its receipts "
+        "out of the count and the list, and no row is served"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:record_states",
             "server.memory.store.record_rewrites:versions",
             "server.memory.store.records:writer_record_ids",
         ),
@@ -1550,6 +1586,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.content_cutover:vectors",
         ),
         _CUTOVER,
+    ),
+    "server.knowledge.store.content_cutover:headless_page": (
+        "the content tier's cutover copy, which serves no caller: it reads the addresses of "
+        "the live documents main keeps of a namespace in ClickHouse, whatever label they "
+        "carry, to find those with no Postgres head"
+    ),
+    "server.knowledge.store.content_cutover:headless_rows": (
+        "the content tier's cutover copy, which serves no caller: it reads the rows of the "
+        "live documents with no Postgres head, whatever label they carry, to give each a head "
+        "before the copy takes them"
     ),
     "server.knowledge.store.content_cutover:named_originals": (
         "the content tier's cutover copy, which serves no caller: it reads the originals "
@@ -1611,6 +1657,7 @@ LABEL_ORDERED: frozenset[str] = frozenset(
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",
+        "server.memory.store.receipt_reads:_every_row_served",
     }
 )
 
@@ -1624,6 +1671,12 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.lookups:holds_high_head": (
+        "a chunk writer's check, after its insert, that its writer holds no live 'high' head "
+        "of the key under any session: the write may have gone above a head its caller cannot "
+        "read, and a chunk kept beside a 'high' head holds its key's text; it answers yes or "
+        "no and serves no row"
+    ),
     "server.memory.store.reads:settling_heads_by_ids": (
         "a change request is settled by its memory's one shared head under the names of the "
         "namespace's key, whoever may read it, so a change is closed for every caller at "

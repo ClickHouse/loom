@@ -69,7 +69,7 @@ FORWARDED_WITHHELD = b"output withheld: a forwarded value is too short to mask r
 _REAP_GRACE_S = 5.0
 # How long past its own timeout a job that holds a lock (`hold_fds`) runs, then how long
 # after the SIGTERM it gets before the SIGKILL, when no worker is left to end it.
-_HELD_JOB_GRACE_S = 30
+_HELD_JOB_GRACE_S = 30  # not a setting: slack so a lock a job still holds dies with its worker
 
 # Read-only from the host: programs, libraries, CA certificates and the user
 # database ssh and git look themselves up in. Nothing else of /etc.

@@ -836,10 +836,13 @@ async def _export_agent_events(
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
 ) -> _KeyPage:
-    rows = await erasure_exports.export_agent_events(
+    rows, reach = await erasure_exports.export_agent_events(
         org, scope_type, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
     )
-    return _page(rows, limit, erasure_exports.LEDGER_KEY)
+    kept, last = _page(rows, limit, erasure_exports.LEDGER_KEY)
+    # A page that ends before its reach read every row it is served up to the reach: the
+    # next page goes on past it.
+    return kept, (reach if last is None else last)
 
 
 def _recorded_scope(org: str, scope_type: str, scope_value: str) -> str:
@@ -897,11 +900,16 @@ async def _export_audit_log(
     return _page(rows, limit, erasure_exports.AUDIT_KEY)
 
 
+def _judged(row: dict[str, object]) -> audit_pages.Judged:
+    return str(row.get("event_type")), str(row.get("namespace")), str(row.get("subject"))
+
+
 async def _label_served(org: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """The audit rows of `rows` whose labels the caller's label scope admits
-    (`audit_label.served`). Run inside `audit_pages.decided`, whose caller notes the rows
-    it answers (`audit_label.answered`)."""
-    shown = await audit_label.served(org, [str(r.get("subject")) for r in rows])
+    """The audit rows of `rows` the caller is served as `audit.list` serves them: those
+    whose labels its label scope admits, and a row of one document only where that scope
+    leaves no row of its namespace out (`audit_pages.shown`). Run inside
+    `audit_pages.decided`, whose caller notes the rows it answers (`audit_pages.answered`)."""
+    shown = await audit_pages.shown(org, [_judged(r) for r in rows])
     return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
@@ -916,18 +924,18 @@ async def _as_answered(
     failure an older build wrote with the driver's text is cut, a copy's source is named
     only to a caller who reads it, with one check per source of the rows given (each
     call passes the rows of one page of one section), a legal hold op's, a source
-    removal's, a retention change's and an exclusion rule's counts, and the count and
-    address hashes of a retirement page's or a released hold's `knowledge.delete` row,
-    are served only where the caller's labels hide no row they count
-    (`served_counts.audit_counts_shown`), the namespaces of a changed default label, the
-    namespace at the other end of a document move, the namespaces a declassification
-    dropped, the namespace a restored snapshot was taken from and the namespace of a
-    forked procedure's original only to one who reads them, the namespaces an account's,
-    a token's or a consent's row lists as held only as the caller's read of the whole
-    org shows them, beside the namespace the row is filed under, and a repository group
-    edit's members, or a trunk access change's branches, only to one `code.repos` lists
-    them to. With `notes` false, for rows the call only decides about, a restricted
-    namespace a check passes leaves no access row (`readable_names`)."""
+    removal's, a retention change's and an exclusion rule's counts, a source exclusion's
+    `retired`, and the count and address hashes of a retirement page's or a released
+    hold's `knowledge.delete` row, are served only where the caller's labels hide no row
+    they count (`served_counts.audit_counts_shown`), the namespaces of a changed default
+    label, the namespace at the other end of a document move, the namespaces a
+    declassification dropped, the namespace a restored snapshot was taken from and the
+    namespace of a forked procedure's original only to one who reads them, the namespaces
+    an account's, a token's or a consent's row lists as held only as the caller's read of
+    the whole org shows them, beside the namespace the row is filed under, and a
+    repository group edit's members, or a trunk access change's branches, only to one
+    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
+    a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -987,8 +995,9 @@ async def _as_answered(
 
 async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
     """One page of the audit section of the scope at index `subject`: the rows stored
-    about it that the caller is served. A row the caller's label scope does not admit
-    (`_label_served`) is not served and takes no place on the page.
+    about it that the caller is served. A row the caller's label scope does not admit, and
+    a row of one document of a namespace that scope leaves a row of out (`_label_served`),
+    is not served and takes no place on the page.
 
     For a user id, the store matches the id as a substring of the stored subject, which can
     hold a name this caller is not answered, so a stored match only makes a row a
@@ -1007,7 +1016,7 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
     it serves (the label filter and, for a user id, `_naming`) as a listing's label filter
     runs (`audit_pages.decided`): neither leaves on the request what depends on the rows
     it reads past, but a check that could not be verified marks the answer, and a failure
-    is logged. The page is answered once it is filled (`audit_label.answered`,
+    is logged. The page is answered once it is filled (`audit_pages.answered`,
     `_as_answered`), so the label scopes it notes, its handler checks and the
     restricted-access and platform-access rows its checks leave are those of the rows it
     serves, whatever it read past."""
@@ -1041,7 +1050,7 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
         return page, last is not None
 
     page, last = await audit_pages.fill(batch, keep, cut, key.of, after, size=limit)
-    await audit_label.answered(export.org, (str(r.get("subject")) for r in page))
+    await audit_pages.answered(export.org, map(_judged, page))
     _, answered = await _as_answered(export.org, [], page)
     return answered, None if last is None else tuple(last)
 

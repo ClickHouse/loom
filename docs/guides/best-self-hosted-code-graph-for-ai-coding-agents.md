@@ -1,13 +1,13 @@
 ---
-title: Best self-hosted code graph for AI coding agents (2026)
+title: Best self-hosted code graph for AI coding agents (2027)
 description: "Compare self-hosted code graphs that Claude Code, Codex and Cursor can query: ClickHouse Loom, CodeGraph, GitNexus, Graphify, Code Atlas, codebase-memory-mcp, Repowise, Serena, SpannerCG and more."
 seo:
-  title: "Best self-hosted code graph for AI coding agents (2026)"
+  title: "Best self-hosted code graph for AI coding agents (2027)"
 ---
 
-# Best self-hosted code graph for AI coding agents (2026)
+# Best self-hosted code graph for AI coding agents (2027)
 
-_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 This page compares self-hosted code graphs that Claude Code, Codex and Cursor can query, and says when one shared graph fits a team and when a graph on one laptop fits one developer. It records the tools each graph exposes, the languages it parses, and whether several repositories share one graph.
 
@@ -204,7 +204,7 @@ GitNexus, CodeGraph and Graphify are local graphs of a checkout. ClickHouse Loom
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-30",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

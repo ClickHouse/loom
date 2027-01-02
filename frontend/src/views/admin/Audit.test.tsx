@@ -11,6 +11,7 @@ import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
+import { WITHHELD } from "./CheckDocument";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
 
@@ -163,6 +164,21 @@ describe("Audit rows", () => {
     // The writes made in no run, named as the Labelled outputs tab names them.
     expect(summarize("governance.declassified", { target: "eng", run: "", reviewed: true, count: 3 })).toBe(
       "Marked the Declared complete writes of no run in eng reviewed",
+    );
+  });
+
+  // Fails when a mirrored source's exclusion row, which holds no count since its list is
+  // shown to no reader, reads as a count of documents.
+  it("counts the documents an exclusion row names, and none of a mirrored source's", () => {
+    const at = { name: "notes", excluded: 2, retired: 3 };
+    expect(summarize("knowledge.source.exclude", { ...at, add: 2, remove: 1 })).toBe(
+      "Excluded from its source: 2 documents of notes; let back in: 1 document",
+    );
+    expect(summarize("knowledge.source.exclude", { ...at, add: 0, remove: 1 })).toBe(
+      "Let back in: 1 document of notes",
+    );
+    expect(summarize("knowledge.source.exclude", { name: "private", excluded: 0 })).toBe(
+      "Exclusion list changed for private",
     );
   });
 
@@ -1261,6 +1277,27 @@ describe("Audit: states under a filter", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByText(/ignored the actor filter/)).toBeInTheDocument();
     expect(screen.getByText("Created namespace two (private)")).toBeInTheDocument();
+  });
+
+  // Fails when the list reads as the namespace's whole record while the server left out
+  // deletion rows that name its documents (`documents_withheld`).
+  it("says deletion rows were left out where the first page says so", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    render(<Audit />);
+    const note = await screen.findByText(WITHHELD);
+    expect(note.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText("No audit events in the last 7 days.")).toBeInTheDocument();
+  });
+
+  it("an older page that says deletion rows were left out turns the note on", async () => {
+    vi.mocked(api.listAuditLog)
+      .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"one","created":true}')], next_cursor: "c1" })
+      .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two","created":true}')], documents_withheld: true });
+    render(<Audit />);
+    await screen.findByText("Created namespace one (private)");
+    expect(screen.queryByText(WITHHELD)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(WITHHELD)).toBeInTheDocument();
   });
 
   it("an empty answer that names the ignored actor filter is the empty state, not the filtered one", async () => {

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
-from server.core import ch, content_keys, pg, pg_cursors
+from server.core import ch, ch_params, content_keys, pg, pg_cursors
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.content_cutover import (
     CHECKED_STATES,
@@ -28,6 +28,7 @@ from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
 from server.knowledge.store import pg_datasets
+from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from server.knowledge.store.pg_documents import decode_row
 
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
@@ -39,13 +40,6 @@ COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
 
-# The namespaces of an org the cutover places beside those its sync state names: the
-# registered ones, and any a document head names.
-_NAMESPACES = """
-SELECT namespace FROM loom.namespaces WHERE org = $1
-UNION SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1
-ORDER BY 1
-"""
 # The (org, namespace) pairs of main's document heads for the statements that read every
 # org's: a skip scan, one primary key probe a pair, not a read of every head.
 _HEAD_NAMESPACES = """
@@ -58,6 +52,23 @@ heads (org, namespace) AS (
         ORDER BY h.org, h.namespace LIMIT 1
     ) n
 )"""
+# An org's registered namespaces and those its document heads name, beside those its sync
+# state names. The heads are walked as `_HEAD_NAMESPACES` walks every org's, one primary key
+# probe a namespace, so the read grows with the org's namespaces, not its heads.
+_NAMESPACES = """
+WITH RECURSIVE heads (namespace) AS (
+    (SELECT namespace FROM loom.knowledge_heads WHERE org = $1 ORDER BY namespace LIMIT 1)
+    UNION ALL
+    SELECT n.namespace FROM heads p CROSS JOIN LATERAL (
+        SELECT h.namespace FROM loom.knowledge_heads h
+        WHERE h.org = $1 AND h.namespace > p.namespace
+        ORDER BY h.namespace LIMIT 1
+    ) n
+)
+SELECT namespace FROM loom.namespaces WHERE org = $1
+UNION SELECT namespace FROM heads
+ORDER BY 1
+"""
 # A page of a namespace's document heads in address order, deleted ones included: each with
 # its row less its text's size, the version whose chunks it serves where its commit recorded
 # them for its revision (`serving.serves`), and whether a delivery of its version is owed.
@@ -270,6 +281,64 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
     ]
 
 
+# The addresses step 0 reads a page, about 10^4 reads of a 10^8-document namespace: the
+# Postgres lookup takes them as one array. The rows of those with no head are read apart,
+# a page of the copy's at a time (`headless_rows`).
+HEADLESS_PAGE: Final = 10_000  # not a setting: bounded by the lookup, not by the copy
+# A page of the live documents main keeps of a namespace in ClickHouse past an address, in
+# address order; `_HEADED` names those of them with a head in Postgres.
+_LIVE_ADDRESSES = (
+    "/* cutover:main_live_addresses */ SELECT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
+    "AND superseded_at IS NULL ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+_HEADED = (
+    "SELECT source_uri FROM loom.knowledge_heads "
+    "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
+)
+# The newest rows of the sources asked for, as a writer builds them, the enums as text.
+_ENUMS = ("blob_content_type", "source_class", "format")
+_DOCUMENT_ROWS = (
+    "/* cutover:main_headless */ SELECT "
+    + ", ".join(f"toString({c}) AS {c}" if c in _ENUMS else c for c in DOCUMENT_COLUMNS)
+    + " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+)
+
+
+async def headless_page(
+    org: str, namespace: str, after: str, limit: int = HEADLESS_PAGE
+) -> tuple[list[str], str]:
+    """The addresses of the live documents main keeps in ClickHouse among the namespace's
+    first `limit` past address `after` that have no head in Postgres, and the last address
+    the page read ('' once none is left). An address Postgres cannot store has no head, so
+    it is not looked up."""
+    found = await ch.get_client().query_all(
+        _LIVE_ADDRESSES, {"org": org, "ns": namespace, "after": after, "limit": limit}
+    )
+    uris = [str(r["source_uri"]) for r in found]
+    storable = pg.storable(uris)
+    headed: set[str] = set()
+    if storable:
+        headed = {str(r["source_uri"]) for r in await pg.fetch(_HEADED, org, namespace, storable)}
+    return [u for u in uris if u not in headed], (uris[-1] if len(uris) == limit else "")
+
+
+async def headless_rows(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
+    """The newest live row main keeps in ClickHouse of each document at `uris`, as a writer
+    builds it, read in lists that fit a field (`ch_params.chunks`)."""
+    rows = []
+    for part in ch_params.chunks(uris):
+        read = await ch.get_client().query_all(
+            _DOCUMENT_ROWS, {"org": org, "ns": namespace, "uris": part}
+        )
+        for r in read:
+            row = dict(r)
+            row["doc_id"] = str(row["doc_id"])
+            rows.append(row)
+    return rows
+
+
 async def head_count(org: str, namespace: str) -> int:
     """The namespace's document heads in Postgres, deleted ones included."""
     return int(await pg.fetchval(_HEAD_COUNT, org, namespace) or 0)
@@ -403,7 +472,7 @@ async def counts(
     """What the verify compares of one namespace on its shard: its heads by state, the
     checksum of its live and deleted heads, its documents, its segments, its `vectors` and
     `vector_codes` rows by model, its `sync_entries` rows, its rows of each per-document
-    table of `tables`, its originals with their bytes, and its waits not done."""
+    table of `tables`, its originals with their bytes, and its waits not done by scope."""
     key = {"org_id": org_id, "ns_id": ns_id}
     heads = await c.query_all(HEAD_SUMS, key)
     by_model = {
@@ -420,7 +489,7 @@ async def counts(
         t: int((await c.query_one(_ROWS, {**key, "table": t}) or {"n": 0})["n"]) for t in tables
     }
     originals = await c.query_one(_ORIGINALS, key) or {"n": 0, "bytes": 0}
-    waits = await c.query_one(_WAITS, key) or {"n": 0}
+    waits = await c.query_all(_WAITS, key)
     return {
         "heads": {str(r["state"]): int(r["n"]) for r in heads},
         "checksum": sum(int(r["checksum"]) for r in checked) % 2**64,
@@ -429,7 +498,7 @@ async def counts(
         **by_model,
         "carried": carried,
         "originals": (int(originals["n"]), int(originals["bytes"])),
-        "hold_waits": int(waits["n"]),
+        "hold_waits": {str(r["scope_type"]): int(r["n"]) for r in waits},
     }
 
 
@@ -502,10 +571,11 @@ _WAITING = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
     "ORDER BY erasure_id, source_uri"
 )
-_WAITING_COUNT = (
-    "/* cutover:main_waits */ SELECT sum(length(arrayDistinct(hold_ids))) AS n "
+_WAITING_COUNTS = (
+    "/* cutover:main_waits */ SELECT scope_type, sum(length(arrayDistinct(hold_ids))) AS n "
     "FROM loom.erasure_hold_waits FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting'"
+    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
+    "GROUP BY scope_type"
 )
 # not a setting: waits written back `done` in one insert
 _WRITE_BATCH: Final = 1_000
@@ -523,8 +593,9 @@ _ORIGINALS = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
 _WAITS = (
-    "/* content:cutover_verify */ SELECT count() AS n FROM hold_waits "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0"
+    "/* content:cutover_verify */ SELECT scope_type, count() AS n FROM hold_waits "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
+    "GROUP BY scope_type"
 )
 _WAIT_KEYS = (
     "/* content:cutover_waits */ SELECT DISTINCT hold, toString(erasure) AS erasure, "
@@ -784,11 +855,11 @@ async def write_done(rows: Sequence[Mapping[str, Any]]) -> None:
         await ch.get_client().insert("erasure_hold_waits", done[i : i + _WRITE_BATCH])
 
 
-async def waiting_count(org: str, namespace: str) -> int:
-    """How many (hold, erasure, document) waits main holds of the namespace: what the verify
-    expects, counted apart from `waiting`."""
-    row = await ch.get_client().query_one(_WAITING_COUNT, {"org": org, "ns": namespace})
-    return int((row or {}).get("n") or 0)
+async def waiting_counts(org: str, namespace: str) -> dict[str, int]:
+    """How many (hold, erasure, document) waits main holds of the namespace, by the scope
+    of their erasure: what the verify expects, counted apart from `waiting`."""
+    rows = await ch.get_client().query_all(_WAITING_COUNTS, {"org": org, "ns": namespace})
+    return {str(r["scope_type"]): int(r["n"]) for r in rows}
 
 
 async def wait_keys(
@@ -859,8 +930,9 @@ async def class_tables(names: Sequence[str]) -> list[str]:
 
 async def delete_documents_class(table: str, org: str, namespaces: Sequence[str]) -> None:
     """Delete the documents class's rows of `org`'s `namespaces` from the cell table `table`,
-    `loom.<table>`."""
-    await ch.get_client().execute(
+    `loom.<table>`, checked against a move of the org (`ch.mutate_org`)."""
+    await ch.mutate_org(
+        [org],
         f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} "
         "AND vector_class = 'documents'",
         params={"org": org, "ns": sorted(namespaces)},
@@ -880,6 +952,7 @@ __all__ = [
     "COPIED",
     "DROPPED_PG",
     "FINISHED",
+    "HEADLESS_PAGE",
     "HEAD_SUMS",
     "CellTable",
     "PageHead",
@@ -897,6 +970,8 @@ __all__ = [
     "drop_pg_tables",
     "head_count",
     "head_page",
+    "headless_page",
+    "headless_rows",
     "heads_dropped",
     "migrated_orgs",
     "named_originals",
@@ -919,6 +994,6 @@ __all__ = [
     "version_keys",
     "wait_keys",
     "waiting",
-    "waiting_count",
+    "waiting_counts",
     "write_done",
 ]

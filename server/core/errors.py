@@ -71,9 +71,11 @@ class ValidationError(LoomServerError):
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
     leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
-    for a confirm by a caller whose labels may hide a copy in a namespace it counts, and
-    with `read_per_item` for a confirm by a request with a principal, or narrowed to an
-    audience, while a registration it counts is read per item.
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts; with
+    `per_item_into_collection_wide` for a confirm by a request with a principal, or narrowed
+    to an audience, while a registration it counts is read per item, that retires a
+    registration read per item into a survivor read collection-wide; and with
+    `read_per_item` for any other such confirm that sends `extend` or `keep_reason`.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -834,9 +836,9 @@ class ScopeTooLargeError(ValidationError):
     read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
     `datasets`) over a namespace whose live sources are more than one read takes, which its
     `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose window's audit
-    rows carry more than 50,000 pairs of an org and a label list (`field` `since_seconds`,
-    with `ceiling`): a shorter window, or name an org or a namespace where the call named
-    none."""
+    rows carry more than 50,000 pairs of an org and a label list or namespace (`field`
+    `since_seconds`, with `ceiling`): a shorter window, or name an org or a namespace where
+    the call named none."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -2114,8 +2116,8 @@ class QuotaExceededError(LoomServerError):
             counted: dict[str, Any] = {}
         else:
             message = (
-                f"this org holds {usage} live {unit}, and adding {adding} would pass its "
-                f"limit of {limit}"
+                f"adding {adding} more to the {usage} this org holds would pass its limit "
+                f"of {limit} {unit}"
             )
             counted = {"usage": usage}
         super().__init__(
@@ -2884,6 +2886,10 @@ class BackendUnavailableError(LoomServerError):
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    A search at a past time whose label scope can leave a version out answers it with
+    `reason: "search_outlived_horizon"`, `retryable` and a 1 s wait when a retention window
+    is in force and it reads its candidates after the second its as-of set judged the
+    window at: nothing was served, so resend the search.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
     `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
@@ -3141,8 +3147,9 @@ class BackendUnavailableError(LoomServerError):
     namespaces' derived shadows, together, wait on their publication to ClickHouse: which
     tombstones of moved documents to leave out could not be told, so nothing was listed.
     Parked deliveries count and wait for an operator, who retries or removes them, as the
-    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
-    counts them; docs/operations/postgres.md); resend once they are published.
+    Postgres operations page describes (`postgres.parked_knowledge_deliveries` in health
+    read with a platform admin's token counts them; docs/operations/postgres.md); resend
+    once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be

@@ -25,11 +25,12 @@ Steps 1 and 3 reach the source copy of the namespace's flipped move too, until i
 (docs/architecture/content-shards.md#moving-a-namespace).
 
 The release leg (`release_holds`, from the source governance worker) applies the rule again
-for each hold let go, then deletes its key and the source keys under it; the user erasures a
-hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
-A wait's rows go 90 days after its done row (`forget_done_waits`). The batch logs carry no
-head the rule writes, so a content restore applies it again to each namespace it brings back
-that holds or held a hold (`rule_after_restore`).
+for each hold let go, then deletes its key and the source keys under it; the erasures a hold
+kept a document from, whose waits name their scope (`SHARD_SCOPES`), run once no active hold
+names it (`content_erasure.finish_waits`). A wait's rows go 90 days after its done row
+(`forget_done_waits`). The batch logs carry no head the rule writes, so a content restore
+applies it again to each namespace it brings back that holds or held a hold
+(`rule_after_restore`).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ import logging
 import secrets
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
@@ -51,6 +52,7 @@ from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
+from server.erasure.app.label_reach import WAIT_SCOPE
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
@@ -62,7 +64,9 @@ from server.knowledge.domain.content_holds import (
     shard_holds,
 )
 from server.knowledge.domain.legal_holds import (
+    EMPTY,
     MAX_ACTIVE_HOLDS,
+    HeldSet,
     HoldsUnreadable,
     held_set_in,
     hold_from_row,
@@ -87,11 +91,13 @@ UNGUARDED: Final = "1"
 @dataclass(frozen=True)
 class Holds:
     """The active holds a content namespace's documents are kept by: those of `owner`, their
-    numbers, and their targets as the namespace's shard statements bind them."""
+    numbers, their targets as the namespace's shard statements bind them, and as the
+    writer's hold check reads them (`held`)."""
 
     owner: str
     numbers: tuple[int, ...] = ()
     shard: ShardHolds = NO_HOLDS
+    held: HeldSet = EMPTY
 
     def any(self) -> bool:
         return not self.shard.empty()
@@ -123,7 +129,7 @@ async def read_on(conn: Any, entry: Entry, owner: str) -> Holds:
     except HoldsUnreadable as e:
         raise unreadable(entry.namespace) from e
     held = held_set_in(entry.namespace, holds)
-    return Holds(owner, tuple(h.hold_no for h in holds), shard_holds(held))
+    return Holds(owner, tuple(h.hold_no for h in holds), shard_holds(held), held)
 
 
 async def read(entry: Entry) -> Holds:
@@ -170,6 +176,10 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
     shards hold when the rule runs there. A version whose source key no hold keeps gets no
     row, and the rule erases it. The rows written."""
+    if not holds.shard.doc_holds:
+        return 0
+    async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
     rows = await lacking_rows(entry, holds)
     if not rows:
         return 0
@@ -187,13 +197,11 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
 async def lacking_rows(entry: Entry, holds: Holds) -> dict[tuple[str, int], list[dict[str, Any]]]:
     """The `held_keys` row of each version a document target of `holds` names that lacks
     one, by (source_uri, content_version), each read on the shard that holds its document's
-    bucket, with a key made for each hold that has none: the version's document key
-    re-wrapped under the hold's key. A version whose source key no hold keeps gets no
-    row."""
+    bucket: the version's document key re-wrapped under the hold's key. A caller makes the
+    holds' keys before it calls this: a hold with no key gets no row, as one released since
+    the read gets none. A version whose source key no hold keeps gets no row either."""
     if not holds.shard.doc_holds:
         return {}
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
     by_shard: dict[int, set[bytes]] = {}
     for doc_key, _ in holds.shard.docs:
         by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)
@@ -369,14 +377,29 @@ async def _rule(entry: Entry, holds: Holds, guard: str) -> tuple[str, dict[str, 
     return rule_statement(guard, entry.org_id, entry.ns_id, holds.shard, live, pairs)
 
 
-# -- a user erasure's skips --------------------------------------------------------------
+# -- an erasure's skips ------------------------------------------------------------------
+
+# The erasure scopes whose waits a shard runs on the release
+# (`content_erasure.finish_waits`): a user's by the user step, and a namespace's, a list's
+# and a label reach's by the end of the versions its row names.
+USER_SCOPE: Final = "user_id"
+SHARD_SCOPES: Final = frozenset({USER_SCOPE, "namespace", "namespace_list", WAIT_SCOPE})
 
 
 def wait_row(
-    entry: Entry, hold: int, erasure: UUID, doc_key: bytes, user_id: str, *, done: bool
+    entry: Entry,
+    hold: int,
+    erasure: UUID,
+    doc_key: bytes,
+    user_id: str,
+    *,
+    done: bool,
+    scope_type: str = USER_SCOPE,
+    versions: Collection[int] = (),
 ) -> dict[str, Any]:
-    """A `hold_waits` row: the user erasure `erasure` of `user_id` skipped `doc_key` under
-    `hold`, or with `done` ran it once no hold named it."""
+    """A `hold_waits` row: the erasure `erasure` of scope `scope_type` (of `user_id` for a
+    user's, else of `versions`) skipped `doc_key` under `hold`, or with `done` ran it once
+    no hold named it."""
     return {
         "org_id": entry.org_id,
         "ns_id": entry.ns_id,
@@ -387,6 +410,8 @@ def wait_row(
         "org": entry.org,
         "namespace": entry.namespace,
         "user_id": user_id,
+        "scope_type": scope_type,
+        "versions": sorted(versions),
     }
 
 
@@ -395,8 +420,8 @@ def wait_row(
 
 @dataclass
 class Released:
-    """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
-    erasure waits it finished, holds or namespaces it left for unread holds, holds it left
+    """What a release pass did: holds whose keys it deleted, erased heads it wrote, erasure
+    waits it finished, holds or namespaces it left for unread holds, holds it left
     for a namespace that is not active (`not_active`), and whether it left work a pass could
     do at once (`left`): a full page of holds let go, which more may follow, holds or shards
     past its stop time, namespaces past their shard's share of that time, or a namespace's
@@ -560,6 +585,8 @@ async def forget_done_waits(c: Any, before: datetime) -> int:
 
 
 __all__ = [
+    "SHARD_SCOPES",
+    "USER_SCOPE",
     "Holds",
     "Released",
     "apply_rule",

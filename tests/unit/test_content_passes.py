@@ -309,9 +309,9 @@ async def test_a_page_of_a_run_ends_a_page_of_keys_on_past_the_last_one_deleted(
     assert await store.page_end(client, 42, store.FIRST_KEY) == key
     # No namespace holds a key a page past the page's last key: the page takes the rest.
     assert await store.page_end(client, 42, key) is None
-    fault = f"^handed run 42: no page end in namespace 7/11 past key 0/0/{'00' * 16}/0$"
+    fault = f"^handed run 42: no page end in namespace 7/11 past key 7/11/{key[2].hex()}/9$"
     with pytest.raises(RuntimeError, match=fault):
-        await store.page_end(client, 42, store.FIRST_KEY)
+        await store.page_end(client, 42, key)
     paged, found, end, last = read[:4]
     assert "kind = 'paged'" in paged[0] and paged[1] == {"run": 42}
     assert "ORDER BY org_id DESC, ns_id DESC, doc_key DESC, content_version DESC" in paged[0]

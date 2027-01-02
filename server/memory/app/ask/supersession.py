@@ -353,7 +353,7 @@ _PHRASE_RE = re.compile(r"(?<=[\u0e00-\u0eff]\s)(?=[\u0e00-\u0eff])")
 # Only the time tells a role of any other name from a bracket in what is said.
 _TIMED_TAG = r"\[[^\[\]\n]+ @ \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]"
 _TURN_TAG_RE = re.compile(rf"(?:{SPEAKER_TAG}|{_TIMED_TAG}) ", re.IGNORECASE)
-# The trim of a search excerpt can put turns with a time on one line.
+# An excerpt can put turns with a time on one line.
 _BEFORE_TIMED_TURN_RE = re.compile(rf"\s(?={_TIMED_TAG} )")
 
 

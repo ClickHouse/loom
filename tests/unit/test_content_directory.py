@@ -1307,7 +1307,7 @@ async def test_a_cutover_that_does_not_verify_names_the_namespace(
         "sync_entries": 0,
         "carried": dict.fromkeys(content_cutover.CARRIED_TABLES, 0),
         "originals": (0, 0),
-        "hold_waits": 0,
+        "hold_waits": {},
     }
 
     async def counts(_c: object, org_id: int, ns_id: int, _tables: object) -> dict[str, Any]:
@@ -1443,6 +1443,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_tables.py", "statement"): "search",
+    ("server/knowledge/store/shard_tables.py", "version_keys"): "search",
     ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
     ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }

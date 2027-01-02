@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom and Context7: your code and lessons vs public library docs
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Context7's facts are from its repository, read on that date._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Context7's facts are from its repository, read on that date._
 
 Context7 fetches current documentation for a public library into a coding agent. ClickHouse Loom stores what the team learned about its own code. One does not stand in for the other. A repository can use both.
 
@@ -48,13 +48,13 @@ Do not pick ClickHouse Loom to fetch version-specific docs for a public library.
 
 ## What each one holds
 
-|                         | ClickHouse Loom                                                                                                             | Context7                                                                                                                                                |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The question it answers | What did we decide, which function did it name, and is that function still the one in trunk?                                | What does this library's current API look like, for this version?                                                                                       |
-| What it stores for you  | Memory, documents, a code index and run history, in ClickHouse you run.                                                     | The README says projects are community-contributed library docs. It says the API, the parser and the crawler are private and are not in the repository. |
-| How an agent calls it   | Streamable HTTP MCP at `<loom>/mcp`, with a bearer token scoped to namespaces.                                              | MCP at `https://mcp.context7.com/mcp`, with `Authorization: Bearer` and an API key. Or the `ctx7` CLI.                                                  |
-| Setup the README gives  | Docker or Kubernetes for a team. One person runs the full server until [Loom Lite](../use-cases/loom-lite.md) is published. | `npx ctx7 setup`. The CLI needs Node.js 22.13 or newer.                                                                                                 |
-| License                 | Apache-2.0                                                                                                                  | MIT for the repository. The README says the service behind it is private.                                                                               |
+|                         | ClickHouse Loom                                                                                                                                                                                              | Context7                                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The question it answers | What did we decide, which function did it name, and is that function still the one in trunk?                                                                                                                 | What does this library's current API look like, for this version?                                                                                       |
+| What it stores for you  | Memory, documents, a code index and run history, in ClickHouse you run.                                                                                                                                      | The README says projects are community-contributed library docs. It says the API, the parser and the crawler are private and are not in the repository. |
+| How an agent calls it   | Streamable HTTP MCP at `<loom>/mcp`, with a bearer token scoped to namespaces.                                                                                                                               | MCP at `https://mcp.context7.com/mcp`, with `Authorization: Bearer` and an API key. Or the `ctx7` CLI.                                                  |
+| Setup the README gives  | Docker or Kubernetes for a team. One person runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper ([Loom Lite](../use-cases/loom-lite.md)). | `npx ctx7 setup`. The CLI needs Node.js 22.13 or newer.                                                                                                 |
+| License                 | Apache-2.0                                                                                                                                                                                                   | MIT for the repository. The README says the service behind it is private.                                                                               |
 
 Context7's MCP tools are `resolve-library-id` and `query-docs`. The CLI commands are `ctx7 library` and `ctx7 docs`. A prompt can name a library id such as `/vercel/next.js` and a version. The README says it returns docs for that version or the closest match.
 

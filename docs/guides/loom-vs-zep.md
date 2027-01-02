@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Zep and Graphiti
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Zep and Graphiti facts are from their repositories and docs, read on that date._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Zep and Graphiti facts are from their repositories and docs, read on that date._
 
 Graphiti builds temporal context graphs. Zep serves those graphs to agents as a context layer. ClickHouse Loom is the server to run when a lesson has to stay attached to indexed code and agents share it under separate credentials.
 

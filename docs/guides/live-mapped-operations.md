@@ -254,6 +254,48 @@ the block and `service_records`, `service_headers` or `bearer_audience` does not
 - The token serves every organization the profile names. Organizations that read with
   credentials of their own each take a service record, or a profile of their own.
 
+### Read a feed
+
+An operation with `"result": "feed"` reads its answer, an HTTP body or a tool's one
+text, as an RSS 2.0 or Atom feed, and answers one row per entry: its `columns` read an
+entry's keys by path, such as `$.title`, and with no columns each row holds the entry's
+JSON in one `value` cell. [Feeds](../features/live-queries.md#feeds) has an example. An
+operation that names another `result` answers a feed as it answers any other text.
+
+| Key         | RSS 2.0 `<item>` | Atom `<entry>`                                                        |
+| ----------- | ---------------- | --------------------------------------------------------------------- |
+| `id`        | `<guid>`         | `<id>`                                                                |
+| `title`     | `<title>`        | `<title>`                                                             |
+| `link`      | `<link>`         | The `href` of the first `<link>` whose `rel` is `alternate` or absent |
+| `published` | `<pubDate>`      | `<published>`                                                         |
+| `updated`   | null             | `<updated>`                                                           |
+| `summary`   | `<description>`  | `<summary>`, else `<content>`                                         |
+
+- A key is null where the entry holds no such element. Only the format's own elements
+  count, as children of the item or entry: an extension element such as `media:title`
+  or an `atom:link` in an RSS item, or a title inside an Atom entry's `<source>`, fills
+  nothing, and the first of two elements wins.
+- A date, RFC 822 or RFC 3339, reads as ISO 8601 in UTC with `Z`, for a `datetime`
+  column. A time without an offset reads as UTC, and a date in neither format is null,
+  not an error.
+- HTML, an RSS `<description>` or an Atom text of type `html` or `xhtml`, reads as
+  Markdown text, as the page reader writes a page, under its rules
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)): headings,
+  lists, tables and code blocks stay, a header, footer, navigation, aside or form is
+  dropped, and only the `<main>` or `<article>` is read when there is one. Other text
+  is kept as written. Each value loses the white space around it.
+- The worker refuses a feed that declares a document type, before anything the
+  declaration holds is read, so no entity is expanded and none is fetched. That feed, a
+  document that is not well-formed XML and one whose root is neither `<rss>` nor Atom's
+  `<feed>` answer `unavailable: upstream_error` ([answers](#answers)).
+- The worker parses at most the operation's `max_result_bytes`, past which the call is
+  `cut_off: bytes`, and reads at most 1,001 entries. The rows keep `max_rows` and the
+  reply's byte bound as any operation's do, and the answer reads `truncated` when some
+  are left out.
+- A feed operation names no `result_path`. Its HTTP request reads text and sends
+  `Accept: text/*`; an upstream that answers only a feed type takes it in the call's
+  `headers`, such as `"headers": { "Accept": "application/rss+xml" }`.
+
 ## Register the source
 
 A namespace admin adds the source with the worker and the live profile, by digest:

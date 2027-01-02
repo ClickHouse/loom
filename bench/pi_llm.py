@@ -102,8 +102,9 @@ endpoint: the rows planned, answered and broken by receipt; per arm and kind,
 the share of answered asks with an `entity_followed`, with `depth` "raw" and with
 a second synthesis read (`when_evidence_turns` above 0); the extraction
 completions replayed from the server's exact-prompt cache; and `server_drops`,
-the `events` block of `GET /v1/health?include=events` read when the run ends,
-or null with a warning when the server does not answer it. `--no-llm-cache`
+the `events` block of `GET /v1/health?include=events` read with the run's token
+when the run ends, whose counts need a platform admin's token or auth off, or null
+with a warning when the server does not answer it. `--no-llm-cache`
 sends `llm_cache: false` on every write, so no extraction completion is a
 replay. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces after the last depth's settled round and before they are
@@ -1441,14 +1442,21 @@ async def _audit_blocker() -> str:
     return ""
 
 
-async def server_drops(cl: httpx.AsyncClient, base: str) -> dict[str, Any] | None:
+async def server_drops(cl: httpx.AsyncClient, base: str, tok: str) -> dict[str, Any] | None:
     """The telemetry the server dropped, read when the run ends: the `events`
     block of `GET /v1/health?include=events`, the totals of the process that
-    answered. A request whose ledger row was dropped was still served, and
-    these counters are the only record that tells the two apart. None, with a
-    warning, when the server does not answer with the block."""
+    answered, read with the run's token. A request whose ledger row was dropped
+    was still served, and these counters are the only record that tells the two
+    apart. The counts need a platform admin's token or auth off: with any other
+    token the block holds a `failures_seen` flag in place of each part's counts.
+    None, with a warning, when the server does not answer with the block."""
     try:
-        r = await cl.get(base + "/v1/health", params={"include": "events"}, timeout=5.0)
+        r = await cl.get(
+            base + "/v1/health",
+            params={"include": "events"},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=5.0,
+        )
         events = r.json().get("events")
     except (httpx.RequestError, ValueError, AttributeError):  # no answer, or no JSON object
         events = None
@@ -1516,7 +1524,7 @@ async def main(argv: list[str] | None = None) -> int:
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
             items, table, settles = await _run_depths(args, depths, run_id, send, register)
             # Read for the header alone: a run that writes none does not ask.
-            drops = await server_drops(cl, args.base_url) if args.out else None
+            drops = await server_drops(cl, args.base_url, tok) if args.out else None
             # The table, the gate and --out come first: a failed audit keeps the answers.
             code = _finish(args, depths, run_id, instrument, items, table, settles, drops)
             if args.audit_out:

@@ -131,8 +131,9 @@ every replica within that time.
 
 A host that should serve no git history (an edge with no disk for mirrors) sets
 `LOOM_GIT_HISTORY=none`: blame, commit checks and PR history then answer without
-it. The `memory_code_links` worker on such a host follows no links, and its pass
-outcome says so under `skipped`: run it on a host that keeps the mirrors.
+it. The `memory_code_links` worker on such a host follows no links: its pass outcome
+counts the legs it left under `skipped`, and the server log names each with the reason.
+Run it on a host that keeps the mirrors.
 
 An entry whose `indexer` is `external` has no mirror on any replica, and the warm-up
 clones none for it

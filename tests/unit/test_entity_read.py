@@ -11,11 +11,13 @@ a verified key, however many hold another record's keys, in one read per kind.
 A mention resolves as a decision alias answers alone, holders of one verified key from
 distinct origins join strongly and others stay leads, a `same` decision keeps one record,
 a tie within one namespace is broken by the kind's tie rule (the mentioning item's facet,
-then recency) and never across namespaces, a name-only mention is `suggested` only where
-the caller reads an open suggestion, no decision or suggestion is read before the fleet
-runs their migration, each link counts once, a recent identity write makes the alias
-and decision reads sequential, the decision, suggestion and facet reads cut their lists
-to a form field, and the decision read pages on so no decision is cut."""
+then recency) and never across namespaces, a tie the rule does not break names only the
+leads the rule keeps, narrowed before the bound cuts it, a name-only mention is
+`suggested` only where the caller reads an open suggestion, no decision or suggestion is
+read before the fleet runs their migration, each link counts once, a recent identity
+write makes the alias and decision reads sequential, the decision, suggestion and facet
+reads cut their lists to a form field, and the decision read pages on so no decision is
+cut."""
 
 from __future__ import annotations
 
@@ -771,6 +773,92 @@ async def test_a_context_miss_falls_to_recency(world: World) -> None:
     assert got == [
         entity_read.Resolution(("entity:service/billing-us",), "strong", "exact", "recency:60")
     ]
+
+
+async def test_a_tie_no_rule_settles_names_only_the_leads_the_rule_keeps(world: World) -> None:
+    """With no pick, the leads are the tied records that share the mentioning item's
+    region, then those within the window of the newest of them, and the rules that
+    removed a record are the resolution's rule; one region match is still the pick. A
+    record in a namespace the caller cannot read counts in none of it."""
+    world.specs["eng"] = {
+        "service": EntitySpec(
+            key_pattern="[a-z0-9-]+",
+            context=["region"],
+            tie_rule=TieRule(context="region", window_s=600),
+        )
+    }
+    for k, region, seen in (
+        ("svc-eu-1", "eu", 0),
+        ("svc-eu-2", "eu", 2_000),
+        ("svc-eu-3", "eu", 2_300),
+        ("svc-us-1", "us", 2_400),
+        ("svc-us-2", "us", 2_450),
+        ("svc-ap-1", "ap", 100),
+    ):
+        world.records.append(_record("eng", k, attributes={"region": region}, seen=seen))
+        world.alias("eng", "entity:service/svc", f"entity:service/{k}", AliasReason.EXTERNAL_KEY)
+    world.records.append(_record("secret", "svc", attributes={"region": "eu"}, seen=9_000))
+    world.facets = {("docs", f"{r}.md"): {"region": r} for r in ("eu", "us", "ap")}
+    got = await entity_read.resolve_links(
+        "acme",
+        [
+            entity_read.MentionRef("entity:service/svc", "docs", f"{r}.md")
+            for r in ("eu", "us", "ap", "none")
+        ],
+    )
+    assert got == [
+        entity_read.Resolution(
+            ("entity:service/svc-eu-2", "entity:service/svc-eu-3"),
+            "lead",
+            "tied",
+            "context:region,recency:600",
+        ),
+        entity_read.Resolution(
+            ("entity:service/svc-us-1", "entity:service/svc-us-2"),
+            "lead",
+            "tied",
+            "context:region",
+        ),
+        entity_read.Resolution(("entity:service/svc-ap-1",), "strong", "exact", "context:region"),
+        entity_read.Resolution(
+            tuple(f"entity:service/svc-{k}" for k in ("eu-2", "eu-3", "us-1", "us-2")),
+            "lead",
+            "tied",
+            "recency:600",
+        ),
+    ]
+
+
+async def test_a_tie_past_its_bound_is_narrowed_before_it_is_cut(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve tied records, two in the mentioning item's region, which sort after the
+    other ten: the rule keeps those two before the bound cuts anything, so both are
+    listed and no cut is noted."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    world.specs["eng"] = {
+        "service": EntitySpec(
+            key_pattern="[a-z0-9-]+", context=["region"], tie_rule=TieRule(context="region")
+        )
+    }
+    tied = [(f"svc-{i:02}", "us") for i in range(10)] + [("svc-eu-1", "eu"), ("svc-eu-2", "eu")]
+    for k, region in tied:
+        world.records.append(_record("eng", k, attributes={"region": region}))
+        world.alias("eng", "entity:service/svc", f"entity:service/{k}", AliasReason.EXTERNAL_KEY)
+    world.facets = {("docs", "eu.md"): {"region": "eu"}}
+    got = await entity_read.resolve_links(
+        "acme", [entity_read.MentionRef("entity:service/svc", "docs", "eu.md")]
+    )
+    assert got == [
+        entity_read.Resolution(
+            ("entity:service/svc-eu-1", "entity:service/svc-eu-2"),
+            "lead",
+            "tied",
+            "context:region",
+        )
+    ]
+    assert noted == []
 
 
 async def test_records_in_two_namespaces_are_never_tie_broken(world: World) -> None:
