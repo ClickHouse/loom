@@ -259,11 +259,12 @@ def _past(
     )
 
 
-def _heads(keys: str, tail: str = "") -> str:
+def newest_heads(keys: str, tail: str = "", *, extra: Sequence[str] = ()) -> str:
     """The `WITH` item `h`: the newest landed head row of each document of `ns` whose heads
-    the key term `keys` selects."""
+    the key term `keys` selects, with the columns `HEAD_COLUMNS` and `extra` name."""
+    more = "".join(f", argMax({c}, {NEWEST}) AS {c}" for c in extra)
     return (
-        f"h AS (SELECT org_id, ns_id, doc_key, {_newest(NEWEST)} FROM heads "
+        f"h AS (SELECT org_id, ns_id, doc_key, {_newest(NEWEST)}{more} FROM heads "
         f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{keys} "
         f"WHERE {_LANDED} GROUP BY org_id, ns_id, doc_key{tail})"
     )
@@ -418,7 +419,7 @@ def list_sql(
         params["l_tags"] = list(keep.tags)
         terms.append("hasAny(h.tags, {l_tags:Array(String)})")
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
-    window_heads = _heads(
+    window_heads = newest_heads(
         _past(params, "doc_key", after, inclusive=False) + mine,
         " ORDER BY ns_id, doc_key LIMIT {window:UInt32}",
     )
@@ -517,9 +518,9 @@ def grep_sizes_sql(
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
     past = _past(params, "doc_key", start, inclusive=inclusive)
     if docs:
-        heads = _heads(f"{_ranges(params, docs)}{past}")
+        heads = newest_heads(f"{_ranges(params, docs)}{past}")
     else:
-        heads = _heads(past, " ORDER BY ns_id, doc_key LIMIT {window:UInt32}")
+        heads = newest_heads(past, " ORDER BY ns_id, doc_key LIMIT {window:UInt32}")
     terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
     version = "(content_version, org_id, ns_id, doc_key)"
     items = [
@@ -561,7 +562,7 @@ def grep_sql(
         "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
     )
     data = (
-        f"WITH {_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
+        f"WITH {newest_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
         "SELECT 1 AS found, k.ns_id AS ns_id, hex(k.doc_key) AS doc_key_hex, "
         f"k.content_version AS content_version, {_columns('k')}, {_SEGMENT} FROM ok AS k "
         f"INNER JOIN ({segments}) AS s ON s.ns_id = k.ns_id AND s.doc_key = k.doc_key "

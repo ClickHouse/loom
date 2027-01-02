@@ -35,7 +35,14 @@ from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.erasure.domain import scopes
 from server.knowledge.domain.access_groups import GROUP_ZERO, Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting, posting_rows
-from server.knowledge.domain.content_seal import DIRECT, DocumentKey, doc_address, place, seal
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    DocumentKey,
+    doc_address,
+    place,
+    seal,
+    unseal,
+)
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment, window_text
@@ -351,6 +358,27 @@ def seal_carried(
     for c, value in row.items():
         if c.endswith(SEALED_SUFFIX):
             out[c] = seal(value, key, place(table, c, org_id, ns_id, doc_key, version, *rest))
+    return out
+
+
+def open_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, with each sealed column opened under its
+    plain name, the inverse of `seal_carried`: `row` holds the rest of the table's sort key
+    (`PER_DOCUMENT`), its document key and its version. SealBroken for a value sealed under
+    another key or at another place."""
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    out: dict[str, Any] = {}
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX):
+            at = place(table, c, org_id, ns_id, doc_key, version, *rest)
+            out[c.removesuffix(SEALED_SUFFIX)] = unseal(str(value), key, at)
+        else:
+            out[c] = value
     return out
 
 

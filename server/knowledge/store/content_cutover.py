@@ -28,6 +28,7 @@ from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
 from server.knowledge.store import pg_datasets
+from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from server.knowledge.store.pg_documents import decode_row
 
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
@@ -278,6 +279,53 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
         )
         for r in rows
     ]
+
+
+# A page of the live documents main keeps of a namespace in ClickHouse past an address, in
+# address order; `_HEADED` names those of them with a head in Postgres.
+_LIVE_ADDRESSES = (
+    "/* cutover:main_live_addresses */ SELECT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
+    "AND superseded_at IS NULL ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+_HEADED = (
+    "SELECT source_uri FROM loom.knowledge_heads "
+    "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
+)
+# The newest rows of the sources asked for, as a writer builds them, the enums as text.
+_ENUMS = ("blob_content_type", "source_class", "format")
+_DOCUMENT_ROWS = (
+    "/* cutover:main_headless */ SELECT "
+    + ", ".join(f"toString({c}) AS {c}" if c in _ENUMS else c for c in DOCUMENT_COLUMNS)
+    + " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+)
+
+
+async def headless_page(
+    org: str, namespace: str, after: str, limit: int
+) -> tuple[list[dict[str, Any]], str]:
+    """The live documents main keeps in ClickHouse among the namespace's first `limit` past
+    address `after` that have no head in Postgres, each its newest row as a writer builds
+    it, and the last address the page read ('' once none is left)."""
+    found = await ch.get_client().query_all(
+        _LIVE_ADDRESSES, {"org": org, "ns": namespace, "after": after, "limit": limit}
+    )
+    uris = [str(r["source_uri"]) for r in found]
+    if not uris:
+        return [], ""
+    headed = {str(r["source_uri"]) for r in await pg.fetch(_HEADED, org, namespace, uris)}
+    missing = [u for u in uris if u not in headed]
+    rows = []
+    if missing:
+        read = await ch.get_client().query_all(
+            _DOCUMENT_ROWS, {"org": org, "ns": namespace, "uris": missing}
+        )
+        for r in read:
+            row = dict(r)
+            row["doc_id"] = str(row["doc_id"])
+            rows.append(row)
+    return rows, uris[-1]
 
 
 async def head_count(org: str, namespace: str) -> int:

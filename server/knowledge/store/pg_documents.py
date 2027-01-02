@@ -1531,6 +1531,75 @@ async def follow_clickhouse(
     return moved
 
 
+# A first head at ClickHouse's row of a source, which owes nothing: no chunks recorded, so
+# it serves every chunk of its revision (`server/knowledge/domain/serving.py`).
+_ADOPT_HEAD = (
+    "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
+    "deleted, user_id, row, committed_at, chunks_revision, chunks_version) "
+    "VALUES ($1, $2, $3, $4, $5, false, $6, $7::jsonb, $8, NULL, NULL) "
+    "ON CONFLICT (org, namespace, source_uri) DO NOTHING RETURNING 1"
+)
+_INT4 = 2**31 - 1  # a Postgres `integer`, a head's revision
+
+
+async def adopt_headless(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Give each live source of `rows`, ClickHouse's newest rows of sources of one
+    namespace, that has no head a head at its row, as `follow_clickhouse` points one:
+    sealed under the source's key, its commit time the row's version, no chunks recorded
+    and no delivery, since ClickHouse serves the row already. A source with a head keeps
+    it, one whose keys or revision Postgres cannot store stays headless, and one whose
+    `doc_id` the erasure evidence names is left. The sources given a head."""
+    live = [
+        r
+        for r in rows
+        if r.get("superseded_at") is None
+        and not pg.unstorable([str(r[c] or "") for c in _KEY_COLUMNS])
+        and int(r.get("revision") or 0) <= _INT4
+    ]
+    if not live or pg.unstorable([org, namespace]):
+        return set()
+    by_uri = {str(r["source_uri"]): encode_row(r) for r in live}
+    adopted: set[str] = set()
+    async with pg.transaction() as conn:
+        await conn.execute(
+            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+        )
+        erased = {
+            str(r["doc_id"])
+            for r in await conn.fetch(
+                _ERASED_IDS,
+                org,
+                namespace,
+                [str(row.get("doc_id") or "") for row in by_uri.values()],
+                settings.pg_erasure_evidence_hours,
+            )
+        }
+        uris = sorted(u for u, row in by_uri.items() if str(row.get("doc_id") or "") not in erased)
+        keys = await content_keys.keys_for(conn, [source_key_ref(org, namespace, u) for u in uris])
+        for uri in uris:
+            row = by_uri[uri]
+            version = int(row["version"])
+            if await conn.fetchval(
+                _ADOPT_HEAD,
+                org,
+                namespace,
+                uri,
+                version,
+                int(row.get("revision") or 0),
+                str(row.get("user_id") or "-"),
+                slim_head(seal_document(row, keys[source_key_ref(org, namespace, uri)])),
+                bound_time(version),
+            ):
+                adopted.add(uri)
+        if adopted:
+            # Admitted whatever the org holds: ClickHouse serves the documents already.
+            with org_quota.retiring(len(adopted)):
+                await usage_counts.apply(
+                    conn, org, org_quota.DOCUMENTS, len(adopted), key=min(adopted)
+                )
+    return adopted
+
+
 # ---- the upgrade's one-time copy of the texts heads held -------------------------------
 
 
