@@ -31,14 +31,32 @@ _EXPLICIT_CORRECTION = re.compile(
     re.IGNORECASE,
 )
 # Wording that asks for the value the subject held before the latest change.
+# `restore`, `roll back`, and `put ... back` only at the start: a later fact
+# that merely contains the word is not an undo. `the way it was` only at the end.
 _UNDO = re.compile(
-    r"\b(?:undo|revert)\b|\bgo back to\b|\bit is\b.+\bagain\b|\bis\b.+\bagain\b",
+    r"\b(?:undo|revert)\b"
+    r"|\bgo back to\b"
+    r"|\bundo the\b.+\bchange\b"
+    r"|\bit is\b.+\bagain\b"
+    r"|\bis\b.+\bagain\b"
+    r"|^(?:please\s+)?(?:restore|roll back)\b"
+    r"|^(?:please\s+)?put\b.+\bback\b"
+    r"|\bthe way it was\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 _UNDO_LEAD = re.compile(
-    r"^(?:please\s+)?(?:undo(?:\s+that)?|revert|go back to)(?:\s+what we had)?\s*[,:]?\s*",
+    r"^(?:please\s+)?"
+    r"(?:undo(?:\s+that)?|revert|restore|roll back|go back to)"
+    r"(?:\s+what we had)?\s*[,:]?\s*",
     re.IGNORECASE,
 )
+# "put the cache region back" names the subject between the two words.
+_PUT_BACK = re.compile(r"^(?:please\s+)?put\s+(.+?)\s+back\b", re.IGNORECASE)
+# "the way it was" is the ask, not the subject.
+_WAY_IT_WAS = re.compile(r"\s*\bthe way it was\b\s*", re.IGNORECASE)
+# An undo says "that last primary shard change" for the stored "the primary shard".
+_LEADING_DETERMINER = frozenset({"that", "the", "last", "previous", "latest"})
+_TRAILING_CHANGE = frozenset({"change", "correction", "update", "edit"})
 _FOR_SUBJECT = re.compile(r"\bfor\s+(.+)$", re.IGNORECASE)
 _AGAIN = re.compile(r"\b(?:it\s+is|is)\s+(.+?)\s+again\b", re.IGNORECASE)
 _PRONOUNS = frozenset({"it", "that", "this", "they", "them", "he", "she", "i", "we", "you"})
@@ -111,14 +129,43 @@ def undo_wording(text: str) -> bool:
     return _UNDO.search(_plain(text)) is not None
 
 
+def _trimmed(subject: str) -> str:
+    """`subject` without a leading determiner or a trailing change-word.
+
+    A single remaining word stays, so a subject that is itself "edit" or
+    "change" is kept.
+    """
+    words = subject.split()
+    while len(words) > 1 and words[0] in _LEADING_DETERMINER:
+        del words[0]
+    while len(words) > 1 and words[-1] in _TRAILING_CHANGE:
+        del words[-1]
+    return " ".join(words)
+
+
 def named_subject(text: str) -> str:
     """The subject an undo names, or "" when it only says `that` or `it`."""
     plain = _LEAD.sub("", _plain(text)).strip()
-    rest = _UNDO_LEAD.sub("", plain).strip()
+    put = _PUT_BACK.search(plain)
+    if put is not None:
+        return _trimmed(subject_phrase(put.group(1)))
+    rest = _WAY_IT_WAS.sub(" ", _UNDO_LEAD.sub("", plain)).strip()
     named = _FOR_SUBJECT.search(rest)
     if named is not None:
         rest = named.group(1).strip()
-    return subject_phrase(rest)
+    return _trimmed(subject_phrase(rest))
+
+
+def named_matches(named: str, stored: str) -> bool:
+    """Whether `named` (from `named_subject`) is the subject `stored` states.
+
+    Both sides drop a leading determiner and a trailing change-word, so
+    "that last primary shard change" matches `the primary shard` and
+    `the last primary shard`.
+    """
+    if not named or not stored:
+        return False
+    return _trimmed(stored) == _trimmed(named)
 
 
 def again_value(text: str) -> str:

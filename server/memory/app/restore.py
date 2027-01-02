@@ -34,7 +34,6 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain import review_policy
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
 from server.memory.domain.lineage import EXTRACTOR_WRITER, extractor_key
-from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.temporal_sql import PROPOSED_STATUS
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.rows import (
@@ -757,6 +756,7 @@ async def _restore_embedding_mirror(
             version=version,
             tags=list(existing.tags or []),
             entities=list(existing.entities or []),
+            readers=list(getattr(existing, "readers", None) or []),
             # Carried forward so restore doesn't zero them under FINAL.
             files=list(getattr(existing, "files", None) or []),
             content_sha256=served_content_sha256(existing.value),
@@ -777,7 +777,6 @@ async def _restore_embedding_mirror(
             mentioned_at=existing.mentioned_at,
             source_resource_id=existing.source_resource_id or "",
             **label_scope.carried(existing, label_scope.DEPENDENT_COLUMNS),
-            readers=readers_of(existing),
         )
         from server.memory.store import insert_embedding_rows
 

@@ -53,7 +53,6 @@ from server.llm import customer, embedding_route, endpoint_posture, identity
 from server.llm.embedding_route import Route
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.memory_readers import readers_of
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
@@ -201,6 +200,9 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "created_at": r.get("created_at"),
         "entities": list(r.get("entities") or []),
         "tags": list(r.get("tags") or []),
+        # Search filters this column. Omitting it stores [] and hides the row
+        # from the readers the memory names.
+        "readers": list(r.get("readers") or []),
         "valid_at": r.get("valid_at"),
         "expires_at": r.get("expires_at"),
         "valid_to": r.get("valid_to"),
@@ -226,8 +228,6 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
         "files": list(r.get("files") or []),
         "concepts": list(r.get("concepts") or []),
         **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
-        # The memory's reader list, which the stub mirrors (`sweeps.EMBEDDING_MIRROR`).
-        "readers": readers_of(r),
     }
 
 

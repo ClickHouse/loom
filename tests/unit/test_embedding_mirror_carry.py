@@ -30,6 +30,7 @@ MIRRORED: tuple[str, ...] = (
     "last_reinforced_at",
     "tags",
     "entities",
+    "readers",
     "valid_at",
     "valid_to",
     "invalid_at",
@@ -40,7 +41,6 @@ MIRRORED: tuple[str, ...] = (
     "files",
     "concepts",
     "created_at",
-    "readers",
 )
 
 
@@ -112,6 +112,7 @@ def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     # verified column; the class and the attestation state must come across
     for fn in ("_orphan_heads", "find_memories_to_reindex"):
         assert "_EMBEDDING_MIRROR_COLUMNS" in _function_body(fn), fn
+    assert "m.readers" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.source_class" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.content_sha256" in _EMBEDDING_MIRROR_COLUMNS
     assert re.search(r"\) AS verified\b", _EMBEDDING_MIRROR_COLUMNS)
