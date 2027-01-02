@@ -977,8 +977,12 @@ has swept it.
 A link to an entity address (`entity:<kind>/<value>`, as an extractor writes a mention) resolves when it is read,
 for the caller who reads it: by the record's key or a declared alias (`exact`), by a value a record holds as a
 verified key (`verified`), or to several records that stay leads (`tied`) unless the kind's tie rule picks one by the
-mentioning item's facet or by recency. A links read carries the answer on each entity edge as `entity`, with
-`targets`, `strength`, `outcome` and the `rule` that chose
+mentioning item's facet or by recency. When the rule picks none, the leads are the records it keeps: those that share
+the item's facet, when any does, then those within the rule's window of the newest of them. Of three records tied under
+one address, two in region `eu` and one in `us`, a mention from an item in `eu` lists the two `eu` records when they
+were seen within the window, its `rule` `context:region`. A links read carries the answer on each entity edge as
+`entity`, with `targets`, `strength`, `outcome` and the `rule` that chose the target or, for leads, the rules that
+removed a record from them, comma-separated
 ([resolving a mention](../architecture/entity-identity.md#resolving-a-mention)).
 
 A mention that names no record, only a name, never resolves to one. The `entity_resolution` worker pairs it with the

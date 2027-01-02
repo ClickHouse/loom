@@ -20856,6 +20856,7 @@ export interface MemoryAskInput {
   recent_messages?: RecentMessage[];
   observation_date?: string;
   gh_items_fallback?: boolean | null;
+  citations?: "inline" | "none";
   include_per_item?: boolean | "own" | null;
 }
 

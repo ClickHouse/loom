@@ -239,10 +239,17 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     # Normalise the marker text: gpt-4o-mini-class models write
     # "[#user_task_deadline]" or "[`key`]" for a key shown as "[key]" — most
     # cheap answers carry a "#" prefix, which would read as "cited nothing" and
-    # escalate every one of them.
-    marked = {
-        m.group(1).strip().strip("`").lstrip("#").strip() for m in _CITE_MARKER_RE.finditer(answer)
-    }
+    # escalate every one of them. A space after a colon ("[summary: week-12]")
+    # is the same stored key with the space removed.
+    marked: set[str] = set()
+    for m in _CITE_MARKER_RE.finditer(answer):
+        token = m.group(1).strip().strip("`").lstrip("#").strip()
+        if not token:
+            continue
+        marked.add(token)
+        joined = re.sub(r"\s*:\s*", ":", token)
+        if joined != token:
+            marked.add(joined)
     # "(#key, #key2)" and bare "#key": each comma- or space-separated token
     # inside a parenthesis, and each #-prefixed token anywhere. Only tokens
     # that ARE a window key survive the filter below, so prose in
@@ -266,3 +273,116 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
             if k and k not in out and (k in marked or printed_key(k) in marked):
                 out.append(k)
     return out
+
+
+# A bracket the synthesizer uses for a bridged or inferred sentence, not a key.
+_GROUNDING_MARKS = frozenset({"general knowledge", "inferred"})
+# memory_key, key, and citation are labels in front of a key. summary: is the
+# key itself (a session summary is summary:<session>), the same way chunk: is.
+_LABEL_RE = re.compile(
+    r"^(?:memory[\s_-]?key|key|citation)\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _tidy_citation_gaps(text: str) -> str:
+    """Spaces a removed marker leaves, including the space before a stop."""
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r" +([,.;:!?])", r"\1", text)
+    return text.strip()
+
+
+def _marker_body(inner: str, keys: set[str]) -> str | None:
+    """The key a bracket should name. '' keeps the bracket (a grounding mark).
+    None drops a marker that is not a key and not one compact token."""
+    raw = inner.strip()
+    if raw.lower() in _GROUNDING_MARKS:
+        return ""
+    compact = raw.strip("`").strip()
+    if compact in keys:
+        return compact
+    # "[summary: week-12]" is the stored key summary:week-12.
+    joined = re.sub(r"\s*:\s*", ":", compact)
+    if joined in keys and not re.search(r"\s", joined):
+        return joined
+    labeled = _LABEL_RE.match(raw)
+    if labeled:
+        value = labeled.group(1).strip().strip("`").lstrip("#").strip()
+        if not value or re.search(r"\s", value):
+            return None
+        return value
+    if re.search(r"\s", raw):
+        found = re.findall(r"[A-Za-z0-9_.:/@+\-]{2,}", raw)
+        for tok in reversed(found):
+            token = str(tok).lstrip("#")
+            if token in keys:
+                return token
+        return None
+    body = compact.lstrip("#").strip("`").strip()
+    if body and not re.search(r"\s", body):
+        return body
+    return None
+
+
+def _paren_is_keys(inner: str) -> list[str] | None:
+    """The #key tokens of a parenthesis that holds nothing else, else None."""
+    tokens = _CITE_HASH_RE.findall(inner)
+    if not tokens:
+        return None
+    rest = _CITE_HASH_RE.sub(" ", inner)
+    if re.search(r"[A-Za-z0-9]", rest):
+        return None
+    return tokens
+
+
+def _normalize_inline(text: str, keys: set[str]) -> str:
+    def bracket(match: re.Match[str]) -> str:
+        body = _marker_body(match.group(1), keys)
+        if body is None:
+            return ""
+        if body == "":
+            return match.group(0)
+        return f"[{body}]"
+
+    def paren(match: re.Match[str]) -> str:
+        tokens = _paren_is_keys(match.group(1))
+        if tokens is None or any(tok not in keys for tok in tokens):
+            return match.group(0)
+        return " ".join(f"[{tok}]" for tok in tokens)
+
+    def bare(match: re.Match[str]) -> str:
+        tok = match.group(1)
+        return f"[{tok}]" if tok in keys else match.group(0)
+
+    text = _CITE_MARKER_RE.sub(bracket, text)
+    text = _CITE_PAREN_RE.sub(paren, text)
+    if keys:
+        text = _CITE_HASH_RE.sub(bare, text)
+    return text
+
+
+def _strip_citations(text: str, keys: set[str]) -> str:
+    def paren(match: re.Match[str]) -> str:
+        return "" if _paren_is_keys(match.group(1)) is not None else match.group(0)
+
+    def bare(match: re.Match[str]) -> str:
+        return "" if match.group(1) in keys else match.group(0)
+
+    text = _CITE_MARKER_RE.sub("", text)
+    text = _CITE_PAREN_RE.sub(paren, text)
+    if keys:
+        text = _CITE_HASH_RE.sub(bare, text)
+    return text
+
+
+def format_answer_citations(answer: str, keys: list[str] | None, *, mode: str) -> str:
+    """The answer text for `citations`. `inline` rewrites each marker to `[key]`.
+    `none` removes markers; the caller still returns `keys` on `memory_keys`.
+    A `[general knowledge]` or `[inferred]` mark stays under `inline`. An answer
+    whose markers are already `[key]` is returned unchanged."""
+    text = answer or ""
+    known = {k for k in (keys or []) if k}
+    out = _strip_citations(text, known) if mode == "none" else _normalize_inline(text, known)
+    if out == text:
+        return text
+    return _tidy_citation_gaps(out)
