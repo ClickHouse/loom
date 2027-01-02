@@ -3,29 +3,29 @@
 `read_keys` answers a set of keys of one namespace from their version history
 (`server.memory.store.past_time`) with the rule every read of the past applies
 (`server.memory.domain.past_time.decide`), and states what the answer covers. Four checks
-keep content that is gone from coming back: the head check (`head_verdict`: a key with
-no head, an erasure stamped on the head in place, a retention window that has passed,
-a `high` key past its expiry) with the window's test of each version (`aged_out`),
-the erasure fence (an erasure still running, or just finished), the refusal probe (a
-text its writer deleted) and the label check (a key that is `high` in any version is
-`high` in every one). `memory.history` applies the same checks to the versions it
-lists (`history_guard`). The versions are read with their label columns, those the
-request may not read too, and the request's label scope judges the version that
-decides: one it leaves out hides the key, and no version below it answers instead. Each
-name a key is held under, the target and each readable shadow, is judged apart over its
-own versions, bounds and head, and a read by key picks across the names as the live read
-picks a head (`judge_names`), so a row the request cannot read under one name changes no
-answer under another. The statements leave out another person's kept version
+keep content that is gone from coming back: the head check (`head_verdict`: a key with no
+head, an erasure stamped on the head in place, a retention window that has passed, a
+`high` key past its expiry) with the window's test of each version (`aged_out`), the
+erasure fence (an erasure still running, or just finished), the refusal probe (a text its
+writer deleted) and the label check (a key that is `high` in any version is `high` in
+every one). `memory.history` applies the same checks to the versions it lists
+(`history_guard`). The versions are read with their label columns, those the request may
+not read too, and the request's label scope judges the version that decides: one it
+leaves out hides the key, and no version below it answers instead. Each name a key is
+held under, the target and each readable shadow, is judged apart over its own versions,
+bounds and head, and a read by key picks across the names as the live read picks a head
+(`judge_names`), so a row the request cannot read under one name changes no answer under
+another. The statements leave out another person's kept version
 (`label_scope.unkept_and`), so it decides nothing among a name's versions. One that is
-the newest version under its name is that name's stored head: on ClickHouse the name's
-head is taken from its history instead (`store.bounds_and_heads`), the version it would
-hold had the kept version never been written; under the Postgres authority the
-authority's head is the kept version, which the request may not read, so that name
-contributes nothing. `read_scope` answers one page of a namespace's keys the same way:
-one statement names the page's keys in key order, and the keys are then read as
-`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read. A key those checks drop takes no place on a page: the page
-is the one a scope that never held the key answers with.
+the newest version under its name is that name's stored head, and the name's head is
+taken from its history instead (`store.bounds_and_heads`), the version it would hold had
+the kept version never been written; under the Postgres authority a newer revision of its
+row key that the history lacks stands in its place where there is one. `read_scope`
+answers one page of a namespace's keys the same way: one statement names the page's keys
+in key order, and the keys are then read as `read_keys` reads them, under the
+caller-shaped row limit, so a scope too large to read is refused before it is read. A key
+those checks drop takes no place on a page: the page is the one a scope that never held
+the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -38,12 +38,17 @@ The digest match is one statement while its candidates fit one bound parameter
 (`server.core.ch_params.chunks`: 64 KiB, about 780 candidates). Which lengths and
 anchors of the refusal scope make candidates, and when an anchor lookup or a passage
 lookup follows, is the probe's own rule (`server.memory.store.refusals`): a long served
-text in a scope that holds deletions may send more statements. Under the Postgres
-memory authority the heads and the refusal probe are the authority's own statements:
-the heads are read apart from the bounds and the ledger alone; the probe reads the sizes
-of every served key's scopes in one statement and matches them in Postgres on one
-connection, one more statement per 2,000 pairs of user and fingerprint when a scope
-holds a deletion.
+text in a scope that holds deletions may send more statements. Under the Postgres memory
+authority the heads and the refusal probe are the authority's own statements: the
+authority's heads are read after the bounds statement, and the ledger is read alone; the
+probe reads the sizes of every served key's scopes in one statement and matches them in
+Postgres on one connection, one more statement per 2,000 pairs of user and fingerprint
+when a scope holds a deletion. A request that reads a set of the shadow sends one more
+Postgres statement for each 512 keys before the bounds, which reads the shadow's heads
+under a kept set it does not read with the revisions the history lacks, and one after
+the authority's heads, which reads the shadow's head versions: the bounds statement
+takes each such kept row key's head from the history, and a kept head the last read
+finds at another version gives none (`store.bounds_and_heads`).
 
 `scope_coverage` states what such a read of a namespace would cover, at one instant or
 at the two ends of a period, from the same inputs and with no key, value or row read.
@@ -1698,6 +1703,22 @@ async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[Key
         if today is not None:
             out[key] = by_name[today[0]]
     return out
+
+
+async def rows_at(
+    org: str, namespace: str, versions: Sequence[tuple[str, KeyId, int]]
+) -> dict[tuple[str, KeyId, int], MemoryRow]:
+    """Each of `versions`, a name, a key and a version of it, whole and with its text as
+    the history holds it under that name, inside the caller's read scope and under the
+    label condition on each row, in one statement (`store.named_version_rows`); one the
+    history no longer holds there, or the caller may not read, is absent. A caller reads
+    the text of the head a past-time read judged a key by (`bounds_and_heads`) here, so
+    the text and the version come from one row, where the head of a row key whose stored
+    head is another person's kept version is taken from the history too."""
+    found = await store.named_version_rows(
+        org, namespace, [(key, version) for _, key, version in versions], scope=request_scope()
+    )
+    return {asked: found[asked] for asked in versions if asked in found}
 
 
 async def version_ladder(

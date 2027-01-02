@@ -75,6 +75,20 @@ def _health_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(main_module.app)
 
 
+def _as_platform_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/v1/health` read with a platform admin's token: the rows lost count every org's
+    audited writes during an outage, so only such a caller, or any with auth off, reads
+    them (auth off, the app refuses the test client's host)."""
+    from types import SimpleNamespace
+
+    from server import health
+
+    async def admin(request: Any) -> Any:
+        return SimpleNamespace()
+
+    monkeypatch.setattr(health, "_platform_admin", admin)
+
+
 async def test_a_failed_audit_insert_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the count, a refused insert leaves a log line and nothing an operator
     can read from the process."""
@@ -177,9 +191,13 @@ async def test_the_health_events_block_reports_the_audit_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The count beside the ledger's on `?include=events`, by event type and nothing
-    that names a tenant."""
+    that names a tenant, for a platform admin; anyone else reads whether one was lost."""
     client = _health_client(monkeypatch)
 
+    assert client.get("/v1/health?include=events").json()["events"]["audit"] == {
+        "failures_seen": False
+    }
+    _as_platform_admin(monkeypatch)
     events = client.get("/v1/health?include=events").json()["events"]
     assert events["audit"] == {"dropped": 0, "by_event_type": {}}
     assert {"agent_events", "stream"} <= set(events)
@@ -198,8 +216,8 @@ async def test_the_health_problem_list_reports_the_loss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The default answer lists the loss as one `warn` problem, which is what the dashboard
-    banner and `loom doctor --client` read; it names the event type and no tenant, and a
-    past loss does not change `status`."""
+    banner and `loom doctor --client` read; it names the event type, to a platform admin,
+    and no tenant, and a past loss does not change `status`."""
     from server import health
 
     client = _health_client(monkeypatch)
@@ -214,6 +232,14 @@ async def test_the_health_problem_list_reports_the_loss(
         actor="user:ann",
         subject={"k": "secret-value"},
     )
+    # anyone else reads the warning with no count or event type
+    (anyone,) = [
+        p
+        for p in client.get("/v1/health").json()["problems"]
+        if p["code"] == "audit_writes_dropped"
+    ]
+    assert anyone["severity"] == "warn" and "namespace.register" not in anyone["message"]
+    _as_platform_admin(monkeypatch)
     body = client.get("/v1/health").json()
     listed = [p for p in body["problems"] if p["code"] == "audit_writes_dropped"]
     assert [p["severity"] for p in listed] == ["warn"]

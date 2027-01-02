@@ -39,6 +39,7 @@ const data = (over: Partial<CapacityClassData>, tenMark: CapacitySlo["mark"] = "
     slo("100m", "knowledge_p95_ms", "not_admitted"),
     slo("100m", "recall_at_10", "not_admitted"),
   ],
+  withheld: false,
   ...over,
 });
 
@@ -68,6 +69,10 @@ describe("parseCapacityClass", () => {
     expect(parseCapacityClass({ ...data({}), slos: [{ ...slo("10m", "x", "admitted"), mark: "yes" }] })).toBeNull();
     expect(parseCapacityClass({ ...data({}), next_run: undefined })).toBeNull();
     expect(parseCapacityClass(null)).toBeNull();
+  });
+  it("reads a block whose figures are withheld", () => {
+    const { withheld: _, ...sent } = data({ share: null });
+    expect(parseCapacityClass({ ...sent, figures: "withheld" })).toEqual(data({ share: null, withheld: true }));
   });
 });
 
@@ -112,6 +117,16 @@ describe("CapacityClassPanel", () => {
     expect(await screen.findByText("above class")).toBeInTheDocument();
     expect(marks("Knowledge leg p95")).toEqual(["not admitted", "not admitted"]);
     expect(marks("Recall at 10")).toEqual(["not admitted", "not admitted"]);
+  });
+
+  it("says the share is withheld from a caller that does not read every org's figures", async () => {
+    const { withheld: _, ...sent } = data({ state: "within", share: null, bound_used: null, bound: null });
+    api.getOpsHealth.mockResolvedValue(answer({ ...sent, figures: "withheld" }, "ok"));
+    render(<CapacityClassPanel />);
+    expect(await screen.findByText("within")).toBeInTheDocument();
+    expect(screen.getByText("its share of the bounds is withheld: it counts every org's rows")).toBeInTheDocument();
+    expect(screen.queryByText(/published SLOs read not admitted/)).toBeNull();
+    expect(marks("Recall at 10")).toEqual(["admitted", "not admitted"]);
   });
 
   it("within its bound says no next run", async () => {

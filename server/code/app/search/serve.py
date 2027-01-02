@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.continued_hit import fit_continuation
 from server.code.app.search.go_method_options import fit_method_options
 from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
@@ -280,6 +281,7 @@ async def _serve_page(
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
                 or await fit_called_methods(repo, org, ns, st, ranked, question, token_budget)
+                or await fit_continuation(st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
         if defer_body and (group or preferred is not None):

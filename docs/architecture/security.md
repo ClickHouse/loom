@@ -3387,9 +3387,29 @@ org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace`
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
-of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
-server log, and the outcome's strings and the namespace are in `loom.worker_status` for
-an operator with database access. A namespace's rate limit (`ratelimit.set` with
+of its outcome. The error's text is in the server log, and the outcome's strings and the
+namespace are in `loom.worker_status` for an operator with database access. A figure that
+counts every org's rows goes to every caller with auth off, whatever token it sends, and
+to a platform admin. `ops.health` serves the outcome's numbers and flags, the capacity
+class's counts and share, and each table's parts, rows and failed merges' count (a table
+partitioned by org or namespace holds a part per partition and merges each partition
+apart) also to a caller every org admits that reads its org whole, in an org that may
+hold no labelled row, since with one org the figures are that org's and a caller that
+reads part of it, by its grants or its labels, could subtract what it reads. It marks
+those checks `data.figures` `withheld` for any other caller. `/v1/health`, which reads no
+token but a platform admin's, serves the outcome's numbers and flags
+(`?include=workers`), the Postgres delivery counts (`?include=postgres`), the counts
+of the work a process did for every org (the caches' hits and misses, the spans and
+scores, the answers judged, the mirrors by state, the rows queued:
+`?include=llm_cache,embedding_cache,langfuse,events,mirrors` and the default answer's
+`answer_judge`) and its counts of failures and drops, which grow with the work tried for
+every org while a dependency is down, the audit rows lost among them, to a platform
+admin and with auth off alone. Any other caller reads a `failures_seen` flag in place of
+a block's failure counts. Its problem list counts every org's repositories, code-index
+tiers and embedding routes, the orgs a rebuild waits on, the unlisted hosts called, and
+the audit rows lost and orphan trace roots, for those callers alone, and tells anyone else
+what is wrong without the number; the readiness reasons count no repository. A
+namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
@@ -6375,9 +6395,10 @@ provisioning](assistant.md#provisioning)); an older release serving beside this 
 during a rolling upgrade counts them, and its probe reads every kept row at each probe
 interval ([rolling upgrades](rolling-upgrades.md), rule 491). The row is kept as long as
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads
-the last hour's rows across replicas: the `egress_refused` problem counts the hosts, is
-`warn` when a call was refused and `info` when every one was only reported, and names the
-hosts and components only to a platform admin and `loom doctor`.
+the last hour's rows across replicas: the `egress_refused` problem is `warn` when a call
+was refused and `info` when every one was only reported, counts the hosts for a platform
+admin, `loom doctor` and, with auth off, every caller, and names the hosts and components
+only to a platform admin and `loom doctor`.
 `loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a

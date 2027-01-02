@@ -5,6 +5,7 @@ history answers, and the rank-down."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,7 @@ class Store:
         self.texts: dict[Any, str] = {}
         self.ladder_reads = 0
         self.delay = 0.0
+        self.ladder_delay = 0.0
 
     async def counted_edges(self, org: str, namespace: str, keys: list[str], **_: Any):
         await asyncio.sleep(self.delay)
@@ -66,11 +68,12 @@ class Store:
 
     async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
         self.ladder_reads += 1
+        await asyncio.sleep(self.ladder_delay)
         found = {k: [v for v in self.versions if v.memory_key == k] for k in keys}
-        return found, set()
+        return upstream_reads.Ladder(found, set(), {})
 
     async def pg_head_versions(self, *_: Any, **__: Any):
-        return self.heads, self.hidden
+        return upstream_reads.PgHeads(self.heads, self.hidden, {})
 
     async def version_rows(self, org: str, namespace: str, refs: list[Any], **_: Any):
         class Row:
@@ -265,6 +268,234 @@ async def test_what_a_write_settles_is_read_past_the_slice(
     [note] = found[DEP].notes
     assert note.edge.to_key == "assumption/pg" and [c.kind for c in note.changes] == ["revised"]
     assert degraded == []
+
+
+def _kept_heads(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    delay: float = 0.0,
+    fail: Exception | None = None,
+    wait: Callable[[str], Any] | None = None,
+) -> list[str]:
+    """Under the Postgres authority, the read of the shadow's kept heads before the ladder
+    (`upstream_reads.pg_kept_heads`) takes `delay` seconds, and then awaits `wait` of its
+    namespace where given, then raises `fail` or finds no kept head; the namespaces it is
+    sent for. The slice is `SLICE_S` alone."""
+    from server.core import label_scope
+
+    sent: list[str] = []
+
+    async def kept_heads(org: str, namespace: str, *_: Any, **__: Any) -> dict:
+        sent.append(namespace)
+        await asyncio.sleep(delay)
+        if wait is not None:
+            await wait(namespace)
+        if fail is not None:
+            raise fail
+        return {}
+
+    async def scope(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace()
+
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 1.0)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(upstream_reads, "pg_kept_heads", kept_heads)
+    return sent
+
+
+def _other_namespace(
+    store: Store, monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, fail: bool = False
+) -> upstream.RowRef:
+    """A row in a second namespace, `other`, that holds what `NS` holds; its ladder takes
+    `delay` seconds, then fails with `fail`. The row."""
+    ladder = store.ladder_versions
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace != "other":
+            return await ladder(org, namespace, keys, **kw)
+        await asyncio.sleep(delay)
+        if fail:
+            raise RuntimeError("the statement failed")
+        read = await ladder(org, NS, keys, **kw)
+        moved = {k: [replace(v, namespace="other") for v in vs] for k, vs in read.versions.items()}
+        return read._replace(versions=moved)
+
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    return upstream.RowRef("other", "a", "-", "-", "decisions/db")
+
+
+async def test_the_kept_heads_read_runs_outside_the_slice(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the shadow's kept heads runs inside the notes' slice: its
+    statement plans every journal partition, and a read that takes past the slice answers
+    the row unknown where it changed."""
+    sent = _kept_heads(monkeypatch, delay=upstream.SLICE_S * 3)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "changed" and degraded == []
+    assert sent == [NS] and store.ladder_reads == 1
+
+
+async def test_the_slice_bounds_the_reads_after_the_kept_heads(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the slice's clock does not start again once the kept heads are read: a
+    ladder that then takes past what the slice had left answers the row unknown."""
+    sent = _kept_heads(monkeypatch, delay=upstream.SLICE_S * 3)
+    store.ladder_delay = upstream.SLICE_S * 2
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS]
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_a_failed_kept_heads_read_answers_unknown(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the kept heads that fails, or outruns the Postgres statement timeout, which
+    reaches the notes as the same error, answers the row unknown and names the failure, as
+    a failed read inside the slice does; the ladder is not read."""
+    from server.core import pg
+
+    timed_out = pg.PostgresUnavailableError("canceling statement due to statement timeout")
+    sent = _kept_heads(monkeypatch, fail=timed_out)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "PostgresUnavailableError")]
+
+
+async def test_a_kept_heads_read_past_its_budget_answers_unknown(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kept heads' read runs past the budget of the notes' kept heads'
+    statements: it ends at the budget, not when Postgres answers, and the row answers
+    unknown."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.1)
+    sent = _kept_heads(monkeypatch, delay=1.0)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert loop.time() - start < 0.5
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_the_multiplier_does_not_scale_the_kept_heads_budget(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `latency_budget_multiplier` scales the kept heads' budget: it scales the
+    ClickHouse slice, while the budget bounds Postgres's own planning and locking, so a
+    kept heads' read past the budget answers unknown however large the multiplier."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.1)
+    sent = _kept_heads(monkeypatch, delay=0.3)
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 20.0)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and sent == [NS] and store.ladder_reads == 0
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_the_budget_spans_the_read_made_again(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read made again once the writes are published gets a budget of its
+    own: each kept heads' read takes most of the budget, so the second one runs out of it
+    and the row answers unknown where the history then holds its upstream's revision."""
+    monkeypatch.setattr(upstream, "KEPT_HEADS_S", 0.2)
+    revised = ver("assumption/pg", "up", 6, "u3")
+    store.heads = {(NS, ("a", "-", "-", "assumption/pg")): ("up", revised.version)}
+    waits = _publication(monkeypatch, lambda: store.versions.append(revised))
+    sent = _kept_heads(monkeypatch, delay=0.13)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and len(waits) == 1 and sent == [NS, NS]
+    assert store.ladder_reads == 1
+    assert degraded == [("memory.search", "upstream_unavailable", "TimeoutError")]
+
+
+async def test_a_namespace_pausing_stops_the_whole_reads_clock(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slice is the whole read's: while one namespace's kept heads are read, another
+    namespace's ladder, past the slice on its own, runs with the clock stopped, and both
+    rows answer."""
+    slow = {NS: upstream.SLICE_S * 3}
+
+    async def wait(namespace: str) -> None:
+        await asyncio.sleep(slow.get(namespace, 0.0))
+
+    sent = _kept_heads(monkeypatch, wait=wait)
+    other = _other_namespace(store, monkeypatch, delay=upstream.SLICE_S * 2)
+    found = await upstream.notes_for_rows("o", [DEP, other], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "changed" and found[other].state == "changed"
+    assert sorted(sent) == sorted([NS, "other"]) and degraded == []
+
+
+async def test_a_namespace_failing_while_another_is_paused_ends_the_read(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace's kept heads' read that ends after another namespace's
+    failure ended the read starts the closed slice's clock again, which raises in that
+    namespace's read: both rows answer unknown with the failure named, and the paused
+    namespace's read goes on to its ladder."""
+    failed = asyncio.Event()
+    laddered = asyncio.Event()
+
+    async def wait(namespace: str) -> None:
+        if namespace == NS:
+            await failed.wait()
+            await asyncio.sleep(0.01)
+
+    _kept_heads(monkeypatch, wait=wait)
+    other = _other_namespace(store, monkeypatch, fail=True)
+    ladder = upstream_reads.ladder_versions
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace == "other":
+            try:
+                return await ladder(org, namespace, keys, **kw)
+            finally:
+                failed.set()
+        laddered.set()
+        return await ladder(org, namespace, keys, **kw)
+
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    found = await upstream.notes_for_rows("o", [DEP, other], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and found[other].state == "unknown"
+    assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError")]
+    await asyncio.wait_for(laddered.wait(), 1.0)
+    await asyncio.sleep(0.05)  # the paused namespace's read ends before the fakes go
+
+
+async def test_a_slice_that_ran_out_is_not_paused() -> None:
+    """Fails when a kept heads' read starts on a slice whose time is up but whose timeout
+    has not fired yet: the read would stop the clock and wait for Postgres before the read
+    ends in `TimeoutError` anyway."""
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(10) as limit:
+        with upstream._in_slice(limit, upstream._KeptBudget(1.0)):
+            limit.reschedule(loop.time() - 1)
+            with pytest.raises(TimeoutError):
+                async with upstream._outside_slice():
+                    pass
+            limit.reschedule(loop.time() + 10)
+
+
+@pytest.mark.parametrize("joining", [False, True], ids=["first", "joining"])
+async def test_a_spent_budget_sends_no_kept_heads_statement(joining: bool) -> None:
+    """Fails when a kept heads' statement starts on a spent budget, the first one or one
+    joining another under way: it would take a connection and send its query before a
+    timeout of zero or less cuts it."""
+    budget = upstream._KeptBudget(1.0 if joining else 0.0)
+    entered: list[bool] = []
+    async with asyncio.timeout(10) as limit:
+        with upstream._in_slice(limit, budget):
+            async with contextlib.AsyncExitStack() as under_way:
+                if joining:
+                    await under_way.enter_async_context(upstream._outside_slice())
+                    budget.left = 0.0
+                with pytest.raises(TimeoutError):
+                    async with upstream._outside_slice():
+                        entered.append(True)
+    assert entered == []
 
 
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:
