@@ -345,6 +345,11 @@ PG_EXEMPT: dict[str, str] = {
         "source reads only a list written for its own id, so a later owner of the name "
         "reads none of an earlier source's, and the namespace erasure deletes them"
     ),
+    "loom.permission_feeds": (
+        "a cursor and times for one mirrored source. A new registration gets a fresh "
+        "source id, so it cannot read the previous source's feed in the same namespace. "
+        "Erasing the content namespace deletes its feeds."
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.namespace_types": _CONFIG,

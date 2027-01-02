@@ -125,6 +125,11 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, str], bool]] = {
     "a feed no listing gave a cursor": ({"feeds": {FEED: _row(cursor="")}}, FEED, False),
     "a listing 8 days old": ({"feeds": {FEED: _row(t0=_ago(days=8))}}, FEED, False),
     "a feed source with no row": ({"feeds": {FEED: None}}, FEED, False),
+    "only another source in the same mirror has a current feed": (
+        {"feeds": {FEED: None, LISTED: _row()}},
+        FEED,
+        False,
+    ),
     # A Notion or Linear push source keeps the listing rule: no listing within the hour.
     "a push source with no listing in the hour": ({}, LISTED, False),
     # A feed source's listing alone, however fresh, is not its evidence.
