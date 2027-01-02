@@ -329,6 +329,43 @@ def test_rrf_zero_lexical_rows_take_no_lexical_term() -> None:
         assert scores[f"match_1_{place:02d}"] == 1.0 / (60.0 + place) + 1.0 / 62.0
 
 
+def test_rrf_a_prior_is_not_a_lexical_match() -> None:
+    """Confidence and the other priors sit inside `rank_score`. A row with no
+    token overlap takes no lexical term, even when that score is positive and
+    the row is the nearest. Two rows with the same overlap share a rank."""
+    from types import SimpleNamespace
+
+    from server.memory.app.retrieval.fusion import rrf_scores
+
+    hits = [
+        SimpleNamespace(
+            memory_key="weak",
+            rank_score=0.3,
+            distance=0.40,
+            score_components={"lexical": 0.2},
+        ),
+        SimpleNamespace(
+            memory_key="prior",
+            rank_score=0.5,
+            distance=0.10,
+            score_components={"lexical": 0.0},
+        ),
+        SimpleNamespace(
+            memory_key="same",
+            rank_score=0.9,
+            distance=0.50,
+            score_components={"lexical": 0.2},
+        ),
+    ]
+    scores = dict(zip((h.memory_key for h in hits), rrf_scores(hits, w_lex=1.0), strict=True))
+    # Distances 0.10, 0.40, 0.50 are semantic ranks 1, 2, 3. The two overlaps
+    # share lexical rank 1. The prior is a miss.
+    assert scores["prior"] == 1.0 / 61.0
+    assert scores["weak"] == 1.0 / 62.0 + 1.0 / 61.0
+    assert scores["same"] == 1.0 / 63.0 + 1.0 / 61.0
+    assert scores["weak"] > scores["prior"]
+
+
 def test_rrf_equal_values_share_a_rank() -> None:
     """Equal lexical scores share the best rank of the group (1, 2, 2, 4), and
     equal distances do the same on the semantic side. A non-positive lexical

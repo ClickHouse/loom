@@ -57,16 +57,30 @@ def _shared_rank(values: Sequence[float], *, higher_is_better: bool) -> list[int
     return ranks
 
 
+def _lexical_value(hit: Any) -> float:
+    """Token overlap when the hit records it, else `rank_score`.
+
+    The fact statement folds confidence and the other priors into `rank_score`,
+    so that field stays positive for a row that matched no token. The overlap
+    is `score_components["lexical"]` on those rows, and 0 is a miss.
+    """
+    components = getattr(hit, "score_components", None)
+    if isinstance(components, dict) and "lexical" in components:
+        return float(components["lexical"] or 0.0)
+    return float(getattr(hit, "rank_score", 0.0) or 0.0)
+
+
 def rrf_scores(hits: Sequence[Any], *, w_lex: float, k: float = 60.0) -> list[float]:
     """Reciprocal-rank fusion of the lexical and semantic orders of `hits`,
     one score per input position.
 
-    Only a positive lexical score takes a lexical term. A zero ranked by
-    distance is a second copy of the semantic leg. Equal values share a rank
-    on both legs, so a tie is not split by the other signal. The scores
-    depend on the hits alone; `hit_sort_key` orders equal fused scores.
+    Only a positive token overlap takes a lexical term. A miss ranked by
+    distance, or by a prior folded into `rank_score`, copies another signal
+    onto the lexical leg. Equal overlaps share a rank, and equal distances
+    share a semantic rank. The scores depend on the hits alone;
+    `hit_sort_key` orders equal fused scores.
     """
-    lexical = [float(getattr(hit, "rank_score", 0.0) or 0.0) for hit in hits]
+    lexical = [_lexical_value(hit) for hit in hits]
     distance = [float(getattr(hit, "distance", 0.0) or 0.0) for hit in hits]
     lexical_rank = _shared_rank(lexical, higher_is_better=True)
     semantic_rank = _shared_rank(distance, higher_is_better=False)

@@ -135,10 +135,11 @@ and stored claims are phrased; `hyde=false` forces the raw query.
 under-weights one of them unless alpha is tuned per corpus. RRF combines ranks, not
 scores, so it needs no tuning. Loom also lowers the lexical weight for code- or
 path-shaped queries, whose shared path tokens are near-noise
-(`server/memory/app/retrieval/fusion.py`, `_rrf_lexical_weight`). A row with a
-lexical score of zero or below takes no lexical term. Equal scores share a
-rank, and equal fused scores then break by distance, key and the row's
-namespace, writer and session, so two identical searches return the same window.
+(`server/memory/app/retrieval/fusion.py`, `_rrf_lexical_weight`). A row with no
+token overlap takes no lexical term, including one whose rank score is
+positive from confidence or another prior. Equal overlaps share a rank, and
+equal fused scores then break by distance, key and the row's namespace,
+writer and session, so two identical searches return the same window.
 
 ## The rank expression
 
