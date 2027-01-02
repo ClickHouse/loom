@@ -254,12 +254,20 @@ def _undo_cli_registration(
             restored, _ = upsert_nested_key(text, ("mcpServers",), name, old)
         empty = load_object(restored) == {} and not has_json_comments(restored)
     else:
-        from server.cli.install_toml import remove_toml_table, restore_toml_table
+        from server.cli.install_toml import (
+            remove_toml_table,
+            restore_dotted_toml_table,
+            restore_toml_table,
+        )
 
         table = ("mcp_servers", name)
-        restored = remove_toml_table(text, table, include_children=True)
-        if old is not None and initial is not None:
-            restored = restore_toml_table(initial, restored, table)
+        dotted = restore_dotted_toml_table(initial or "", text, table)
+        if dotted is None:
+            restored = remove_toml_table(text, table, include_children=True)
+            if old is not None and initial is not None:
+                restored = restore_toml_table(initial, restored, table)
+        else:
+            restored = dotted
         empty = not restored.strip()
     if _registration_servers(client, path, restored).get(name) != old:
         raise ValueError("could not safely restore the registration")
@@ -413,21 +421,15 @@ def _preview_claude_code_config(
     preview: InstallPreview, *, name: str, mcp_url: str, bearer: bool = True
 ) -> None:
     path = claude_config_path()
-    existed = path.exists()
-    before = path.read_text(encoding="utf-8") if existed else ""
-    try:
-        data = json.loads(before) if before else {}
-    except ValueError as exc:
-        raise ValueError("cannot preview the Claude Code config safely") from exc
-    if not isinstance(data, dict):
-        raise ValueError("cannot preview a non-object Claude Code config")
-    servers = object_section(data, "mcpServers", path)
+    before = preview.read(path)
     entry: dict[str, Any] = {"type": "http", "url": mcp_url}
     if bearer:
         entry["headers"] = {"Authorization": _CLAUDE_CODE_AUTH}
-    servers[name] = entry
-    data["mcpServers"] = servers
-    preview.add(path, before if existed else None, json.dumps(data, indent=2) + "\n", "claude-code")
+    try:
+        after, _ = upsert_nested_key(before or "{}", ("mcpServers",), name, entry)
+    except JsoncEditError as exc:
+        raise ValueError("cannot preview the Claude Code config safely") from exc
+    preview.add(path, before, after, "claude-code")
 
 
 def _preview_codex_config(
@@ -732,6 +734,7 @@ def _install_one(
     schema_profile: str = "",
     force: bool = False,
     preview: InstallPreview | None = None,
+    planned_path: Path | None = None,
 ) -> bool:
     """Splice the Loom MCP entry into ONE client's config — atomic merge (temp
     file + rename), never clobbers unrelated keys. Prints its own success/error
@@ -768,6 +771,8 @@ def _install_one(
         )
     section = config_key(client)
     cfg_path = resolve_install_path(client)
+    if planned_path is not None and cfg_path != planned_path:
+        raise OSError(f"{cfg_path}: selected config path changed during install; retry")
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     entry = _install_entry(client, mcp_url, token)
     # What a printed entry holds for the token: nothing when the entry carries none.
@@ -1119,27 +1124,26 @@ def _carried(args: argparse.Namespace, token: str) -> list[str]:
     return [*words, *printed_token(token)]
 
 
-def _validate_parent_sections(clients: list[str]) -> None:
+def _validate_parent_sections(client: str, mcp_path: Path) -> None:
     """Reject invalid ancestors before any installer can write the shared document."""
     from server.cli.jsonc_edit import load_object
 
-    for client in clients:
-        if client == "codex":
+    if client == "codex":
+        return
+    paths = (
+        [(claude_config_path(), ("mcpServers",)), (mcp_path, ("env",))]
+        if client == "claude-code"
+        else [(mcp_path, config_path_keys(client))]
+    )
+    for path, sections in paths:
+        if not path.exists():
             continue
-        paths = (
-            [(claude_config_path(), ("mcpServers",)), (claude_settings_path(), ("env",))]
-            if client == "claude-code"
-            else [(resolve_install_path(client), config_path_keys(client))]
-        )
-        for path, sections in paths:
-            if not path.exists():
-                continue
-            try:
-                document = load_object(path.read_bytes().decode("utf-8"))
-            except JsoncEditError:
-                continue  # The client's reader reports syntax errors without rewriting it.
-            for section in sections:
-                document = object_section(document, section, path)
+        try:
+            document = load_object(path.read_bytes().decode("utf-8"))
+        except JsoncEditError:
+            continue  # The client's reader reports syntax errors without rewriting it.
+        for section in sections:
+            document = object_section(document, section, path)
 
 
 def _check_install_conflicts(
@@ -1147,6 +1151,7 @@ def _check_install_conflicts(
     *,
     token: str,
     clients: list[str],
+    mcp_paths: dict[str, Path],
     hook: bool | None,
     carried: list[str],
 ) -> bool:
@@ -1155,17 +1160,18 @@ def _check_install_conflicts(
 
     from server.cli.install_receipt import ReceiptError, ReceiptRecorder
 
+    args._mcp_paths = mcp_paths
     planned_args = argparse.Namespace(**vars(args))
     planned_args.dry_run = True
     planned_args._blocked_mcp = set()
     try:
         for client in clients:
             try:
-                _validate_parent_sections([client])
+                _validate_parent_sections(client, mcp_paths[client])
             except (OSError, ValueError) as exc:
                 planned_args._blocked_mcp.add(client)
                 if client in ("zed", "opencode"):
-                    path = resolve_install_path(client)
+                    path = mcp_paths[client]
                     reason = str(exc)
                     prefix = f"{path}: "
                     if reason.startswith(prefix):
@@ -1196,7 +1202,7 @@ def _check_install_conflicts(
         for _attempt in range(2):
             preview = InstallPreview()
             recorder = ReceiptRecorder(preview=preview)
-            recorder.snapshot_paths(clients)
+            recorder.snapshot_paths(mcp_paths)
             errors = io.StringIO()
             with (
                 contextlib.redirect_stdout(io.StringIO()),
@@ -1473,17 +1479,20 @@ def _install_selected(
     args: argparse.Namespace, token: str, clients: list[str], hook: bool | None
 ) -> int:
     carried = _carried(args, token)
+    mcp_paths = {client: resolve_install_path(client) for client in clients}
     recorder = None
     if not args.dry_run:
         from server.cli.install_receipt import ReceiptError, ReceiptRecorder
 
         try:
             recorder = ReceiptRecorder()
-            recorder.snapshot_paths(clients)
+            recorder.snapshot_paths(mcp_paths)
         except (OSError, ReceiptError) as exc:
             print(f"ERROR: could not prepare install receipt ({exc})", file=sys.stderr)
             return 1
-    if not _check_install_conflicts(args, token=token, clients=clients, hook=hook, carried=carried):
+    if not _check_install_conflicts(
+        args, token=token, clients=clients, mcp_paths=mcp_paths, hook=hook, carried=carried
+    ):
         return 1
     deferred_prunes: list[Callable[[], None]] = []
     if recorder is not None:
@@ -1508,6 +1517,9 @@ def _install_selected(
         )
     if recorder is not None:
         try:
+            with recorder.watch_writes():
+                for prune in deferred_prunes:
+                    prune()
             recorder.collect(
                 [client for client in clients if client not in args._blocked_mcp],
                 server_url=args.server_url,
@@ -1526,8 +1538,6 @@ def _install_selected(
                 file=sys.stderr,
             )
             return 1
-    for prune in deferred_prunes:
-        prune()
     return _install_summary(
         clients, mcp_failed, hook_failed, server_url=args.server_url, dry_run=args.dry_run
     )
@@ -1569,6 +1579,7 @@ def _perform_install(
     deferred_prunes: list[Callable[[], None]] | None = None,
 ) -> tuple[set[str], set[str]]:
     blocked: set[str] = getattr(args, "_blocked_mcp", set())
+    mcp_paths: dict[str, Path] = getattr(args, "_mcp_paths", {})
     active = [client for client in clients if client not in blocked]
     mcp_failed: set[str] = set(clients) & blocked
     if active and (
@@ -1595,6 +1606,7 @@ def _perform_install(
                 schema_profile=getattr(args, "schema_profile", ""),
                 force=bool(getattr(args, "force", False)),
                 preview=preview,
+                planned_path=mcp_paths.get(client),
             )
         except (OSError, ValueError) as exc:
             print(
@@ -1717,7 +1729,10 @@ def _cmd_install_diff(args: argparse.Namespace) -> int:
     args._chosen_clients = install_hooks.chosen_clients(
         clients, named=bool(args.client), hook=hook, dry_run=True, carried=carried
     )
-    if not _check_install_conflicts(args, token=token, clients=clients, hook=hook, carried=carried):
+    mcp_paths = {client: resolve_install_path(client) for client in clients}
+    if not _check_install_conflicts(
+        args, token=token, clients=clients, mcp_paths=mcp_paths, hook=hook, carried=carried
+    ):
         return 1
     preview, mcp_failed, hook_failed, errors = args._install_plan
     from server.cli.install_diff import render_preview

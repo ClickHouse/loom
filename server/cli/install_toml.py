@@ -60,7 +60,10 @@ def remove_toml_table(
 
 
 def _table_value(text: str, table: Sequence[str]) -> Any:
-    value: Any = tomllib.loads(text)
+    return _value_at(tomllib.loads(text), table)
+
+
+def _value_at(value: Any, table: Sequence[str]) -> Any:
     for key in table:
         value = value.get(key) if isinstance(value, dict) else None
     return value
@@ -77,6 +80,88 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, float):
         return repr(value)
     return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
+def _dotted_assignments(
+    text: str, lines: list[str], table: tuple[str, ...]
+) -> list[tuple[int, int, tuple[str, ...], tuple[str, ...]]]:
+    """Locate assignments to the table from a parent, including the document root."""
+    masked = _STRINGS.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), text)
+    scope: tuple[str, ...] | None = ()
+    assignments = []
+    depth = 0
+    for index, line in enumerate(masked.split("\n")):
+        if depth == 0 and line.lstrip().startswith("["):
+            scope = None if line.lstrip().startswith("[[") else _parts(lines[index])
+        elif depth == 0 and scope is not None and len(scope) < len(table) and "=" in line:
+            equal = line.index("=")
+            key = scope + _parts(lines[index][:equal] + "= true")
+            if key[: len(table)] == table:
+                assignments.append((index, equal, scope, key))
+        depth += line.count("[") + line.count("{") - line.count("]") - line.count("}")
+    return assignments
+
+
+def restore_dotted_toml_table(before: str, fresh: str, table: tuple[str, ...]) -> str | None:
+    """Restore dotted assignments in place and verify the other TOML values."""
+    lines = re.split(r"(?<=\n)", fresh)
+    assignments = _dotted_assignments(fresh, lines, table)
+    if not assignments:
+        return None
+    expected = tomllib.loads(fresh)
+    parent = _value_at(expected, table[:-1])
+    old = _table_value(before, table)
+    if old is None:
+        del parent[table[-1]]
+    else:
+        parent[table[-1]] = old
+    for index, equal, _, key in assignments:
+        desired = _value_at(expected, key)
+        rhs = lines[index][equal + 1 :]
+        try:
+            current = tomllib.loads("value =" + rhs)["value"]
+        except tomllib.TOMLDecodeError:
+            return None
+        if desired is None:
+            lines[index] = ""
+        elif desired != current:
+            comment = next(
+                (
+                    match.start()
+                    for match in _STRINGS.finditer(rhs)
+                    if match.group().startswith("#")
+                ),
+                len(rhs),
+            )
+            start = len(rhs) - len(rhs.lstrip(" \t"))
+            end = len(rhs[:comment].rstrip(" \t\r\n"))
+            lines[index] = (
+                lines[index][: equal + 1] + rhs[:start] + _toml_value(desired) + rhs[end:]
+            )
+    updated = "".join(lines)
+    actual = tomllib.loads(updated)
+    if old is None and not parent and len(table) > 1:
+        parent_scope = _value_at(expected, table[:-2])
+        if _value_at(actual, table[:-1]) is None:
+            del parent_scope[table[-2]]
+    if actual == expected:
+        return updated
+    # The CLI can drop keys or move fields between dotted assignments and headers.
+    # Restore the whole managed table from the first dotted assignment's scope.
+    lines, removed = _table_lines(fresh, table, include_children=True)
+    removed.update(index for index, _, _, _ in assignments)
+    start, _, scope, _ = assignments[0]
+    prefix = ".".join(map(_toml_value, table[len(scope) :]))
+    replacement = "".join(
+        f"{prefix}.{_toml_value(key)} = {_toml_value(value)}\n"
+        for key, value in (old or {}).items()
+    )
+    updated = "".join(
+        replacement if index == start else line
+        for index, line in enumerate(lines)
+        if index == start or index not in removed
+    )
+    return updated if tomllib.loads(updated) == expected else None
 
 
 def restore_toml_table(text: str, fresh: str | None, table: Sequence[str]) -> str:

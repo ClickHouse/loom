@@ -350,7 +350,7 @@ def _parse_client_json(client: str, text: str | None) -> Any:
     if text is None:
         return None
     try:
-        if client in ("zed", "opencode"):
+        if client in ("zed", "opencode", "claude-code"):
             from server.cli.jsonc_edit import load_object
 
             return load_object(text)
@@ -427,6 +427,7 @@ class ReceiptRecorder:
         self.path = (path or receipt_path()).expanduser().absolute()
         self.receipt = load_receipt(self.path)
         self._before: dict[Path, bytes | None] = {}
+        self._mcp_paths: dict[str, Path] = {}
         self._modes: dict[Path, int | None] = {}
         self._written: dict[Path, bytes | None] = {}
         self._registrations: dict[Path, tuple[str, str]] = {}
@@ -495,24 +496,24 @@ class ReceiptRecorder:
         self._snapshot(path)
         return self._before[path] is None and self._read_text(path) is not None
 
-    def snapshot_paths(self, clients: list[str]) -> None:
+    def snapshot_paths(self, mcp_paths: dict[str, Path]) -> None:
         from server.cli._install_common import (
             claude_config_path,
             claude_settings_path,
             codex_config_path,
             loom_config_path,
-            resolve_install_path,
         )
         from server.cli.install_hooks import hook_config
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
+        self._mcp_paths = mcp_paths
         paths = {
             loom_config_path(),
             claude_config_path(),
             claude_settings_path(),
             codex_config_path(),
         }
-        paths.update(resolve_install_path(client) for client in clients)
+        paths.update(mcp_paths.values())
         paths.update(hook_config(client) for client in HOOK_INSTALL_CLIENTS)
         self._resources.update(self._resource_paths())
         paths.update(self._resources)
@@ -520,7 +521,7 @@ class ReceiptRecorder:
             Path(change["path"])
             for _, entry in install_entries(self.receipt)
             for change in entry["changes"]
-            if change["kind"] == "capture_wrapper"
+            if change["kind"] in ("capture_wrapper", "bundle_file")
         )
         for path in paths:
             self._snapshot(path)
@@ -638,8 +639,8 @@ class ReceiptRecorder:
             binary = bool(shutil.which("claude"))
             mounted_by_plugin = (not force) and claude_plugin_installed(Path.home(), env=os.environ)
             installed = binary and not mounted_by_plugin
-            doc = _parse_client_json("", self._read_text(path))
-            before_doc = _parse_client_json("", self._before_text(path))
+            doc = _parse_client_json(client, self._read_text(path))
+            before_doc = _parse_client_json(client, self._before_text(path))
             key_path = ["mcpServers", name]
             value = _nested(doc, key_path)
             record: dict[str, Any] = {
@@ -909,11 +910,13 @@ class ReceiptRecorder:
 
         from server.cli import install_hooks
 
+        owned_events: dict[Path, set[str]] = {}
         for _, entry in install_entries(self.receipt):
             for change in entry["changes"]:
                 if change["kind"] != "hook_entry":
                     continue
                 path = Path(change["path"])
+                owned_events.setdefault(path, set()).add(change["event"])
                 before = self._before_text(path)
                 after = self._read_text(path)
                 if before == after:
@@ -949,6 +952,21 @@ class ReceiptRecorder:
                     if digest != change["fingerprint"]:
                         self.conflicts.append(f"{path}: hook entry changed since install")
                         break
+        for path, events in owned_events.items():
+            before = _nested(_parse_client_json("", self._before_text(path)), ["hooks"])
+            after = _nested(_parse_client_json("", self._read_text(path)), ["hooks"])
+            if not isinstance(before, dict):
+                continue
+            for event in before.keys() - events:
+                original = before[event]
+                if not isinstance(original, list):
+                    continue
+                updated = after.get(event) if isinstance(after, dict) else None
+                kept = (
+                    Counter(map(fingerprint, updated)) if isinstance(updated, list) else Counter()
+                )
+                if Counter(map(fingerprint, original)) - kept:
+                    self.conflicts.append(f"{path}: unowned hooks in {event} would be removed")
 
     def _managed(
         self, change: dict[str, Any], *, client: str, replace_claude_env: bool = False
@@ -994,7 +1012,7 @@ class ReceiptRecorder:
                 else ["mcp_servers", change["server_name"]]
             )
         else:
-            doc = _parse_client_json(client if kind == "mcp_entry" else "", before)
+            doc = _parse_client_json(client if kind in ("mcp_entry", "cli_server") else "", before)
             keys = change.get("key_path") or ["mcpServers", change["server_name"]]
         value = _nested(doc, keys)
         mutated = value is _MISSING or fingerprint(value) != change["fingerprint"]
@@ -1138,6 +1156,46 @@ class ReceiptRecorder:
                         removed.add(_identity(change))
         return removed
 
+    def _removed_bundle_files(self) -> set[str]:
+        if self.preview is None:
+            deleted = {path for path, data in self._written.items() if data is None}
+        else:
+            deleted = {
+                file.path
+                for file in self.preview.files
+                if file.before is not None and file.after is None
+            }
+        return {
+            _identity(change)
+            for _, entry in install_entries(self.receipt)
+            for change in entry["changes"]
+            if change["kind"] == "bundle_file" and Path(change["path"]) in deleted
+        }
+
+    def _removed_claude_token(self, path: Path) -> set[str]:
+        keys = ["env", "LOOM_API_KEY"]
+        before = _nested(_parse_client_json("", self._before_text(path)), keys)
+        after = _parse_client_json("", self._read_text(path))
+        if (
+            before is _MISSING
+            or not isinstance(after, dict)
+            or _nested(after, keys) is not _MISSING
+        ):
+            return set()
+        removed = set()
+        held = fingerprint(before)
+        for _, entry in install_entries(self.receipt, "claude-code"):
+            for change in entry["changes"]:
+                if change["kind"] != "env_key" or change["path"] != str(path):
+                    continue
+                if change["key_path"] != keys:
+                    continue
+                if change["fingerprint"] != held:
+                    self.conflicts.append(f"{path}: LOOM_API_KEY changed since install")
+                    return set()
+                removed.add(_identity(change))
+        return removed
+
     def rollback(self) -> None:
         from server.cli.install import _undo_cli_registration
         from server.cli.jsonc_edit import JsoncEditError
@@ -1192,10 +1250,7 @@ class ReceiptRecorder:
         force: bool = False,
         replace_claude_env: bool = False,
     ) -> None:
-        from server.cli._install_common import (
-            claude_settings_path,
-            resolve_install_path,
-        )
+        from server.cli._install_common import claude_settings_path
         from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 
         self._prior_fingerprints = {}
@@ -1203,7 +1258,10 @@ class ReceiptRecorder:
             for old in entry.get("changes", []):
                 if isinstance(old, dict) and old.get("fingerprint"):
                     self._prior_fingerprints.setdefault(_identity(old), old["fingerprint"])
-        changed = forget_changes(self.receipt, self._removed_capture(clients, hook_failed))
+        removed = self._removed_capture(clients, hook_failed) | self._removed_bundle_files()
+        if replace_claude_env and "claude-code" in clients:
+            removed |= self._removed_claude_token(claude_settings_path())
+        changed = forget_changes(self.receipt, removed)
         config_changes = self._shared_config_changes("", record_sessions=record_sessions)
         for client in clients:
             changes: list[dict[str, Any]] = []
@@ -1248,7 +1306,7 @@ class ReceiptRecorder:
                     )
                 )
             else:
-                path = resolve_install_path(client)
+                path = self._mcp_paths[client]
                 if client not in mcp_failed:
                     change = self._mcp_change(
                         client, path, name, file_created=self._file_created(path)

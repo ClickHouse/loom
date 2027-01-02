@@ -295,6 +295,7 @@ def _prune_bundle_files(
         if preview is not None:
             preview.add(path, before, None, "code hook bundle")
         if not dry_run:
+            check_write(path)
             path.unlink()
             deleted_path(path)
             remove_empty_directories(owners)

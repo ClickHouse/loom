@@ -475,10 +475,12 @@ class _Run:
                 env=self._cli_environment(cli, path),
             )
             remaining = self._refresh_cli_config(cli, path, key_path, value, text)
-            if proc.returncode:
-                raise UninstallError(f"{cli} mcp remove exited {proc.returncode}; receipt was kept")
             if remaining is _MISSING:
                 self.completed.add(_identity(change))
+                if cli == "codex":
+                    self._complete_codex_tables(path, key_path)
+            if proc.returncode:
+                raise UninstallError(f"{cli} mcp remove exited {proc.returncode}")
         else:
             remaining = value
         if remaining is not _MISSING:
@@ -488,6 +490,13 @@ class _Run:
             f"cli:{path}:{name}",
             f"✓ {self.client}: removed MCP entry '{name}' from {_tilde(path)}",
         )
+
+    def _complete_codex_tables(self, path: Path, server: list[str]) -> None:
+        for change in self.changes:
+            if change["kind"] == "toml_table" and Path(change["path"]) == path:
+                parts = change.get("table_parts") or change["table"].split(".")
+                if parts[: len(server)] == server:
+                    self.completed.add(_identity(change))
 
     def _refresh_cli_config(
         self, cli: str, path: Path, key_path: list[str], value: Any, text: str
@@ -835,10 +844,7 @@ class _Run:
             line = f"✓ {self.client}: {self.verb} Loom key '{key}' from {_tilde(path)}"
             self._remove_json(change, f"key '{key}'", line=line)
         elif kind == "env_key":
-            path = Path(str(change["path"]))
-            key = change.get("key", "")
-            line = f"✓ {self.client}: {self.verb} env key '{key}' from {_tilde(path)}"
-            self._remove_json(change, f"env key '{key}'", line=line)
+            self._remove_env_key(change)
         elif kind == "toml_table":
             self._remove_toml(change)
         elif kind == "cli_server":
@@ -852,6 +858,21 @@ class _Run:
                 self._kept_change = True
                 return
             self._remove_plugin(change)
+
+    def _remove_env_key(self, change: dict[str, Any]) -> None:
+        from server.cli.doctor_client import claude_dir
+
+        path = Path(change["path"])
+        if self.client == "claude-code" and any(
+            claude_dir(Path.home(), self._cli_environment("claude", server)) / "settings.json"
+            == path
+            for server, _ in self.plan.kept_servers
+        ):
+            self._kept_change = True
+            return
+        key = change["key"]
+        line = f"✓ {self.client}: {self.verb} env key '{key}' from {_tilde(path)}"
+        self._remove_json(change, f"env key '{key}'", line=line)
 
     def _owns_hook_version(self, path: Path) -> bool:
         return any(

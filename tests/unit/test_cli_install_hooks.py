@@ -1491,7 +1491,11 @@ def test_windows_writes_mcp_only(
     assert _install("--client", client) == 0
     assert f"{line}\n" in capsys.readouterr().out
     assert "hooks" not in json.loads(mcp.read_text())
-    assert not (home / ".loom").exists()
+    receipt_dir = home / ".loom"
+    receipt_path = receipt_dir / "install-receipt.json"
+    assert set(receipt_dir.iterdir()) == {receipt_path}
+    changes = json.loads(receipt_path.read_text())["installs"][client]["changes"]
+    assert any(change["kind"] == "mcp_entry" and change["path"] == str(mcp) for change in changes)
 
 
 def test_a_missing_bundle_fails_the_client(
