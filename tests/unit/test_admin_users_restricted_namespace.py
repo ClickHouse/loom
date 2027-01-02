@@ -154,10 +154,17 @@ def noted(monkeypatch: pytest.MonkeyPatch, handler_client: _Recording) -> list[_
     return rows
 
 
-def _caller(subject: str, *namespaces: str, role: Role = Role.ORG_ADMIN) -> AuthInfo:
+def _caller(
+    subject: str, *namespaces: str, roles: tuple[Role, ...] = (Role.ORG_ADMIN,)
+) -> AuthInfo:
     return AuthInfo(
-        subject=subject, org="o", namespaces=namespaces, roles=(role,), is_service_account=False
+        subject=subject, org="o", namespaces=namespaces, roles=roles, is_service_account=False
     )
+
+
+# A platform admin the op's gate admits: it holds org_admin in the org too, as the gate
+# refuses a token that holds platform_admin alone.
+_PLATFORM_ADMIN = (Role.PLATFORM_ADMIN, Role.ORG_ADMIN)
 
 
 async def _users(caller: AuthInfo | None, **kw: Any) -> AdminUsersOutput:
@@ -193,13 +200,13 @@ _ONLY_IN_VAULT = {"cy", "dee", "sa:vault-bot"}
 
 @needs_clickhouse
 @pytest.mark.parametrize(
-    "role", [Role.ORG_ADMIN, Role.PLATFORM_ADMIN], ids=["org-admin", "platform-admin"]
+    "roles", [(Role.ORG_ADMIN,), _PLATFORM_ADMIN], ids=["org-admin", "platform-admin"]
 )
 @pytest.mark.parametrize(
     "include_service_accounts", [True, False], ids=["every-subject", "people-only"]
 )
 async def test_a_restricted_namespace_the_caller_may_not_read_is_left_out(
-    handler_client: _Recording, role: Role, include_service_accounts: bool
+    handler_client: _Recording, roles: tuple[Role, ...], include_service_accounts: bool
 ) -> None:
     """A `*` claim does not name `vault`, so the restricted gate refuses it at viewer: no
     grant, pending request or owner row of `vault` is listed, and its owner, the subject
@@ -207,7 +214,7 @@ async def test_a_restricted_namespace_the_caller_may_not_read_is_left_out(
     page and not in `total`. The four subjects listed each hold a contact email, so the
     listing of people only is the same. The restricted set was read: nothing is noted."""
     degradations.begin()
-    boss = _caller("boss", "*", role=role)
+    boss = _caller("boss", "*", roles=roles)
     out = await _users(boss, include_service_accounts=include_service_accounts)
     assert _memberships(out) == _OUTSIDE_VAULT
     assert (out.total, out.total_pending_elevations) == (4, 0)
@@ -396,7 +403,7 @@ def test_an_unread_classification_lists_no_user(monkeypatch: pytest.MonkeyPatch)
     async def _answer() -> tuple[AdminUsersOutput, bool, list[str]]:
         request_work.begin()
         degradations.begin()
-        out = await _users(_caller("boss", "*", role=Role.PLATFORM_ADMIN))
+        out = await _users(_caller("boss", "*", roles=_PLATFORM_ADMIN))
         return out, fail_closed.answered_unverified(), degradations.current()
 
     out, the_servers, degraded = asyncio.run(_answer())
@@ -579,10 +586,35 @@ async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_c
         return []
 
     monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
-    await admin_users._pg_page(AdminUsersInput(org="o", include_service_accounts=False), "", [])
+    await admin_users._pg_page(
+        AdminUsersInput(org="o", include_service_accounts=False), "", [], None
+    )
     page, total = sent
     for sql in (page, total):
         assert "NOT starts_with(lower(subject), 'platform:')" in sql
+
+
+async def test_on_postgres_the_listing_of_a_caller_listed_by_name_keeps_to_its_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres listing of a caller the listing keeps to the namespaces it
+    reads (`_listed_within`) binds no term for them in the page, the count and the page's
+    rows, or binds one for a caller of the whole org."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"subject": "eve", "n": 1}] if "count(" not in sql else [{"n": 1}]
+
+    monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
+    term = "($4::text[] IS NULL OR namespace = ANY($4::text[]))"
+    for listed in (["eve"], None):
+        sent.clear()
+        await admin_users._pg_page(AdminUsersInput(org="o"), "", ["vault"], listed)
+        assert len(sent) == 3
+        for sql, args in sent:
+            assert sql.count(term) == 2  # the grants and the owners
+            assert args[:4] == ("o", ["vault"], "", listed)
 
 
 # eve owns `eve`, whose row holds no contact, and `cellar`, whose row holds her contact
@@ -620,6 +652,16 @@ async def _listed_users(
     caller: AuthInfo | None,
     revoked: tuple[str, ...] = (),
 ) -> list[UserSummary]:
+    """The users `_answer` lists."""
+    return (await _answer(monkeypatch, rows, caller, revoked)).users
+
+
+async def _answer(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: tuple[str, ...],
+    caller: AuthInfo | None,
+    revoked: tuple[str, ...] = (),
+) -> AdminUsersOutput:
     """admin.users over `rows` as `caller`, whose subject holds no live grant: a row of a
     grant it no longer holds on each of `revoked`, and no other grant row."""
     from server.core import grant_cache
@@ -637,7 +679,7 @@ async def _listed_users(
     monkeypatch.setattr(settings, "restricted_serve", True)
     nc.reset()
     try:
-        return (await _users(caller)).users
+        return await _users(caller)
     finally:
         nc.reset()
 
@@ -828,38 +870,138 @@ def _session(*namespaces: str) -> AuthInfo:
     )
 
 
-@needs_clickhouse
-async def test_an_org_admin_token_that_reads_as_a_member_gives_no_contact_or_activity_outside(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an org admin's token that reads the org as a member does, one whose claim
-    names `eve` alone and holds no org admin's reach (a third-party client's session, or a
-    child token), reads eve's contact, password flag or last activity from `cellar`, a
-    standard namespace its `audit.list` does not read: the listing and the evidence pack's
-    read of every actor answer only what `eve`'s rows give."""
-    rows = _contact_rows("cellar", "standard")
-    session = _session("eve")
-    child = AuthInfo(
+def _child(*namespaces: str) -> AuthInfo:
+    """A child token of an org admin, made from another token, whose claim names
+    `namespaces`: no org admin's reach, so it reads as a member does."""
+    return AuthInfo(
         subject="boss",
         org="o",
-        namespaces=("eve",),
+        namespaces=namespaces,
         roles=(Role.ORG_ADMIN,),
         is_service_account=False,
         parents=("t1",),
     )
-    for caller in (session, child):
-        assert not context.reads_every_namespace(caller, "o")
-        users = await _listed_users(monkeypatch, rows, caller)
-        assert {u.subject: (u.contact_email, u.has_password_auth) for u in users} == {
-            "eve": ("", False),
-            "fay": ("", False),
-        }
-        assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
-            "eve": "2026-09-01"
-        }
-        context.set_current_auth(caller)
-        try:
-            found = await admin_users.last_active_by_subject("o")
-        finally:
-            context.set_current_auth(None)
-        assert {s: str(at)[:10] for s, at in (found or {}).items()} == {"eve": "2026-09-01"}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("token", [_session, _child], ids=["session", "child"])
+async def test_an_org_admin_token_that_reads_as_a_member_is_listed_nothing_outside(
+    monkeypatch: pytest.MonkeyPatch, token: Any
+) -> None:
+    """Fails when an org admin's token that reads the org as a member does, one whose claim
+    names `eve` alone and holds no org admin's reach (a third-party client's session, or a
+    child token), is listed a membership of a namespace its `audit.list` does not read, or
+    reads eve's contact, password flag or last activity from `cellar`, a standard one: the
+    listing holds only eve's owner row on `eve`, and neither fay, whose every membership is
+    outside, nor eve's row on `cellar`; `total` counts eve alone. The op gate admits such a
+    token, and the evidence pack's read of every actor answers only what `eve`'s rows
+    give."""
+    from server.auth.authz import gate_flags
+    from server.code.app.member_writes import authorize_op
+
+    rows = _contact_rows("cellar", "standard")
+    caller = token("eve")
+    assert not context.reads_every_namespace(caller, "o")
+    await authorize_op(
+        caller, admin_users_op, org="o", namespace=None, **gate_flags(admin_users_op)
+    )
+    out = await _answer(monkeypatch, rows, caller)
+    assert _memberships(out) == {"eve": [("eve", "admin", True, None)]}
+    assert out.total == 1
+    assert [(u.contact_email, u.has_password_auth) for u in out.users] == [("", False)]
+    assert [str(u.last_active)[:10] for u in out.users] == ["2026-09-01"]
+    context.set_current_auth(caller)
+    try:
+        found = await admin_users.last_active_by_subject("o")
+    finally:
+        context.set_current_auth(None)
+    assert {s: str(at)[:10] for s, at in (found or {}).items()} == {"eve": "2026-09-01"}
+
+
+@needs_clickhouse
+async def test_a_grant_read_that_fails_in_the_scope_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the caller's grants, which leaves a restricted namespace
+    out of its scope without marking the request (a cut), is answered as a narrower scope:
+    a person's own sign-in with a `*` claim, whose live grant decides each restricted
+    namespace, finds its grant map unread. The listing's own filter hides `cellar` and
+    `personal-fay` and goes on, then `admin.users` and the evidence pack's read of every
+    actor answer 503 before any statement is sent."""
+    from server.auth import sharing
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    rows = _contact_rows("cellar", "restricted")
+    sent: list[str] = []
+
+    class _Listing(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    async def unread(org: str, subject: str) -> grant_cache.GrantMap:
+        raise BackendUnavailableError("the grant map could not be read")
+
+    monkeypatch.setattr(admin_users, "get_client", lambda: _Listing(*rows))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*rows))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
+    # The org holds no collection, so the failed map is the restricted gate's alone.
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    caller = _session("*")
+    assert caller.own_sign_in and context.reads_every_namespace(caller, "o")
+    nc.reset()
+    context.set_current_auth(caller)
+    try:
+        request_work.begin()
+        with pytest.raises(BackendUnavailableError) as refused:
+            await admin_users.handle_admin_users(AdminUsersInput(org="o"))
+        assert refused.value.status_code == 503
+        assert sent == []
+        request_work.begin()
+        with pytest.raises(BackendUnavailableError) as refused:
+            await admin_users.last_active_by_subject("o")
+        assert refused.value.status_code == 503
+    finally:
+        context.set_current_auth(None)
+        nc.reset()
+
+
+@needs_clickhouse
+async def test_under_a_narrowed_audience_the_listing_keeps_to_what_the_audience_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller that reads the org whole, under an audience that reads `eve`
+    alone, is listed a membership of another namespace: its org-wide scope keeps to the
+    audience's namespaces (`OrgScopeFilter.audience`), and so does the listing."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def audience_namespaces(org: str, of: reach.Audience) -> frozenset[str]:
+        assert (org, of) == ("o", group.audience)
+        return frozenset({"eve"})
+
+    monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
+    with reach.bound(group):
+        out = await _answer(monkeypatch, _contact_rows("cellar", "standard"), _caller("boss", "*"))
+    assert _memberships(out) == {"eve": [("eve", "admin", True, None)]}
+    assert out.total == 1
+
+
+@needs_clickhouse
+async def test_a_member_whose_collections_cannot_be_read_is_answered_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller that reads the org as a member does is listed while the
+    namespaces it reads cannot be told (its collections unread): its listing keeps to
+    them, so it answers 503 rather than a listing of the org."""
+    from server.auth import sharing
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    monkeypatch.setattr(sharing, "readable", AsyncMock(side_effect=LabelStateUnavailable()))
+    with pytest.raises(LabelStateUnavailable):
+        await _answer(monkeypatch, _contact_rows("cellar", "standard"), _session("eve"))

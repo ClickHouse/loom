@@ -7577,17 +7577,21 @@ does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO
 `last_active` null with `last_active_withheld` true. A label state that cannot be read
 answers the summary's 503, and withholds the listing's and the pack's last activity the
 same way; a scope that a failed read cut (a grant, the restricted set or the repository
-registry unread) answers the pack's 503, as its scope read does, and the listing's.
+registry unread) answers the pack's 503, as its scope read does. The listing answers 503
+for a grant or the registry unread, and an empty page naming `identity: restricted_unread`
+for the restricted set unread.
 `admin.users` reads an account's contact email, password flag and the evidence of a person
 its namespace rows give from the namespaces its last activity is read from alone
 (`admin_users._account_scope`); where the collections the caller reads cannot be told it
-withholds them with the last activity and also names `identity: contacts_unread`. The
-retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which
-holds no label column) are read under the names the request reads, its target and the
-shadows it may read, and count the same way: one counts only when the first chunk of the
-ingestion it retired passes the request's label condition, in the statement, as the
-document reads judge that ingestion, and one whose chunks are gone or stamped by an
-erasure counts for no caller.
+withholds them with the last activity and also names `identity: contacts_unread`. A caller
+that reads the org as a member does, or under a narrowed audience, is listed and counted
+only the memberships of the namespaces that scope names, and answered 503 where it cannot
+be told. The retirements that gap counts beside the restore records
+(`loom.chunk_supersessions`, which holds no label column) are read under the names the
+request reads, its target and the shadows it may read, and count the same way: one counts
+only when the first chunk of the ingestion it retired passes the request's label
+condition, in the statement, as the document reads judge that ingestion, and one whose
+chunks are gone or stamped by an erasure counts for no caller.
 
 ### Legal hold counts
 

@@ -7,11 +7,12 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.auth import alias_rows, fail_closed
+from server.auth import alias_rows, fail_closed, reach
 from server.auth.context import (
     OrgScopeFilter,
     current_auth,
     listing_hidden_from,
+    reads_every_namespace,
     resolve_org_scope,
 )
 from server.auth.login import platform_roles
@@ -19,7 +20,7 @@ from server.auth.namespace_labels import LabelStateUnavailable
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
 from server.core import audit_label, ch_params, org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client, uncounted_in_request
-from server.core.ch_params import none_of
+from server.core.ch_params import none_of, one_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
@@ -72,7 +73,8 @@ def _memberships(where: str, where_owner: str) -> str:
     grants table does not always carry the owner (owners get implicit admin via the
     namespace row). `where` narrows the grants, `where_owner` the owners; both carry
     `_narrow_and_note`'s fragment, so neither half holds a row of a restricted
-    namespace the caller may not read."""
+    namespace the caller may not read, and the handler's term of the namespaces a caller
+    is listed by name (`_listed_within`), so neither holds a row of another one."""
     return f"""
         SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
                0 AS is_owner
@@ -149,17 +151,21 @@ _PG_LISTED_BY_DEFAULT = (
 
 
 async def _pg_page(
-    input: AdminUsersInput, after: str, hidden: list[str]
+    input: AdminUsersInput, after: str, hidden: list[str], listed: list[str] | None
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """The page's subjects (one more than the limit), the total, and the page's rows, with
-    the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out."""
-    where = " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
+    the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out and,
+    where `listed` is not None, only the namespaces it names kept (`_listed_within`)."""
+    where = (
+        " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
+        " AND ($4::text[] IS NULL OR namespace = ANY($4::text[]))"
+    )
     everyone = _pg_memberships(where)
     humans = "" if input.include_service_accounts else _PG_LISTED_BY_DEFAULT
-    narrowed = (input.org, hidden, input.namespace or "")
+    narrowed = (input.org, hidden, input.namespace or "", listed)
     picked = await pg.fetch_rows(
-        f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $4{humans}"
-        " ORDER BY subject LIMIT $5",
+        f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $5{humans}"
+        " ORDER BY subject LIMIT $6",
         *narrowed,
         after,
         input.limit + 1,
@@ -172,7 +178,7 @@ async def _pg_page(
     rows: list[dict[str, Any]] = []
     if page:
         rows = await pg.fetch_rows(
-            _pg_memberships(where + " AND subject = ANY($4::text[])"), *narrowed, page
+            _pg_memberships(where + " AND subject = ANY($5::text[])"), *narrowed, page
         )
     return picked, int(counted[0]["n"]) if counted else 0, rows
 
@@ -214,6 +220,36 @@ async def _clickhouse_page(
                 params={**params, "page": page},
             )
     return picked, int(counted[0]["n"]) if counted else 0, rows
+
+
+def _listed_within(scope: OrgScopeFilter) -> list[str] | None:
+    """The namespaces whose memberships the listing keeps to for a caller whose `scope`
+    lists the namespaces it reads by name: a member's (`OrgScopeFilter.names`), or those
+    a narrowed audience reads (`OrgScopeFilter.audience`); none where the scope admits no
+    namespace. None for a scope of the whole org under no audience, whose listing leaves
+    out by name what `_narrow_and_note` leaves out."""
+    if not scope.accessible:
+        return []
+    if scope.names is not None:
+        return list(scope.names)
+    return None if scope.audience is None else list(scope.audience)
+
+
+async def _listing_scope(
+    org: str,
+) -> tuple[OrgScopeFilter | None, LabelStateUnavailable | None]:
+    """`_account_scope`, or None and why where the label state, the collections' included,
+    cannot be read, for a caller that reads the org whole under no narrowed audience: its
+    listing does not take the scope (`_listed_within`), so it is listed as it is and the
+    contacts and last activity are withheld. Any other caller is listed only the scope's
+    namespaces, which cannot then be told, so the error raises (503)."""
+    try:
+        return await _account_scope(org), None
+    except LabelStateUnavailable as e:
+        auth = current_auth()
+        if auth is not None and (not reads_every_namespace(auth, org) or reach.narrowed()):
+            raise
+        return None, e
 
 
 async def _account_scope(org: str) -> OrgScopeFilter:
@@ -451,7 +487,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     No grant, pending request or owner row of a restricted namespace the caller may not
     read is listed or counted, and a call that names one is answered as a call that
     names a namespace with no members. With the restricted set unread, no user is listed
-    and `degraded` names `identity: restricted_unread`.
+    and `degraded` names `identity: restricted_unread`. A caller that reads the org as a
+    member does, or under a narrowed audience, is listed and counted only the memberships
+    of the namespaces it reads (`_listed_within`).
 
     A user's contact email, password flag and the evidence of a person come only from the
     rows of the namespaces an org-wide `audit.list` by the caller reads (`_account_scope`):
@@ -461,8 +499,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     `total_active_last_7d` is null, and `degraded` names `identity: last_active_unread`.
     Where the collections the caller reads cannot be told, no user has a contact email, a
     password flag or any evidence of a person either, and `degraded` also names
-    `identity: contacts_unread`. Where a read the scope needs fails otherwise (a grant or
-    the repository registry), it answers 503.
+    `identity: contacts_unread`; for a caller listed by name that answers 503, as its
+    listing cannot be told (`_listing_scope`). Where a read the scope needs fails otherwise
+    (a grant or the repository registry), it answers 503.
     """
     from server.settings import settings as _settings
 
@@ -480,47 +519,21 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         # not a setting: `total` counts the users listed, none with the restricted set unread
         return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
     ns_filter, ns_params, hidden = narrowed
+    # One scope gives the listing of a caller it lists by name, the contacts and the last
+    # activity, so each answers from the same namespaces.
+    account_scope, unread = await _listing_scope(input.org)
+    listed = None if account_scope is None else _listed_within(account_scope)
+    if listed is not None:
+        term, bound = one_of("namespace", listed, "ns_listed")
+        ns_filter, ns_params = f"{ns_filter} AND {term}", {**ns_params, **bound}
     if pg.enabled():
-        picked, total, rows = await _pg_page(input, after, hidden)
+        picked, total, rows = await _pg_page(input, after, hidden, listed)
     else:
         picked, total, rows = await _clickhouse_page(ch, input, after, ns_filter, ns_params)
     page = [str(r["subject"]) for r in picked[: input.limit]]
-
-    # Group by subject, dedup (subject, namespace) — owner row beats
-    # grant row when both exist.
-    by_subject: dict[str, dict[str, dict[str, Any]]] = {}
-    for r in rows:
-        subj = str(r["subject"])
-        ns = str(r["namespace"])
-        existing = by_subject.setdefault(subj, {})
-        prev = existing.get(ns)
-        if prev is None or (r["is_owner"] and not prev["is_owner"]):
-            existing[ns] = r
-
+    by_subject = _by_subject(rows)
     subjects = list(by_subject.keys())
-    judged: tuple[dict[str, Any], set[str]] | None = ({}, set())
-    contact_map: dict[str, dict[str, Any]] = {}
-    if subjects:
-        try:
-            account_scope = await _account_scope(input.org)
-        except LabelStateUnavailable as e:
-            # Which collections the rows may come from cannot be told: neither part is read.
-            degradations.partial("identity", "last_active_unread", e)
-            degradations.partial("identity", "contacts_unread", e)
-            judged = None
-        else:
-            judged = await _last_active(ch, input.org, subjects, account_scope)
-            # Contact emails, password presence and the namespace rows that show a person.
-            contact_rows = await _contacts(ch, input.org, subjects, account_scope)
-            contact_map = {
-                str(r["subject"]): {
-                    "contact_email": str(r.get("contact") or ""),
-                    "has_pw": bool(r.get("has_pw") or False),
-                    "verified_email": str(r.get("verified_email") or ""),
-                    "person": bool(r.get("person") or False),
-                }
-                for r in contact_rows
-            }
+    judged, contact_map = await _evidence(ch, input.org, subjects, account_scope, unread)
     last_active_map, people = judged or ({}, set())
 
     kept = org_admins.kept()
@@ -587,6 +600,50 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         platform_admins_configured=platform_admins,
         org_admin_count=len(org_admin_subjects) if kept and subjects else None,
     )
+
+
+def _by_subject(rows: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """The page's membership rows by subject, then namespace: one row a (subject,
+    namespace), the owner row over a grant row where both exist."""
+    by_subject: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        existing = by_subject.setdefault(str(r["subject"]), {})
+        ns = str(r["namespace"])
+        prev = existing.get(ns)
+        if prev is None or (r["is_owner"] and not prev["is_owner"]):
+            existing[ns] = r
+    return by_subject
+
+
+async def _evidence(
+    ch: CHClient,
+    org: str,
+    subjects: list[str],
+    scope: OrgScopeFilter | None,
+    unread: LabelStateUnavailable | None,
+) -> tuple[tuple[dict[str, Any], set[str]] | None, dict[str, dict[str, Any]]]:
+    """The page's last activity as `_last_active` judges it, and each account's contact
+    email, password flag, verified email and person flag from its namespace rows
+    (`_contacts`), both read through `scope`. With no scope, where the collections the
+    caller reads cannot be told, neither is read: no last activity (None) and no contacts,
+    noted as `identity: last_active_unread` and `identity: contacts_unread`."""
+    if not subjects:
+        return ({}, set()), {}
+    if scope is None:
+        degradations.partial("identity", "last_active_unread", unread)
+        degradations.partial("identity", "contacts_unread", unread)
+        return None, {}
+    judged = await _last_active(ch, org, subjects, scope)
+    contacts = {
+        str(r["subject"]): {
+            "contact_email": str(r.get("contact") or ""),
+            "has_pw": bool(r.get("has_pw") or False),
+            "verified_email": str(r.get("verified_email") or ""),
+            "person": bool(r.get("person") or False),
+        }
+        for r in await _contacts(ch, org, subjects, scope)
+    }
+    return judged, contacts
 
 
 def _sees_platform_admins() -> bool:

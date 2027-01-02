@@ -90,7 +90,7 @@ class CodeReposMixin(CodeRepoBase):
         rows = await self._ch.query_all(
             # An operator entry's access row is not a repository the org added.
             "SELECT org, count() AS n FROM loom.code_repos FINAL"
-            " WHERE org IN {orgs:Array(String)} AND active AND row_kind != 'access'"
+            f" WHERE org IN {{orgs:Array(String)}} AND {pg_code_repos.REGISTERED_ROW}"
             " GROUP BY org",
             params={"orgs": list(counts)},
         )
@@ -132,7 +132,7 @@ class CodeReposMixin(CodeRepoBase):
             return await pg_code_repos.registered_namespaces(org)
         rows: list[dict[str, Any]] = await self._ch.query_all(
             "SELECT namespace FROM loom.code_repos FINAL"
-            " WHERE org = {org:String} AND active AND row_kind != 'access'",
+            f" WHERE org = {{org:String}} AND {pg_code_repos.REGISTERED_ROW}",
             {"org": org},
         )
         return frozenset(str(r["namespace"]) for r in rows)
@@ -149,7 +149,7 @@ class CodeReposMixin(CodeRepoBase):
             return await pg_code_repos.registered_namespaces_of(orgs)
         rows: list[dict[str, Any]] = await self._ch.query_all(
             "SELECT org, namespace FROM loom.code_repos FINAL"
-            " WHERE org IN {orgs:Array(String)} AND active AND row_kind != 'access'",
+            f" WHERE org IN {{orgs:Array(String)}} AND {pg_code_repos.REGISTERED_ROW}",
             {"orgs": list(orgs)},
         )
         found: dict[str, set[str]] = {}

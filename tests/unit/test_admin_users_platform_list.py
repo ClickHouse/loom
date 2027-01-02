@@ -18,7 +18,7 @@ class _CH:
         return []
 
 
-async def _run(monkeypatch: pytest.MonkeyPatch, role: Role) -> Any:
+async def _run(monkeypatch: pytest.MonkeyPatch, *roles: Role) -> Any:
     from server.identity.api.models_admin_users import AdminUsersInput
     from server.identity.app import admin_users as h
     from server.settings import settings
@@ -26,7 +26,7 @@ async def _run(monkeypatch: pytest.MonkeyPatch, role: Role) -> Any:
     monkeypatch.setattr(h, "get_client", lambda: _CH())
     monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: {"root@op"}))
     set_current_auth(
-        AuthInfo(subject="a", org="o", namespaces=("*",), roles=(role,), is_service_account=False)
+        AuthInfo(subject="a", org="o", namespaces=("*",), roles=roles, is_service_account=False)
     )
     try:
         return await h.handle_admin_users(AdminUsersInput(org="o"))
@@ -40,7 +40,8 @@ async def test_an_org_admin_does_not_get_the_platform_admin_list(monkeypatch) ->
 
 
 async def test_a_platform_admin_does(monkeypatch) -> None:
-    out = await _run(monkeypatch, Role.PLATFORM_ADMIN)
+    # The op's gate admits a platform admin only where it holds org_admin in the org too.
+    out = await _run(monkeypatch, Role.PLATFORM_ADMIN, Role.ORG_ADMIN)
     assert out.platform_admins_configured == ["root@op"]
 
 

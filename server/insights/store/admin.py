@@ -18,6 +18,7 @@ from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.ch_params import columns_file, none_of, one_of
 from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
+from server.core.pg_code_repos import REGISTERED_ROW
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.erasure_audit import erasure_rows_shown_by_org
@@ -86,9 +87,7 @@ class RegistryShown(NamedTuple):
 
 
 # The registry's repositories, as `CodeRepo.registered_repository_namespaces` reads them.
-_REGISTERED = (
-    "SELECT org, namespace FROM loom.code_repos FINAL WHERE active AND row_kind != 'access'"
-)
+_REGISTERED = f"SELECT org, namespace FROM loom.code_repos FINAL WHERE {REGISTERED_ROW}"
 
 # A statement and its parameters.
 _Statement = tuple[str, dict[str, Any]]

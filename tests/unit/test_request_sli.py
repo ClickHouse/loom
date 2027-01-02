@@ -1953,10 +1953,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/assistant/app/feedback.py", "_namespace_credits", never),
         # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
         # namespaces a call reads, which MCP resolves on every call, an org-wide view's
-        # repositories, and where an unaddressed search or call lands.
+        # repositories, those a platform grant admits included, and where an unaddressed
+        # search or call lands.
         ("server/auth/context.py", "resolve_my_namespaces", never),
         ("server/auth/context.py", "_gate_readable", never),
         ("server/auth/context.py", "repositories_hidden", never),
+        ("server/auth/context.py", "repositories_admitted", never),
         ("server/identity/app/caller_home.py", "search_home", never),
         ("server/identity/app/caller_home.py", "first_home", never),
         ("server/identity/app/caller_home.py", "_gate_view", never),

@@ -37,6 +37,10 @@ TABLE = "loom.code_repos"
 TOKEN = "github_token_enc"
 # The one-time step that fills the head (`server.boot.COPY_CODE_REPOS`).
 STEP = "head_copied:code_repos"
+# A registry row that makes its namespace a repository: an active row but a maintainer's
+# access row. Every read of the registered repositories takes it, on the head and on the
+# ClickHouse table (`!=` is not-equal in both), so none selects rows another does not.
+REGISTERED_ROW = "active AND row_kind != 'access'"
 
 # Every column of the ClickHouse table, in its order, with its ClickHouse type. The
 # Postgres table has the same columns (tests/unit/test_pg_code_repos.py checks both).
@@ -247,7 +251,7 @@ async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
     await _copied()
     rows = await pg.fetch(
         "SELECT org, count(*) AS n FROM loom.code_repos "
-        "WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access' GROUP BY org",
+        f"WHERE org = ANY($1::text[]) AND {REGISTERED_ROW} GROUP BY org",
         pg.storable(orgs),
     )
     return {str(r["org"]): int(r["n"]) for r in rows}
@@ -282,7 +286,7 @@ async def is_registered(org: str, namespace: str) -> bool:
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1 AND namespace = $2 "
-            "AND active AND row_kind <> 'access')",
+            f"AND {REGISTERED_ROW})",
             org,
             namespace,
         )
@@ -295,7 +299,7 @@ async def registered_namespaces(org: str) -> frozenset[str]:
     if pg.unstorable(org):
         return frozenset()
     rows = await pg.fetch(
-        "SELECT namespace FROM loom.code_repos WHERE org = $1 AND active AND row_kind <> 'access'",
+        f"SELECT namespace FROM loom.code_repos WHERE org = $1 AND {REGISTERED_ROW}",
         org,
     )
     return frozenset(str(r["namespace"]) for r in rows)
@@ -309,7 +313,7 @@ async def registered_namespaces_of(orgs: Sequence[str]) -> dict[str, frozenset[s
         return {}
     rows = await pg.fetch(
         "SELECT org, namespace FROM loom.code_repos"
-        " WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access'",
+        f" WHERE org = ANY($1::text[]) AND {REGISTERED_ROW}",
         storable,
     )
     found: dict[str, set[str]] = {}
