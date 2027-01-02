@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from server.code.app.search.result_windows import ResultWindow
+from server.code.app.search.result_windows import BuilderWindow, ResultWindow
 from server.code.app.search.rust_evidence import (
     _INERT,
     _declares,
@@ -122,6 +122,37 @@ def _rebound(name: str, body: str) -> bool:
     )
 
 
+def _feeds_iterator(code: str, field: str, calls: list[re.Match[str]]) -> bool:
+    """The mutated collection must also supply items to the iterator."""
+    value = calls[0][2]
+    read = re.compile(rf"\bself\.{value}\.(?:pop(?:_front|_back)?|next)\s*\(\s*\)")
+    if not (item := read.search(code, calls[0].end())):
+        return False
+    # A later predicate can filter a popped item. A second free function
+    # receiving the options can choose the item instead of the mutating helper.
+    passed = {m.start() + m[0].rindex(f"self.{field}") for m in calls}
+    stack: list[int] = []
+    for token in re.finditer(rf"[()]|\bself\.{field}\b", code):
+        if token[0] == "(":
+            stack.append(token.start())
+        elif token[0] == ")":
+            if not stack:
+                return False
+            stack.pop()
+        elif token.start() not in passed:
+            if (
+                token.start() < item.end()
+                or not stack
+                or not re.search(
+                    r"\bif\s+self\.\w+(?:\[\w+\])?\.\w+\s*$",
+                    code[max(0, stack[-1] - 128) : stack[-1]],
+                )
+                or "&mut" in code[stack[-1] : token.start()]
+            ):
+                return False
+    return True
+
+
 def _option_reader(
     pool: _Pool,
     method: CodeUnit,
@@ -142,7 +173,7 @@ def _option_reader(
         if m[3].strip().rstrip(",").rsplit(",", 1)[-1].strip() == f"self.{field}"
         and code[: m.start()].rstrip().endswith(("{", ";", "}"))
     ]
-    if len({(m[1], m[2]) for m in calls}) != 1:
+    if len({(m[1], m[2]) for m in calls}) != 1 or not _feeds_iterator(code, field, calls):
         return None
     call = calls[0]
     name = call[1]
@@ -251,12 +282,14 @@ def _builder_window(
 ) -> ResultWindow:
     code = header.string
     setup = _setup(header, result, fields)
+    start = unit.start_line + code.count("\n", 0, setup)
     if not _EXIT.search(code, header.end(), result.start()):
-        offset = result.start() if configured else setup
-        return unit.start_line + code.count("\n", 0, offset), unit.end_line
+        output = unit.start_line + code.count("\n", 0, result.start())
+        if configured and start < output:
+            return BuilderWindow(start, output, unit.end_line)
+        return start, unit.end_line
     first = unit.start_line + code.count("\n", 0, header.end())
     keep = _outcomes(code[header.end() : setup], first)
-    start = unit.start_line + code.count("\n", 0, setup)
     keep.update(range(start, unit.end_line + 1))
     if configured and len(keep) < unit.end_line - min(keep) + 1:
         return _code_lines(unit).intersection(keep)

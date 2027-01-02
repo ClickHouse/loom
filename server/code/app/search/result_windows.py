@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import NamedTuple
 
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
-type ResultWindow = tuple[int, int] | frozenset[int]
+type _Range = tuple[int, int] | frozenset[int]
 
 
 class FieldWindow(NamedTuple):
@@ -18,7 +18,29 @@ class FieldWindow(NamedTuple):
     end: int
 
 
-def _excerpt(unit: CodeUnit, window: ResultWindow) -> CodeUnit | None:
+class BuilderWindow(NamedTuple):
+    """Keep the initializer unless the rest of the group cannot fit."""
+
+    setup: int
+    result: int
+    end: int
+
+
+type ResultWindow = _Range | BuilderWindow
+
+
+def _ranges(windows: Mapping[str, ResultWindow]) -> Iterator[tuple[str, _Range]]:
+    shorter: dict[str, _Range] = {}
+    for key, window in windows.items():
+        if isinstance(window, BuilderWindow):
+            yield key, (window.setup, window.end)
+            shorter[key] = window.result, window.end
+        else:
+            yield key, window
+    yield from shorter.items()
+
+
+def _excerpt(unit: CodeUnit, window: _Range) -> CodeUnit | None:
     lines = retained_source_lines(
         dict(
             start_line=unit.start_line,
@@ -74,7 +96,7 @@ def fit_result_windows(
         return None
     trial = page.copy()
     required = (*group, *(positions[key] for key in windows))
-    for key, window in windows.items():
+    for key, window in _ranges(windows):
         i = positions[key]
         if not (excerpt := _excerpt(page[i], window)):
             return None

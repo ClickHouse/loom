@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 import pytest
 
+from server.code.app.search.result_windows import BuilderWindow
 from server.code.app.search.rust_iterator import IteratorEvidence, iterator_evidence
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_rust import parse_rust
@@ -102,7 +103,9 @@ def test_configured_iterator_keeps_the_reader_and_its_first_yield() -> None:
     assert result == IteratorEvidence(
         (0, 6, 5),
         {
-            rows[0].unit_id: (_line("    Ok(Rows {"), rows[0].end_line),
+            rows[0].unit_id: BuilderWindow(
+                _line("    let pending = bytes(text);"), _line("    Ok(Rows {"), rows[0].end_line
+            ),
             rows[5].unit_id: (
                 _line("        if self.pending.is_empty() {"),
                 _line("            return Some(Ok(item));") + 1,
@@ -229,6 +232,30 @@ def test_another_iterator_trait_or_mutable_helper_keeps_the_ranking() -> None:
     assert _configured(rows) is not None
     rows[5].body = rows[5].body.replace(call, "refresh(&mut self.pending, self.rules);", 1)
     assert _configured(rows) is None
+
+
+@pytest.mark.parametrize("counter", [True, False])
+def test_a_mutable_helper_cannot_replace_a_competing_item_picker(counter: bool) -> None:
+    source = _SOURCE.replace("self.pending.pop()", "pick(&mut self.pending, self.rules)")
+    if counter:
+        source = (
+            source.replace("pending: Vec<u8>,", "pending: Vec<u8>, scans: Vec<u8>,")
+            .replace("        pending,", "        pending, scans: Vec::new(),")
+            .replace("refill(&mut self.pending", "refill(&mut self.scans")
+        )
+    else:
+        source = source.replace(
+            "if let Some(item)", "let _ = self.pending.pop(); if let Some(item)"
+        )
+    assert _configured(_rows(source)) is None
+
+
+def test_a_predicate_on_the_popped_item_can_read_the_same_options() -> None:
+    source = _SOURCE.replace(
+        "return Some(Ok(item));",
+        "if self.filters[0].accept(item, self.rules) { return Some(Ok(item)); }",
+    )
+    assert _configured(_rows(source)) is not None
 
 
 def test_a_different_scope_or_hidden_helper_cannot_supply_the_evidence() -> None:
