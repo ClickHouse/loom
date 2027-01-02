@@ -29,7 +29,7 @@ from server.erasure.store.predicates import ERASED_ANSWER
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
-from server.tasks.store import pg_tasks
+from server.tasks.store import late_events, pg_tasks
 from server.tasks.store.rows import NONE_LEFT_OUT, TASK_FIELDS
 from tests.unit import test_task_claims_model, test_task_stamp_model
 
@@ -492,11 +492,11 @@ async def test_a_commit_visible_past_the_lag_is_logged_and_counted(
 ) -> None:
     counted: list[None] = []
     monkeypatch.setattr(
-        pg_tasks.metrics, "record_task_event_late_commit", lambda: counted.append(None)
+        late_events.metrics, "record_task_event_late_commit", lambda: counted.append(None)
     )
     store.answer = lambda sql, args: [_record(stamp_lag_us=200_000)]
     store.commit_s = 3.8  # a standby's acknowledgement: 4 s after the stamp
-    with caplog.at_level("WARNING", logger=pg_tasks.__name__):
+    with caplog.at_level("WARNING", logger=late_events.__name__):
         async with pg_tasks.writing() as w:
             await pg_tasks.transition(w, _record(), {"status": "done"}, actor="a")
     assert store.txns[-1][1] == "committed"

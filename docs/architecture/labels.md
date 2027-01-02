@@ -9283,16 +9283,24 @@ reads on at once rather than wait for a wake. A `task.updates` call reads on so,
 its `wait_seconds`, for up to 30 seconds, and appends the events it serves up to its
 `limit`, so the answer's size tells nothing of the events it passed either; a call that
 reaches neither an event it serves nor the bound in that time answers its `since_seq`. A
-delivery pass reads on so while it keeps an ack window for each notice it may still send,
-and appends up to the batch limit. A cursor behind more than that much reading of such
-events does not move: each `task.updates` call answers its `since_seq` after 30 seconds of
-reads, and one with no `wait_seconds` holds one of its org's in-flight request slots
-meanwhile, since only a call with a wait moves to the long-poll pool
+delivery pass reads on so while its deadline leaves an ack window for each notice it may
+still send and a margin for the other inboxes (`READ_MARGIN_SECONDS`), and appends up to
+the batch limit. A `task.updates` or `task.watch` cursor behind more than that much
+reading of such events does not move: each `task.updates` call answers its `since_seq`
+after 30 seconds of reads, and one with no `wait_seconds` holds one of its org's in-flight
+request slots meanwhile, since only a call with a wait moves to the long-poll pool
 (`tenant_slots.hold_long_poll`); a `task.watch` stream that reaches no event it serves and
 not the bound within its `max_seconds` sends no `id`, so each reconnect reads the same
-events again. The filter runs after the read, so the time a call takes, and
-`task.updates`' `waited_ms`, grow with the events it passed; that is not hidden. Each
-read of a long poll (`task.updates`, `task.pull`) or a stream checks the
+events again. The webhook's `read_seq` moves past such a run pass by pass. Two stops still
+show in an answer's shape. Under the Postgres authority a read stops before the scope's
+oldest event not yet sent once that event is older than the lag, whether or not the reader
+is served it: `task.updates` then answers fewer events than its `limit` with `next_seq` at
+its last event or its `since_seq`, `task.watch` sends `: keepalive` where an `id` frame
+would come, and a notice carries fewer events than the batch limit with the next
+`since_seq` at its last event. A delivery pass out of read time, whose read stopped at its
+pages, sends a notice of the same shape. The filter runs after the read, so the time a call
+takes, and `task.updates`' `waited_ms`, grow with the events it passed; that is not
+hidden. Each read of a long poll (`task.updates`, `task.pull`) or a stream checks the
 items' lists anew (`namespace_labels.renew_items_memo`), so a reader taken off a list is
 not served the line's events on what an earlier read of the request found. A create retry
 answers the poster its own task whose labelled line its check refuses with its reason and

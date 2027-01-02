@@ -705,6 +705,7 @@ async def test_a_webhook_notice_stopped_before_an_unsent_event_tells_the_last_on
         None,
         now=TS,
         env={ref: "k" * 32},
+        may_read_on=lambda: False,
     )
     assert done == "delivered"
     assert [e["seq"] for e in json.loads(sent[0])["events"]] == [3]

@@ -666,6 +666,7 @@ async def _delivered(org: str, cursor: dict[str, Any] | None) -> list[str]:
             cursor,
             now=datetime.now(UTC),
             env={},  # type: ignore[arg-type]
+            may_read_on=lambda: False,
         )
     return [e["event"] for b in bodies for e in json.loads(b)["events"]]
 

@@ -5279,9 +5279,8 @@ def record_receipt_commit(table: str, wait_ms: float | None, *, refused: bool) -
 _task_late_commits: Any = None
 
 
-# Task events whose Postgres commit (server/tasks/store/pg_tasks.py) or ClickHouse insert
-# (`repo.count_late`) returned past the cursor lag after their stamp; each is named in a
-# log line.
+# Task events whose Postgres commit or ClickHouse insert returned past the cursor lag after
+# their stamp (server/tasks/store/late_events.py); each is named in a log line.
 def _init_task_instruments(meter: Any) -> None:
     global _task_late_commits
     _task_late_commits = meter.create_counter(

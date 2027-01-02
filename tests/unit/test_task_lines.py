@@ -824,15 +824,15 @@ async def test_a_webhook_notice_tells_nothing_of_an_event_no_notice_carries(
     env = {ref: "whsec_" + base64.b64encode(b"k" * 32).decode()}
     async with httpx.MockTransport(handler) as client:
         sent = datetime(2026, 1, 1, tzinfo=UTC)
-        assert await webhook_deliver._deliver_inbox(client, inbox, None, now=sent, env=env) == (
-            "delivered"
-        )
+        assert await webhook_deliver._deliver_inbox(
+            client, inbox, None, now=sent, env=env, may_read_on=lambda: False
+        ) == ("delivered")
         events.append(_cursor_event(CLOCK_US + 1, 1))
         clock[0] += 10_000_000
         cursor = cast(Any, stored[-1])
-        assert await webhook_deliver._deliver_inbox(client, inbox, cursor, now=sent, env=env) == (
-            "delivered"
-        )
+        assert await webhook_deliver._deliver_inbox(
+            client, inbox, cursor, now=sent, env=env, may_read_on=lambda: False
+        ) == ("delivered")
     assert [b["since_seq"] for b in bodies] == [0, _cursor_mark()]
     assert [[e["seq"] for e in b["events"]] for b in bodies] == [[base + 1], [CLOCK_US + 1]]
     assert [(c["last_seq"], c["read_seq"]) for c in stored] == [

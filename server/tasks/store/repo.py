@@ -41,10 +41,9 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain.read_scope import ReadFilters, scope_where
-from server.observability import metrics
 from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED, LAG_SECONDS
-from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
+from server.tasks.store import late_events, pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
     CHECKED_COLUMNS,
     LINE_SETS_MAX,
@@ -153,23 +152,19 @@ async def _server_clock_us(ch: _CHClient) -> int:
 
 def count_late(row: TaskEventRow | dict[str, Any]) -> None:
     """Log and count an event whose insert returned more than `LAG_SECONDS` after its seq,
-    on the server's clock: a cursor read of a quiet scope answers its bound, so one that
-    read before the event became visible has passed it for good. A backfilled created
-    event goes before a later event on purpose (`transitions`), so it is not counted."""
+    on the server's clock (`late_events`): a cursor read of a quiet scope answers its bound,
+    so one that read before the event became visible has passed it for good. A backfilled
+    created event goes before a later event on purpose (`transitions`), so it is not
+    counted. A created event whose insert the deduplication token dropped, because a
+    retry's backfill landed first, is counted though it stored nothing: a rare false
+    count."""
     if _server_clock_offset_us is None or _backfilled(cast(TaskEventRow, row)):
         return
     age = (time.monotonic_ns() // 1000 + _server_clock_offset_us - int(row["seq"])) / 1e6
     if age > LAG_SECONDS:
-        log.warning(
-            "a task event became visible %.1f s after its stamp; a cursor may have passed "
-            "it: org=%s inbox=%s task=%s seq=%d",
-            age,
-            row["org"],
-            row["inbox"],
-            row["task_id"],
-            int(row["seq"]),
+        late_events.note(
+            age, str(row["org"]), str(row["inbox"]), str(row["task_id"]), int(row["seq"])
         )
-        metrics.record_task_event_late_commit()
 
 
 # JSON numbers a JavaScript client keeps exact.

@@ -36,10 +36,10 @@ from uuid import UUID
 
 from server.core import org_registry, pg, set_ids
 from server.core.errors import ValidationError
-from server.observability import metrics
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.domain.states import TERMINAL, TaskStatus
+from server.tasks.store import late_events
 from server.tasks.store.rows import (
     CHECKED_COLUMNS,
     LINE_SETS_MAX,
@@ -192,7 +192,7 @@ class Write:
 async def writing() -> AsyncIterator[Write]:
     """A task write's transaction. Its lock waits end at `pg_commit_lock_timeout_ms`, and
     it rolls back with a 503 when its oldest stamp is older than STAMP_AGE_S before the
-    commit: past LAG_SECONDS a cursor may already serve later events."""
+    commit: past LAG_SECONDS a cursor may already have read past the stamp's seq."""
     async with pg.transaction() as conn:
         await pg.bound_lock_waits(conn)
         w = Write(conn)
@@ -204,20 +204,12 @@ async def writing() -> AsyncIterator[Write]:
 
 def _count_late(w: Write, now: float) -> None:
     """The commit's residual window: a stamp whose commit returned past LAG_SECONDS after
-    it may be behind a cursor that passed its seq through a later event."""
+    it may be behind a cursor that passed its seq, through a later event or at the bound of
+    a read of a quiet scope (`late_events`)."""
     for s in w.stamps:
         age = s.lag_s + now - s.returned
         if age > LAG_SECONDS:
-            log.warning(
-                "a task event became visible %.1f s after its stamp; a cursor may have passed "
-                "it: org=%s inbox=%s task=%s seq=%d",
-                age,
-                s.org,
-                s.inbox,
-                s.task_id,
-                s.seq,
-            )
-            metrics.record_task_event_late_commit()
+            late_events.note(age, s.org, s.inbox, s.task_id, s.seq)
 
 
 def _deadlocked(e: BaseException) -> bool:

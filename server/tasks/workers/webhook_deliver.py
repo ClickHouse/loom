@@ -52,6 +52,13 @@ ACK_TIMEOUT_SECONDS = 10.0  # not a setting: with MAX_POSTS_PER_PASS, fills the 
 MAX_POSTS_PER_PASS = 10  # not a setting: with ACK_TIMEOUT_SECONDS, fills the pass deadline
 # The pass deadline: every POST waiting its whole ack window, plus room for the reads.
 MAX_PASS_SECONDS = 120.0  # not a setting: ACK_TIMEOUT_SECONDS x MAX_POSTS_PER_PASS + headroom
+# What a read that goes on past its pages leaves of the pass, beside an ack window for each
+# notice the pass may still send: half the headroom, for the other inboxes' reads and
+# cursor rows, so one inbox's backlog cannot take it all.
+READ_MARGIN_SECONDS = 10.0  # not a setting: half of MAX_PASS_SECONDS' headroom
+# A first cursor row written with no notice: before any stored next try, so the inbox keeps
+# its place first in the pass's order.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # The wait before the next try after the n-th consecutive failure: the next
 # pass, then 5 s, 5 min, and 30 min for every failure after that.
 BACKOFF_SECONDS: tuple[int, ...] = (0, 5, 300, 1800)
@@ -155,10 +162,6 @@ def _secret_for(inbox_row: WebhookInboxRow, env: Mapping[str, str] | None) -> by
     return secret
 
 
-def _no_read_on() -> bool:
-    return False
-
-
 async def _read(org: str, inbox: str, since_seq: int, may_read_on: Callable[[], bool]) -> EventPage:
     """The inbox's events after `since_seq` that a notice carries, up to the batch limit.
     A read cut at its pages goes on from where it stopped, appending, while the pass has
@@ -193,7 +196,7 @@ async def _deliver_inbox(
     *,
     now: datetime,
     env: Mapping[str, str] | None,
-    may_read_on: Callable[[], bool] = _no_read_on,
+    may_read_on: Callable[[], bool],
 ) -> str:
     """One inbox: ``"delivered"``, ``"failed"`` or ``"skipped"`` (nothing new,
     a retry not yet due, or no secret)."""
@@ -201,7 +204,7 @@ async def _deliver_inbox(
     # `last_seq` is what a receiver was told; `read_seq`, past the events no notice carries,
     # where the read goes on from (0 on a row an older build wrote).
     last_seq = int(cursor["last_seq"]) if cursor else 0
-    read_seq = int(cursor.get("read_seq") or 0) if cursor else 0
+    read_seq = int(cursor["read_seq"]) if cursor else 0
     if cursor and _naive(cursor["next_try_at"]) > _naive(now):
         return "skipped"
     secret = _secret_for(inbox_row, env)
@@ -211,16 +214,17 @@ async def _deliver_inbox(
     rows = page.events
     if not rows:
         if page.passed:
-            # Only events no notice carries: the next read goes on past them, and the next
-            # notice's `since_seq` stays. The inbox keeps its place in the pass's order.
+            # Only events no notice carries: the next read goes on past them. Nothing else
+            # moves, so nothing a receiver or another inbox sees depends on them: the next
+            # notice's `since_seq`, the backoff and the inbox's place in the pass's order.
             await repo.insert_webhook_cursor(
                 _cursor_row(
                     org,
                     inbox,
                     last_seq=last_seq,
                     read_seq=page.read_to,
-                    attempts=0,
-                    next_try_at=_naive(cursor["next_try_at"]) if cursor else now,
+                    attempts=int(cursor["attempts"]) if cursor else 0,
+                    next_try_at=cursor["next_try_at"] if cursor else _EPOCH,
                     last_status=int(cursor["last_status"]) if cursor else 0,
                 )
             )
@@ -260,7 +264,7 @@ async def _record_failure(
 ) -> None:
     """Keep the cursor, count the attempt and schedule the retry."""
     last_seq = int(cursor["last_seq"]) if cursor else 0
-    read_seq = int(cursor.get("read_seq") or 0) if cursor else 0
+    read_seq = int(cursor["read_seq"]) if cursor else 0
     attempts = (int(cursor["attempts"]) if cursor else 0) + 1
     await repo.insert_webhook_cursor(
         _cursor_row(
@@ -304,13 +308,13 @@ async def deliver_once(
         return DeliverResult()
     cursors = {(str(c["org"]), str(c["inbox"])): c for c in await repo.fetch_webhook_cursors()}
     counts = {"delivered": 0, "failed": 0, "skipped": 0, "deferred": 0}
-    started = time.monotonic()
 
     def may_read_on() -> bool:
-        # A read goes on while the pass keeps an ack window for every notice it may still
-        # send inside its deadline.
+        # A read goes on while the pass's deadline leaves an ack window for every notice it
+        # may still send and the margin for the other inboxes.
         posts_left = MAX_POSTS_PER_PASS - counts["delivered"] - counts["failed"]
-        return time.monotonic() - started + posts_left * ACK_TIMEOUT_SECONDS < MAX_PASS_SECONDS
+        need = posts_left * ACK_TIMEOUT_SECONDS + READ_MARGIN_SECONDS
+        return pass_context.time_left() > need
 
     def _due_at(row: WebhookInboxRow) -> datetime:
         c = cursors.get((str(row["org"]), str(row["inbox"])))

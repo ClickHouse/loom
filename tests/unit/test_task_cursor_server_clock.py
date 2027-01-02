@@ -16,7 +16,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.tasks.app import per_item
 from server.tasks.domain import cursors
-from server.tasks.store import inbox_notices, repo
+from server.tasks.store import inbox_notices, late_events, repo
 from tests.unit.test_task_inbox import _post, _register, fake  # noqa: F401 — fixture
 
 SERVER_NOW_US = 1_800_000_000_000_000  # the server's clock, far from any host's
@@ -71,8 +71,10 @@ async def test_an_event_stored_past_the_lag_after_its_seq_is_logged_and_counted(
     that returns that late is logged and counted, as a Postgres commit that late is; a
     backfilled created event goes before a later one on purpose and is not."""
     counted: list[int] = []
-    monkeypatch.setattr(repo.metrics, "record_task_event_late_commit", lambda: counted.append(1))
-    caplog.set_level(logging.WARNING, logger=repo.__name__)
+    monkeypatch.setattr(
+        late_events.metrics, "record_task_event_late_commit", lambda: counted.append(1)
+    )
+    caplog.set_level(logging.WARNING, logger=late_events.__name__)
     ch = _InsertCH()
     await repo._server_clock_us(ch)  # type: ignore[arg-type]
     late = SERVER_NOW_US - (cursors.LAG_SECONDS + 1) * 1_000_000
