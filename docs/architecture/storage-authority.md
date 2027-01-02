@@ -1754,8 +1754,9 @@ namespace, and refuse while any memory delivery of the namespace is parked, befo
 first statement, since that statement, and where a past-time read's record history starts,
 judge each record by ClickHouse's copy of its writer's memory row, which hides the record
 only once ClickHouse holds it. Whether a version of that row is `high` is judged with no
-wait: each record read's statement tests the versions ClickHouse holds, and the read tests
-the row's head here with a statement of its own ([sensitivity](security.md#sensitivity)).
+wait: the statement of each read that leaves such a record out tests the versions
+ClickHouse holds, and the read tests the row's head here with a statement of its own
+([sensitivity](security.md#sensitivity)).
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 

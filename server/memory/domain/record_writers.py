@@ -1,8 +1,9 @@
 """The conditions that judge a record of `loom.memory_records` by its writer's memory row
 at the key: by that row's label (`writer_hidden`), for the reads that serve, list or count
 active records (docs/architecture/labels.md), and by whether any version of the row is
-`high` (`writer_high`), for the record reads (docs/architecture/security.md, Sensitivity).
-Pure: the condition's text, its values bound in the caller's parameters."""
+`high` (`writer_high`), for memory.record.query, memory.record.history,
+memory.record.conflicts and the search records leg (docs/architecture/security.md,
+Sensitivity). Pure: the condition's text, its values bound in the caller's parameters."""
 
 from __future__ import annotations
 
@@ -92,17 +93,19 @@ def writer_high(
     """The condition that holds of a record of `namespace` (columns `identity_agent`,
     `user_id`, `session_id` and `memory_key` under the table alias `alias`, '' for none)
     whose writer's memory row at the key is `high` in any version, its names bound in
-    `params` beside `{org}`. A record read serves no such record, whatever its status and
-    whatever the request's label scope reads: a typed record holds the fields of the row
-    it is written for, and the row's own reads leave a `high` row out or audit it. Every
-    version counts that is stored under the namespace or its derived shadow, the two
-    names a key is held under (`naming.key_names`). `writers` is a subquery of the
-    (agent, user_id, session_id, memory_key) a statement asks of, the writers of the
-    records at the key or of the ids it names: the versions are then read by the table's
-    sort key. With none, every version under the two names is tested. `row_terms` are
-    terms over a version's own columns that the writer's row of every record the
-    statement keeps passes, as `writer_hidden` takes them. A record with no key, or whose
-    writer has no row at the key, has no row to be `high`."""
+    `params` beside `{org}`. The reads that take it (memory.record.query,
+    memory.record.history, memory.record.conflicts and the search records leg) serve no
+    such record, whatever its status and whatever the request's label scope reads: a
+    typed record holds the fields of the row it is written for, and the row's own reads
+    leave a `high` row out or audit it. Every version counts that is stored under the
+    namespace or its derived shadow, the two names a key is held under
+    (`naming.key_names`). `writers` is a subquery of the (agent, user_id, session_id,
+    memory_key) a statement asks of, the writers of the records at the key or of the ids
+    it names: the versions are then read by the table's sort key. With none, every
+    version under the two names is tested. `row_terms` are terms over a version's own
+    columns that the writer's row of every record the statement keeps passes, as
+    `writer_hidden` takes them. A record with no key, or whose writer has no row at the
+    key, has no row to be `high`."""
     params["high_names"] = naming.key_names(namespace)
     at = f"\n      AND (agent, user_id, session_id, memory_key) IN ({writers})" if writers else ""
     at += "".join(f"\n      AND {term}" for term in row_terms)

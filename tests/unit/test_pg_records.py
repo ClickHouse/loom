@@ -1567,11 +1567,6 @@ async def _no_hidden_heads(org: str, namespace: str, ids: Any) -> set[str]:
     return set()
 
 
-async def _no_high_heads(org: str, namespace: str, ids: Any) -> set[str]:
-    """No head's writer's memory head is `high` (`pg_records.high_heads`)."""
-    return set()
-
-
 async def _no_high_writers(org: str, namespace: str, keys: Any) -> set[Any]:
     """No writer's memory head at a key is `high` (`pg_records.high_writers`)."""
     return set()
@@ -1655,7 +1650,6 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
 
     assert (await repairs())[2] == []
     monkeypatch.setattr(h, "get_client", lambda: kept)
-    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     # The client the check of the writers' rows takes by default.
     monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
     (version,) = await _history([PRIOR])
@@ -1687,7 +1681,6 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
-    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await _history([PRIOR]) == []
     assert asked == [("acme", "team", [PRIOR])]
@@ -1716,7 +1709,6 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
-    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     monkeypatch.setattr(h, "get_client", _CH)
     rows = await _history([PRIOR, NEW])
@@ -2020,8 +2012,10 @@ async def test_a_write_by_another_writer_keeps_no_value_of_a_high_memorys_head_u
     `high` memory (`_HIGH`), by the head's writer or by another. The record another
     writer publishes holds no rating: reads judge it by its own writer's row. The record
     of the head's own writer keeps the rating. Either write answers the empty fold and
-    counts the one field it states. Fails when another writer's record holds the rating,
-    or when the answer names the field or counts it."""
+    counts the one field it states; the head's own writer's names the head as the record
+    it superseded, and another writer's names none. Fails when another writer's record
+    holds the rating, when the answer names the field or counts it, or when another
+    writer's answer names the head."""
     from server.memory.app import records as h
 
     sent: list[jobs.Job] = []
@@ -2042,6 +2036,50 @@ async def test_a_write_by_another_writer_keeps_no_value_of_a_high_memorys_head_u
     kept = {"name": "Acme", "rating": "4"} if own else {"name": "Acme"}
     assert json.loads(record["record_json"]) == kept and conflicts == []
     assert (out.fold, out.conflicts, out.field_count) == ({}, 0, 1)
+    assert out.superseded_record_id == (PRIOR if own else "")
+
+
+@pytest.mark.parametrize("high", _HIGH[1:])
+async def test_a_write_over_another_writers_head_of_a_high_memory_answers_as_a_first_write(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any], high: str
+) -> None:
+    """A memory.record.write under Postgres by another writer, at a key that holds no
+    head and then over a rated head of a `high` memory (`_HIGH`). Both answer the same
+    reply apart from the record's id: no superseded record, the empty fold and no
+    conflict. Sent with a version the key does not hold, both are refused with the same
+    409, which names no current version. The write over the head replaces it all the
+    same. Fails when the reply names the head in `superseded_record_id`, or when the
+    refusal names its version."""
+    from server.core.errors import PreconditionFailedError
+    from server.memory.app import records as h
+
+    async def send_held(job: jobs.Job, **made: Any) -> None:
+        return None
+
+    monkeypatch.setattr(h, "_schema_by_name", _vendor_schema)
+    monkeypatch.setattr(h, "_schema_fields", _vendor_fields)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_publish, "send_held", send_held)
+    rated = {"name": "Acme", "rating": "5"}
+    replies: list[dict[str, Any]] = []
+    refusals: list[dict[str, Any]] = []
+    for held in (False, True):
+        if held:
+            _high_head(monkeypatch, written, high)
+        else:
+            _transaction(monkeypatch, _WriteConn(written))
+        with pytest.raises(PreconditionFailedError) as refused:
+            await h.handle_memory_record_write(_write_input(fields=rated, if_record_version="7"))
+        refusals.append(refused.value.to_detail())
+        out = await h.handle_memory_record_write(
+            _write_input(fields=rated, if_record_version="absent")
+        )
+        replies.append(out.model_dump(exclude={"record_id"}))
+    assert refusals[0] == refusals[1] and refusals[0]["current_version"] == ""
+    assert replies[0] == replies[1]
+    assert (replies[0]["superseded_record_id"], replies[0]["fold"]) == ("", {})
+    # The head is deleted once, by the write over it.
+    assert len([s for s in _statements(written) if s[1] == pg_records._DELETE_HEAD]) == 1
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["that head", "another writer's head"])
@@ -2192,7 +2230,6 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
-    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     ids = [first.record_id, second.record_id]
 
@@ -2255,7 +2292,6 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # Each version judged by its own label alone: no head hides the records here.
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
-    monkeypatch.setattr(pg_records, "high_heads", _no_high_heads)
     monkeypatch.setattr(pg_records, "high_writers", _no_high_writers)
     ids = [first.record_id, second.record_id]
 

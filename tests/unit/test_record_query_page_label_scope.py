@@ -316,30 +316,32 @@ async def test_a_reader_who_may_read_the_record_is_served_it_first(
     """A reader who holds the removal, or reads both of the shadow's sets, is served
     agent-a's record at the head of each page, beside the shown ones, with `truncated` set
     while more follow, and its read sends no statement that reads a writer's memory row.
-    A reader of the namespace's rows alone keeps the request's store figures while the
-    org's label check answers that it holds no labelled row, as the world's does; a reader
-    of the shadow's sets holds them back."""
+    Each request holds its store figures back, a reader of the namespace's rows alone
+    included, while the org's label check answers that it holds no labelled row, as the
+    world's does."""
     store, reader = await world("holder", hidden=how)
     reader[0] = holder
-    held = holder.reads_labels
     assert await _pages(read) == [
-        ([HIDDEN], True, held),
-        ([HIDDEN, "b:3"], True, held),
-        ([HIDDEN, "b:3", "b:2", "b:1"], False, held),
+        ([HIDDEN], True, True),
+        ([HIDDEN, "b:3"], True, True),
+        ([HIDDEN, "b:3", "b:2", "b:1"], False, True),
     ]
     assert not any("loom.memory FINAL" in sql for sql, _ in store.sent)
 
 
 @pytest.mark.parametrize("read", READS)
-async def test_a_plain_reader_in_an_org_that_may_hold_labelled_rows_holds_its_figures_back(
+async def test_a_plain_reader_holds_its_figures_back_whatever_the_org_holds(
     world: Build, read: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A reader whose condition is the plain namespace filter reads by the namespace's
     name, and once the table's parts merge, a granule at the edge of the namespace's rows
-    can hold rows of a derived shadow sorted beside it. So in an org that may hold a
-    labelled row (`label_scope.may_hold_labelled_rows`) the request holds its store
-    figures back, whatever the page holds, and in one that holds none it keeps them. Fails
-    when the record query decides the figures by `LabelScope.narrows` alone."""
+    can hold rows of a derived shadow sorted beside it; under any condition the statement
+    also reads the versions of the records' writers' memory rows
+    (`record_writers.writer_high`). So the request holds its store figures back, whatever
+    the page holds, in an org that may hold a labelled row
+    (`label_scope.may_hold_labelled_rows`) and in one that holds none. Fails when the
+    record query decides the figures by `LabelScope.narrows` or by the org's label
+    state."""
     await world("plain-figures", hidden="")
     possible: list[bool] = [True]
 
@@ -349,7 +351,7 @@ async def test_a_plain_reader_in_an_org_that_may_hold_labelled_rows_holds_its_fi
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
     assert await _query(read, 2) == (["b:3", "b:2"], True, True)
     possible[0] = False
-    assert await _query(read, 2) == (["b:3", "b:2"], True, False)
+    assert await _query(read, 2) == (["b:3", "b:2"], True, True)
 
 
 # A user an unfinished user erasure names, and the key of the record filed under them.

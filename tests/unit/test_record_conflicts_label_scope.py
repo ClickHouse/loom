@@ -22,8 +22,8 @@ records and conflict rows with them. Under any scope the statement also leaves o
 that quotes the record of a memory whose row is `high` in any version, so every conflict
 read reads the namespace's records, whose merged granule can hold records of the derived
 shadow sorted beside them, and the versions of their writers' rows under the namespace's
-name and its shadow's. It holds the store figures back under a scope whose condition
-reads a label column and, in an org that may hold a labelled row, under the plain filter."""
+name and its shadow's. Every conflict read holds the request's store figures back,
+whatever its scope reads and whatever the org holds."""
 
 from __future__ import annotations
 
@@ -368,15 +368,15 @@ async def test_a_reader_who_holds_the_removal_is_served_both_conflicts(
     """The reader of every row is served the hidden key's conflict beside the shown one's,
     newest first and by key, a page of one holds the hidden key's and says more follow,
     and each key's filter keeps its own. The read sends the statement it sends with no
-    label in the namespace, which judges no record by a label, and, with no org check
-    installed, keeps the request's store figures."""
+    label in the namespace, which judges no record by a label, and holds the request's
+    store figures back with no org check installed, as every conflict read does."""
     store, _, _ = await world("plain", hidden=how)
     assert await _answers() == [
-        (BOTH, False, False),
-        (BOTH[:1], True, False),
-        (BOTH, False, False),
-        (BOTH[:1], False, False),
-        (SHOWN, False, False),
+        (BOTH, False, True),
+        (BOTH[:1], True, True),
+        (BOTH, False, True),
+        (BOTH[:1], False, True),
+        (SHOWN, False, True),
     ]
     assert all(" AND incoming_record_id IN (" not in sql for sql, _ in store.sent)
 
@@ -440,8 +440,8 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
     (`past_time_records`), and the conflict read answers as in a world where agent-a never
     wrote the key: the shown key's conflict alone, whole, as a page of one and filtered by
     schema, by the open ones and by each key, with the same `truncated` and the same
-    statements, to a reader of every row and to one who lacks a removal, whose store
-    figures alone are held back. With no erasure, both are served the hidden key's
+    statements, to a reader of every row and to one who lacks a removal, each with its
+    store figures held back. With no erasure, both are served the hidden key's
     conflict. Fails when the conflict read serves the row, whose two cities quote the
     record the erasure is deleting, and which a page of one then holds in place of the
     shown key's, as it does when the stored id is lowercased as ASCII alone, or when the
@@ -460,8 +460,8 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
         store.sent.clear()
         answers[hidden] = await _answers()
         statements[hidden] = list(store.sent)
-    shown = (SHOWN, False, scope.narrows)
-    assert answers[side] == answers[""] == [shown, shown, shown, ([], False, scope.narrows), shown]
+    shown = (SHOWN, False, True)
+    assert answers[side] == answers[""] == [shown, shown, shown, ([], False, True), shown]
     assert statements[side] == statements[""]
 
 
@@ -477,7 +477,7 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
     read answers as in a world where the extractor never wrote the key: the shown key's
     conflict alone, whole, as a page of one and filtered by schema, by the open ones and
     by each key, with the same `truncated` and the same statements, to a reader of every
-    row and to one who lacks a removal, whose store figures alone are held back. With no
+    row and to one who lacks a removal, each with its store figures held back. With no
     erasure both are served the hidden key's conflict, and under the fence another
     writer's conflict of the key stays served, as does one of records written under the
     extractor's agent for a user or a session, which are not the extractor's. Fails when
@@ -496,18 +496,8 @@ async def test_a_conflict_of_the_extractors_record_answers_as_never_written_unde
         store.sent.clear()
         answers[hidden] = await _answers()
         statements[hidden] = list(store.sent)
-    shown = (SHOWN, False, scope.narrows)
-    assert (
-        answers[EXTRACTED]
-        == answers[""]
-        == [
-            shown,
-            shown,
-            shown,
-            ([], False, scope.narrows),
-            shown,
-        ]
-    )
+    shown = (SHOWN, False, True)
+    assert answers[EXTRACTED] == answers[""] == [shown, shown, shown, ([], False, True), shown]
     assert statements[EXTRACTED] == statements[""]
     for other in ("earlier record", *UNDER_EXTRACTORS_AGENT):
         if other == EXTRACTED:
@@ -533,7 +523,7 @@ async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_rec
     none, the same rows and `truncated`, and holds its store figures back, which the
     statement's rows read would tell apart. With no fence the statement reads the
     namespace's records too, for those of a `high` memory, and the request holds its
-    figures back the same way. Fails when a conflict read there keeps its figures."""
+    figures back the same way. Fails when a conflict read keeps its figures."""
 
     async def possible(org: str) -> bool:
         return True
@@ -558,15 +548,16 @@ async def test_a_fenced_conflict_read_holds_its_figures_back_beside_a_shadow_rec
 
 
 @pytest.mark.parametrize("scope", [PLAIN, SET_READER], ids=["plain", "a shadow set"])
-async def test_where_the_org_check_finds_no_labelled_row_a_fenced_conflict_read_goes_by_its_scope(
-    world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+@pytest.mark.parametrize("fenced", [False, True], ids=["no fence", "user erasure"])
+async def test_a_conflict_read_in_an_org_with_no_labelled_row_holds_its_figures_back(
+    world: Build, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, fenced: bool
 ) -> None:
-    """In an org that holds no labelled row no derived shadow holds a row, and every reader
-    of the namespace reads every record, so a fenced conflict read under the plain filter
-    keeps its store figures, as a conflict read with no fence does. A scope whose
-    condition reads a label column reads the records after `FINAL`, so it holds them back
-    whatever the org check answers. Fails when a fenced read holds them back whatever the
-    org holds, or decides them by the org check alone."""
+    """In an org that holds no labelled row, a conflict read under the plain filter and
+    under a scope whose condition reads a label column, with an erasure fence and with
+    none, holds the request's store figures back: its statement reads the namespace's
+    records and the versions of their writers' rows whatever the org holds. Fails when a
+    conflict read decides its figures by the org's label state, and keeps them under the
+    plain filter there."""
 
     async def possible(org: str) -> bool:
         return False
@@ -574,9 +565,9 @@ async def test_where_the_org_check_finds_no_labelled_row_a_fenced_conflict_read_
     monkeypatch.setattr(label_scope, "_labels_possible", possible)
     store, reader, _ = await world("unlabelled", hidden="later record")
     reader[0] = scope
-    store.fences = [FENCE]
-    assert await _conflicts(50) == (SHOWN, False, scope.reads_labels)
-    assert len(store.sent) == 2
+    store.fences = [FENCE] if fenced else []
+    assert await _conflicts(50) == (SHOWN if fenced else BOTH, False, True)
+    assert len(store.sent) == (2 if fenced else 1)
 
 
 @pytest.mark.parametrize("scope", [PLAIN, LACKING], ids=["plain", "lacking"])
@@ -645,5 +636,5 @@ async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
     store.sent.clear()
     store.fence_reads.clear()
     store.fences = [past_time.Fence(whole=True)]
-    assert await _conflicts(1) == ([], False, False)
+    assert await _conflicts(1) == ([], False, True)
     assert store.fence_reads == [1]

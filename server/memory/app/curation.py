@@ -1674,8 +1674,8 @@ async def _purge_kind_records(
             memory_keys=[target.memory_key],
         )
     )
-    # Every record is its writer's at the key: a record read serves none of them where a
-    # version of that row is `high`.
+    # Every record is its writer's at the key: the reads that take
+    # `record_writers.writer_high` serve none of them where a version of that row is `high`.
     high = await _key_is_high((org, home, *writer), heads.values())
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.

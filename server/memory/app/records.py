@@ -68,7 +68,7 @@ from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
+from server.memory.app.record_admission import admit_record_read
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -490,9 +490,10 @@ class _RecordFold:
     # Whether the record written keeps values of the superseded one: a field it left
     # empty, or a list it unions.
     kept_prior: bool = False
-    # How many fields the write states (`_stated`), where the superseded record is one no
-    # record read serves: the field count it answers, which counts no field kept from that
-    # record. None where the write answers the rows it wrote.
+    # How many fields the write states (`_stated`), where the superseded record is its
+    # writer's own and that writer's memory row at the key is `high` in any version:
+    # the field count it answers, which counts no field kept from that record. None where
+    # the write answers the rows it wrote.
     stated: int | None = None
 
 
@@ -606,15 +607,15 @@ def _fold_onto_active_record(
     (`memory.record.conflicts`), so a fold where either record carries a label, `label`
     for the incoming one, records none.
 
-    `stated` is given where the survivor's writer's memory row at the key is `high` in
-    some version, so no record read serves the survivor (`record_writers.writer_high`):
-    how many fields the write states (`_stated`). Another writer's record keeps nothing
-    of the survivor, since reads judge the record written by its own writer's row; its own
-    writer's record keeps what the fold keeps, and no record read serves that one either.
-    Either way the write answers the fold of a first write, empty and in the record's own
-    class, with that count (`_RecordFold.stated`), and records no conflict: the answer
-    sorts no field by how it compares with the survivor and counts none kept from it,
-    whatever the write sent."""
+    `stated` is given where the survivor is the write's own writer's record and that
+    writer's memory row at the key is `high` in any version, so the reads that take
+    `record_writers.writer_high` leave out the survivor and the record written over it:
+    how many fields the write states (`_stated`). The record keeps what the fold keeps,
+    and the write answers the fold of a first write, empty and in the record's own class,
+    with that count (`_RecordFold.stated`), and records no conflict: the answer sorts no
+    field by how it compares with the survivor and counts none kept from it, whatever the
+    write sent. Another writer's write is given no such survivor: it reads the key as
+    holding no record (`_survivor`)."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -627,13 +628,12 @@ def _fold_onto_active_record(
     # A kind's record is one writer's statement, and a decision's survivor may be another
     # writer's: keeping its fields would serve them past their writer's delete, and an
     # emptied field could never clear.
-    unserved = stated is not None
-    foreign = restated or (unserved and prior_row.writer != _writer_of(input))
-    keeps = not foreign and input.schema_name not in KINDS and _kept_from(input, prior_row)
+    keeps = not restated and input.schema_name not in KINDS and _kept_from(input, prior_row)
     combine = fold if keeps else restate
     result = combine(prior_json, record_json)
     # Text from both records: the strictest of the two classes (`strictest_of`).
     both = strictest_of(own, prior_row.source_class)
+    unserved = stated is not None
     quoted = not (unserved or _carries_label(label or {}) or _carries_label(prior_row))
     conflict_rows = [
         {
@@ -945,11 +945,12 @@ async def write_record(
     closed version with the label the head was published with. The record and its field
     rows it publishes carry the label of the writer's own row at the key, with `removals`
     added, whichever op writes them, and the new head stores it; a record that carries a
-    label writes no conflict row in either mode. In either mode a write over a record
-    whose writer's memory row at the key is `high` in any version, which no record read
-    serves, keeps no value of it when the record is another writer's, answers the empty
-    fold of a first write with the count of the fields it states, and stores no conflict
-    row (`_fold_onto_active_record`, `stated`).
+    label writes no conflict row in either mode. In either mode a record whose writer's
+    memory row at the key is `high` in any version reads as no record to another
+    writer's write (`_survivor`): the write checks `if_record_version` against none,
+    folds as a first write and names no superseded record. Its own writer's write over
+    it answers the empty fold of a first write with the count of the fields it states,
+    and stores no conflict row (`_fold_onto_active_record`, `stated`).
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -1044,16 +1045,17 @@ async def _write_in_clickhouse(
                 ch=ch,
             )
     served = None if pair is None else _current(input, pair.served)
+    # Asked of every record the write is served, whatever the write sent: the statements
+    # a write sends do not follow how its fields compare with that record.
+    unserved = served is not None and await _unserved(input, served, memory_key, ch)
+    served = _survivor(input, served, unserved)
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
     # served under the derived shadow is superseded unfolded, so none of its fields
     # reaches a record the shadow's label does not cover.
     prior = served if served is not None and served.namespace == input.namespace else None
-    # Asked of every record the write folds onto, whatever the write sent: the statements
-    # a write sends do not follow how its fields compare with that record.
-    unserved = prior is not None and await _unserved(input, prior, memory_key, ch)
     # Counted before the write takes what its writer's record keeps.
-    stated = _stated(input, field_map) if unserved else None
+    stated = _stated(input, field_map) if unserved and prior is not None else None
     input = _over_prior(input, prior, field_map)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
@@ -1078,10 +1080,10 @@ async def _write_in_clickhouse(
     record_json = fold.record_json
     # Read before the first statement that changes a row, as the field rows are built: a
     # read that fails writes nothing. The supersede writes no field row, so the rows of
-    # the record it closes read the same on either side of it. Over a record no record
-    # read serves the read is private work: whether it is sent follows that record's
-    # fields.
-    with uncounted_in_request(when=unserved):
+    # the record it closes read the same on either side of it. Over its writer's own
+    # record of a `high` memory the read is private work: whether it is sent follows that
+    # record's fields.
+    with uncounted_in_request(when=stated is not None):
         rows = await _carry_folded_fields(
             input, rows, fold, record_id=record_id, version=version, now=now
         )
@@ -1212,18 +1214,32 @@ async def _writer_removals(
 
 
 async def _unserved(
-    input: MemoryRecordWriteInput, prior: ActiveRecord, memory_key: str, ch: Any
+    input: MemoryRecordWriteInput, record: ActiveRecord, memory_key: str, ch: Any
 ) -> bool:
-    """Whether no record read serves `prior`, the record a ClickHouse write folds onto at
-    `memory_key`: its writer's memory row there is `high` in some version
-    (`high_identity_keys`), as a record read's statement judges it
-    (`record_writers.writer_high`). A record read without its writer is taken as one: no
-    row says a read serves it."""
-    if prior.writer is None:
+    """Whether `record`, the active record a ClickHouse write is served at `memory_key`,
+    is one the reads that take `record_writers.writer_high` leave out: its writer's
+    memory row there is `high` in any version (`high_identity_keys`), as their
+    statements judge it. A record read without its writer is taken as one: no row says a
+    read serves it."""
+    if record.writer is None:
         return True
-    ident = (input.org, input.namespace, *prior.writer, memory_key)
+    ident = (input.org, input.namespace, *record.writer, memory_key)
     with traced("records.writer_versions"):
         return ident in await high_identity_keys(input.org, input.namespace, [ident], ch=ch)
+
+
+def _survivor(
+    input: MemoryRecordWriteInput, record: ActiveRecord | None, unserved: bool
+) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, as the write reads
+    it: None where it is another writer's and its writer's memory row at the key is
+    `high` in any version (`unserved`). The write then reads the key as holding no
+    record, as it reads one its label scope leaves out: `if_record_version` is checked
+    against none, the fold is a first write's and the answer names no superseded record;
+    the write still supersedes it. A record of the write's own writer stays."""
+    if record is not None and unserved and record.writer != _writer_of(input):
+        return None
+    return record
 
 
 async def _linked(out: MemoryRecordWriteOutput, finding: Finding | None) -> MemoryRecordWriteOutput:
@@ -1267,9 +1283,9 @@ def _write_output(
     reach_removed: Sequence[str],
 ) -> MemoryRecordWriteOutput:
     """What a record write answers, in either mode: `field_count` field rows written, or
-    over a record no record read serves the fields the write states
-    (`_RecordFold.stated`); `reach_removed`, the removal entries the record carries, rides
-    it off the wire."""
+    over its writer's own record of a memory whose row is `high` in any version the
+    fields the write states (`_RecordFold.stated`); `reach_removed`, the removal entries
+    the record carries, rides it off the wire."""
     out = MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=field_count if fold.stated is None else fold.stated,
@@ -1329,22 +1345,24 @@ async def _write_in_postgres(
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
     fold, in Python, over the head only when the request is served it (`_served_head`)
     and keeping none of its values when it is filed under another user (`_kept_from`) or
-    is another writer's whose row carries a label (`_foreign_label`) or is `high` in any
-    version (`pg_records.Prior.high`), then the head replaced; a record with no key
-    commits its rows alone. The rows the commit owes ClickHouse carry their labels: the
-    head's closed version the one the head was published with, the record and its field
-    rows the label of the writer's own row at the key, read in that transaction, with
-    `removals` added, which the new head stores. A write whose own label carries a
-    removal that label lacks (`label_removals`) is refused there
+    is another writer's whose row carries a label (`_foreign_label`), and not at all over
+    another writer's head whose row is `high` in any version, which the write reads
+    as no head (`pg_records.Prior.high`, `_survivor`), then the head replaced; a record
+    with no key commits its rows alone. The rows the commit owes ClickHouse carry their
+    labels: the head's closed version the one the head was published with, the record
+    and its field rows the label of the writer's own row at the key, read in that
+    transaction, with `removals` added, which the new head stores. A write whose own
+    label carries a removal that label lacks (`label_removals`) is refused there
     (`_refuse_unheld_removals`).
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
     once the publish loop has sent the job. A keyed write's statements follow the head it
     reads whatever the caller reads (with a head, the transaction reads its fields and
-    deletes it), so in an org that may hold one its caller is not served the request holds
-    its store figures back (`request_work.withhold_store_parts_in`), as `labels.record_pair`
-    does on ClickHouse."""
+    deletes it), and in any org that head may be one a read leaves out by
+    `record_writers.writer_high`, so every keyed write holds the request's store figures
+    back (`request_work.withhold_store_parts`), as the read of the key's active records
+    does on ClickHouse (`active_records_of_key`)."""
     pg.refuse_unstorable(
         {
             "org": input.org,
@@ -1365,7 +1383,8 @@ async def _write_in_postgres(
     def build(
         prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
     ) -> pg_records.Written:
-        survivor = _current(input, _served_head(prior, scope))
+        high = prior is not None and prior.high
+        survivor = _survivor(input, _current(input, _served_head(prior, scope)), high)
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
@@ -1385,7 +1404,7 @@ async def _write_in_postgres(
             now=now,
             label=label,
             restated=_foreign_label(prior, input),
-            stated=_stated(input, field_map) if prior is not None and prior.high else None,
+            stated=_stated(input, field_map) if high and survivor is not None else None,
         )
         if prior is not None and fold.filled_fields:
             carried = [f for f in prior.fields if f["field_name"] in fold.filled_fields]
@@ -1408,7 +1427,8 @@ async def _write_in_postgres(
     retired = False
     with traced("records.commit"):
         if memory_key:
-            await request_work.withhold_store_parts_in(input.org)
+            # A keyed record write reports no store figures.
+            request_work.withhold_store_parts()
             job, written, retired = await pg_records.write(
                 build,
                 org=input.org,
@@ -2165,21 +2185,15 @@ async def _record_rows(
     """The rows of `record_ids` the request reads, from ClickHouse, and their field states
     by record id: each record's active row, or with `history` every version, which then
     names its writer (`identity_agent`, `user_id`, `session_id`). A history serves no
-    version of the record of a memory whose row is `high` in any version: its statement
-    leaves them out (`record_query.not_high_versions`), sent as a decision statement, and
-    under Postgres so does the authority's head (`pg_records.high_heads`), asked of
-    every id before the statements, which are sent the same whatever it answers. A
-    record that is no head there, a superseded one, is judged by its versions' writers
-    after the statement (`record_query.served_by_authority`)."""
-    high: set[str] = set()
+    version of the record of a memory whose row is `high` in any version: its
+    statement leaves them out (`record_query.not_high_versions`), sent as a decision
+    statement, and under Postgres the versions it answered are judged by their writers'
+    memory heads there (`record_query.served_by_authority`), a record that is its key's
+    head and a superseded one alike."""
     if history:
         # No version of the key's active record whose writer's row the request may not
         # read. A query's page left those records out in its statement.
         hidden = await record_query.hidden_records(org, namespace, record_ids)
-        if pg.enabled():
-            # Asked of every id, so the authority is sent the same statements whatever
-            # an id's head answers.
-            high = await pg_records.high_heads(org, namespace, record_ids)
         record_ids = [r for r in record_ids if r not in hidden]
         if not record_ids:
             return [], {}
@@ -2233,7 +2247,6 @@ async def _record_rows(
             """,
             params=params,
         )
-    rec_rows = [r for r in rec_rows if str(r["rid"]) not in high]
     if history:
         rec_rows = await record_query.served_by_authority(org, namespace, rec_rows)
     field_rows = await get_client().query_all(
@@ -2426,19 +2439,20 @@ async def handle_memory_record_history(
     erased user's records, the decision extractor's under a speaker erasure whose
     decisions reach the namespace, and every record under an erasure of the namespace
     (`past_time.Fence.drops_writer`). A ledger that fails fails the request. The store
-    figures are decided by the request's label scope and the org before the first
-    statement (`request_work.scope_and_withhold`): the versions are read by the
-    namespace's name and the record's id, whose granule can hold versions of the derived
-    shadow beside them, and a scope that leaves out rows first reads the record and its
-    writer's row, where an unknown id finds neither and reads the versions. For an
-    audience the gate holds them back (`gates.read_scope`). No read waits at a delivery
-    barrier: under the Postgres authority the record is judged by its head there
-    (`pg_records.hidden_heads`, `high_heads`) and by the versions of its writer's memory
-    row ClickHouse holds."""
+    figures are held back for every request, before the first statement
+    (`request_work.withhold_store_parts`): the versions are read by the namespace's name
+    and the record's id, whose granule can hold versions of the derived shadow beside
+    them, the statement reads the versions of the record's writer's memory row, and a
+    scope that leaves out rows first reads the record and its writer's row, where an
+    unknown id finds neither and reads the versions. No read waits at a delivery barrier:
+    under the Postgres authority the record is judged by its head there
+    (`pg_records.hidden_heads`), by the versions of its writer's memory row ClickHouse
+    holds and by that row's head there (`record_query.served_by_authority`)."""
     started_s = int(time.time())
     ids = [input.record_id]
+    # A read of a record's history reports no store figures.
+    request_work.withhold_store_parts()
     if not reach.narrowed():
-        await request_work.scope_and_withhold(input.org, [input.namespace])
         rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
         fence = await past_time._fence(input.org, input.namespace, started_s)
         served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
@@ -2532,13 +2546,13 @@ async def handle_memory_record_conflicts(
     """The namespace's record conflicts the request reads both records of
     (`record_query.record_conflicts`), under the erasure fence (`_unfenced_conflicts`), the
     read admitted under the request's label scope before its statement
-    (`admit_conflicts_read`: whether the store figures are held back, and under the
-    Postgres authority the wait at the namespace's delivery barrier). Under that
-    authority the page is then judged by the memory heads there of the writers of the
-    records it quotes (`record_query.quoting_served`)."""
+    (`admit_record_read`: the store figures held back, and under the Postgres authority
+    the wait at the namespace's delivery barrier). Under that authority the page is then
+    judged by the memory heads there of the writers of the records it quotes
+    (`record_query.quoting_served`)."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
-    await admit_conflicts_read(input.org, input.namespace, label)
+    await admit_record_read(input.org, input.namespace, label)
     rows = await _unfenced_conflicts(input, label, started_s)
     # Under the Postgres authority the page is judged by its records' writers' heads there.
     page = await record_query.quoting_served(
@@ -2585,9 +2599,9 @@ async def _unfenced_conflicts(
     read after it holds one it did not leave out (`past_time.unfenced_read`, from
     `started_s`, the request's start), so the page and its `truncated` are those of a
     namespace that never held them. Each statement reads the namespace's records, and the
-    read was admitted before its first one (`admit_conflicts_read`, which decides whether
-    the store figures are held back). A fence over the namespace answers as an erased
-    namespace, with no row."""
+    read was admitted before its first one (`admit_record_read`, which holds the store
+    figures back). A fence over the namespace answers as an erased namespace, with no
+    row."""
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
         return await record_query.record_conflicts(

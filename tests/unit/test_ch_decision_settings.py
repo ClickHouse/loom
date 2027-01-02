@@ -6212,13 +6212,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "writers of the records a page of record conflicts quotes": _record_conflicts_quoted_writers,
     # A record query's page leaves out those records before its LIMIT.
     "record query under a removal": _record_query,
-    # Every record read leaves out the record of a `high` memory, under any label scope.
+    # memory.record.query and memory.record.conflicts leave out the record of a `high`
+    # memory, under any label scope.
     "record reads under a scope that leaves out no row": _record_reads_under_a_plain_scope,
     "record history versions": _record_history_versions,
     "record query audience cost": _record_audience_cost,
     # The records leg of a search judges each record by its writer's memory row.
     "search records leg": _search_records_leg,
-    # A record write judges the record it folds onto by its writer's versions.
+    # A record write judges the key's active record by its writer's versions.
     "high versions of a record's writer": lambda c: high_identity_keys(
         "acme",
         "team",

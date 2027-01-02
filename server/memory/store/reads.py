@@ -1586,20 +1586,21 @@ async def high_identity_keys(
     and session) holds at the key, under the namespace or its derived shadow
     (`key_names`), a version labelled 'high': live or deleted, earlier or later, under any
     memory id (a key deleted and written again gets a new one). A typed record holds the
-    fields of the row it is written for, so a record write judges the record it folds
-    onto by every version of that row, as a record read's statement does
-    (`record_writers.writer_high`), and a redaction counts the records it deletes so. A
+    fields of the row it is written for, so a record write judges the key's active
+    record by every version of that row, as the statements that take
+    `record_writers.writer_high` do, and a redaction counts the records it deletes so. A
     guard: every version under those names counts, whatever the request's label scope
-    reads, so in an org that may hold a row its caller is not served the request holds
-    its store figures back (`request_work.withhold_store_parts_in`). Its answer decides
-    what a write keeps and answers, so each statement is a decision statement at
-    sequential consistency, as `label_heads_by_identity_keys` reads the same rows' heads.
+    reads and whatever the org holds, so every request that asks of a key holds its
+    store figures back (`request_work.withhold_store_parts`). Its answer decides what a
+    write keeps and answers, so each statement is a decision statement at sequential
+    consistency, as `label_heads_by_identity_keys` reads the same rows' heads.
     Under Postgres ClickHouse holds the versions the authority delivered, and the caller
     judges the authority's head beside them. The identities are bound a slice at a time,
     so a long page fits its field."""
     if not keys:
         return set()
-    await request_work.withhold_store_parts_in(org)
+    # A read of a writer's versions for a `high` one reports no store figures.
+    request_work.withhold_store_parts()
     params: dict[str, Any] = {
         "org": org,
         "names": key_names(namespace),

@@ -552,10 +552,11 @@ def _record_keys(
 def _not_high(namespace: str, params: dict[str, Any], *, alias: str = "", writers: str = "") -> str:
     """The `AND …` term that leaves out of a read's rows (records or their versions, under
     the table alias `alias`, '' for none) each one of a memory whose row is `high` in any
-    version (`record_writers.writer_high`), its names bound in `params`: every record read
-    takes it, under any label scope, before its LIMIT. `writers` is a subquery of the
-    writers and keys the statement asks of, where it names a key or the records; with
-    none, the namespace's `high` versions are read."""
+    version (`record_writers.writer_high`), its names bound in `params`: the statements of
+    memory.record.query, memory.record.history and memory.record.conflicts take it,
+    under any label scope, before their LIMIT. `writers` is a subquery of the writers
+    and keys the statement asks of, where it names a key or the records; with none,
+    the namespace's `high` versions are read."""
     return f"\n  AND NOT {writer_high(namespace, params, alias=alias, writers=writers)}"
 
 
@@ -615,7 +616,8 @@ async def served_by_authority[Row: Mapping[str, Any]](
     barrier for them. So a read whose statement serves the records (a record query at a
     past time, a record history, the search records leg, and the record conflicts through
     `quoting_served`) tests the head after it: one statement for the rows its own
-    answered, none when it answered no row. A row it drops is counted nowhere. Under
+    answered, none when it answered no row. A row it drops is in no count of what the
+    read served, and the read's `truncated` says what its statement answered. Under
     ClickHouse the statement tested every version."""
     if not pg.enabled() or not rows:
         return rows
@@ -857,7 +859,8 @@ async def hidden_records(
     there, by its own label alone. A caller that knows the records' schema, and their
     keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
     out no row of the namespace. Whether a version of that row is `high` is not asked
-    here: each record read tests it in its own statement (`_not_high`)."""
+    here: a read that leaves such a record out tests it in its own statement
+    (`_not_high`)."""
     if pg.enabled():
         return await pg_records.hidden_heads(org, namespace, record_ids)
     if not record_ids:

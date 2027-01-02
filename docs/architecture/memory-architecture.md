@@ -3477,9 +3477,10 @@ rows it removes: under Postgres the removals of each copy read, the record's hea
 by its writer's memory row at the key, and under ClickHouse without the records a record
 read hides by that row's newest version, read before the purge
 (`record_query.hidden_records`). It counts none where a version of the writer's row at the
-key is `high` (`curation._key_is_high`), as no record read serves those records. The
-mirror `loom.memory_record_versions` is purged last, because the purge finds a record by
-its version rows: a repeat reaches what a failed run left.
+key is `high` (`curation._key_is_high`), as `memory.record.query`,
+`memory.record.history`, `memory.record.conflicts` and the search records leg leave those
+records out. The mirror `loom.memory_record_versions` is purged last, because the purge
+finds a record by its version rows: a repeat reaches what a failed run left.
 
 A record carries no memory version or memory id. `redaction_lineage.records_of_versions`
 pairs each decision record the key's writer wrote under the key with the version it was

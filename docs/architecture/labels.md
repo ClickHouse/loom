@@ -432,24 +432,29 @@ memory whose row is `high` in any version, whatever the request's label scope re
 ([sensitivity](security.md#sensitivity)). Each tests the writer and key of its records in
 its statement, before its `LIMIT`, against the versions labelled `high` in
 `loom.memory_versions` under the namespace's name and its derived shadow's
-(`record_writers.writer_high`), so the statement a read sends is the same whether or not
-such a record passes its filters. A statement that names a key, or the record a history
-asks, reads the versions of the writers of the records there by the table's sort key; any
-other reads the versions under those two names with the `sensitivity` test first. A
-statement of `memory.record.query`, `memory.record.history` or `memory.record.conflicts`
-runs as a decision statement at sequential consistency (`record_query._WRITER_SETTINGS`)
-under every scope; the records leg's is a decision statement at the consistency of the
-search's other legs. Under the Postgres authority the versions judged are those delivered
-to ClickHouse and the row's head there; no read waits at the delivery barrier for them. A
-query's hydration and a record history test that head for a record that is its key's head
-(`pg_records.heads_by_ids`, `high_heads`), and a record history, a query at a past time,
-the conflict read and the records leg test it after their statement, for the writers of
-the rows it answered (`record_query.served_by_authority`, `pg_records.high_writers`). A
+(`record_writers.writer_high`), so that statement is the same whether or not such a record
+passes its filters. A statement that names a key, or the record a history asks, reads the
+versions of the writers of the records there by the table's sort key; any other reads the
+versions under those two names with the `sensitivity` test first. A statement of
+`memory.record.query`, `memory.record.history` or `memory.record.conflicts` runs as a
+decision statement at sequential consistency (`record_query._WRITER_SETTINGS`) under every
+scope; the records leg's is a decision statement at the consistency of the search's other
+legs. The three `memory.record.*` reads and a keyed record write (`records.write_record`,
+for `memory.record.write`, `decision.record` and the kind record ops) hold the request's
+store figures back for every request (`request_work.withhold_store_parts`). Under the
+Postgres authority the versions judged are those delivered to ClickHouse and the row's
+head there; no read waits at the delivery barrier for them. A query's hydration tests that
+head for a record that is its key's head (`pg_records.heads_by_ids`), and a record
+history, a query at a past time, the conflict read and the records leg test it after their
+statement, for the writers of the rows it answered (`record_query.served_by_authority`,
+`pg_records.high_writers`), with a statement sent when theirs answered a row. A
 `memory.record.write` over such a record asks the same of the record's writer before it
-folds (`records._unserved`, `pg_records.Prior.high`): it answers the fold of a first
-write, stores no conflict row and, sent by another writer, keeps none of the record's
-values. `memory.redact` counts no such record in `records_deleted`
-(`curation._key_is_high`).
+checks `if_record_version` and folds (`records._unserved`, `pg_records.Prior.high`). Sent
+by another writer, it reads the key as holding no record (`records._survivor`): the
+version check and the fold are a first write's, the answer names no superseded record, and
+the record is superseded all the same. Sent by the record's own writer, it answers the
+fold of a first write with the fields it states and stores no conflict row.
+`memory.redact` counts no such record in `records_deleted` (`curation._key_is_high`).
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -2235,15 +2240,14 @@ org that may hold a labelled row (`request_work.withhold_store_parts_in`, which 
 a write's head read (`get_by_key_for_write`, `heads_by_ids_for_write`,
 `kind_heads_for_write`), a write's read of its writer's own shadow rows of any set (the
 `own_actor` clause of `get_by_id` and the other reads above, which `memory.update_by_id` and
-a share read the row they revise by), the read of a key's versions under both names
+a share read the row they revise by) and the read of a key's versions under both names
 (`live_heads_of_key`, which `labels.key_pair` reads for `memory.set`, `memory.update_by_id`,
 `memory.unpin` and `memory.delete` alike; `label_heads_by_identity_keys`, which
-`labels.key_pairs` reads for `memory.bulk_set`; `records.active_records_of_key`;
-`settling_heads_by_ids`, the shared heads of ids a change request is filed and decided on,
-which also settle the open requests `memory.change_requests` lists, its open total and the
-`change_request` kind of `namespace.worklist`) and a Postgres `memory.record.write` of a
-key, whose transaction reads the key's head. What the write does next follows a version its
-caller is not served too. So do the reads of a key's rows of one name under every identity
+`labels.key_pairs` reads for `memory.bulk_set`; `settling_heads_by_ids`, the shared heads of
+ids a change request is filed and decided on, which also settle the open requests
+`memory.change_requests` lists, its open total and the `change_request` kind of
+`namespace.worklist`). What the write does next follows a version its caller is not served
+too. So do the reads of a key's rows of one name under every identity
 (`reads.served_key_rows`, which `memory.delete` reads to put back the chunks a key's rows
 share, `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`), the label
 judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`,
@@ -2270,8 +2274,16 @@ held a labelled row, which does not clear, as a keyed call's ledger row argument
 (`gates.note_key_org`). Another replica learns of the org's first label set or removal entry
 when it sees the org's watermark move, up to `acl_watermark_poll_seconds` after the write
 that stored it (`grant_cache.org_value`); until then that replica's answers keep their
-figures, as for an org with no labelled row. Private work counts no statement and holds
-nothing back.
+figures, as for an org with no labelled row. The three `memory.record.*` reads and a keyed
+record write (`records.write_record`, for `memory.record.write`, `decision.record` and the
+kind record ops) hold their figures back in every org (`request_work.withhold_store_parts`):
+the reads' statements test the versions of their records' writers' rows, and the write's
+read of the key's active records under both names (`records.active_records_of_key`), or
+under Postgres its transaction's read of the key's head, is followed by what the write does
+with a record those reads leave out under any scope
+([columns](#every-rewrite-carries-them)). So does a request that asks whether a writer's row
+is `high` in any version (`reads.high_identity_keys`), as a `memory.redact` that deletes
+typed records does. Private work counts no statement and holds nothing back.
 
 The generic reads at exact identity keys take every row there whatever any scope admits,
 and their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which
@@ -2820,20 +2832,18 @@ The other labelled tables follow the same placement:
   ([columns](#every-rewrite-carries-them)). A record history reads that row for the record
   asked (`record_query.hidden_records`), then, unless that row hides the record, its
   versions by the namespace's name and the record's id. Before its first statement it
-  holds the request's store figures back by the scope and the org, as the reads at keys
-  hold them (`request_work.scope_and_withhold`,
-  `request_work.withhold_store_parts_under`). Under a condition that reads a label column
-  it always holds them back: its read takes the versions of other label sets at the id
-  before the condition judges them, and under a removal it reads the record and its
-  writer's row for a record it then serves nothing of, and for an id no record holds finds
-  neither and reads the versions instead. Under the plain filter it holds them back in an
-  org that may hold a labelled row, since a merged granule at the edge of the namespace's
-  versions can hold versions of its derived shadow sorted beside them. In an org that
-  holds none, the plain filter keeps them. For an audience the gate holds them back. A
-  record query judges in its statement, before
-  its `LIMIT`. While the condition leaves out a removal of the namespace, at present it
-  leaves out each active record whose writer's row carries such an entry
-  (`record_query._HIDDEN_BY_WRITER`). While the condition reads a label column
+  holds the request's store figures back, for every request
+  (`request_work.withhold_store_parts`). Under a condition that reads a label column its
+  read takes the versions of other label sets at the id before the condition judges them,
+  and under a removal it reads the record and its writer's row for a record it then serves
+  nothing of, and for an id no record holds finds neither and reads the versions instead.
+  Under the plain filter a merged granule at the edge of the namespace's versions can hold
+  versions of its derived shadow sorted beside them. Under any condition its statement
+  reads the versions of the record's writer's memory row, which decide whether the record
+  is served ([columns](#every-rewrite-carries-them)). A record query judges in its
+  statement, before its `LIMIT`. While the condition leaves out a removal of the
+  namespace, at present it leaves out each active record whose writer's row carries such
+  an entry (`record_query._HIDDEN_BY_WRITER`). While the condition reads a label column
   (`LabelScope.reads_labels`: it leaves out a removal, or reads label sets of the derived
   shadow), at a past time it serves a record only when the request reads it now, its
   current row admitted after `FINAL` and, under a removal, its writer's row too
@@ -2841,17 +2851,17 @@ The other labelled tables follow the same placement:
   takes the set the record conflicts quote from, `_read_records`), so a record whose
   current row was sent again above the bound with a removal or under a label set the
   request does not read takes no place either. So the page and its `truncated` are those
-  of a namespace that never held the record. The request's store figures are held back by
-  the scope before the statement, as the reads at keys hold them
-  (`record_admission.admit_record_read`, `request_work.withhold_store_parts_under`). Under
-  a removal, beside its own read the statement reads the schema's records under `FINAL`
-  twice at present and three times at a past time, and the namespace's writers' memory
-  rows once. A scope that reads shadow sets and leaves out no row of the namespace
-  (`LabelScope.narrows` is false) admits every row of the namespace itself, so a past-time
-  statement and its history start test a row of the namespace by its name and a row of the
-  shadow by the shadow's records the scope reads, a set bound by the shadow's records: the
-  statement reads the shadow's records of the schema under `FINAL` once more, and the
-  history start the shadow's records of every schema.
+  of a namespace that never held the record. The request's store figures are held back for
+  every request, before the statement (`record_admission.admit_record_read`,
+  `request_work.withhold_store_parts`). Under a removal, beside its own read the statement
+  reads the schema's records under `FINAL` twice at present and three times at a past
+  time, and the namespace's writers' memory rows once. A scope that reads shadow sets and
+  leaves out no row of the namespace (`LabelScope.narrows` is false) admits every row of
+  the namespace itself, so a past-time statement and its history start test a row of the
+  namespace by its name and a row of the shadow by the shadow's records the scope reads, a
+  set bound by the shadow's records: the statement reads the shadow's records of the
+  schema under `FINAL` once more, and the history start the shadow's records of every
+  schema.
 - A record conflict row carries no label columns and quotes the values of the two
   records its fold compared. While the condition leaves out rows of the namespace,
   `memory.record.conflicts` takes a row only when both of its records are records of the
@@ -2876,15 +2886,11 @@ The other labelled tables follow the same placement:
   and `truncated` hold none of them either
   ([typed records and definitions](../features/memory/past-time-reads.md#typed-records-and-definitions)).
   Under any condition the conflict statement also leaves out a row that quotes the record
-  of a memory whose row is `high` in any version
-  ([columns](#every-rewrite-carries-them)), so every conflict read reads the namespace's
-  records, and the versions of their writers' rows under the namespace's name and its
-  derived shadow's, and holds the request's store figures back before its first
-  statement, by the scope and the org as a read at keys holds them
-  (`record_admission.admit_conflicts_read`, `request_work.withhold_store_parts_under`):
-  always under a condition that reads a label column, and under the plain filter in an
-  org that may hold a labelled row, since a merged granule at the edge of the namespace's
-  records can hold records of its derived shadow sorted beside them.
+  of a memory whose row is `high` in any version ([columns](#every-rewrite-carries-them)),
+  so every conflict read reads the namespace's records, and the versions of their writers'
+  rows under the namespace's name and its derived shadow's, and holds the request's store
+  figures back before its first statement, for every request
+  (`record_admission.admit_record_read`, `request_work.withhold_store_parts`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -9103,9 +9109,9 @@ declassification lifts namespace entries, which no turn carries, so it reaches n
 A memory key, a record key and a memory id are each one logical row across a target and
 its shadow. A write reads the key's live versions under both names (`labels.key_pair`,
 `labels.record_pair`; one statement over the two names, the only read of a shadow that
-does not take the label condition, so in an org that may hold a labelled row the request
-holds its store figures back, as in [reading labelled rows](#reading-labelled-rows)) and
-splits them by the request's label scope
+does not take the label condition, so the request holds its store figures back as in
+[reading labelled rows](#reading-labelled-rows), in an org that may hold a labelled row
+and for a record's key in every org) and splits them by the request's label scope
 (`server.memory.domain.labels.Pair`): `served` is the newest version the scope admits,
 under either name, and `hidden` holds the rest. After a rollback both names may hold a
 live version; the newest served one wins. Under the Postgres authority the head a write's
@@ -9237,8 +9243,9 @@ tombstoned one included.
   `memory.consolidate`'s summary key, a move's version chain, `namespace.restore`'s
   restored keys under the other name and the stewardship ops' memory targets. Each holds
   the request's store figures back where the org may hold a row
-  not every reader of its namespace reads, decided before the read and whatever it finds,
-  in the read it goes through (`request_work.withhold_store_parts_in`, as in
+  not every reader of its namespace reads, and `record_pair`'s read in every org, decided
+  before the read and whatever it finds, in the read it goes through
+  (`request_work.withhold_store_parts_in` or `withhold_store_parts`, as in
   [reading labelled rows](#reading-labelled-rows)): its `Server-Timing` and ledger row
   carry no rows or bytes read. What still depends on such a row is listed under
   **Residuals**, below. A proposal retires no fact: it is refused `KEY_HOLDS_FACT` over an

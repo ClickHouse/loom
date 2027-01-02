@@ -1,4 +1,5 @@
-"""A record read serves no typed record of a memory whose row is `high` in any version.
+"""The reads of typed records named below serve no record of a memory whose row is `high`
+in any version.
 
 A record written for a memory (its key, with its writer's agent, user and session) is
 judged by every version of that writer's memory row at the key, under the namespace or its
@@ -8,11 +9,13 @@ memory.record.history, memory.record.conflicts and the search records leg leave 
 out in their statement, before any `LIMIT`, whatever its status and whatever the request's
 label scope reads. So a page beside such a record is a full page, and the page, its
 `truncated`, where the record history starts and the statements sent are those of a
-namespace that never held the record. A
-record write over it answers the `fold` and the field count of a first write, stores no
-conflict row and, by another writer, keeps none of its values. A record with no key, or
-whose writer has no row at the key, has no row to be `high`. The statements run on
-clickhouse-local over the real table definitions."""
+namespace that never held the record. Each of those reads and a keyed record write hold
+the request's store figures back, whatever the org holds. A record write by another
+writer reads the key as holding no record: its reply and its refusal of a version are a
+first write's. The record's own writer's write answers the `fold` and the field count of
+a first write, names the record it superseded and stores no conflict row. A record with
+no key, or whose writer has no row at the key, has no row to be `high`. The statements run
+on clickhouse-local over the real table definitions."""
 
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ from uuid import UUID
 import pytest
 
 from server.core import ch_params, label_scope, pg, request_work
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.past_time import bound_time, record_bound_ns
@@ -371,7 +375,7 @@ async def test_the_record_history_starts_at_the_oldest_record_a_record_read_serv
     query. Both answers serve nothing and say the time asked is before the record
     history, which starts at the plain key's record where `past_time_retained_from`
     dates it, and both send the same statements. Fails when where the record history
-    starts counts a version of a record no record read serves."""
+    starts counts a version of a record the query leaves out."""
     kept, _ = stored
     monkeypatch.setattr(settings, "past_time_retained_from", dated)
     # The version stamps of the two records: the `high` key's is a minute older.
@@ -422,9 +426,9 @@ async def test_a_row_labelled_high_after_its_record_keeps_the_record_out_of_the_
 ) -> None:
     """A record written while its writer's row carried no label, then a newer version of
     that row labelled `high`, live or deleted. The record is served before that version
-    and by no read after it: the label is read at each read, so no record is written
-    again. Fails when a read after that version serves the record, whether the version is
-    live or deleted."""
+    and left out by a read after it, while that version is stored: the label is read at
+    each read, so no record is written again. Fails when a read after that version serves
+    the record, whether the version is live or deleted."""
     kept, _ = stored
     await kept.insert("loom.memory", [_memory(HIGH_KEY, 1)])
     await kept.insert("loom.memory_records", [_record(1, HIGH_KEY)])
@@ -444,10 +448,11 @@ async def test_a_key_that_was_high_in_any_version_keeps_its_record_out_of_every_
     row that is not `high`: one that declares a lower level, a delete of the row and a
     write of its key again, which takes a new memory id, or a version of the row under
     the namespace's derived shadow while the `high` one stays under the namespace. Then a
-    record written after that version. No read serves any of the three records, before
-    the later version or after it: memory.record.query with no time field and at a past
-    time, memory.record.history, memory.record.conflicts and the search records leg. Fails
-    when a read judges a record by the newest version of its writer's row alone."""
+    record written after that version. With the `high` version stored, no read serves any
+    of the three records, before the later version or after it: memory.record.query with
+    no time field and at a past time, memory.record.history, memory.record.conflicts and
+    the search records leg. Fails when a read judges a record by the newest version of its
+    writer's row alone."""
     kept, _ = stored
     await kept.insert("loom.memory", [_memory(HIGH_KEY, 1, "high")])
     records = [_record(1, HIGH_KEY, status="superseded"), _record(2, HIGH_KEY)]
@@ -529,7 +534,7 @@ async def test_conflicts_leave_out_one_whose_prior_or_incoming_record_is_of_a_hi
     is `high` at: that writer wrote the prior record of one and the incoming record of
     the other. Only the first two are served, the three others take no place in a page,
     and `truncated` counts the served conflicts alone, with a key filter and without one.
-    Fails when a conflict that quotes a value of a record no record read serves is listed,
+    Fails when a conflict that quotes a value of a record of a `high` memory is listed,
     whether that record is its prior or its incoming one, or when one takes a place in a
     page or counts in `truncated`."""
     kept, _ = stored
@@ -714,17 +719,79 @@ async def test_a_read_sends_the_same_statements_whether_or_not_a_high_memorys_re
     assert any("loom.memory_versions" in sql for sql in sent[0])
 
 
-async def _rated(key: str, rating: str | None, agent: str = "agent-a") -> Any:
+async def _rated(key: str, rating: str | None, agent: str = "agent-a", **sent: Any) -> Any:
     """memory.record.write of the vendor record at `key` by `agent`, rated `rating`, or
-    with no rating field for None."""
+    with no rating field for None, with whatever else the write sends (`sent`)."""
     fields = {"name": RecordFieldInput(value="x")}
     if rating is not None:
         fields["rating"] = RecordFieldInput(value=rating)
     return await h.handle_memory_record_write(
         MemoryRecordWriteInput(
-            org=ORG, namespace=NS, schema_name=SCHEMA, memory_key=key, agent=agent, fields=fields
+            org=ORG,
+            namespace=NS,
+            schema_name=SCHEMA,
+            memory_key=key,
+            agent=agent,
+            fields=fields,
+            **sent,
         )
     )
+
+
+# Each record read that is admitted before its first statement, and a keyed record write,
+# over the four records of `_four_records`.
+_FIGURES_HELD: dict[str, Callable[[KeptCH], Awaitable[Any]]] = {
+    "query": lambda kept: _page(),
+    "query at a past time": lambda kept: _page(as_of=LATER),
+    "history": lambda kept: _history(1),
+    "conflicts": lambda kept: _conflicts(),
+    "write": lambda kept: _rated(PLAIN_KEY, "5"),
+}
+
+
+@_local
+@pytest.mark.parametrize("asked", sorted(_FIGURES_HELD))
+async def test_a_record_read_and_a_keyed_write_hold_their_store_figures_back_in_any_org(
+    stored: Stored, asked: str
+) -> None:
+    """Each record read and a keyed memory.record.write, as a request under the plain
+    filter in an org that holds no labelled row. Each holds the request's store figures
+    back: its statements read the records and the versions of their writers' memory rows
+    whatever the org holds. Fails when a read or a keyed write decides its figures by the
+    org's label state, and keeps them there."""
+    kept, _ = stored
+    await _four_records(kept)
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        await _FIGURES_HELD[asked](kept)
+    assert work.store_parts_withheld
+
+
+async def test_the_read_of_named_writers_versions_holds_the_store_figures_back_in_any_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`reads.high_identity_keys` as a request's read in an org that holds no labelled
+    row: asked of a writer's key it holds the request's store figures back before its
+    statement, and asked of no key it sends nothing and holds nothing back. Fails when
+    the read decides the figures by the org's label state."""
+
+    async def no_labelled_row(org: str) -> bool:
+        return False
+
+    class _NoVersion:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_labels_possible", no_labelled_row)
+    client: Any = _NoVersion()
+    held: list[bool] = []
+    for keys in ([], [(ORG, NS, "agent-a", "-", "-", HIGH_KEY)]):
+        with request_work.http_owner({}):
+            work = request_work.begin()
+            assert await reads.high_identity_keys(ORG, NS, keys, ch=client) == set()
+        held.append(work.store_parts_withheld)
+    assert held == [False, True]
 
 
 @_local
@@ -796,13 +863,92 @@ async def test_a_write_by_another_writer_keeps_no_value_of_a_high_memorys_record
     assert served[PLAIN_KEY] == rated
 
 
-async def test_a_record_read_without_its_writer_is_one_no_record_read_serves() -> None:
+def _reply(out: Any) -> dict[str, Any]:
+    """What a record write answered, less the id it minted and the key it was sent."""
+    return dict(out.model_dump(exclude={"record_id", "memory_key"}))
+
+
+async def _statuses(kept: KeptCH, key: str) -> dict[str, str]:
+    """The status of each record ClickHouse holds at `key`, by record id."""
+    sql = (
+        "SELECT toString(record_id) AS rid, status FROM loom.memory_records FINAL "
+        "WHERE memory_key = {key:String}"
+    )
+    return {str(r["rid"]): str(r["status"]) for r in await kept.query_all(sql, {"key": key})}
+
+
+def _record_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key's record lock, which a write that sends `if_record_version` holds, taken
+    in a lock table held in memory."""
+    from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
+
+    _locks(FakeKeeper(), monkeypatch)
+
+
+@_local
+@pytest.mark.parametrize("rating", ["4", "5", None], ids=["same", "another", "left empty"])
+async def test_a_write_over_another_writers_record_of_a_high_memory_answers_as_a_first_write(
+    stored: Stored, monkeypatch: pytest.MonkeyPatch, rating: str | None
+) -> None:
+    """agent-a's rated record at a key whose row was `high` in an earlier version, and a
+    key that holds no record. A memory.record.write of each key by agent-b, with the same
+    rating, another or none, answers the same reply apart from the record's id and key:
+    no superseded record, the empty fold, no conflict and the fields it wrote. Sent with
+    a version the key does not hold, it is refused at each key with the same 409, which
+    names no current version. agent-a's record is superseded all the same. Fails when
+    the reply names the record written over in `superseded_record_id`, or when the
+    refusal names its version."""
+    kept, _ = stored
+    _record_lock(monkeypatch)
+    empty = "vendor:empty"
+    await kept.insert("loom.memory", [_memory(HIGH_KEY, 1, "high"), _memory(HIGH_KEY, 2, "low")])
+    held = await _rated(HIGH_KEY, "4")
+    refusals = []
+    for key in (HIGH_KEY, empty):
+        with pytest.raises(PreconditionFailedError) as refused:
+            await _rated(key, rating, "agent-b", if_record_version="7")
+        refusals.append(refused.value.to_detail())
+    assert refusals[0] == refusals[1] and refusals[0]["current_version"] == ""
+    over = await _rated(HIGH_KEY, rating, "agent-b", if_record_version="absent")
+    first = await _rated(empty, rating, "agent-b", if_record_version="absent")
+    assert _reply(over) == _reply(first)
+    assert (over.superseded_record_id, over.fold, over.conflicts) == ("", {}, 0)
+    assert over.field_count == (1 if rating is None else 2)
+    # The key holds one active record: the one written over is closed.
+    assert await _statuses(kept, HIGH_KEY) == {
+        held.record_id: "superseded",
+        over.record_id: "active",
+    }
+
+
+@_local
+async def test_a_write_by_its_own_writer_over_a_high_memorys_record_names_that_record(
+    stored: Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agent-a's rated record at a key whose row was `high` in an earlier version, and
+    agent-a's own memory.record.write of the key. Sent "absent", the write is refused
+    with a 409 that names the record's version; sent that version, it answers the record
+    as the one it superseded, with the empty fold of a first write. Fails when a writer's
+    own record reads as no record to that writer's write."""
+    kept, _ = stored
+    _record_lock(monkeypatch)
+    await kept.insert("loom.memory", [_memory(HIGH_KEY, 1, "high"), _memory(HIGH_KEY, 2, "low")])
+    held = await _rated(HIGH_KEY, "4")
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _rated(HIGH_KEY, "5", if_record_version="absent")
+    version = refused.value.extra["current_version"]
+    assert version.isdigit()
+    over = await _rated(HIGH_KEY, "5", if_record_version=version)
+    assert (over.superseded_record_id, over.fold, over.conflicts) == (held.record_id, {}, 0)
+
+
+async def test_a_record_read_without_its_writer_reads_as_no_record_to_a_write() -> None:
     """A rated record at a key, read without its writer's agent, user and session, and a
-    memory.record.write of the key that sends no rating. The record is built with no
-    writer, the write takes it as a record no record read serves without a statement,
-    and its fold keeps no rating, answers empty with the count of the one field the write
-    states and records no conflict. Fails when a record with no writer to judge it by is
-    folded onto as one a record read serves."""
+    memory.record.write of the key. The record is built with no writer, and the write
+    takes it, without a statement, as another writer's record of a `high` memory: it
+    reads the key as holding no record (`_survivor`). The same record read with the
+    write's own writer stays the one the write folds onto. Fails when a record with no
+    writer to judge it by is folded onto."""
     stored_row = {
         "rid": _rid(1),
         "record_json": json.dumps({"name": "x", "rating": "4"}),
@@ -821,18 +967,10 @@ async def test_a_record_read_without_its_writer_is_one_no_record_read_serves() -
     )
     # No client: the write sends no statement to judge a record it read no writer of.
     assert await h._unserved(write, prior, HIGH_KEY, None) is True
-    fold = h._fold_onto_active_record(
-        write,
-        HIGH_KEY,
-        prior,
-        h._record_json(write),
-        record_id=_rid(2),
-        version=2,
-        now=WRITTEN,
-        stated=h._stated(write, {}),
-    )
-    assert (fold.record_json, fold.fold_out, fold.conflict_rows) == ({"name": "x"}, {}, [])
-    assert (fold.stated, fold.kept_prior) == (1, False)
+    assert h._survivor(write, prior, unserved=True) is None
+    own = prior._replace(writer=("agent-a", "-", "-"))
+    assert h._survivor(write, own, unserved=True) is own
+    assert h._survivor(write, prior._replace(writer=("agent-b", "-", "-")), unserved=False)
 
 
 def _hypothesis(key: str, **fields: str) -> MemoryRecordWriteInput:
@@ -1037,17 +1175,14 @@ async def test_a_page_of_writers_is_asked_for_its_high_versions_a_slice_at_a_tim
 
 
 @pytest.mark.parametrize("narrowed", [False, True], ids=["plain scope", "narrowing scope"])
-@pytest.mark.parametrize("read", ["heads_by_ids", "high_heads"])
-async def test_under_postgres_a_record_read_tests_the_writers_rows_sensitivity_in_sql(
-    monkeypatch: pytest.MonkeyPatch, read: str, narrowed: bool
+async def test_under_postgres_a_query_tests_the_writers_rows_sensitivity_in_sql(
+    monkeypatch: pytest.MonkeyPatch, narrowed: bool
 ) -> None:
-    """Under Postgres, memory.record.query's hydration and the history's check of the
-    heads of a `high` memory each send one statement that tests the sensitivity stored on
-    the memory head of each head's writer at its key, under either name the key is held
-    under, under a scope that leaves out no row and under one that does. The hydration
-    keeps the heads the test does not hold of, and the check answers the others. Fails
-    when a head whose writer's row is `high` in the authority is served by a record
-    read."""
+    """Under Postgres, memory.record.query's hydration sends one statement that tests the
+    sensitivity stored on the memory head of each head's writer at its key, under either
+    name the key is held under, under a scope that leaves out no row and under one that
+    does, and keeps the heads the test does not hold of. Fails when a head whose writer's
+    row is `high` in the authority is served by the query."""
     statements: list[str] = []
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -1060,33 +1195,30 @@ async def test_under_postgres_a_record_read_tests_the_writers_rows_sensitivity_i
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "fetch", fetch)
-    await getattr(pg_records, read)(ORG, NS, [_rid(1)])
+    await pg_records.heads_by_ids(ORG, NS, [_rid(1)])
     (sql,) = statements
     high = pg_records._WRITER_HIGH
     assert "m.row->>'sensitivity' = 'high'" in high and "m.memory_key = r.memory_key" in high
     assert shadow_of("") in high
-    kept = f"AND NOT {high}" in sql
-    assert (kept, f"AND {high}" in sql) == (
-        (True, False) if read == "heads_by_ids" else (False, True)
-    )
+    assert f"AND NOT {high}" in sql
     label_test = pg_records._WRITER_HIDDEN.split("{admits}")[0]
-    assert (label_test in sql) == (narrowed and read == "heads_by_ids")
+    assert (label_test in sql) == narrowed
 
 
 async def test_under_postgres_a_history_drops_the_versions_of_a_record_of_a_high_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """memory.record.history's read under Postgres of three records whose versions
-    ClickHouse answers, none of them of a writer it holds a `high` version of. The
-    authority holds the head of the first, whose writer's memory row is `high` there. It
-    holds no head of the second, a superseded record, and the head of that record's
-    writer's row at its key is `high` there. No row of the third's writer is. The
-    versions of the third are served and none of the others, the authority is asked of
-    the writers' rows at the keys of the versions the heads' answer left, and both
-    ClickHouse statements are sent whatever Postgres answered. Fails when a history
-    serves a version of a record whose writer's row the authority holds as `high`, head
-    or not, or when the statements it sends to ClickHouse follow what Postgres
-    answered."""
+    ClickHouse answers, none of them of a writer it holds a `high` version of. The first
+    is its key's active record and the second a superseded one, and the authority holds
+    the memory head of each one's writer at its key as `high`. No row of the third's
+    writer is. The versions of the third are served and none of the others. The
+    authority is asked once, after the ClickHouse statement, of the writers' rows at the
+    keys of the versions it answered, and both ClickHouse statements are sent whatever
+    Postgres answered. Fails when a history serves a version of a record whose writer's
+    row the authority holds as `high`, active or superseded, when the authority is asked
+    of those rows before the statement answered, or when the statements it sends to
+    ClickHouse follow what Postgres answered."""
     hidden, closed, shown = _rid(1), _rid(2), _rid(3)
     version = {"schema_name": SCHEMA, "mid": "", "record_json": "{}", "version": "5"}
     version |= {"identity_agent": "agent-a", "user_id": "-", "session_id": "-"}
@@ -1096,7 +1228,7 @@ async def test_under_postgres_a_history_drops_the_versions_of_a_record_of_a_high
         version | {"rid": shown, "memory_key": PLAIN_KEY, "status": "active"},
     ]
     sent: list[str] = []
-    asked: list[set[str]] = []
+    asked: list[tuple[set[str], int]] = []
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
@@ -1106,21 +1238,22 @@ async def test_under_postgres_a_history_drops_the_versions_of_a_record_of_a_high
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def high_heads(org: str, namespace: str, ids: Any) -> set[str]:
-        return {hidden}
-
     async def high_writers(org: str, namespace: str, keys: Any) -> set[Any]:
-        asked.append(set(keys))
-        return {("agent-a", "-", "-", "vendor:closed")}
+        # The keys asked of, and how many ClickHouse statements were sent before.
+        asked.append((set(keys), len(sent)))
+        return {("agent-a", "-", "-", HIGH_KEY), ("agent-a", "-", "-", "vendor:closed")}
+
+    async def no_other_statement(sql: str, *args: Any) -> list[Any]:
+        raise AssertionError("the history asks the authority of the writers' heads alone")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", no_other_statement)
     monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(pg_records, "high_heads", high_heads)
     monkeypatch.setattr(pg_records, "high_writers", high_writers)
     monkeypatch.setattr(h, "get_client", _CH)
     rows, _ = await h._record_rows(ORG, NS, [hidden, closed, shown], history=True)
     assert [r["rid"] for r in rows] == [shown]
-    assert asked == [{"vendor:closed", PLAIN_KEY}]
+    assert asked == [({HIGH_KEY, "vendor:closed", PLAIN_KEY}, 1)]
     assert len(sent) == 2 and "loom.memory_versions" in sent[0]
 
 
@@ -1177,13 +1310,8 @@ async def test_under_postgres_a_read_drops_the_record_of_a_writer_whose_head_is_
         asked.update(keys)
         return high
 
-    async def no_high_head(org: str, namespace: str, ids: Any) -> set[str]:
-        return set()
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "high_writers", high_writers)
-    # A history asks of its ids' heads first: here none of them is `high`.
-    monkeypatch.setattr(pg_records, "high_heads", no_high_head)
     asks, both, plain = _BY_HEAD[read]
     assert await asks(kept) == both
     high.add(("agent-a", "-", "-", HIGH_KEY))

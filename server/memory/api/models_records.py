@@ -260,8 +260,8 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
     # Typed field rows written, including fields kept from the record this write folded
-    # onto; over the record of a memory whose row is `high` in any version, the fields
-    # the write states.
+    # onto; over the writer's own record of a memory whose row is `high` in any version,
+    # the fields the write states.
     field_count: int
     # The logical key the record landed on: the caller's, or one derived from
     # the schema's identity fields, or "" (anonymous — no supersession).
@@ -277,11 +277,13 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # over another writer's labelled head. `changed` are the real
     # disagreements, also written to loom.memory_record_conflicts
     # (memory.record.conflicts lists them). Over the record of a memory whose
-    # row is `high` in any version, which no record read serves, `fold` is
-    # empty and no conflict row is written.
+    # row is `high` in any version, which memory.record.query,
+    # memory.record.history, memory.record.conflicts and the search records
+    # leg leave out, `fold` is empty and no conflict row is written.
     fold: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The record this write folded onto, now `superseded`; empty when there was none, as
-    # when the key's active record had passed its `valid_to`.
+    # when the key's active record had passed its `valid_to`, and over another writer's
+    # record of a memory whose row is `high` in any version.
     superseded_record_id: str = ""
     # Field disagreements with the record this write folded onto, written to the conflicts
     # table; 0 over the record of a memory whose row is `high` in any version.
