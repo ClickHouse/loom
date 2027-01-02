@@ -32,7 +32,7 @@ class _CH:
         if "loom.audit_log" in sql and "SELECT DISTINCT" in sql:
             return [{"labels": ""}]
         if "loom.audit_log" in sql:
-            named = {v for p in params.values() if isinstance(p, list) for v in p}
+            named = set(params.get("actors") or ())
             # A read that names no actor reads every actor of the org.
             return [
                 {**r, "subject": r["actor"]} for r in _AUDIT if not named or r["actor"] in named
