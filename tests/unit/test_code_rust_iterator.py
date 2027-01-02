@@ -147,6 +147,8 @@ def test_direct_factory_without_explicit_options_needs_only_the_iterator() -> No
         (0, "        rules,", "        rules: Rules::new(),"),
         (0, "let pending", "let rules = Rules::new(); let pending"),
         (0, "let pending", "let (rules, _) = defaults(); let pending"),
+        (0, "let pending", "let Rows { rules, .. } = defaults(); let pending"),
+        (0, "let pending", "let Outer { inner: Rows { rules, .. } } = defaults(); let pending"),
         (1, "pub keep_empty", "pub ignore_empty"),
         (1, "pub keep_empty: bool,", "/* pub keep_empty: bool, */"),
         (3, "rules: Rules", "rules: Other"),

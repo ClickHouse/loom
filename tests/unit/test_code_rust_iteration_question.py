@@ -197,6 +197,10 @@ async def test_incomplete_or_reserved_results_keep_their_order(case: str) -> Non
         _DEFAULT + " The file names would help.",
         "With file names, " + _DEFAULT,
         "With file:line links, " + _DEFAULT,
+        "With file and line, " + _DEFAULT,
+        "With source links, " + _DEFAULT,
+        _DEFAULT + " No code.",
+        _DEFAULT + " Please omit the source.",
         "With line numbers, " + _DEFAULT.replace("What paths", "what values"),
     ],
 )

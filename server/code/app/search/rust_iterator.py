@@ -117,8 +117,8 @@ def _has_macro(code: str) -> bool:
 
 def _rebound(name: str, body: str) -> bool:
     return bool(
-        re.search(rf"\b(?:let|for)\s+[^;{{}}=]*\b{name}\b", body)
-        or re.search(rf"\b{name}\b\s*\)[^;{{]*=>", body)
+        re.search(rf"\blet\s+[^;=]*\b{name}\b", body)
+        or re.search(rf"\b{name}\b\s*\)[^;{{]*(?:=>|\bin\b)", body)
     )
 
 
@@ -309,11 +309,13 @@ def iterator_evidence(
     if typ := header["options"]:
         field = header["field"]
         earlier = source[header.end() : result.start()]
+        # A different return can also initialize the field. Other mentions
+        # can bind a new value in a pattern, even in a nested struct.
+        before_return = re.sub(rf"\breturn\s+Ok\s*\(\s*{owner}\s*\{{[^{{}};]*\}}\s*\)", "", earlier)
         if (
             fields.get(field) != typ
             or not re.search(rf"(?:^|,)\s*{field}\s*(?:,|$)", result[2])
-            or _rebound(field, earlier)
-            or re.search(rf"\b{field}\b(?!\s*,)", earlier)
+            or re.search(rf"\b{field}\b", before_return)
         ):
             return None
         if options:

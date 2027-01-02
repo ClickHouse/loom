@@ -28,9 +28,12 @@ _ITERATED_PATHS = re.compile(
 )
 _SOURCE_LOCATION = re.compile(
     r"\b(?:(?:file|path) ?names?|file *: *line|(?:file|source|code) paths?|"
-    r"(?:source|code) (?:files?|lines?)|line numbers?|"
+    r"(?:source|code) (?:files?|lines?|links?)|files? (?:and|&|/) lines?|line numbers?|"
+    r"(?:no|without|omit|skip|exclude|avoid|do not (?:include|show)|don't (?:include|show)) "
+    r"(?:(?:any|the|source|actual) )?(?:code|snippets?|sources?|implementation)|"
     r"(?:with|include|show|list|need|want|like|give|provide|which|what) (?:the )?"
-    r"(?:(?:relative|absolute|full) )?paths?|paths? (?:only|please|would help)|"
+    r"(?:(?:relative|absolute|full) )?(?:paths?|files?|links?|lines?)|"
+    r"(?:paths?|files?|links?|lines?) (?:only|please|would help)|"
     r"locations?|references?|citations?|call sites?|callers?|definitions?|"
     r"declarations?|signatures?)\b",
     re.I,
