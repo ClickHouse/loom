@@ -16,8 +16,10 @@ from server.code.app.grep_source import (
     verify_complete_contexts,
 )
 from server.code.app.symbol.uses import _uses_lines
+from server.code.domain import deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from tests.unit.clock_fake import ManualClock
 
 
 @pytest.mark.parametrize(
@@ -482,17 +484,24 @@ async def test_split_decorator_belongs_to_the_enclosing_function(
 
 
 @pytest.mark.parametrize("expired", [True, False])
-async def test_split_unit_lookup_keeps_other_results_at_the_deadline(expired: bool) -> None:
+async def test_split_unit_lookup_keeps_other_results_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, expired: bool
+) -> None:
     import asyncio
 
     from server.code.app import grep
-    from server.code.domain.deadline import Budget
 
-    budget = Budget(200, started=0) if expired else Budget(100)
+    # A pause before the lookup must leave the live case time to start the read.
+    clock = ManualClock(t=10)
+    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    budget = deadline.Budget(100, started=clock.t)
+    if expired:
+        clock.advance(1)
     looked_up = []
 
     async def spans(org, ns, ids):
         looked_up.extend(ids)
+        clock.advance(1)  # The read spends the budget before split-line recovery.
         await asyncio.sleep(1)
         raise AssertionError("lookup outlived the budget")
 
@@ -519,7 +528,8 @@ async def test_split_unit_lookup_keeps_other_results_at_the_deadline(expired: bo
     )
     assert looked_up == ([] if expired else ["s"])
     assert [hit["path"] for hit in hits] == ["z.py"]
-    assert "symbol spans" in grep._line_coverage_fields(pool, budget)["partial_reason"]
+    reason = "symbol spans skipped" if expired else "symbol spans timed out"
+    assert reason in grep._line_coverage_fields(pool, budget)["partial_reason"]
 
 
 async def test_a_symbol_read_failure_keeps_the_hits_already_read(
