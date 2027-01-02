@@ -82,7 +82,7 @@ def _table_scope(lead: CodeUnit, unit: CodeUnit, mentioned: Counter[str], reques
     return bool(call and call[1] == table and call[2] == method and "{" in call[3])
 
 
-def _incoming_parameter(signature: str, arity: int) -> str:
+def _parameters(signature: str) -> list[str]:
     signature = signature.strip().removesuffix("=>").strip()
     params = (
         signature.partition("(")[2].removesuffix(")")
@@ -90,9 +90,12 @@ def _incoming_parameter(signature: str, arity: int) -> str:
         else signature.rpartition("=")[2]
     )
     args = [s.strip() for s in params.split(",")]
-    if len(args) != arity or any(not re.fullmatch(r"[a-zA-Z_$][\w$]*", s) for s in args):
-        return ""
-    return args[-1]
+    return args if all(re.fullmatch(r"[a-zA-Z_$][\w$]*", s) for s in args) else []
+
+
+def _incoming_parameter(signature: str, arity: int) -> str:
+    args = _parameters(signature)
+    return args[-1] if len(args) == arity else ""
 
 
 def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
@@ -207,9 +210,17 @@ def _checks_named_call(
         return False
     if check in _direct_calls(named, required=check, arity=arity):
         return True
-    # A default export can check the options before calling a private worker.
+    # Separate export statements may not be indexed. A wrapper alone
+    # cannot disambiguate a reader with the requested signature. Require
+    # a matching module and a worker with additional positional inputs.
     first = min(named, key=lambda u: u.start_line)
-    if not (source := _code(first)) or re.match(r"(?:export\b|(?:module\.)?exports\b)", source):
+    if (
+        unit.path.rpartition("/")[2].rsplit(".", 1)[0] not in targets
+        or not (source := _code(first))
+        or re.match(r"(?:export\b|(?:module\.)?exports\b)", source)
+        or not (header := _FUNCTION_HEAD.match(source))
+        or len(_parameters(header[0])) <= arity
+    ):
         return False
     calls = _direct_calls(exports, required=check, arity=arity)
     return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)

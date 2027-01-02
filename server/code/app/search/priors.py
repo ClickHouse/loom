@@ -432,6 +432,7 @@ def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
     from server.code.app.search.script_evidence import _MAX_BODY, _NON_CODE
 
     packed = set()
+    literal_ranges = set()
     for u in ranked:
         if (
             u.symbol
@@ -445,6 +446,9 @@ def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
         # A stylesheet literal can also contain braces and semicolons.
         # The packed line itself must contain code, even under a module header.
         code = _NON_CODE.sub(" ", u.body)
+        # A continuation can start inside a script assigned as text.
+        if re.fullmatch(r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*=\s*;?\s*", code):
+            literal_ranges.add((u.path, u.start_line, u.end_line))
         if any(
             len(line) >= 512
             and line.count(";") >= 8
@@ -453,6 +457,7 @@ def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
             for line in code.split("\n")
         ):
             packed.add((u.path, u.start_line, u.end_line))
+    packed.difference_update(literal_ranges)
     # A project can ship only the bundle. Keep it ahead of unrelated prose.
     paths = {path for path, _, _ in packed}
     if paths and any(
