@@ -89,7 +89,7 @@ read. The rows derived from a document's text or access carry only their ids:
 | ------------------------- | ----------------------------------------------------------------------------------------- |
 | `postings`, `term_df`     | a chunk's terms, and per term the chunk and posting counts; no `ins_time`                 |
 | `pair_postings`           | a chunk's kept-term pairs, as postings; no `ins_time`                                     |
-| `chunk_terms`             | a chunk's term ids, their counts in it and its length                                     |
+| `chunk_terms`             | a chunk's term ids, their counts in it, its length and its keys' keyed HMACs              |
 | `vectors`, `vector_codes` | a chunk's int8 vector of record with its scale and input HMAC, and its sign code and list |
 | `vector_centres`          | a slice's IVF centres per model and generation                                            |
 | `access_principal_groups` | per principal and source, a bitmap of the access-group indexes that name it               |
@@ -143,7 +143,9 @@ plain, under its bloom filter index, so a speaker erasure finds its rows in SQL.
 `person_keys` stay plain under their bloom filter too: they are keyed hashes already
 (`keyed_hash.person_key`), and a speaker preview finds the turn maps that name a person with
 `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
-value, which `value_enc` holds sealed.
+value, which `value_enc` holds sealed. `chunk_terms.keys` holds one of each of a chunk's
+exact lookup keys under a subkey of the same key ([postings and term
+counts](#postings-and-term-counts)).
 
 A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
 `taken_back` once its writer took it back, which leaves the document with no head,
@@ -419,7 +421,9 @@ A per-document row a write or a carry brings (`content_batch.PER_DOCUMENT`) name
 sealed column plain, under its `_enc` name, and its writer seals it under the version's
 document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
 sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
-comes from the caller as it is stored.
+comes from the caller as it is stored. A chunk's keys reach the writer plain with its
+segment, and the writer hashes them for its `chunk_terms` row under a subkey of the org's
+speaker key, which its batch reads in its key statement when a chunk holds keys.
 
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
@@ -433,7 +437,8 @@ The vectors of record, their codes and the centres are plaintext, since ClickHou
 their distances in the search statement; the erasure passes remove them as they remove
 postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
-matches nothing.
+matches nothing. `chunk_terms.keys` holds a chunk's keys the same way, under a subkey of
+that key.
 
 ## Segments
 
@@ -465,12 +470,14 @@ zlib-compressed JSON of the segment's text, its heading path, the heading's leve
 index among the document's sections (`Chunk.section_depth` and `section_idx`), whether its
 section is noise (`section_value.is_noise`), its speakers, the spans of marker lines its
 windows read as spaces, the hidden passages that start in it and its chunk's embedding
-context, each left out when empty or false (`content_seal.seal_bytes`). A segment takes 28
-bytes over its compressed JSON. Each segment carries its own heading path, level and index,
-so one opens without the segments before it, and an outline groups the chunks into main's
-sections: by path and index, each at its heading's level (`chunking.outline`). An extracted
-file's block holds its path's length as its level and index 0, as its chunk row records
-them. The cutover copy reads all three from main's chunk metadata.
+context, each left out when empty or false (`content_seal.seal_bytes`). The payload also
+holds the chunk's exact lookup keys, so a restore and a hidden-text recheck can index them
+again. A segment takes 28 bytes over its compressed JSON. Each segment carries its own
+heading path, level and index, so one opens without the segments before it, and an outline
+groups the chunks into main's sections: by path and index, each at its heading's level
+(`chunking.outline`). An extracted file's block holds its path's length as its level and
+index 0, as its chunk row records them. The cutover copy reads all three from main's chunk
+metadata.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
@@ -554,7 +561,19 @@ restore and the erasure passes.
 (`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
 length. Completion reads a candidate's row by its key to score the query terms its postings'
 ranges did not reach. It is keyed, partitioned and deleted with its version as `vectors` is,
-at the same granularity.
+at the same granularity. Its `keys` hold the chunk's exact lookup keys (`Chunk.keys`: what
+its blocks define or read, such as a SQL statement's objects or a TOML key path), each as
+its HMAC-SHA-256 under a subkey of the org's speaker key (`content_seal.lookup_key_hmacs`),
+never the key, which the chunk's segment holds sealed. The subkey's label is its own, so a
+key spelled as a speaker key, such as `email:ann@example.com`, never matches that person's
+turns. A bloom filter index over them, a block of 64 rows, finds the chunks that hold one of
+a set of keys within a namespace's partition. A chunk that holds a held value's placeholder
+keeps no keys, as the cell's chunk row keeps none, and a chunk with keys and no term takes a
+row of no term and length 0, which no posting names, so no completion reads it and the
+postings report does not count it. The rows go where the chunk's other rows go: in the batch
+and its log, the cutover copy (from `loom.chunks.keys`), a move, a restore and the erasure
+passes. Nothing backfills the column: no deployment writes a shard before the full-stop
+upgrade that adds it, so every row a shard holds was written with its chunk's keys.
 
 `term_df` sums signed counts per (term, level):
 
@@ -1863,33 +1882,33 @@ path calls either yet. For a namespace it:
    (`loom.chunk_ivf`, or the chunk row in a derived shadow): its first 1,024 coordinates
    (all of a narrower one) renormalised as int8, inserted in content version order within a
    page. Superseded versions get none, and no vector main holds is embedded again. Live
-   heads get postings, pairs, `chunk_terms` rows, queue rows for chunks main never embedded
-   and the access groups they name. A document is sealed under its source: a mirrored copy's
-   by its `source-id:` tag or the `#<id>` its address ends in, any other by its
-   `source:<name>` tag, an inactive source or one being deleted included, so that source's
-   removal reaches it; else under the direct writes' source. Each version is sealed under a
-   new document key wrapped by its source's key, the head's metadata, description and change
-   note in its `enc`. A superseded version carries the head's title, tags, metadata and
-   description, as main's history read serves them, under the writer and class its chunks
-   name, and no change note. Where a head's segments hold main's text, the head holds the
-   hash of that text, or none where main's row was stored without one; a deleted head with
-   no chunks under the served model (a tombstone whose versions the retired purge deleted)
-   keeps main's hash. Any other head, such as a live one whose chunks under the served model
-   are missing or hold other text, is left out with its document's versions, and once every
-   page is copied `CutoverMismatch` names how many were and the first of them, up to five,
-   within the bound on listed names, and the namespace's copy stops there. Then it copies
-   the rows of each per-document table the guard names (`CARRIED_TABLES`, [stale
-   readers](#stale-readers)), `content_cutover_page_members` at a time in the table's sort
-   key order, a page ending after every row that ties its last one's key. A row goes under
-   the copied version of its document that it names (`doc_version`), else the newest at its
-   revision, else the newest; each text column sealed under that version's document key at
-   the row's place, a turn's speaker keys and a text facet's value as keyed HMACs under the
-   org's speaker key, and the label columns its shard table leaves out dropped. A row of a
-   document with no copied head is left out. The dataset catalog is copied as
-   `datasets.at_version` reads it: the rows of `loom.knowledge_datasets`, its authority,
-   each replaced by the `loom.datasets` row of its key where that one's version is newer,
-   then the `loom.datasets` rows whose key Postgres does not hold, so an approval whose
-   best-effort projection failed is carried;
+   heads get postings, pairs, `chunk_terms` rows with the keys of main's chunk rows, queue
+   rows for chunks main never embedded and the access groups they name. A document is sealed
+   under its source: a mirrored copy's by its `source-id:` tag or the `#<id>` its address
+   ends in, any other by its `source:<name>` tag, an inactive source or one being deleted
+   included, so that source's removal reaches it; else under the direct writes' source. Each
+   version is sealed under a new document key wrapped by its source's key, the head's
+   metadata, description and change note in its `enc`. A superseded version carries the
+   head's title, tags, metadata and description, as main's history read serves them, under
+   the writer and class its chunks name, and no change note. Where a head's segments hold
+   main's text, the head holds the hash of that text, or none where main's row was stored
+   without one; a deleted head with no chunks under the served model (a tombstone whose
+   versions the retired purge deleted) keeps main's hash. Any other head, such as a live one
+   whose chunks under the served model are missing or hold other text, is left out with its
+   document's versions, and once every page is copied `CutoverMismatch` names how many were
+   and the first of them, up to five, within the bound on listed names, and the namespace's
+   copy stops there. Then it copies the rows of each per-document table the guard names
+   (`CARRIED_TABLES`, [stale readers](#stale-readers)), `content_cutover_page_members` at a
+   time in the table's sort key order, a page ending after every row that ties its last
+   one's key. A row goes under the copied version of its document that it names
+   (`doc_version`), else the newest at its revision, else the newest; each text column
+   sealed under that version's document key at the row's place, a turn's speaker keys and a
+   text facet's value as keyed HMACs under the org's speaker key, and the label columns its
+   shard table leaves out dropped. A row of a document with no copied head is left out. The
+   dataset catalog is copied as `datasets.at_version` reads it: the rows of
+   `loom.knowledge_datasets`, its authority, each replaced by the `loom.datasets` row of its
+   key where that one's version is newer, then the `loom.datasets` rows whose key Postgres
+   does not hold, so an approval whose best-effort projection failed is carried;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;

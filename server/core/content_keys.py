@@ -192,9 +192,10 @@ ON CONFLICT (org) DO NOTHING
 
 
 async def make_speaker_key(conn: Any, org: str) -> None:
-    """Make `org`'s speaker key, which keys the HMACs of the speaker keys on its content
-    shards, in the transaction `conn` holds that makes the org's content directory row:
-    Postgres draws it and wraps it under the org's newest wrap, as it makes a content key."""
+    """Make `org`'s speaker key, which keys the HMACs of the speaker keys and, through a
+    subkey, of the chunks' lookup keys on its content shards, in the transaction `conn`
+    holds that makes the org's content directory row: Postgres draws it and wraps it under
+    the org's newest wrap, as it makes a content key."""
     await lock_for_keys(conn, [org])
     await conn.execute(_INSERT_SPEAKER_KEY, org)
 

@@ -431,6 +431,20 @@ async def uncompleted_scopes() -> list[Any]:
     )
 
 
+async def speaker_erasures(org: str) -> list[Any]:
+    """The org's speaker erasures this ledger holds, each with its id (`eid`), whether it
+    completed (`done`; not while it runs or once abandoned) and when it was requested
+    (`requested_s`, Unix seconds). This ledger keeps no speaker run's `detail`
+    (`_kept_detail`), so no step's start."""
+    return await pg.fetch(
+        "SELECT id::text AS eid, completed_at IS NOT NULL AS done, "
+        "floor(extract(epoch FROM requested_at))::bigint AS requested_s "
+        "FROM loom.erasure_ledger "
+        "WHERE org = $1 AND scope_type = 'speaker'",
+        org,
+    )
+
+
 async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: int) -> list[Any]:
     """Up to `limit` of the org's unfinished erasures, on the caller's transaction, whose
     scope is not a user's, a session's or a speaker's (none deletes a collection-owned row:
