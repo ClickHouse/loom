@@ -74,10 +74,11 @@ def _traverse_hop_sql(
     other end.
 
     `supported`: a pair, or with `typed` a relation, is kept only while a row stands
-    behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`), tested on
-    the facts the hop reached and before the top-K, so a parent whose strongest facts
-    lost their rows still yields its weaker supported ones. A relation stored only as
-    facet edges has no row and is kept (`graph_support.RELATIONS`).
+    behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`, whose test
+    binds `{anonymized:String}`), tested on the facts the hop reached and before the
+    top-K, so a parent whose strongest facts lost their rows still yields its weaker
+    supported ones. A relation stored only as facet edges has no row and is kept
+    (`graph_support.RELATIONS`).
 
     `windowed`, with `supported`: the hop tests each parent's first candidates in rank
     order only and says in `short` when that may not be the answer above
@@ -366,7 +367,8 @@ def _path_frontier_sql(
     `supported`, for a path over co-occurrence pairs (`edge_union` is then
     `_edge_set_sql(typed=False, ...)`, with `open_ended` for a `past` path): a pair is
     crossed only while a row stands behind it, as a walk follows it
-    (`graph_support.followed_sql`), tested before the trim.
+    (`graph_support.followed_sql`), tested before the trim. The test of a `past` path
+    binds `{anonymized:String}`, as a walk's does.
 
     `windowed`, with `supported`: the frontier tests each src's first pairs by that
     total only (`graph_support.window_sql`) and keeps the first top-K a row stands
@@ -389,11 +391,14 @@ def _path_frontier_sql(
             pairs,
             [*_PATH_COLUMNS, *(_COUNT_COLUMNS if counts else ())],
             rank="pair_co_occur DESC, dst",
+            past=past,
         )
         return tested + kept_sql([*_PATH_COLUMNS, "held_pairs AS degree"], past=past, spare=1)
     reached = ""
     if supported:
-        reached = support_sql(pairs, [*_PATH_COLUMNS, *(_COUNT_COLUMNS if counts else ())])
+        reached = support_sql(
+            pairs, [*_PATH_COLUMNS, *(_COUNT_COLUMNS if counts else ())], past=past
+        )
         pairs = f"""
             SELECT {", ".join(_PATH_COLUMNS)} FROM reached
             WHERE {followed_sql(past=past)}"""
