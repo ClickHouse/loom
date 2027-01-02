@@ -29,11 +29,13 @@ that both sides carry.
 ### `sql_v1_memories`
 
 One row per memory (identity and key): its current version. A deleted or erased memory is
-absent, and so is a rejected one. Other statuses are listed with their `status`:
-`memory.list` hides `duplicate`, `superseded` and `proposed` rows unless asked, so filter
-on `status = 'active'` for what a default listing shows. A memory past its `expires_at` is
-listed with its value until the expiry sweep acts on it, as `memory.list` lists it; add
-`(expires_at IS NULL OR expires_at > now())` for what `memory.search` serves.
+absent, and so are a rejected one and one whose current version carries a label removal
+([what the views never show](#what-the-views-never-show)). Other statuses are listed with
+their `status`: `memory.list` hides `duplicate`, `superseded` and `proposed` rows unless
+asked, so filter on `status = 'active'` for what a default listing shows. A memory past
+its `expires_at` is listed with its value until the expiry sweep acts on it, as
+`memory.list` lists it; add `(expires_at IS NULL OR expires_at > now())` for what
+`memory.search` serves.
 
 | Column                                                             | Meaning                                                                                                                                                                         |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -43,7 +45,7 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 | `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version and, in the history, for each version of a key at or below an `anonymize` expiry's |
 | `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed                                                                                        |
 | `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                                                                                              |
-| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker                                                                                    |
+| `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker; where `value` is NULL, without [those about its text](#what-the-views-never-show) |
 | `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                                                                                                |
 | `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true                                                                              |
 
@@ -69,9 +71,14 @@ the same value unlabelled. `tags` holds no people tag on any version of such a k
 NULL too, with `value_withheld` `redacted`, for every version of a key at or below the
 newest version an `anonymize` expiry wrote, as
 [`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
-lists such a version. A version written after the expiry is served as any other. A key whose
-current version is stored in its namespace's derived shadow, with no live version left in
-the namespace, shows none of its versions
+lists such a version. A version written after the expiry is served as any other. On a
+version whose `value` is NULL, `tags` holds no set-aside note and no `sensitivity:` or
+`attribute:` label. A version that carries a label removal is absent, and so is every
+version of a key whose newest version carries one
+([what the views never show](#what-the-views-never-show)). An absent version still counts
+for its key: one labelled `high`, or written by an `anonymize` expiry, withholds the values
+of the listed versions as above. A key whose current version is stored in its namespace's
+derived shadow, with no live version left in the namespace, shows none of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -79,9 +86,9 @@ the namespace, shows none of its versions
 One row per stored conversation turn of each user: `org`, `namespace`, `agent`, `user_id`,
 `thread_id`, `msg_id`, `role`, `content`, `tokens`, `run_id` and `ts` (the turn's latest
 write). A turn deleted or compacted away (`tombstoned_at` set) is absent, and an erased one
-is gone with its row. A turn carries no sensitivity label, so `content` is served as written,
-as `conversation.get` serves a thread's turns; the cross-thread listings' check for text that
-reads as `high` runs in Loom, not in SQL.
+is gone with its row. A turn carries no sensitivity label and is stored with no label
+removal, so `content` is served as written, as `conversation.get` serves a thread's turns;
+the cross-thread listings' check for text that reads as `high` runs in Loom, not in SQL.
 
 ### `sql_v1_agent_events`
 
@@ -174,7 +181,22 @@ turn as `conversation.get` does, above. None of them shows:
 - in the history, the value and the hash of every version of a key at or below the newest
   version an `anonymize` expiry wrote in the namespace, each with `value_withheld`
   `redacted`;
+- the tags about the text of a row or a version whose value is withheld, in the current
+  view and in the history: its set-aside note (a `set-aside-note:` tag, the words a person
+  gave when setting the memory aside) and the labels a write set from the text (its
+  `sensitivity:` and `attribute:` tags). A tag that holds one of these three prefixes, in
+  any case, is left out: a write takes a caller's tag for the label it would set whatever
+  its case and the whitespace around it. The row's other tags are shown, and a version
+  served with its value keeps them all. The `sensitivity` column still names the row's
+  level;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
+- a memory or a version whose row carries a label removal (`reach_removed`, the namespaces
+  a write read that its label left out): once the grant or the setting a removal rests on
+  no longer holds, Loom's reads hide the row from a reader who does not hold the removed
+  namespace ([lapsed removals](../architecture/labels.md#lapsed-removals)). A view cannot
+  check its user against a namespace, or tell whether a removal lapsed, so the memory views
+  show no row that carries one, and the history shows no version of a key whose newest
+  version carries one. A conversation turn is stored with none;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,
   whatever the grant, from the moment it is classified: Loom audits each read of a
   [restricted namespace](../architecture/security.md#restricted-namespaces), which a view
@@ -250,8 +272,9 @@ user, so the surface shows nothing of such a row:
 
 A [disclosure](../architecture/labels.md#disclosure) publishes such a row to every reader of
 its namespace: once its label names no namespace, a labelled row moves there and a kept row
-is copied there. From then on the views show it and the key's versions in the namespace,
-and the namespace's webhooks send its event, as for any write there.
+is copied there. From then on the namespace's webhooks send its event, as for any write
+there, and the views show it and the key's versions in the namespace, unless the published
+row carries a label removal ([what the views never show](#what-the-views-never-show)).
 
 ## Document sets
 
