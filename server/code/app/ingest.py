@@ -397,7 +397,7 @@ def _require_same_upload(input: CodeScipIngestInput, batch: Mapping[str, Any] | 
 # not a setting: a statement under the claim has 9 s of its 60, for a part of megabytes, as
 # a shipped index's part has (`paths_ingest.PART_LEASE_TTL_S`)
 _PART_CLAIM_TTL_S = 60.0
-_PART_CLAIM_WAIT_S = 5.0
+_PART_CLAIM_WAIT_S = 5.0  # not a setting: how long a request queues for the batch's others
 
 
 async def _store_part(

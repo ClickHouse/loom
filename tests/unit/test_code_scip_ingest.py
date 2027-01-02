@@ -20,7 +20,7 @@ from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.store.index.scip_staging import StoredPart
-from server.core import rmt_carry
+from server.core import leases, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
@@ -564,6 +564,24 @@ def test_a_part_refused_for_its_batchs_claim_waits_out_one_older_than_its_own_wa
         _ingest()
     assert busy.value.extra["retry_after_s"] == retry_after_s
     assert (repo.parts, repo.batch, table.holder(_CLAIM)) == ({}, None, "another-part")
+
+
+def test_a_part_refused_as_its_batchs_claim_frees_is_sent_again_in_a_second(
+    claimed: tuple[_Repo, FakeLockTable], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder gives the claim up between the refused take and the read of its time left."""
+    repo, table = claimed
+    table.seed(_CLAIM, "another-part", idle_s=20)
+    seconds_left = leases.seconds_left
+
+    async def freed(name: str) -> float:
+        table.keys.clear()
+        return await seconds_left(name)
+
+    monkeypatch.setattr(leases, "seconds_left", freed)
+    with pytest.raises(OverloadedError) as busy:
+        _ingest()
+    assert (busy.value.extra["retry_after_s"], repo.parts) == (1, {})
 
 
 # -- where MCP serves the upload ops, an upload needs a repository entry ----------

@@ -5,7 +5,9 @@ The workers read the `--dry-run` file, so these tests pin its shape."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -832,40 +834,62 @@ def test_nested_module_direct_source_root_with_repeated_dir_reads_module_root(
     assert list(_names(json.loads(out.read_text()))) == ["core/handler.go"]
 
 
-@pytest.mark.parametrize(
-    ("answers", "waits", "status"),
-    [
-        ([(200, {})], [], 200),
-        ([(503, {"Retry-After": "40"}), (200, {})], [40], 200),
-        ([(503, {}), (503, {"Retry-After": "900"}), (200, {})], [1, 60], 200),
-        ([(503, {"Retry-After": "2"})] * 3, [2, 2], 503),
-        ([(422, {"Retry-After": "2"})], [], 422),
-    ],
-)
-def test_a_part_the_server_is_too_busy_for_is_sent_again_after_the_wait_it_names(
-    monkeypatch: pytest.MonkeyPatch,
-    answers: list[tuple[int, dict[str, str]]],
-    waits: list[int],
-    status: int,
-) -> None:
-    """A part whose insert got no answer keeps its batch to itself for up to a minute: the
-    upload waits it out, under the same batch ID, and gives up after three sends."""
-    import httpx
-
+def _converter_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("scip_to_delta_upload", _CONVERTER)
     assert spec is not None and spec.loader is not None
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
+    return converter
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "status"),
+    [
+        ([(200, {})], [], 200),
+        # an insert that hangs, one whose connection is reset, and a pod that stops
+        ([(504, {}), (503, {"Retry-After": "46"}), (200, {})], [1, 46], 200),
+        ([(503, {"Retry-After": "1"}), (503, {"Retry-After": "54"}), (200, {})], [1, 54], 200),
+        ([None, (503, {"Retry-After": "54"}), (200, {})], [1, 54], 200),
+        ([(503, {"Retry-After": "900"}), (200, {})], [60], 200),
+        ([(503, {"Retry-After": "2"})] * 3, [2, 2], 503),
+        ([None] * 3, [1, 1], None),
+        ([(422, {"Retry-After": "2"})], [], 422),
+    ],
+)
+def test_a_part_the_server_did_not_store_is_sent_again_after_the_wait_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, dict[str, str]] | None],
+    waits: list[int],
+    status: int | None,
+) -> None:
+    """A part whose insert got no answer keeps its batch to itself for up to a minute: the
+    upload waits it out, each part under the one batch ID, and fails after three sends of
+    one. None: the answer never came."""
+    import httpx
+
+    converter = _converter_module()
     slept: list[int] = []
     monkeypatch.setattr(converter, "time", SimpleNamespace(sleep=slept.append))
     sent: list[dict] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/code.scip_status":
+            return httpx.Response(200, json={"status": "applied"})
         sent.append(json.loads(request.content))
-        code, headers = answers[len(sent) - 1]
-        return httpx.Response(code, headers=headers)
+        given = answers[len(sent) - 1]
+        if given is None:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(given[0], headers=given[1], request=request)
 
-    body = {"batch_id": "b", "seq": 0, "total_parts": 1, "payload": "{}"}
-    with httpx.Client(transport=httpx.MockTransport(answer), base_url="http://loom") as client:
-        answered = converter._post_part(client, body)
-    assert (answered.status_code, slept, sent) == (status, waits, [body] * len(answers))
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(answer), **kw)
+    )
+    failure = {200: None, None: httpx.ReadTimeout}.get(status, httpx.HTTPStatusError)
+    with pytest.raises(failure) if failure else contextlib.nullcontext() as failed:
+        converter.upload(io.StringIO("{}"), "a" * 40, "", "http://loom", "t", "scip-go")
+    if failure is httpx.HTTPStatusError:
+        assert failed is not None and failed.value.response.status_code == status
+    polls = [5] if status == 200 else []  # for the apply
+    assert (slept, len(sent)) == (waits + polls, len(answers))
+    assert len({body["batch_id"] for body in sent}) == 1

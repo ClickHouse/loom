@@ -58,6 +58,7 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
 _MAX_PART_BYTES = 8 * 1024 * 1024 - 4096  # headroom under the server cap
+_PART_SENDS = 3
 _MAX_RETRY_WAIT_S = 60  # the longest the server keeps a batch to one unanswered part
 
 
@@ -2356,18 +2357,23 @@ def write_delta(stream: DeltaStream, fh) -> dict:
 
 
 def _post_part(client, body: dict):
-    """The answer to one part, sent again while the server answers 503, after the wait its
-    `Retry-After` names: a part whose insert got no answer keeps its batch to itself for up
-    to a minute. A part sent twice counts once."""
-    for last in (False, False, True):
-        r = client.post("/v1/code.scip_ingest", json=body)
-        if last or r.status_code != 503:
-            break
-        hint = r.headers.get("Retry-After", "")
+    """The answer to one part, sent again where the server fails or its answer is lost: a part
+    sent twice counts once. A part whose insert got no answer keeps its batch to itself for up
+    to a minute, and the next send is told how long in `Retry-After`; the third lands."""
+    import httpx
+
+    for _ in range(_PART_SENDS - 1):
+        try:
+            r = client.post("/v1/code.scip_ingest", json=body)
+            if r.status_code < 500:
+                return r
+            hint, failed = r.headers.get("Retry-After", ""), str(r.status_code)
+        except httpx.TransportError:
+            hint, failed = "", "no answer"
         wait = min(int(hint), _MAX_RETRY_WAIT_S) if hint.isdigit() else 1
-        print(f"  part {body['seq'] + 1}/{body['total_parts']}: 503, sent again in {wait} s")
+        print(f"  part {body['seq'] + 1}/{body['total_parts']}: {failed}, sent again in {wait} s")
         time.sleep(wait)
-    return r
+    return client.post("/v1/code.scip_ingest", json=body)
 
 
 def upload(

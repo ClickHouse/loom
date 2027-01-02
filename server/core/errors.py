@@ -2566,7 +2566,9 @@ class OverloadedError(LoomServerError):
     live replica runs a build that drops them, and a `hypothesis.record`,
     `requirement.record`, `experiment.record` or `memory.set_aside` while one does
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
-    ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
+    ended before it was stored (`retry_after_s` 1; nothing was stored), or whose batch's
+    claim stayed held past the 5 s wait (`retry_after_s` 1, or the time the claim has left
+    once it is older than that; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
