@@ -334,6 +334,41 @@ def test_a_parameter_can_hide_the_field_that_dispatches_a_rule() -> None:
     assert st.body_group == ("6", "7")
 
 
+@pytest.mark.parametrize("route", ["direct", "through_base", "indirect"])
+@pytest.mark.parametrize("initializer", ["new TextField()", "defaults.text()", "other"])
+async def test_an_initialized_receiver_cannot_stand_in_for_the_configured_field(
+    route: str, initializer: str
+) -> None:
+    rows, st = {"direct": _rows, "through_base": _forwarder, "indirect": _indirect}[route]()
+    receiver = "field" if route == "indirect" else "stage"
+    rows[2].body = (
+        "public class FrameReader { private final Field<String> "
+        f"{receiver} /* input */ = {initializer}; }}\n"
+    )
+    rows.append(
+        _function(
+            13,
+            "consume",
+            "@Override protected void consume(FrameReader reader, String token, Frame frame) { "
+            "frame.put(token); }",
+            "TextField",
+        )
+    )
+    ordered = await _order(st, rows, _QUERY)
+    assert st.body_group == ("6", "7")
+    await _serve(st, ordered, _QUERY, 1200)
+    assert "throw new EmptyFrame" in st.result.units[2].body
+    assert not any("BadNumber" in u.body for u in st.result.units)
+
+
+def test_assignments_in_a_different_class_or_comment_do_not_bind_the_receiver() -> None:
+    rows, st = _rows()
+    rows[2].body = "class FrameReader { /* stage = new TextField(); */ }\n"
+    rows[3].body = "class Field { private final Field stage = new TextField(); }\n"
+    place_java_context(st, rows, _QUERY, [])
+    assert st.body_group == ("6", "7", "9", "10")
+
+
 @pytest.mark.parametrize(
     "parameter", ["@Nonnull String", "java.io.Serializable", "String", "String..."]
 )
