@@ -669,6 +669,8 @@ def test_lint_commands_skip_uncertain_references(tmp_path: Path) -> None:
     ("rules", "expected"),
     [
         ("include rules.mk\n-include extras.mk\n", ["make gone"]),
+        ("./lint:\ntest-%:\n", ["make gone"]),
+        (".DEFAULT:\n\t@echo fallback\n", []),
         ("include missing.mk\n", []),
         ("-include missing.mk\n", []),
         ("$(name):\n", []),
@@ -757,7 +759,8 @@ def test_lint_commands_npm_defaults_and_last_make_target(tmp_path: Path) -> None
         {
             "AGENTS.md": "`npm run env` `npm run restart` `npm run start` "
             "`pnpm run env` `yarn run restart` `npm --prefix web run start` "
-            "`make scripts` `make scripts/build` `make gone`",
+            "`make scripts` `make scripts/build` `make -C scripts build` "
+            "`make -C scripts build.sh` `make gone`",
             "scripts/build.sh": "echo ok",
             "package.json": "{}",
             "server.js": "",

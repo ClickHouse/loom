@@ -238,9 +238,11 @@ class CommandChecks:
                     continue
                 if not colon or "$" in lhs:
                     return None
-                targets.update(lhs.split())
+                if lhs.strip() == ".DEFAULT":
+                    return None  # A fallback recipe may accept any missing name.
+                targets.update(name.removeprefix("./") for name in lhs.split())
                 if lhs.strip() == ".PHONY":
-                    targets.update(rhs.split())
+                    targets.update(name.removeprefix("./") for name in rhs.split())
         return targets
 
     def _has_parent_package(self, path: str) -> bool:
@@ -285,16 +287,21 @@ class CommandChecks:
         if targets is None:
             return None
         for name in cmd.names:
+            name = name.removeprefix("./")
             if name in targets or any(_matches(p, name) for p in targets if "%" in p):
                 continue
-            target = _relative(posixpath.dirname(path), name)
-            if target is None:
-                return None
-            if not target or target in self.tree or self._is_directory(target):
-                continue
-            if any(target.removesuffix(".o") + ext in self.tree for ext in _MAKE_SOURCES):
-                return None
-            return True
+            # A nested command can name a local file even if the nearest Makefile
+            # is in a parent directory.
+            for directory in {cmd.directory, posixpath.dirname(path)}:
+                target = _relative(directory, name)
+                if target is None:
+                    return None
+                if not target or target in self.tree or self._is_directory(target):
+                    break
+                if any(target.removesuffix(".o") + ext in self.tree for ext in _MAKE_SOURCES):
+                    return None
+            else:
+                return True
         return False
 
 
