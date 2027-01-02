@@ -91,10 +91,13 @@ def _example(query: str, page: list[CodeUnit]) -> ast.Call | None:
 
 
 def _items(mapping: ast.Dict) -> dict[str, ast.expr]:
+    # Memo keys and cursors fold whitespace even inside the caller's literal.
     items = {
         k.value: v
         for k, v in zip(mapping.keys, mapping.values, strict=True)
-        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        if isinstance(k, ast.Constant)
+        and isinstance(k.value, str)
+        and not any(c.isspace() for c in k.value)
     }
     return items if len(items) == len(mapping.keys) else {}
 
@@ -149,13 +152,16 @@ def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict]
     match body:
         case [
             ast.Assign(
-                targets=[ast.Name(id=target)], value=ast.Call(func=ast.Name(), keywords=options)
+                targets=[ast.Name(id=target)],
+                value=ast.Call(func=ast.Name(), args=args, keywords=options),
             )
         ] if target == name:
             tables = [kw.value for kw in options if isinstance(kw.value, ast.Dict)]
+            # A positional map can select the handlers and leave only defaults in the keywords.
             if (
                 len(tables) == 1
-                and all(kw.arg for kw in options)
+                and all(isinstance(arg, ast.Constant) for arg in args)
+                and all(kw.arg and not isinstance(kw.value, ast.DictComp) for kw in options)
                 and len({kw.arg for kw in options}) == len(options)
             ):
                 return unit, tables[0]
@@ -169,7 +175,7 @@ def _statements(
     remaining = 4 * MAX_BODY_CHARS
     pieces = []
     for u in units:
-        if u.path != path or u.symbol or u is skip:
+        if u.path != path or u is skip or (u.symbol and u.kind not in {"other", "file_header"}):
             continue
         if not ("*" in u.body and "import" in u.body) and not any(name in u.body for name in names):
             continue
@@ -181,6 +187,47 @@ def _statements(
         except (SyntaxError, ValueError, RecursionError):
             return None
     return pieces
+
+
+def _sibling_imports(tree: ast.Module, package: str) -> list[ast.alias]:
+    sources = {".", package, package.removeprefix("src.")}
+    return [
+        item
+        for stmt in tree.body
+        if isinstance(stmt, ast.ImportFrom) and "." * stmt.level + (stmt.module or "") in sources
+        for item in stmt.names
+    ]
+
+
+def _exports_module(
+    units: list[CodeUnit], path: str, package: str, alias: str, imported: str
+) -> bool:
+    """The package can export another object under its submodule's name."""
+    directory = path.rpartition("/")[0]
+    init = f"{directory}/__init__.py"
+    competing = f"{directory}/{imported}/__init__.py"
+    shadows = {(path, alias), (init, imported)}
+    for u in units:
+        if u.path == competing:
+            return False
+        if u.path not in (path, init):
+            continue
+        symbol = unnumbered(u.symbol)
+        if symbol.count("::") == 1 and (u.path, bare_name(symbol)) in shadows:
+            return False
+    pieces = _statements(units, init, {imported})
+    if pieces is None:
+        return False
+    for _, tree in pieces:
+        # A direct re-export of this same sibling still identifies its source.
+        direct = sum(
+            1
+            for item in _sibling_imports(tree, package)
+            if item.name == imported and item.asname in (None, imported)
+        )
+        if binding_counts(_binding_nodes(tree))[imported] != direct:
+            return False
+    return True
 
 
 def _imported(
@@ -200,18 +247,14 @@ def _imported(
             continue
         if counts[alias] != 1 or imported or u.end_line >= registration.start_line:
             return ""
-        for stmt in tree.body:
-            if not isinstance(stmt, ast.ImportFrom):
-                continue
-            source = "." * stmt.level + (stmt.module or "")
-            if source not in {package, package.removeprefix("src."), "."}:
-                continue
-            for item in stmt.names:
-                if (item.asname or item.name) == alias:
-                    imported = item.name
+        for item in _sibling_imports(tree, package):
+            if (item.asname or item.name) == alias:
+                imported = item.name
         if not imported:
             return ""
-    return f"{package}.{imported}" if imported else ""
+    if not imported or not _exports_module(units, registration.path, package, alias, imported):
+        return ""
+    return f"{package}.{imported}"
 
 
 def _callback(
@@ -392,7 +435,8 @@ def place_factory_handlers(
     group = tuple(dict.fromkeys((*direct, *selected)))
     if not group_subject(query, page, tuple(ranked[i].unit_id for i in group)):
         return ranked
-    placed = _place(st, ranked, query, hidden, selected, priority=group, reserved=direct)
+    # An earlier, costlier card can push the last direct body over a short page's budget.
+    placed = _place(st, ranked, query, hidden, selected, priority=group, fixed=direct[-1] + 1)
     if placed is not ranked:
         st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
     return placed

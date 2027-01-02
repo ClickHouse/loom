@@ -149,6 +149,14 @@ def test_the_question_must_apply_the_literal_input_to_the_named_call(query: str)
     [
         _unit("plans", "", _REGISTRATION, 13, "other"),
         _unit("plans", "", "ops = other", 2, "other"),
+        _unit("plans", "ops", "def ops(): return None", 2),
+        _unit("plans", "ops", "class ops: pass", 2, "class_skeleton"),
+        _unit("__init__", "", "from . import alternate as ops", 1, "other"),
+        _unit("__init__", "imports", "from . import alternate as ops", 1, "file_header"),
+        _unit("__init__", "", "ops = replacement", 1, "other"),
+        _unit("__init__", "ops", "def ops(): return None", 2),
+        _unit("__init__", "ops", "class ops: pass", 2, "class_skeleton"),
+        _unit("ops/__init__", "", "from .alternate import bundle", 1, "other"),
         _unit("plans", "", "from other import Plan", 13, "other"),
         _unit("plans", "", "from other import *", 2, "other"),
         _unit("plans", "", "ops.round_off = replacement", 2, "other"),
@@ -172,6 +180,14 @@ def test_conflicting_definitions_including_hidden_hits_block_placement(other: Co
         (8, "if ok: from cart import ops"),
         (8, "from cart import ops as old"),
         (6, _REGISTRATION.replace("ops.round_off", "lookup()")),
+        (
+            6,
+            _REGISTRATION.replace(
+                "handlers=", "{'round': alt.round_off, 'bundle': alt.bundle}, defaults="
+            ),
+        ),
+        (6, _REGISTRATION.replace("handlers=", "*options, defaults=")),
+        (6, _REGISTRATION.replace("handlers=", "handlers={k: v for k, v in options}, defaults=")),
         (6, _REGISTRATION.replace("ops.round_off", "ops.round_off, **other")),
         (6, _REGISTRATION.replace("ops.round_off", "ops.round_off, 'round': ops.bundle")),
         (6, _REGISTRATION.replace("ops.round_off", "ops.missing")),
@@ -186,8 +202,11 @@ def test_a_plain_import_and_one_complete_handler_map_are_required(index: int, so
     assert place_factory_handlers(state, rows, _QUERY, []) is rows
 
 
-def test_package_aliases_and_relative_imports_bind_the_same_handlers() -> None:
+@pytest.mark.parametrize("export", ["", "from . import ops", "from cart import ops as ops"])
+def test_package_aliases_and_relative_imports_bind_the_same_handlers(export: str) -> None:
     state, rows = _case()
+    if export:
+        rows.append(_unit("__init__", "", export, 1, "other"))
     rows[6].body = _REGISTRATION.replace("ops.", "actions.") + "\n"
     rows[8].body = "from . import ops as actions\n"
     for row in rows:
@@ -244,3 +263,53 @@ def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replace
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is not replaces
     assert init.body.startswith("# extra field")
+
+
+@pytest.mark.parametrize(
+    ("requested", "registered"),
+    [
+        ("round fee", "round fee"),
+        ("round  fee", "round fee"),
+        ("round fee", "round  fee"),
+        ("round\tfee", "round\tfee"),
+    ],
+)
+def test_whitespace_in_input_or_registration_keys_keeps_the_cursor_order(
+    requested: str,
+    registered: str,
+) -> None:
+    state, rows = _case()
+    query = _QUERY.replace("'round'", repr(requested))
+    rows[6].body = _REGISTRATION.replace("'round'", repr(registered)) + "\n"
+    assert place_factory_handlers(state, rows, query, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("budget", [295, 296])
+async def test_a_costlier_handler_cannot_hide_a_later_direct_source(budget: int) -> None:
+    state, rows = _case()
+    rows[2], rows[3] = rows[3], rows[2]
+    for rank, row in enumerate(rows, 1):
+        row.score = 1 / rank
+        row.vector_rank = rank
+    baseline, _ = _case()
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    for search, page in ((baseline, rows), (state, order)):
+        await _serve_page(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            search,
+            page,
+            top_k=4,
+            token_budget=budget,
+            bodies="auto",
+            track_path="",
+            embedder=None,
+            question=_QUERY,
+        )
+    before = [u.unit_id for u in baseline.result.units if u.body and not u.elided]
+    after = [u.unit_id for u in state.result.units if u.body and not u.elided]
+    assert after == before
+    if budget == 296:
+        assert "Job::apply_rules" in before
