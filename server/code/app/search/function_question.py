@@ -626,7 +626,8 @@ def _collection_result(query: str) -> str:
     if not any(re.search(r"\b\w+\s*\(.*\)", code) for code in snippets):
         return ""
     # An arbitrary noun in the setup need not name the affected value.
-    variables = set(re.findall(r"\b\w+\b(?!\s*\()", " ".join(snippets)))
+    inputs = " ".join(s for s in snippets if re.search(r"[(){}=]", s))
+    variables = set(re.findall(r"\b\w+\b(?!\s*\()", inputs))
     prose = _QUOTED_INPUT.sub(" ", example)
     variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
     if re.search(r"\bfields\b", prose, re.I):
@@ -641,7 +642,9 @@ def _collection_result(query: str) -> str:
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
         or re.search(r"\b(?:\w+[- ]sites?|listed|shown|located|visible)\b", prefix, re.I)
-        or re.search(r"\bsub[- ]?(?:director(?:y|ies)|folders?)\b", prefix + subject, re.I)
+        or re.search(
+            r"\b(?:sub[- ]?)?(?:dirs?|director(?:y|ies)|folders?)\b", prefix + subject, re.I
+        )
         or any(
             re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
             for quote in _QUOTED_INPUT.finditer(example)
