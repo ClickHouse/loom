@@ -173,7 +173,7 @@ def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
     negative level, index or start reads as none, an empty heading is no part of the path,
     and metadata that does not parse reads empty."""
     row = {"chunk_idx": 2, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
-           "hidden_passage": ""}  # fmt: skip
+           "hidden_passage": "", "keys": []}  # fmt: skip
     meta = {"section_path": ["Ops", ""], "section_depth": True, "section_idx": -1,
             "char_start": True, "speakers": ["Ana"], "noise": True}  # fmt: skip
     c = cutover_store._chunk({**row, "chunk_metadata": json.dumps(meta)})
@@ -186,6 +186,26 @@ def test_the_copy_reads_a_chunks_metadata_as_mains_outline_does() -> None:
         True,
     )
     assert cutover_store._chunk({**row, "chunk_metadata": "not json"}) == cc.OldChunk(2, "x")
+
+
+def test_the_copy_keeps_mains_chunk_keys_on_their_segments_and_their_hmacs_on_chunk_terms() -> None:
+    """Fails when the copy drops the keys main's chunk row holds (`loom.chunks.keys`): each
+    segment keeps its chunk's keys, cut from main's text or rebuilt from its chunks, and a
+    live version's `chunk_terms` rows keep their keyed HMACs, never the keys."""
+    row = {"chunk_idx": 0, "content": "x", "context": "", "hidden": 0, "hidden_reason": "",
+           "hidden_passage": "", "chunk_metadata": "{}", "keys": ["sql:orders"]}  # fmt: skip
+    assert cutover_store._chunk(row).keys == ("sql:orders",)
+    text = "SELECT id FROM orders;\nplain words\n"
+    chunks = _chunks(text)
+    chunks[0] = replace(chunks[0], keys=("sql:orders",))
+    for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
+        assert [s.keys for s in found] == [("sql:orders",), ()]
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, _hmacs)
+    content_cutover._index(out, KEY, 5, cc.version_segments(chunks, text), ["", ""], 3)
+    assert [(r["chunk"], r["keys"]) for r in out.rows["chunk_terms"]] == [
+        (0, ["h(sql:orders)"]),
+        (1, []),
+    ]
 
 
 def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
@@ -243,7 +263,7 @@ def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
     found = cc.version_segments(chunks, text, [span])
     passage = found[1].hidden_passage
     assert passage
-    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024)
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, _hmacs)
     content_cutover._index(out, KEY, 5, found, ["", ""], 3)
     term_id = content_postings.term_id
     assert {
@@ -259,7 +279,8 @@ def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
         content_postings.CORPUS_TERM,
         *(term_id(w) for w in ("quarterly", "numbers", "the", "vault", "code")),
     }
-    assert out.rows["chunk_terms"] == cb.chunk_terms(KEY, words)
+    ident = {"org_id": out.entry.org_id, "ns_id": out.entry.ns_id, "doc_key": KEY}
+    assert out.rows["chunk_terms"] == cb.chunk_terms({**ident, "content_version": 5}, words, {})
 
 
 def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:

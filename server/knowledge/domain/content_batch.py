@@ -724,31 +724,37 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     return Refusal.HELD if dropped and holds.covers(dropped, entry.source_uri) else None
 
 
-def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
-    """The `chunk_terms` rows of the postings (`content_postings.Posting`) of one version of
-    document `doc_key`, a row a chunk: the low 32 bits of each of its term ids, the term's
-    count in it at the same position, and its length. The corpus posting names no term."""
-    chunks: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+def chunk_terms(
+    ident: Mapping[str, Any], rows: Iterable[Any], keys: Mapping[int, Sequence[str]]
+) -> list[dict[str, Any]]:
+    """The `chunk_terms` rows of one version, `ident` its `org_id`, `ns_id`, `doc_key` and
+    `content_version`, a row a chunk in chunk order: of its postings
+    (`content_postings.Posting`) among `rows`, the low 32 bits of each of its term ids, the
+    term's count in it at the same position, and its length; and its keys' HMACs of `keys`,
+    by chunk (`chunk_keys`). The corpus posting names no term. A chunk with keys and no term
+    takes a row of no term and length 0, so its keys are kept: no completion reads it, as no
+    posting names it."""
+    chunks: dict[int, dict[str, Any]] = {}
     for p in rows:
         if p.term == CORPUS_TERM:
             continue
-        found = chunks.setdefault(
-            (p.org_id, p.ns_id, p.content_version, p.chunk),
-            {"terms": [], "tfs": [], "chunk_length": p.chunk_length},
-        )
+        found = chunks.setdefault(p.chunk, {"terms": [], "tfs": [], "chunk_length": p.chunk_length})
         found["terms"].append(p.term & 0xFFFFFFFF)
         found["tfs"].append(p.term_count)
+    for chunk in keys:
+        chunks.setdefault(chunk, {"terms": [], "tfs": [], "chunk_length": 0})
     return [
-        {
-            "org_id": org_id,
-            "ns_id": ns_id,
-            "doc_key": doc_key,
-            "content_version": version,
-            "chunk": chunk,
-            **found,
-        }
-        for (org_id, ns_id, version, chunk), found in chunks.items()
+        {**ident, "chunk": chunk, **found, "keys": list(keys.get(chunk, ()))}
+        for chunk, found in sorted(chunks.items())
     ]
+
+
+def chunk_keys(
+    segments: Iterable[Segment], hmacs: Callable[[Sequence[str]], list[str]]
+) -> dict[int, list[str]]:
+    """The keyed HMACs (`hmacs`, under the org's speaker key) of the keys of each of a
+    version's `segments` that holds any, by chunk: what its `chunk_terms` row keeps."""
+    return {s.chunk: hmacs(s.keys) for s in segments if s.keys}
 
 
 def postings_and_pairs(
@@ -1101,6 +1107,7 @@ def entry_from_wire(value: Any) -> Entry:
                     **_known(s, _SEGMENT_FIELDS),
                     "path": tuple(s["path"]),
                     "speakers": tuple(s["speakers"]),
+                    "keys": tuple(s["keys"]),
                     "blanks": tuple((int(a), int(b)) for a, b in s["blanks"]),
                     "spans": tuple(HiddenSpan(**_known(h, _SPAN_FIELDS)) for h in s["spans"]),
                 }

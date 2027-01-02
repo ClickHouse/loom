@@ -81,8 +81,10 @@ from server.knowledge.domain.content_seal import (
     DocumentKey,
     SealBroken,
     SourceKey,
+    SpeakerKey,
     doc_address,
     place,
+    speaker_hmacs,
     subkeys,
     unseal,
     unwrap,
@@ -482,6 +484,7 @@ def _forwarded_write() -> Entry:
         depth=2,
         section_idx=3,
         noise=True,
+        keys=("sql:orders",),
     )
     entry = _write(
         over=Read(1, 2),
@@ -657,10 +660,47 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
         group_index=0,
         chunks=[cp.Chunk(0, "alpha beta alpha")],
     )
-    [row] = cb.chunk_terms(KEY, postings)
-    assert row["doc_key"] == KEY and row["chunk_length"] == 3
+    ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": 5}
+    [row] = cb.chunk_terms(ident, postings, {})
+    assert row["doc_key"] == KEY and row["chunk_length"] == 3 and row["keys"] == []
     counts = dict(zip(row["terms"], row["tfs"], strict=True))
     assert counts == {cp.term_id("alpha") & 0xFFFFFFFF: 2, cp.term_id("beta") & 0xFFFFFFFF: 1}
+
+
+def test_a_chunks_terms_row_keeps_its_keys_hmacs_and_a_keyed_chunk_with_no_term_its_own() -> None:
+    """A chunk's row keeps the keyed HMACs of its keys, so a search by key finds it, and a
+    chunk whose words hold no term still takes a row for its keys."""
+    segments = (
+        Segment(chunk=0, chunk_count=3, window_start=0, window_end=6, text="alpha ", keys=("a",)),
+        Segment(chunk=1, chunk_count=3, window_start=6, window_end=11, text="beta ", keys=()),
+        Segment(chunk=2, chunk_count=3, window_start=11, window_end=15, text="x = 1", keys=("b",)),
+    )
+    postings, _ = cb.postings_and_pairs(
+        org_id=7,
+        ns_id=NS_ID,
+        doc_key=KEY,
+        content_version=5,
+        group_index=0,
+        segments=segments,
+        contexts=("", "", ""),
+    )
+    keys = cb.chunk_keys(segments, lambda found: [f"h({k})" for k in found])
+    assert keys == {0: ["h(a)"], 2: ["h(b)"]}
+    ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": 5}
+    rows = cb.chunk_terms(ident, postings, keys)
+    assert [(r["chunk"], r["keys"], len(r["terms"])) for r in rows] == [
+        (0, ["h(a)"], 1),
+        (1, [], 1),
+        (2, ["h(b)"], 0),
+    ]
+    assert rows[2] == {
+        **ident,
+        "chunk": 2,
+        "terms": [],
+        "tfs": [],
+        "chunk_length": 0,
+        "keys": ["h(b)"],
+    }
 
 
 def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -> None:
@@ -715,6 +755,7 @@ class _Fakes:
         self.holds: list[dict[str, Any]] = []
         self.renewed: bool = True
         self.key = SourceKey(os.urandom(32))
+        self.speaker = SpeakerKey(os.urandom(32))
         # The newest head version of each (doc_key, content_version) the shard holds.
         self.held: dict[tuple[bytes, int], int] = {}
         # The directory rows this process caches.
@@ -748,11 +789,14 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
         f.calls.append(("heads_of", sorted(keys)))
         return [h for h in f.heads if h.doc_key in set(keys)]
 
-    async def batch_keys(_conn: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+    async def batch_keys(
+        _conn: Any, _org: str, addresses: Any, refs: Any, _ns: str, *, speaker: bool = False
+    ) -> Any:
         f.calls.append(("keys", None))
         sealing = {a: (1, f.key) for a in addresses}
         read = {r: f.key for r in refs}
-        return source_keys.BatchKeys(sealing, read, list(f.holds))
+        found = f.speaker if speaker else None
+        return source_keys.BatchKeys(sealing, read, list(f.holds), speaker=found)
 
     @contextlib.asynccontextmanager
     async def connection() -> AsyncIterator[None]:
@@ -1013,10 +1057,10 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
     assert await cw.run(_bucket(), _mixed_writes()) == [None] * 4
     [log] = _logs(fakes)
     inserted = [(name, rows) for name, rows in fakes.calls if name in cb.INSERT_ORDER]
-    assert _digest(log.payload) == "ee26065b90f9e74f"
+    assert _digest(log.payload) == "5197609dcd3f1b62"
     assert [(name, _digest(_canonical(rows))) for name, rows in inserted] == [
         ("segments", "8455f39369e0b549"),
-        ("chunk_terms", "f20e8bd247e10f75"),
+        ("chunk_terms", "88d07ae96a7d0856"),
         ("postings", "f045e78499bff268"),
         ("pair_postings", "0faa95c414d41843"),
         ("document_parses", "c29b36345e9a0e2a"),
@@ -1187,9 +1231,64 @@ async def test_a_writes_pairs_sit_beside_its_postings_and_count_in_no_term_stati
     )
     ids = {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in words}
     assert {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in pairs} == ids
-    assert inserted["chunk_terms"] == cb.chunk_terms(KEY, words)
+    [version] = {p.content_version for p in words}
+    ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": version}
+    assert inserted["chunk_terms"] == cb.chunk_terms(ident, words, {})
     counts = cp.term_counts(words, chunk_sign=1, posting_sign=1)
     assert inserted["term_df"] == [c._asdict() for c in counts]
+
+
+async def test_a_writes_keyed_chunks_keep_their_keys_hmacs_and_a_restore_indexes_them_again(
+    fakes: _Fakes,
+) -> None:
+    """A write whose chunks hold keys reads the org's speaker key in its key statement and
+    keeps each key's HMAC under it on its chunk's `chunk_terms` row, never the key; a batch
+    with no keyed chunk asks for none. A restore indexes the keys of the segments it carries
+    again, and the batch log carries the rows as inserted."""
+    keyed = replace(_segment(), keys=("sql:orders", "sql:items"))
+    b = _bucket()
+    assert await cw.run(b, [replace(_write(), segments=(keyed,))]) == [None]
+    [row] = _inserted(fakes)["chunk_terms"]
+    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
+    assert not {"sql:orders", "sql:items"} & set(row["keys"])
+    [log] = _logs(fakes)
+    assert cb.rows_of(log.payload)["chunk_terms"] == [row]
+
+    fakes.calls.clear()
+    fakes.speaker = SpeakerKey(os.urandom(32))
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(keyed,),
+        contexts=("",),
+        group=GROUP,
+    )
+    assert await cw.run(b, [restore]) == [None]
+    [row] = _inserted(fakes)["chunk_terms"]
+    assert row["content_version"] == 100
+    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
+
+
+async def test_a_batch_with_no_keyed_chunk_reads_no_speaker_key(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[bool] = []
+    read_keys = source_keys.batch_keys
+
+    async def recorded(*a: Any, speaker: bool = False) -> Any:
+        asked.append(speaker)
+        return await read_keys(*a, speaker=speaker)
+
+    monkeypatch.setattr(source_keys, "batch_keys", recorded)
+    assert await cw.run(_bucket(), [_write()]) == [None]
+    keyed = replace(_segment(), keys=("sql:orders",))
+    assert await cw.run(_bucket(), [replace(_write(), segments=(keyed,))]) == [None]
+    assert asked == [False, True]
+    [_, row] = [r for n, rows in fakes.calls if n == "chunk_terms" for r in rows]
+    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders"])
 
 
 async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_posting(
@@ -1285,7 +1384,9 @@ async def test_a_carry_of_per_document_rows_whose_key_is_gone_is_refused_as_eras
     key gone they go nowhere, while a legal hold's rows still go onto the version."""
     fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
 
-    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+    async def keys_without_reads(
+        _c: Any, _org: str, addresses: Any, refs: Any, _ns: str, **_: Any
+    ) -> Any:
         return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
 
     monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
@@ -1379,7 +1480,9 @@ async def test_a_sealed_change_whose_key_is_gone_is_refused_alone(
     ]
     b = _bucket()
 
-    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+    async def keys_without_reads(
+        _c: Any, _org: str, addresses: Any, refs: Any, _ns: str, **_: Any
+    ) -> Any:
         return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
 
     monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
@@ -1407,7 +1510,9 @@ async def test_a_sealed_change_opens_a_version_a_document_hold_keeps_once_its_ke
     fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"w")]
     fakes.doc_held = {(KEY, 100): document}
 
-    async def keys_without_reads(_c: Any, _org: str, addresses: Any, refs: Any, _ns: str) -> Any:
+    async def keys_without_reads(
+        _c: Any, _org: str, addresses: Any, refs: Any, _ns: str, **_: Any
+    ) -> Any:
         return source_keys.BatchKeys({a: (1, fakes.key) for a in addresses}, {}, [])
 
     monkeypatch.setattr(source_keys, "batch_keys", keys_without_reads)
@@ -1936,9 +2041,9 @@ async def test_a_lease_gone_stale_by_the_log_write_sends_no_log_and_no_shard_ins
     fakes.calls.clear()
     read_keys = source_keys.batch_keys
 
-    async def stalled(*a: Any) -> Any:
+    async def stalled(*a: Any, **k: Any) -> Any:
         # The holder's loop stalls in step 2, past half the TTL with no renewal.
-        found = await read_keys(*a)
+        found = await read_keys(*a, **k)
         _stale(b.lease)
         return found
 
