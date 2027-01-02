@@ -321,12 +321,15 @@ async def test_a_failed_compaction_step_never_leaves_a_hidden_turn_searchable(
     args = (scope["org"], scope["ns"], "a", scope["tid"], ["1"])
     with pytest.raises(RuntimeError):
         await repo.tombstone_messages(*args, when=when, ch=_FailOnce(ch, fail_at))
-    live = await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], ch=ch)
+    live = await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], reach=None, ch=ch)
     [(_, _, embedding_live)] = await _rows(ch, scope)
     assert live or not embedding_live  # a hidden turn is never searchable
 
     await repo.tombstone_messages(*args, when=when, ch=ch)
-    assert await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], ch=ch) == []
+    assert (
+        await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], reach=None, ch=ch)
+        == []
+    )
     assert await _rows(ch, scope) == [("1", "retry me", False)]
 
 
@@ -397,7 +400,7 @@ async def test_a_summary_leads_the_turns_at_its_ts(ch, scope) -> None:
     meta = '{"compacted_from": ["0001", "0002"]}'
     await _message(ch, scope, "a", "compact-1", "summary", T0, role="system", metadata=meta)
     await _message(ch, scope, "a", "compact-2", "no summary", T0, role="system")
-    rows = await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], ch=ch)
+    rows = await repo.live_messages(scope["org"], scope["ns"], "a", scope["tid"], reach=None, ch=ch)
     assert [r["msg_id"] for r in rows] == ["compact-1", "0001", "0002", "compact-2"]
 
 

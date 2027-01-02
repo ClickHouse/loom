@@ -77,7 +77,7 @@ Open a thread container.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
-| `thread_id` | `str` | required | The caller's id for the thread; re-creating the same id replaces its title, metadata and `run_id`. |
+| `thread_id` | `str` | required | The caller's id for the thread; re-creating the same id replaces its title, metadata and `run_id`, unless the thread holds none of your turns where you read only your own sessions and are no admin: then nothing is written. |
 | `title` | `str` | `''` | Display title shown in thread lists; empty = untitled. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored on the thread row and returned by `conversation.get`; NaN, an infinity, a lone surrogate or a value deeper than 1024 levels is refused (422). |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -86,7 +86,7 @@ Open a thread container.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `thread_id` | `str` | Echo of the input `thread_id`. |
-| `created_at` | `datetime` | When this call wrote the thread row. |
+| `created_at` | `datetime` | When this call wrote the thread row, or the time of the call when it wrote none. |
 
 ## `conversation.delete`
 
@@ -472,14 +472,14 @@ Update one thread's title/metadata/run_id.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
-| `thread_id` | `str` | required | The thread to update; an unknown thread returns `updated=False`. |
+| `thread_id` | `str` | required | The thread to update; an unknown thread returns `updated=False`, and so does one holding none of your turns where you read only your own sessions and are no admin. |
 | `title` | `str \| None` | `None` | Handler raises 400 if all three are absent (no-op signals a caller bug). |
 | `metadata` | `dict[str, Any] \| None` | `None` | New metadata JSON, replacing the old object whole and refused (422) as in `conversation.create`; None leaves it unchanged. |
 | `run_id` | `str \| None` | `None` | The thread's new run; None or "-" leaves it unchanged, "" detaches it from its run. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `updated` | `bool` | False when the thread has no thread row (never created); nothing is written then. |
+| `updated` | `bool` | False when the thread has no thread row (never created), or holds none of your turns where you read only your own sessions and are no admin; nothing is written then. |
 | `thread_id` | `str` | Echo of the input `thread_id`. |
 | `updated_at` | `datetime \| None` | The new `updated_at` of the thread; None when nothing was updated. |
 

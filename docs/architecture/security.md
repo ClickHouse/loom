@@ -1868,6 +1868,32 @@ that someone else's session exists. One who wrote part of it gets 403, whose mes
 no other writer, since a row with no writer or another writer's row needs an admin. Search
 hits and `conversation.get` answer `deletable` by the same rule.
 
+`conversation.update`, `conversation.create` and `conversation.compact` (writer role) name
+a thread by its id and act inside the same reach (`_write_reach`,
+`server/knowledge/app/conversations.py`). An admin of the namespace, who may delete any of
+its sessions, and a caller who reads every session there act on any thread. Any other
+caller acts on a thread only while it holds one of their live turns in reach, as
+`conversation.get` opens one; the thread row records no writer, so a thread they created
+and never wrote to is missing to them too. A thread that holds none of their turns is
+answered as a missing one and nothing is written:
+
+- `conversation.update` answers `updated: false`, as for a thread with no row, and
+  another member's title, metadata and run stay as they are.
+- `conversation.compact` reads only the caller's turns. Such a thread answers
+  `nothing-to-compact` with no summarizer call, and a thread shared with other members
+  summarizes and tombstones only the caller's turns: the others' stay verbatim, and the
+  answer's counts and tokens come from the caller's turns alone.
+- `conversation.create` over such a thread that holds a head, or a row of any writer,
+  live or deleted (`session_lexical.session_writers`), writes nothing and answers as the
+  create of a fresh thread, with the call's time. It neither replaces another member's
+  head nor tells the caller that the thread exists. A thread id nothing holds is fresh,
+  and its create writes the head.
+
+Each op refuses its input (unreadable metadata, and under the Postgres authority text or a
+key Postgres cannot store) before it judges the reach, so a hidden thread is refused as a
+missing one is. An admin check that cannot be read acts as no admin, and the request's
+ledger row names the server's fault.
+
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
 read through the person's grants (`inherit_creator_grants`), read from

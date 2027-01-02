@@ -153,7 +153,7 @@ async def publish(conn: Any, head: Head) -> None:
     )
 
 
-async def create(
+def check_create(
     org: str,
     namespace: str,
     thread_id: str,
@@ -163,9 +163,9 @@ async def create(
     metadata: str,
     run_id: str,
     user_id: str,
-) -> Head:
-    """conversation.create: the thread's head, every field of a stored one replaced, in one
-    transaction with its publication when the head is projected."""
+) -> None:
+    """The refusals `create` answers before it writes: a ValidationError (422) naming a
+    column Postgres cannot store, or a key too long for the indexes."""
     pg.refuse_unstorable(
         {
             "org": org,
@@ -179,6 +179,31 @@ async def create(
         }
     )
     _refuse_long_key(org, namespace, thread_id, user_id)
+
+
+async def create(
+    org: str,
+    namespace: str,
+    thread_id: str,
+    *,
+    agent: str,
+    title: str,
+    metadata: str,
+    run_id: str,
+    user_id: str,
+) -> Head:
+    """conversation.create: the thread's head, every field of a stored one replaced, in one
+    transaction with its publication when the head is projected."""
+    check_create(
+        org,
+        namespace,
+        thread_id,
+        agent=agent,
+        title=title,
+        metadata=metadata,
+        run_id=run_id,
+        user_id=user_id,
+    )
     shown = shows_titler_work(title, metadata)
     async with pg.transaction() as conn:
         head = _head(
@@ -189,6 +214,26 @@ async def create(
         if head.projected:
             await publish(conn, head)
     return head
+
+
+def check_update(
+    org: str,
+    namespace: str,
+    thread_id: str,
+    agent: str,
+    *,
+    title: str | None,
+    metadata: str | None,
+    run_id: str | None,
+) -> bool:
+    """Whether `update` can find a head of this key, False for a key Postgres cannot
+    store, which holds none; a ValidationError (422) naming a field sent that it cannot
+    store, as `update` refuses it before it writes."""
+    if pg.unstorable((org, namespace, thread_id, agent)):
+        return False
+    sent = {"title": title, "metadata": metadata, "run_id": run_id}
+    pg.refuse_unstorable({name: value for name, value in sent.items() if value is not None})
+    return True
 
 
 async def update(
@@ -205,10 +250,10 @@ async def update(
     kept, in one transaction with its publication when the head is projected. None when
     the agent's thread has no head. A field left out keeps what the head shows, and a
     head showing the titler's work is projected already, so the fields sent decide."""
-    if pg.unstorable((org, namespace, thread_id, agent)):
-        return None  # no head holds what Postgres cannot store
-    sent = {"title": title, "metadata": metadata, "run_id": run_id}
-    pg.refuse_unstorable({name: value for name, value in sent.items() if value is not None})
+    if not check_update(
+        org, namespace, thread_id, agent, title=title, metadata=metadata, run_id=run_id
+    ):
+        return None
     shown = shows_titler_work(title or "", metadata)
     async with pg.transaction() as conn:
         row = await conn.fetchrow(

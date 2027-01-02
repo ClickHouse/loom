@@ -50,7 +50,14 @@ If the turn is removed while its embedding runs, the late vector is not stored, 
 `tool`), `content`, and optionally `msg_id`, `reasoning` (the model's reasoning kept in
 its own column), `user_id`, `run_id`, `metadata` and `tokens`. The thread is created on
 the first append; `conversation.create` only attaches a `title`, `metadata` or `run_id`
-up front. `conversation.create` and `conversation.update` refuse thread `metadata` that
+up front. Where you read only your own sessions and are no admin of the namespace,
+`conversation.update` and `conversation.create` change only a thread that holds one of
+your turns, and `conversation.create` also writes the head of a thread id nothing holds:
+another member's thread answers `updated: false` to an update and a fresh thread's answer
+to a create, and stays as it is
+([session reach](../architecture/security.md#session-reach)). So does a thread you
+created and have not written to yet, which `conversation.get` also answers as missing.
+`conversation.create` and `conversation.update` refuse thread `metadata` that
 holds NaN, an infinity, a lone surrogate (half of a UTF-16 pair) or a value deeper than
 1024 levels (the outer object is the first) with a 422 naming `metadata`: ClickHouse
 cannot read such JSON. The titler leaves a thread whose stored metadata ClickHouse cannot
@@ -433,8 +440,11 @@ older matches were left out says so.
   `embed-failed`, that refusal is not worth a retry: the window stays the same while its
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
-  answers `reason: "nothing-to-compact"`. A server with no server-side LLM
-  (`LOOM_LLM_PROVIDER=none`) compacts nothing and reads no turn (`reason: "llm-disabled"`).
+  answers `reason: "nothing-to-compact"`. Where you read only your own sessions and are no
+  admin of the namespace, the window holds only your turns: another member's turns stay
+  verbatim, and a thread with none of yours answers `nothing-to-compact` with no summarizer
+  call. A server with no server-side LLM (`LOOM_LLM_PROVIDER=none`) compacts nothing and
+  reads no turn (`reason: "llm-disabled"`).
 - **`conversation.delete`** deletes one session for good: every agent's recorded turns,
   its thread row, their embeddings and the turns kept for memory extraction. Memories
   learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;

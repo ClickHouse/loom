@@ -183,7 +183,7 @@ async def test_the_savers_reads_find_a_saved_turn_of_nobody(stores: str, ch_clie
     assert await found(search(saved_only=True)) == ["m2"]
     assert await found(search(user_id="v")) == []
 
-    live = await conversation_repo.live_messages(org, NS, "a", "t")
+    live = await conversation_repo.live_messages(org, NS, "a", "t", reach=None)
     assert [(r["msg_id"], r["user_id"], bool(r["is_saved"])) for r in live] == [
         ("m0", "-", False),
         ("m1", "-", False),

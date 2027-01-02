@@ -1883,6 +1883,7 @@ async def live_messages(
     agent: str,
     thread_id: str,
     *,
+    reach: Reach | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every live message of one thread, oldest first, a compaction summary ahead of
@@ -1890,8 +1891,14 @@ async def live_messages(
     was written over). loom.conversations is a plain MergeTree: FINAL is illegal there
     (code 181), and conversation.append's existence check keeps msg_ids unique.
 
-    Every live turn is read, so a compaction numbers and retires the thread's turns as
-    stored; `admitted` says whether the request's label scope admits the turn and its
+    With `reach`, only the turns in the caller's session reach (`reach_sql`): where they
+    read only their own sessions, a compaction reads, summarizes and retires only their
+    turns, and a thread with none of them reads as one with no turn. None reads every
+    writer's turns, for a caller who reads every session of the namespace or administers
+    it.
+
+    Every live turn in that reach is read, so a compaction numbers and retires the turns
+    as stored; `admitted` says whether the request's label scope admits the turn and its
     thread's namespace holds it, and any other turn, one its label scope hides or one
     its derived shadow holds (a turn drawn from per-item reads, which its reader alone
     reads), is never summarized (`_compaction_candidates`), so its text reaches no row
@@ -1908,6 +1915,7 @@ async def live_messages(
         saved = f"{turn_saves.saved_column()} AS is_saved"
         joined = turn_saves.state_join(bound)
     params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
+    in_reach = "" if reach is None else f" AND {reach_sql(reach, params)}"
     sql = f"""
         SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer,
                (/*label*/ AND NOT {naming.shadow_name_sql()}) AS admitted
@@ -1916,7 +1924,7 @@ async def live_messages(
           AND /*key*/
           AND agent = {{agent:String}}
           AND thread_id = {{tid:String}}
-          AND {_live(bound)}
+          AND {_live(bound)}{in_reach}
         ORDER BY ts ASC,
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC

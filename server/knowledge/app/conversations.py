@@ -27,7 +27,7 @@ from server.core import ch_params, governance_journal, label_scope, naming, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
-from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -326,24 +326,19 @@ async def handle_conversation_create(
 ) -> ConversationCreateOutput:
     """Open a thread container. Idempotent: re-creating an existing
     (org, namespace, thread_id) tuple replaces title/metadata/run_id
-    (ReplacingMergeTree(updated_at); under the Postgres authority, the thread's head)."""
+    (ReplacingMergeTree(updated_at); under the Postgres authority, the thread's head).
+
+    A thread the caller's write reach leaves out (`_thread_hidden`) that holds a head or
+    any writer's row is another member's: the call writes nothing and answers as the
+    create of a fresh thread does, so it neither replaces that head nor tells the caller
+    the thread exists. The call's refusals of its input come first, as for a fresh one."""
     from server.knowledge.store import conversations as conversation_repo
 
     _refuse_unreadable_metadata(input.metadata)
     if pg.enabled():
-        head = await pg_threads.create(
-            input.org,
-            input.namespace,
-            input.thread_id,
-            agent=input.agent,
-            title=input.title,
-            metadata=json.dumps(input.metadata, sort_keys=True),
-            run_id=input.run_id,
-            user_id=input.user_id,
-        )
-        return ConversationCreateOutput(
-            thread_id=input.thread_id, created_at=to_naive_utc(head.created_at)
-        )
+        return await _create_head(input)
+    if await _held_by_others(input.org, input.namespace, input.thread_id):
+        return ConversationCreateOutput(thread_id=input.thread_id, created_at=naive_utc_now())
     now = naive_utc_now()
     await conversation_repo.insert_thread(
         {
@@ -360,6 +355,27 @@ async def handle_conversation_create(
         }
     )
     return ConversationCreateOutput(thread_id=input.thread_id, created_at=now)
+
+
+async def _create_head(input: ConversationCreateInput) -> ConversationCreateOutput:
+    """conversation.create under the Postgres authority: the thread's head, whose
+    `created_at` is whole seconds."""
+    fields = {
+        "agent": input.agent,
+        "title": input.title,
+        "metadata": json.dumps(input.metadata, sort_keys=True),
+        "run_id": input.run_id,
+        "user_id": input.user_id,
+    }
+    pg_threads.check_create(input.org, input.namespace, input.thread_id, **fields)
+    if await _held_by_others(input.org, input.namespace, input.thread_id):
+        return ConversationCreateOutput(
+            thread_id=input.thread_id, created_at=naive_utc_now_seconds()
+        )
+    head = await pg_threads.create(input.org, input.namespace, input.thread_id, **fields)
+    return ConversationCreateOutput(
+        thread_id=input.thread_id, created_at=to_naive_utc(head.created_at)
+    )
 
 
 async def _conversation_retention_days(org: str, namespace: str) -> int:
@@ -1979,7 +1995,8 @@ async def handle_conversation_update(
     """Update one thread's title, metadata, and/or run_id.
 
     Merges new fields onto the live row and re-inserts with a fresh
-    `updated_at`. Returns `updated=False` when the thread doesn't exist.
+    `updated_at`. Returns `updated=False` when the thread doesn't exist, and the same,
+    writing nothing, for a thread the caller's write reach leaves out (`_thread_hidden`).
     Refuses no-op calls (all optional fields unset) with 400 rather than
     writing a no-change row.
     """
@@ -2005,6 +2022,8 @@ async def handle_conversation_update(
 
     if pg.enabled():
         return await _update_head(input)
+    if await _thread_hidden(input.org, input.namespace, input.thread_id):
+        return ConversationUpdateOutput(updated=False, thread_id=input.thread_id)
     existing = await conversation_repo.fetch_thread(
         input.org,
         input.namespace,
@@ -2052,23 +2071,73 @@ async def handle_conversation_update(
     )
 
 
+async def _write_reach(org: str, namespace: str) -> Reach | None:
+    """The session reach a write that names a thread acts in: None for an admin of
+    `namespace`, who may delete any of its sessions (`delete_verdict`), and for a caller who
+    reads every session there; else the caller's reach, where a thread opens only from
+    their own live turns, as `conversation.get` opens one. An admin check that could not be
+    read acts as no admin and makes the answer the server's."""
+    admin = await authz.row_reach(org, namespace, Role.ADMIN)
+    if admin:
+        return None
+    reach = await session_reach(org, [namespace])
+    if reach.by_ns[namespace].everyone:
+        return None
+    if admin is None:
+        note_answered_unverified()
+    return reach
+
+
+async def _thread_hidden(org: str, namespace: str, thread_id: str) -> bool:
+    """Whether a write that names `thread_id` answers as for a missing thread: the caller's
+    write reach (`_write_reach`) holds none of its live turns. The thread row records no
+    writer, so a thread the caller created and never wrote to is hidden too, as
+    `conversation.get` misses it. The read follows the caller's own append, as a get's."""
+    from server.core.ch import sequential_reads
+    from server.knowledge.store import conversations as conversation_repo
+
+    reach = await _write_reach(org, namespace)
+    if reach is None:
+        return False
+    with sequential_reads():
+        live = await conversation_repo.live_threads(org, namespace, [thread_id], reach=reach)
+    return not live
+
+
+async def _held_by_others(org: str, namespace: str, thread_id: str) -> bool:
+    """Whether `conversation.create` leaves the thread alone: hidden from the caller
+    (`_thread_hidden`) and holding a head or a row of any writer, live or deleted
+    (`session_writers`, the rows `conversation.delete` judges). A thread id nothing holds
+    is fresh, and its create writes the head."""
+    if not await _thread_hidden(org, namespace, thread_id):
+        return False
+    session = (namespace, thread_id)
+    head, found = await asyncio.gather(
+        thread_heads.fetch_thread(org, namespace, None, thread_id),
+        session_lexical.session_writers(org, [session]),
+    )
+    return head is not None or session in found.writers or session in found.apart
+
+
 async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutput:
     """conversation.update under the Postgres authority: one statement sets the fields sent
     on the thread's head, read nowhere first, so a concurrent update of another field keeps
-    both and an update after the thread's erasure finds no head."""
-    head = await pg_threads.update(
-        input.org,
-        input.namespace,
-        input.thread_id,
-        input.agent,
-        title=input.title,
-        metadata=None if input.metadata is None else json.dumps(input.metadata),
-        run_id=None if input.run_id is None else input.run_id or SENTINEL,
-    )
+    both and an update after the thread's erasure finds no head. A field it refuses is
+    refused before the caller's write reach is judged, as for a missing thread, and a key
+    Postgres cannot store holds no head."""
+    org, namespace, thread_id = input.org, input.namespace, input.thread_id
+    key = (org, namespace, thread_id, input.agent)
+    title = input.title
+    metadata = None if input.metadata is None else json.dumps(input.metadata)
+    run_id = None if input.run_id is None else input.run_id or SENTINEL
+    found = pg_threads.check_update(*key, title=title, metadata=metadata, run_id=run_id)
+    if not found or await _thread_hidden(org, namespace, thread_id):
+        return ConversationUpdateOutput(updated=False, thread_id=thread_id)
+    head = await pg_threads.update(*key, title=title, metadata=metadata, run_id=run_id)
     if head is None:
-        return ConversationUpdateOutput(updated=False, thread_id=input.thread_id)
+        return ConversationUpdateOutput(updated=False, thread_id=thread_id)
     return ConversationUpdateOutput(
-        updated=True, thread_id=input.thread_id, updated_at=to_naive_utc(head.updated_at)
+        updated=True, thread_id=thread_id, updated_at=to_naive_utc(head.updated_at)
     )
 
 
@@ -3239,6 +3308,32 @@ async def _tombstone_window(
     return sum(not summary and str(r["msg_id"]) in taken for summary, r in pairs)
 
 
+async def _compaction_rows(input: ConversationCompactInput) -> list[dict[str, Any]]:
+    """The thread's live turns in the caller's write reach (`_write_reach`), as their heads
+    hold them, once a replay's pending publication and a failed run's embeddings are
+    settled."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    org, namespace, agent, thread_id = input.org, input.namespace, input.agent, input.thread_id
+    reach = await _write_reach(org, namespace)
+    rows = await conversation_repo.live_messages(org, namespace, agent, thread_id, reach=reach)
+    await _replay_pending(input, rows)
+    rows = await _as_heads_hold(input, rows)
+    # A run that failed after tombstoning its turns leaves their embeddings to a retry,
+    # whose window no longer holds those turns: the turns this agent's live summaries
+    # name that are not live for it get an embeddings pass first. This pass leaves a
+    # replaced turn that is still live alone (a run failed at or before the messages
+    # mutation; the resent window replaces it), and a row a peer still holds survives.
+    live_ids = {str(r["msg_id"]) for r in rows}
+    replaced_earlier = sorted({mid for r in rows for mid in _compacted_from(r)} - live_ids)
+    if replaced_earlier:
+        async with conversation_repo.saved_message_write_lock(org, namespace, thread_id):
+            await conversation_repo.tombstone_embeddings(
+                org, namespace, agent, thread_id, msg_ids=replaced_earlier, when=naive_utc_now()
+            )
+    return rows
+
+
 @staged("compact")
 async def handle_conversation_compact(input: ConversationCompactInput) -> ConversationCompactOutput:
     """LLM-summarize the oldest turns before the last `keep_recent` that fit the prompt
@@ -3252,6 +3347,11 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     window and stays live; a summary that reads as high anyway compacts nothing
     (`reason="summary-high-sensitivity"`). Under LOOM_LLM_PROVIDER=none no model writes
     a summary, so nothing is read or written (`reason="llm-disabled"`).
+
+    The turns are those of the caller's write reach (`_write_reach`): where they read only
+    their own sessions and administer nothing, only their own turns are read, summarized
+    and tombstoned, and a thread with none of them answers as one with no turn
+    (`reason="nothing-to-compact"`), with no summarizer call.
     """
     import uuid as _uuid
 
@@ -3265,31 +3365,7 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
         return ConversationCompactOutput(
             compacted=False, messages_summarized=0, reason="llm-disabled"
         )
-    rows = await conversation_repo.live_messages(
-        input.org, input.namespace, input.agent, input.thread_id
-    )
-    await _replay_pending(input, rows)
-    rows = await _as_heads_hold(input, rows)
-    # A run that failed after tombstoning its turns leaves their embeddings to a retry,
-    # whose window no longer holds those turns: the turns this agent's live summaries
-    # name that are not live for it get an embeddings pass first. This pass leaves a
-    # replaced turn that is still live alone (a run failed at or before the messages
-    # mutation; the resent window replaces it), and a row a peer still holds survives.
-    live_ids = {str(r["msg_id"]) for r in rows}
-    replaced_earlier = sorted({mid for r in rows for mid in _compacted_from(r)} - live_ids)
-    if replaced_earlier:
-        async with conversation_repo.saved_message_write_lock(
-            input.org, input.namespace, input.thread_id
-        ):
-            await conversation_repo.tombstone_embeddings(
-                input.org,
-                input.namespace,
-                input.agent,
-                input.thread_id,
-                msg_ids=replaced_earlier,
-                when=naive_utc_now(),
-            )
-
+    rows = await _compaction_rows(input)
     if len(rows) <= input.keep_recent:
         return ConversationCompactOutput(
             compacted=False,

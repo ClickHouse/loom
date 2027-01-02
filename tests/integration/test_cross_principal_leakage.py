@@ -5372,6 +5372,77 @@ def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     assert kept.json()["msg_count"] >= 1
 
 
+def test_a_thread_write_by_another_member_answers_as_for_an_unknown_thread(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """In a shared namespace whose Record conversations switch is off, a member reads only
+    the sessions they wrote. Another member's `conversation.update`, `conversation.compact`
+    and `conversation.create` of the first member's thread get the answers an unknown
+    thread id gets, and the thread's title, metadata and turns stay. The first member's own
+    update and the admin's then change the thread, so the refusals are not vacuous."""
+    org, tag = unique_org("leak-thread-writes"), uuid.uuid4().hex[:6]
+    ns, thread, unknown = f"team-{tag}", f"ana-{tag}", f"thread-{uuid.uuid4().hex[:6]}"
+    title = f"Ana's plan {_canary()}"
+
+    def person(name: str, role: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=[role],
+                subject=f"{name}-{tag}@example.com",
+                is_service_account=False,
+            )
+        )
+
+    admin, ana, ben = person("admin", "admin"), person("ana", "writer"), person("ben", "writer")
+
+    def call(token: str, op: str, **body: Any) -> httpx.Response:
+        return _post(control_plane_url, token, op, {"org": org, "namespace": ns, **body})
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = call(token, op, **body)
+        assert r.status_code == 200, (op, r.status_code, r.text[:300])
+        return dict(r.json())
+
+    ok(admin, "conversation.set_logging", enabled=True)
+    ok(ana, "conversation.create", agent="a", thread_id=thread, title=title, metadata={"o": 1})
+    for i in range(6):
+        turn = {"agent": "a", "thread_id": thread, "msg_id": f"m{i}", "role": "user"}
+        ok(ana, "conversation.append", **turn, content=f"Ana's turn {i} {tag}")
+    ok(admin, "conversation.set_logging", enabled=False)
+
+    def head(token: str) -> dict[str, Any]:
+        return ok(token, "conversation.get", agent="*", thread_id=thread)
+
+    before = head(ana)
+    assert (before["found"], before["title"], before["msg_count"]) == (True, title, 6)
+    assert head(ben)["found"] is False
+
+    writes = {
+        "conversation.update": {"agent": "a", "title": "Ben's title", "metadata": {"b": 1}},
+        "conversation.compact": {"agent": "a", "keep_recent": 1, "min_to_compact": 1},
+    }
+    for op, body in writes.items():
+        real = call(ben, op, thread_id=thread, **body)
+        absent = call(ben, op, thread_id=unknown, **body)
+        assert real.status_code == absent.status_code == 200, (op, real.text, absent.text)
+        assert unsent(real, {"thread_id": 0}) == unsent(absent, {"thread_id": 0}), real.text
+        assert title not in real.text
+    created = ok(ben, "conversation.create", agent="a", thread_id=thread, title="Ben's title")
+    fresh = ok(ben, "conversation.create", agent="a", thread_id=unknown, title="Ben's title")
+    assert created.keys() == fresh.keys() and created["thread_id"] == thread
+
+    after = head(ana)
+    assert (after["title"], after["metadata"], after["msg_count"]) == (title, {"o": 1}, 6)
+
+    # Positive controls: the thread's own writer and the namespace's admin change it.
+    assert ok(ana, "conversation.update", agent="a", thread_id=thread, title="Ana's")["updated"]
+    assert head(ana)["title"] == "Ana's"
+    assert ok(admin, "conversation.update", agent="a", thread_id=thread, title="Kept")["updated"]
+    assert head(ana)["title"] == "Kept"
+
+
 def test_a_close_of_another_users_workstream_answers_as_for_a_missing_one(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:

@@ -43,7 +43,8 @@ class ConversationCreateInput(BaseModel):
     namespace: str
     agent: str
     # The caller's id for the thread; re-creating the same id replaces its title,
-    # metadata and `run_id`.
+    # metadata and `run_id`, unless the thread holds none of your turns where you read only
+    # your own sessions and are no admin: then nothing is written.
     thread_id: str
     # Display title shown in thread lists; empty = untitled. One that reads as high is
     # listed empty, and the ledger row keeps only its length.
@@ -58,7 +59,7 @@ class ConversationCreateInput(BaseModel):
 class ConversationCreateOutput(BaseModel):
     # Echo of the input `thread_id`.
     thread_id: str
-    # When this call wrote the thread row.
+    # When this call wrote the thread row, or the time of the call when it wrote none.
     created_at: datetime
 
 
@@ -267,7 +268,8 @@ class ConversationUpdateInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    # The thread to update; an unknown thread returns `updated=False`.
+    # The thread to update; an unknown thread returns `updated=False`, and so does one
+    # holding none of your turns where you read only your own sessions and are no admin.
     thread_id: str
     # Handler raises 400 if all three are absent (no-op signals a caller bug). One that
     # reads as high is listed empty, and the ledger row keeps only its length.
@@ -280,7 +282,8 @@ class ConversationUpdateInput(BaseModel):
 
 
 class ConversationUpdateOutput(BaseModel):
-    # False when the thread has no thread row (never created); nothing is written then.
+    # False when the thread has no thread row (never created), or holds none of your turns
+    # where you read only your own sessions and are no admin; nothing is written then.
     updated: bool
     # Echo of the input `thread_id`.
     thread_id: str
@@ -834,6 +837,9 @@ class ConversationCompactInput(BaseModel):
     The summary carries metadata.compacted_from=[msg_ids]; when its embed fails,
     no summary is written and no turn is tombstoned (`reason="embed-failed"`), and the
     same holds for a summary that reads as high (`reason="summary-high-sensitivity"`).
+
+    Where you read only your own sessions and are no admin, only your own turns are
+    summarized; a thread holding none of them answers `reason="nothing-to-compact"`.
 
     Idempotent: re-running on an already-summarized window is a no-op.
     """
